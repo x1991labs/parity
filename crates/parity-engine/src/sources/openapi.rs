@@ -829,7 +829,167 @@ fn build_scenario(
         teardown: Vec::new(),
         comparison: None,
         serial: false,
+        expects: expectation(candidate),
     }
+}
+
+/// Whether a generated request is meant to work. Only what the description itself
+/// determines is claimed: a value outside its declared range or enum, of the wrong
+/// type, or a missing required member is invalid; the documented example at a
+/// declared bound is valid; everything else (null, zero, empty, random samples) is
+/// an edge case the description does not settle.
+fn expectation(candidate: &Candidate) -> crate::scenario::Expectation {
+    use crate::scenario::Expectation;
+    let kind = candidate.label.rsplit('=').next().unwrap_or_default();
+    match candidate.category {
+        Variation::Valid if candidate.label.starts_with("valid:random") => Expectation::Any,
+        Variation::Valid => Expectation::Success,
+        Variation::MissingRequired | Variation::InvalidEnum | Variation::InvalidType => Expectation::ClientError,
+        _ if matches!(kind, "below_minimum" | "above_maximum" | "too_short" | "too_long") => Expectation::ClientError,
+        _ if matches!(kind, "at_minimum" | "at_maximum") => Expectation::Success,
+        _ => Expectation::Any,
+    }
+}
+
+// ───────────────────────────── references ─────────────────────────────
+
+/// Limits for references that leave the document.
+const MAX_EXTERNAL_FILES: usize = 64;
+const MAX_EXTERNAL_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Where the contents of referenced files are mounted inside the root document.
+const EXTERNAL_MOUNT: &str = "x-parity-external";
+
+/// Makes a document self-contained: every `$ref` to another file is loaded and
+/// rewritten to a local reference, and every reference is checked to resolve.
+///
+/// Only relative file references are followed, and only to files inside the
+/// directory of the root document (after resolving symlinks). A reference to a
+/// URL, to an absolute path or to a file outside that directory is an error —
+/// a description that came from somewhere else must not be able to make this
+/// program read arbitrary files or reach the network. Nothing is ever guessed:
+/// a reference that cannot be resolved stops the run and names itself.
+pub fn bundle(mut root: Value, path: &std::path::Path) -> Result<Value, ConfigError> {
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let dir = if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir };
+    let boundary = dir.canonicalize().map_err(|e| ConfigError::new(format!("cannot resolve the document's directory: {e}")))?;
+    let mut loaded: Vec<(std::path::PathBuf, Value)> = Vec::new();
+    // Files still to be rewritten: (index in `loaded`, or None for the root; directory its references are relative to).
+    let mut pending: Vec<(Option<usize>, std::path::PathBuf)> = vec![(None, boundary.clone())];
+    while let Some((index, base)) = pending.pop() {
+        let mut document = match index {
+            None => std::mem::take(&mut root),
+            Some(i) => std::mem::take(&mut loaded[i].1),
+        };
+        let prefix = index.map(|i| format!("#/{EXTERNAL_MOUNT}/f{i}"));
+        rewrite_refs(&mut document, &mut |reference: &str| -> Result<String, ConfigError> {
+            if let Some(pointer) = reference.strip_prefix('#') {
+                // A local reference inside an external file points into that file.
+                return Ok(match &prefix {
+                    Some(prefix) => format!("{prefix}{pointer}"),
+                    None => reference.to_string(),
+                });
+            }
+            let (file, pointer) = reference.split_once('#').unwrap_or((reference, ""));
+            let refuse = |why: &str| {
+                ConfigError::new(format!("reference `{reference}` {why}"))
+                    .hint("only relative references to files inside the OpenAPI document's directory are followed; bundle the description into one file to use others")
+            };
+            if file.contains("://") || file.starts_with("//") {
+                return Err(refuse("points at a URL; remote references are not fetched"));
+            }
+            if std::path::Path::new(file).is_absolute() {
+                return Err(refuse("is an absolute path"));
+            }
+            let target = base
+                .join(file)
+                .canonicalize()
+                .map_err(|e| ConfigError::new(format!("reference `{reference}` cannot be read: {e}")))?;
+            if !target.starts_with(&boundary) {
+                return Err(refuse("leaves the document's directory"));
+            }
+            let at = match loaded.iter().position(|(known, _)| *known == target) {
+                Some(at) => at,
+                None => {
+                    if loaded.len() >= MAX_EXTERNAL_FILES {
+                        return Err(ConfigError::new(format!("the description references more than {MAX_EXTERNAL_FILES} files")));
+                    }
+                    let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+                    if size > MAX_EXTERNAL_FILE_BYTES {
+                        return Err(refuse(&format!("is larger than {} MiB", MAX_EXTERNAL_FILE_BYTES / 1024 / 1024)));
+                    }
+                    let raw = std::fs::read_to_string(&target).map_err(|e| ConfigError::new(format!("reference `{reference}` cannot be read: {e}")))?;
+                    let parsed: Value =
+                        serde_yaml_ng::from_str(&raw).map_err(|e| ConfigError::new(format!("reference `{reference}` is not valid YAML or JSON: {e}")))?;
+                    loaded.push((target.clone(), parsed));
+                    pending.push((Some(loaded.len() - 1), target.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| boundary.clone())));
+                    loaded.len() - 1
+                }
+            };
+            Ok(format!("#/{EXTERNAL_MOUNT}/f{at}{pointer}"))
+        })?;
+        match index {
+            None => root = document,
+            Some(i) => loaded[i].1 = document,
+        }
+    }
+    if !loaded.is_empty() {
+        let mount: Map<String, Value> = loaded.into_iter().enumerate().map(|(i, (_, doc))| (format!("f{i}"), doc)).collect();
+        if let Some(object) = root.as_object_mut() {
+            object.insert(EXTERNAL_MOUNT.to_string(), Value::Object(mount));
+        }
+    }
+    check_refs(&root, &root)?;
+    Ok(root)
+}
+
+fn rewrite_refs(value: &mut Value, resolve: &mut dyn FnMut(&str) -> Result<String, ConfigError>) -> Result<(), ConfigError> {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get("$ref") {
+                let rewritten = resolve(reference)?;
+                map.insert("$ref".to_string(), Value::String(rewritten));
+            }
+            for (key, child) in map.iter_mut() {
+                // `example` and `examples` hold data, not schema: a `$ref` key inside them is just a key.
+                if key != "$ref" && key != "example" && key != "examples" && key != "default" && key != "enum" {
+                    rewrite_refs(child, resolve)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_refs(item, resolve)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Every reference must lead somewhere. A dangling one used to become "any value".
+fn check_refs(value: &Value, root: &Value) -> Result<(), ConfigError> {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get("$ref") {
+                let resolves = reference.strip_prefix('#').is_some_and(|pointer| root.pointer(pointer).is_some());
+                if !resolves {
+                    return Err(ConfigError::new(format!("reference `{reference}` does not resolve to anything in the document")));
+                }
+            }
+            for (key, child) in map {
+                if key != "example" && key != "examples" && key != "default" && key != "enum" {
+                    check_refs(child, root)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                check_refs(item, root)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Generates scenarios from a parsed OpenAPI document.

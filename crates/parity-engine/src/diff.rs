@@ -904,6 +904,30 @@ fn quote(s: &str) -> String {
     truncate(&Value::String(s.to_string()).to_string(), 80)
 }
 
+/// The message of a body difference, rebuilt from the values it carries.
+///
+/// Messages quote values. When redaction replaces a value (or a member inside
+/// it), the message written during comparison still quotes the original, so the
+/// redactor calls this to write it again from what is actually being reported.
+/// Returns `None` for kinds whose message quotes no value.
+pub fn message_from_values(kind: DifferenceKind, path: &str, baseline: Option<&Value>, candidate: Option<&Value>) -> Option<String> {
+    let show = |v: &Value| match v {
+        Value::String(s) => quote(s),
+        other => preview(other),
+    };
+    Some(match (kind, baseline, candidate) {
+        (DifferenceKind::FieldRemoved, Some(b), _) => format!("`{path}` was removed (baseline had {}).", preview(b)),
+        (DifferenceKind::FieldAdded, _, Some(c)) => format!("`{path}` was added ({}).", preview(c)),
+        (DifferenceKind::ElementRemoved, Some(b), _) => format!("Element `{path}` was removed ({}).", preview(b)),
+        (DifferenceKind::ElementAdded, _, Some(c)) => format!("Element `{path}` was added ({}).", preview(c)),
+        (DifferenceKind::ValueChanged, Some(b), Some(c)) => format!("`{path}` changed from {} to {}.", show(b), show(c)),
+        (DifferenceKind::TypeChanged, Some(b), Some(c)) => {
+            format!("`{path}` changed type from {} to {} ({} → {}).", type_name(b), type_name(c), preview(b), preview(c))
+        }
+        _ => return None,
+    })
+}
+
 /// Compact, length-bounded rendering of a value for messages.
 pub fn preview(v: &Value) -> String {
     truncate(&v.to_string(), 80)

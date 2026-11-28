@@ -43,6 +43,18 @@ function workspace() {
   return dir;
 }
 
+/** The example project without its `state` section, for tests about something else. */
+function workspaceWithoutState() {
+  const dir = workspace();
+  const file = path.join(dir, 'parity.yaml');
+  const text = readFileSync(file, 'utf8');
+  const start = text.indexOf('state:\n');
+  const end = text.indexOf('sources:\n');
+  assert.ok(start > 0 && end > start, 'the example configuration has a state section before its sources');
+  writeFileSync(file, text.slice(0, start) + text.slice(end));
+  return dir;
+}
+
 function scratch(files) {
   const dir = mkdtempSync(path.join(tmpdir(), 'parity-e2e-'));
   for (const [name, contents] of Object.entries(files)) writeFileSync(path.join(dir, name), contents);
@@ -206,7 +218,7 @@ test('numeric tolerances absorb precision differences when configured', async ()
 });
 
 test('an unreachable environment is an environment error, not a behavioural change', async () => {
-  const dir = workspace();
+  const dir = workspaceWithoutState();
   const dead = 'http://127.0.0.1:9'; // discard port: nothing listens
   const run = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *'], { cwd: dir });
   assert.equal(run.code, 2, run.stdout + run.stderr);
@@ -238,7 +250,7 @@ test('timeouts are environment errors', async () => {
   assert.equal(scenario.reason_code, 'timeout');
 });
 
-test('authentication failures: rejected by both is inconclusive, rejected by one is a change', async () => {
+test('authentication failures: rejected by both or by one is inconclusive unless the rejection is declared', async () => {
   const config = (b, c) => `version: 1
 environments:
   baseline: { auth: { bearer: ${b} } }
@@ -256,10 +268,20 @@ sources:
   assert.equal(scenario.reason_code, 'auth_rejected');
   assert.equal(run.code, 4, 'nothing was compared, so this must not pass');
 
+  // Rejected by one environment only: almost always a credential that differs, so it is not
+  // reported as a change in behaviour unless the rejection is declared as what is being tested.
   dir = scratch({ 'parity.yaml': config('demo-admin-token', 'wrong-token-000') });
   run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
   [scenario] = readReport(dir).scenarios;
-  assert.equal(scenario.outcome, 'changed');
+  assert.equal(scenario.outcome, 'inconclusive');
+  assert.equal(scenario.reason_code, 'credentials_rejected');
+  assert.match(scenario.reason, /rejected by the candidate only \(401\)/);
+  assert.equal(run.code, 4);
+
+  dir = scratch({ 'parity.yaml': config('demo-admin-token', 'wrong-token-000').replace('compare: { body: ignore }', 'compare: { body: ignore }\n        expect: { status: 200 }') });
+  run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  [scenario] = readReport(dir).scenarios;
+  assert.equal(scenario.outcome, 'changed', 'a declared expectation makes the rejection the behaviour under test');
   assert.ok(diffs(scenario).some((d) => d.kind === 'status_changed' && d.candidate === 401));
   assert.equal(run.code, 1);
 });
@@ -354,7 +376,7 @@ test('CI failure policies map to exit codes', async () => {
 test('mutating requests are not sent where they are not authorised', async () => {
   const b = await shop({ variant: 'baseline' });
   const c = await shop({ variant: 'candidate' });
-  const dir = workspace();
+  const dir = workspaceWithoutState();
   const config = readFileSync(path.join(dir, 'parity.yaml'), 'utf8').replace('  candidate:\n', '  candidate:\n    allow_mutations: false\n');
   writeFileSync(path.join(dir, 'parity.yaml'), config);
   const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
@@ -434,4 +456,130 @@ test('config-less use: everything from flags', async () => {
   assert.equal(run.code, 1, run.stdout + run.stderr);
   assert.ok(readReport(dir).scenarios.length >= 1);
   rmSync(dir, { recursive: true, force: true });
+});
+
+// ───────────────────────────── audit findings (REMEDIATION.md, phase 1) ─────────────────────────────
+
+import http from 'node:http';
+
+/** A one-route JSON server whose answer depends on which copy it is. */
+async function tiny(handler) {
+  const server = http.createServer((req, res) => {
+    const [status, body] = handler(req);
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('T1: a sensitive value in a removed member reaches no output format', async () => {
+  const secret = 'hunter2hunter2';
+  const b = await tiny(() => [200, { user: { name: 'a', password: secret }, cards: [{ card_number: '4242424242424242' }] }]);
+  const c = await tiny(() => [200, { cards: [] }]);
+  const dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - requests:\n      - name: Profile\n        path: /me\n' });
+  const run = await parity(['compare', '--baseline', b, '--candidate', c, '--verbose', '--html', 'r.html', '--junit', 'j.xml', '--summary', 's.md'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  const outputs = {
+    terminal: run.stdout + run.stderr,
+    json: readFileSync(path.join(dir, '.parity/report.json'), 'utf8'),
+    html: readFileSync(path.join(dir, 'r.html'), 'utf8'),
+    junit: readFileSync(path.join(dir, 'j.xml'), 'utf8'),
+    markdown: readFileSync(path.join(dir, 's.md'), 'utf8'),
+  };
+  for (const [name, text] of Object.entries(outputs)) {
+    assert.ok(!text.includes(secret), `the password reached the ${name} output`);
+    assert.ok(!text.includes('4242424242424242'), `the card number reached the ${name} output`);
+  }
+  assert.match(outputs.terminal, /\$\.user` was removed/);
+});
+
+test('T6: matching error responses are counted apart and never called a pass', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'baseline' });
+  const dir = workspace();
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  const report = readReport(dir);
+  const m = report.summary.matched;
+  assert.equal(m.success + m.expected_error + m.unexpected_error, report.summary.unchanged);
+  assert.ok(m.unexpected_error > 0, 'the example has generated requests for resources that do not exist');
+  assert.ok(m.expected_error > 0);
+  assert.match(run.stdout, /matched only on an error response/);
+  assert.match(run.stdout, /unchanged: \d+ on a successful response/);
+  assert.ok(report.policy.warnings.some((w) => /not exercised/.test(w)), JSON.stringify(report.policy.warnings));
+
+  // Nothing but equal errors is not a pass at all.
+  const only = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - requests:\n      - name: Missing\n        path: /orders/does-not-exist\n' });
+  const nothing = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: only });
+  assert.equal(nothing.code, 4, nothing.stdout);
+  assert.match(nothing.stdout, /Nothing was verified/);
+});
+
+test('T11/T12: state is reset before a run, and unequal state is reported instead of regressions', async () => {
+  // The audit's case: identical code, but one copy has been used before.
+  const used = await shop({ variant: 'baseline' });
+  const fresh = await shop({ variant: 'baseline' });
+  const warm = workspaceWithoutState();
+  await parity(['compare', '--baseline', used.url, '--candidate', used.url, '--filter', 'openapi:POST /customers*'], { cwd: warm });
+
+  // With the example's own configuration, both are reset first and the run is clean.
+  let dir = workspace();
+  let run = await parity(['compare', '--baseline', used.url, '--candidate', fresh.url], { cwd: dir });
+  let report = readReport(dir);
+  assert.equal(report.state.status, 'equivalent', run.stdout);
+  assert.equal(report.summary.changed, 0, run.stdout);
+  assert.equal(run.code, 0, run.stdout);
+  assert.ok(used.log.includes('POST /admin/reset') && fresh.log.includes('POST /admin/reset'));
+
+  // Leave data behind again, then verify without resetting: the mismatch is what gets reported.
+  await parity(['compare', '--baseline', used.url, '--candidate', used.url, '--filter', 'openapi:POST /customers*'], { cwd: warm });
+  await fetch(`${fresh.url}/admin/reset`, { method: 'POST', headers: { authorization: 'Bearer demo-admin-token' } });
+  dir = workspace();
+  const file = path.join(dir, 'parity.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('  reset:\n    - request: POST /admin/reset\n', ''));
+  const before = used.log.length;
+  run = await parity(['compare', '--baseline', used.url, '--candidate', fresh.url], { cwd: dir });
+  report = readReport(dir);
+  assert.equal(report.state.status, 'differs', run.stdout);
+  assert.equal(run.code, 4, run.stdout);
+  assert.equal(report.summary.changed, 0, 'no regression may be reported from unequal data');
+  assert.ok(report.scenarios.every((s) => s.outcome === 'skipped' && s.reason_code === 'state_differs'));
+  assert.match(run.stdout, /did not start from the same state/);
+  assert.deepEqual(used.log.slice(before).filter((line) => !line.startsWith('GET /admin/stats')), [], 'no scenario was sent');
+
+  // Without any state configuration the run says equivalence was not established.
+  run = await parity(['compare', '--baseline', used.url, '--candidate', fresh.url], { cwd: warm });
+  report = readReport(warm);
+  assert.equal(report.state.status, 'not_verified');
+  assert.match(run.stdout, /starting state: not verified/);
+});
+
+test('T11: a reset that needs authorisation sends nothing to either environment', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'baseline' });
+  const dir = workspace();
+  const file = path.join(dir, 'parity.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('  candidate:\n', '  candidate:\n    allow_mutations: false\n'));
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(run.code, 2, run.stdout);
+  assert.equal(readReport(dir).state.status, 'failed');
+  assert.match(run.stdout, /allow_mutations/);
+  assert.deepEqual([...b.log, ...c.log], [], 'one environment must not be reset while the other is left alone');
+});
+
+test('T17: SIGTERM ends a run like Ctrl-C: the report is written and the exit code is 130', { skip: process.platform === 'win32' }, async () => {
+  const slow = await tiny(() => [200, { ok: true }]);
+  const stall = http.createServer(() => {}); // accepts and never answers
+  await new Promise((resolve) => stall.listen(0, '127.0.0.1', resolve));
+  servers.push(stall);
+  const dir = scratch({ 'parity.yaml': 'version: 1\nexecution: { timeout_ms: 30000 }\nsources:\n  - requests:\n      - name: Slow\n        path: /slow\n' });
+  const child = spawn(BIN, ['compare', '--baseline', slow, '--candidate', `http://127.0.0.1:${stall.address().port}`], { cwd: dir, env: { PATH: process.env.PATH, NO_COLOR: '1' } });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  child.kill('SIGTERM');
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  stall.closeAllConnections?.();
+  assert.equal(code, 130);
+  assert.ok(existsSync(path.join(dir, '.parity/report.json')), 'the report is still written');
+  assert.equal(readReport(dir).run.cancelled, true);
 });

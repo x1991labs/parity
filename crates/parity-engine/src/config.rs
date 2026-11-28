@@ -91,6 +91,9 @@ pub struct Config {
     pub redaction: Redaction,
     #[serde(default)]
     pub report: ReportConfig,
+    /// How both environments are put into, and shown to be in, the same starting state.
+    #[serde(default)]
+    pub state: StateConfig,
 
     /// Directory that relative paths resolve against (the config file's directory).
     #[serde(skip)]
@@ -112,6 +115,7 @@ impl Default for Config {
             policy: Policy::default(),
             redaction: Redaction::default(),
             report: ReportConfig::default(),
+            state: StateConfig::default(),
             base_dir: PathBuf::from("."),
             secrets: Vec::new(),
         }
@@ -614,6 +618,11 @@ pub struct Execution {
     /// Abort the run after this many seconds.
     #[serde(default)]
     pub max_duration_s: Option<u64>,
+    /// Also check scenarios that make mutating requests for nondeterminism, by running them a
+    /// second time against both environments (both, so their state stays in step). Off by default:
+    /// it doubles the writes those scenarios make.
+    #[serde(default)]
+    pub replay_mutating: bool,
 }
 
 fn default_concurrency() -> usize {
@@ -639,6 +648,7 @@ impl Default for Execution {
             nondeterminism_check: NondeterminismCheck::Auto,
             infrastructure_statuses: default_infra_statuses(),
             max_duration_s: None,
+            replay_mutating: false,
         }
     }
 }
@@ -653,6 +663,78 @@ pub enum PolicyAction {
     Ignore,
 }
 
+/// Steps that put both environments into the same starting state, and probes that show they are.
+///
+/// ```yaml
+/// state:
+///   reset:                       # first, on each environment
+///     - request: POST /__test/reset
+///     - command: ./scripts/restore-db.sh    # PARITY_ENVIRONMENT and PARITY_URL are exported
+///   seed:                        # then
+///     - request: { method: POST, path: /customers, body: { name: Ada } }
+///   verify:                      # read-only; the answers must be the same on both sides
+///     - request: GET /admin/stats
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateConfig {
+    #[serde(default)]
+    pub reset: Vec<StateAction>,
+    #[serde(default)]
+    pub seed: Vec<StateAction>,
+    #[serde(default)]
+    pub verify: Vec<StateAction>,
+}
+
+impl StateConfig {
+    pub fn is_empty(&self) -> bool {
+        self.reset.is_empty() && self.seed.is_empty() && self.verify.is_empty()
+    }
+
+    /// Checks the section without sending anything (used by `parity validate`).
+    pub fn check(&self) -> Result<(), ConfigError> {
+        for (phase, actions) in [("reset", &self.reset), ("seed", &self.seed), ("verify", &self.verify)] {
+            for (index, action) in actions.iter().enumerate() {
+                let context = format!("state.{phase}[{index}]");
+                let request = match (&action.request, &action.command) {
+                    (Some(value), None) => Some(crate::scenario::parse_request(value, &context)?),
+                    (None, Some(_)) => None,
+                    _ => return Err(ConfigError::new(format!("{context} needs exactly one of `request` or `command`"))),
+                };
+                let read_only = request.as_ref().is_some_and(|r| crate::scenario::is_safe_method(&r.method));
+                if phase == "verify" && !read_only {
+                    return Err(ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
+                        .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateAction {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `METHOD /path`, or `{ method, path, query, headers, body }`, sent to each environment with its own credentials.
+    #[serde(default)]
+    pub request: Option<serde_json::Value>,
+    /// A command run on this machine, once per environment, from the configuration's directory.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Restrict the step to one environment.
+    #[serde(default)]
+    pub only: Option<EnvironmentName>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentName {
+    Baseline,
+    Candidate,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -662,6 +744,10 @@ pub struct Policy {
     pub environment_errors: PolicyAction,
     #[serde(default = "policy_warn")]
     pub inconclusive: PolicyAction,
+    /// Scenarios in which both environments returned the same error that nothing declared as
+    /// expected. They are equal, and they say nothing about the behaviour behind the error.
+    #[serde(default = "policy_warn")]
+    pub unexpected_errors: PolicyAction,
 }
 
 fn policy_fail() -> PolicyAction {
@@ -677,6 +763,7 @@ impl Default for Policy {
             unexpected_changes: PolicyAction::Fail,
             environment_errors: PolicyAction::Fail,
             inconclusive: PolicyAction::Warn,
+            unexpected_errors: PolicyAction::Warn,
         }
     }
 }
@@ -914,20 +1001,24 @@ impl Environment {
     }
 }
 
-/// Loopback, private-range and conventional local-only host names.
+/// Addresses that can only be a disposable environment on this machine or in this job:
+/// loopback, the reserved `.localhost` and `.test` names, and single-label names (docker-compose
+/// services, CI service containers).
+///
+/// Private address ranges and `.internal` / `.local` names are deliberately **not** local: a
+/// company's real services live there too, and writing to them must be authorised explicitly
+/// with `allow_mutations`.
 pub fn is_local_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw) else { return false };
     match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
         Some(url::Host::Domain(host)) => {
             let host = host.trim_end_matches('.').to_ascii_lowercase();
             host == "localhost"
                 || host == "host.docker.internal"
-                || [".localhost", ".local", ".test", ".internal", ".localdomain"]
-                    .iter()
-                    .any(|s| host.ends_with(s))
-                || !host.contains('.') // single-label names: docker-compose services, CI service containers
+                || [".localhost", ".test"].iter().any(|s| host.ends_with(s))
+                || !host.contains('.')
         }
         None => false,
     }
@@ -1090,7 +1181,11 @@ policy:
     fn mutation_guard_defaults_follow_locality() {
         assert!(is_local_url("http://localhost:8080"));
         assert!(is_local_url("http://127.0.0.1:1"));
-        assert!(is_local_url("http://10.2.3.4"));
+        // Private ranges and internal names are where real services live: not local by default.
+        assert!(!is_local_url("http://10.2.3.4"));
+        assert!(!is_local_url("http://192.168.1.20"));
+        assert!(!is_local_url("http://billing.internal"));
+        assert!(!is_local_url("http://printer.local"));
         assert!(is_local_url("http://[::1]:9"));
         assert!(is_local_url("http://api:8080"));
         assert!(is_local_url("http://shop.test"));

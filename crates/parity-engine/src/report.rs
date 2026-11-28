@@ -51,6 +51,12 @@ pub enum ReasonCode {
     MutationBlocked,
     TemplateError,
     DryRun,
+    /// One environment rejected the credentials and the other did not.
+    CredentialsRejected,
+    /// The environments did not start from the same state, so nothing was compared.
+    StateDiffers,
+    /// Preparing the environments (reset or seed) failed.
+    StatePreparationFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,8 +169,40 @@ pub struct ScenarioResult {
     pub mutating: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_verified: Option<bool>,
+    /// For an unchanged scenario: what the two environments agreed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<Matched>,
+    /// For a scenario with differences: whether they were checked against the baseline's own variation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_check: Option<NoiseCheck>,
     #[serde(default)]
     pub steps: Vec<StepResult>,
+}
+
+/// What an unchanged scenario actually showed. Two identical error responses are
+/// equal, but they are not evidence that the behaviour behind them is the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Matched {
+    /// Both environments answered successfully and identically.
+    Success,
+    /// Both returned the same error, and an error is what the scenario asked for.
+    ExpectedError,
+    /// Both returned the same error where the scenario meant the request to work.
+    UnexpectedError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseCheck {
+    /// The baseline was replayed and the differences were compared with its own variation.
+    Checked,
+    /// Not replayed: the scenario makes mutating requests and `execution.replay_mutating` is off.
+    NotRunMutating,
+    /// The replay could not be completed, so nothing can be said about noise.
+    Failed,
+    /// `execution.nondeterminism_check` is off.
+    Off,
 }
 
 impl ScenarioResult {
@@ -233,6 +271,58 @@ pub struct Summary {
     pub skipped: usize,
     pub differences: usize,
     pub requests: usize,
+    /// How the unchanged scenarios break down. `unchanged` is their sum.
+    #[serde(default)]
+    pub matched: MatchedCounts,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MatchedCounts {
+    pub success: usize,
+    pub expected_error: usize,
+    pub unexpected_error: usize,
+}
+
+/// Whether the two environments started from the same state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateStatus {
+    /// Nothing in the run changes or depends on state that Parity can see.
+    NotNeeded,
+    /// Reset and seed steps ran on both environments; no probe compared the result.
+    Prepared,
+    /// The `state.verify` probes returned the same answers from both environments.
+    Equivalent,
+    /// The probes differ. Scenarios were not run: any difference could be the data, not the code.
+    Differs,
+    /// A reset or seed step failed.
+    Failed,
+    /// Scenarios change state and nothing was configured to prepare or check it.
+    NotVerified,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateStep {
+    /// `reset`, `seed` or `verify`.
+    pub phase: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<String>,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateReport {
+    pub status: StateStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StateStep>,
+    /// Where the `verify` probes differ.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differences: Vec<Difference>,
 }
 
 impl Summary {
@@ -244,7 +334,14 @@ impl Summary {
         };
         for scenario in scenarios {
             match scenario.outcome {
-                Outcome::Unchanged => s.unchanged += 1,
+                Outcome::Unchanged => {
+                    s.unchanged += 1;
+                    match scenario.matched {
+                        Some(Matched::ExpectedError) => s.matched.expected_error += 1,
+                        Some(Matched::UnexpectedError) => s.matched.unexpected_error += 1,
+                        _ => s.matched.success += 1,
+                    }
+                }
                 Outcome::Changed => s.changed += 1,
                 Outcome::Error => s.errors += 1,
                 Outcome::Inconclusive => s.inconclusive += 1,
@@ -282,11 +379,17 @@ pub struct PolicyResult {
     pub unexpected_changes: PolicyAction,
     pub environment_errors: PolicyAction,
     pub inconclusive: PolicyAction,
+    #[serde(default = "warn")]
+    pub unexpected_errors: PolicyAction,
     pub verdict: Verdict,
     pub exit_code: i32,
     pub violations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+fn warn() -> PolicyAction {
+    PolicyAction::Warn
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -297,7 +400,7 @@ impl PolicyResult {
     /// Applies `policy` to a summary. Behavioural changes take precedence over
     /// environment errors, which take precedence over inconclusive results, so
     /// the exit code always names the most actionable problem.
-    pub fn evaluate(policy: &Policy, summary: &Summary, cancelled: bool, dry_run: bool) -> PolicyResult {
+    pub fn evaluate(policy: &Policy, summary: &Summary, state: Option<&StateReport>, cancelled: bool, dry_run: bool) -> PolicyResult {
         let mut violations = Vec::new();
         let mut warnings = Vec::new();
         let mut exit_code = exit::PASS;
@@ -340,7 +443,48 @@ impl PolicyResult {
             exit::INCONCLUSIVE,
             &mut exit_code,
         );
-        if !dry_run {
+        apply(
+            policy.unexpected_errors,
+            summary.matched.unexpected_error,
+            format!(
+                "{} matched only on an error response that nothing declared as expected; the behaviour behind {} was not exercised",
+                plural(summary.matched.unexpected_error, "scenario", "scenarios"),
+                if summary.matched.unexpected_error == 1 { "it" } else { "them" }
+            ),
+            exit::INCONCLUSIVE,
+            &mut exit_code,
+        );
+        match state {
+            Some(s) if s.status == StateStatus::Differs => {
+                violations.push("the two environments did not start from the same state, so nothing was compared".to_string());
+                exit_code = exit::INCONCLUSIVE;
+            }
+            Some(s) if s.status == StateStatus::Failed => {
+                violations.push(format!(
+                    "the environments could not be prepared{}",
+                    s.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default()
+                ));
+                exit_code = exit::ENVIRONMENT;
+            }
+            Some(s) if s.status == StateStatus::NotVerified => warnings.push(
+                "scenarios change state and nothing establishes that both environments started from the same state (see `state` in the configuration)"
+                    .to_string(),
+            ),
+            _ => {}
+        }
+        let state_stopped = state.is_some_and(|s| matches!(s.status, StateStatus::Differs | StateStatus::Failed));
+        if !dry_run && !state_stopped {
+            // Equal error responses must never add up to a pass on their own.
+            if summary.changed == 0 && summary.matched.success == 0 && summary.matched.unexpected_error > 0 && exit_code == exit::PASS {
+                let text = "no scenario matched on a successful response; nothing about working behaviour was verified".to_string();
+                match policy.inconclusive {
+                    PolicyAction::Ignore => warnings.push(text),
+                    _ => {
+                        violations.push(text);
+                        exit_code = exit::INCONCLUSIVE;
+                    }
+                }
+            }
             let compared = summary.unchanged + summary.changed;
             if compared == 0 && exit_code == exit::PASS {
                 // "0 changes" from a run that compared nothing must never look like a pass.
@@ -368,6 +512,7 @@ impl PolicyResult {
             unexpected_changes: policy.unexpected_changes,
             environment_errors: policy.environment_errors,
             inconclusive: policy.inconclusive,
+            unexpected_errors: policy.unexpected_errors,
             verdict: if violations.is_empty() { Verdict::Pass } else { Verdict::Fail },
             exit_code,
             violations,
@@ -383,6 +528,9 @@ pub struct Report {
     pub summary: Summary,
     pub policy: PolicyResult,
     pub comparison: Comparison,
+    /// Whether both environments started from the same state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<StateReport>,
     pub scenarios: Vec<ScenarioResult>,
 }
 
@@ -412,6 +560,10 @@ mod tests {
             skipped,
             differences: changed,
             requests: 0,
+            matched: MatchedCounts {
+                success: unchanged,
+                ..Default::default()
+            },
         }
     }
 
@@ -419,22 +571,22 @@ mod tests {
     fn exit_codes_name_the_most_actionable_problem() {
         let policy = Policy::default();
         assert_eq!(
-            PolicyResult::evaluate(&policy, &summary(5, 0, 0, 0, 0), false, false).exit_code,
+            PolicyResult::evaluate(&policy, &summary(5, 0, 0, 0, 0), None, false, false).exit_code,
             exit::PASS
         );
         assert_eq!(
-            PolicyResult::evaluate(&policy, &summary(5, 1, 1, 1, 0), false, false).exit_code,
+            PolicyResult::evaluate(&policy, &summary(5, 1, 1, 1, 0), None, false, false).exit_code,
             exit::CHANGES
         );
         assert_eq!(
-            PolicyResult::evaluate(&policy, &summary(5, 0, 1, 1, 0), false, false).exit_code,
+            PolicyResult::evaluate(&policy, &summary(5, 0, 1, 1, 0), None, false, false).exit_code,
             exit::ENVIRONMENT
         );
         // Inconclusive only warns by default.
-        let r = PolicyResult::evaluate(&policy, &summary(5, 0, 0, 2, 0), false, false);
+        let r = PolicyResult::evaluate(&policy, &summary(5, 0, 0, 2, 0), None, false, false);
         assert_eq!((r.exit_code, r.verdict, r.warnings.len()), (exit::PASS, Verdict::Pass, 1));
         assert_eq!(
-            PolicyResult::evaluate(&policy, &summary(5, 0, 0, 0, 0), true, false).exit_code,
+            PolicyResult::evaluate(&policy, &summary(5, 0, 0, 0, 0), None, true, false).exit_code,
             exit::CANCELLED
         );
     }
@@ -445,24 +597,25 @@ mod tests {
             unexpected_changes: PolicyAction::Warn,
             environment_errors: PolicyAction::Ignore,
             inconclusive: PolicyAction::Fail,
+            unexpected_errors: PolicyAction::Warn,
         };
-        let r = PolicyResult::evaluate(&lenient, &summary(3, 2, 2, 0, 0), false, false);
+        let r = PolicyResult::evaluate(&lenient, &summary(3, 2, 2, 0, 0), None, false, false);
         assert_eq!((r.exit_code, r.verdict), (exit::PASS, Verdict::Pass));
         assert_eq!(r.warnings.len(), 1);
-        let r = PolicyResult::evaluate(&lenient, &summary(3, 0, 0, 1, 0), false, false);
+        let r = PolicyResult::evaluate(&lenient, &summary(3, 0, 0, 1, 0), None, false, false);
         assert_eq!(r.exit_code, exit::INCONCLUSIVE);
     }
 
     #[test]
     fn a_run_that_compared_nothing_is_not_a_pass() {
         let policy = Policy::default();
-        let r = PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 0), false, false);
+        let r = PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 0), None, false, false);
         assert_eq!((r.exit_code, r.verdict), (exit::INCONCLUSIVE, Verdict::Fail));
-        let r = PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 7), false, false);
+        let r = PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 7), None, false, false);
         assert_eq!(r.exit_code, exit::INCONCLUSIVE);
         // …but a dry run is allowed to compare nothing.
         assert_eq!(
-            PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 7), false, true).exit_code,
+            PolicyResult::evaluate(&policy, &summary(0, 0, 0, 0, 7), None, false, true).exit_code,
             exit::PASS
         );
     }

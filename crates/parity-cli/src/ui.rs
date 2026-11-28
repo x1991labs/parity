@@ -376,7 +376,58 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         style.line("");
     }
 
+    let unexercised: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter(|s| s.matched == Some(parity_engine::report::Matched::UnexpectedError))
+        .collect();
+    if !unexercised.is_empty() {
+        style.line(&format!(
+            "  {} {}",
+            style.amber("!"),
+            style.bold(&format!(
+                "{} matched only on an error response — not exercised",
+                if unexercised.len() == 1 { "1 scenario".to_string() } else { format!("{} scenarios", unexercised.len()) }
+            ))
+        ));
+        for scenario in unexercised.iter().take(if verbose { usize::MAX } else { 5 }) {
+            style.line(&format!(
+                "      {}",
+                style.dim(&format!("{}  {}", render::matched_statuses(scenario), clean(&scenario.name)))
+            ));
+        }
+        if !verbose && unexercised.len() > 5 {
+            style.line(&format!("      {}", style.dim(&format!("… {} more (use --verbose)", unexercised.len() - 5))));
+        }
+        style.line("");
+    }
+    if let Some(state) = report.state.as_ref().filter(|s| !s.differences.is_empty() || s.steps.iter().any(|x| !x.ok)) {
+        style.line(&format!("  {} {}", style.red("✗"), style.bold("Starting state")));
+        for step in state.steps.iter().filter(|x| !x.ok) {
+            style.line(&format!(
+                "      {}",
+                style.dim(&format!(
+                    "{} · {} · baseline {} · candidate {}",
+                    step.phase,
+                    clean(&step.name),
+                    step.baseline.as_deref().unwrap_or("—"),
+                    step.candidate.as_deref().unwrap_or("—")
+                ))
+            ));
+        }
+        for difference in state.differences.iter().take(8) {
+            style.line(&format!("      ~ {}", clean(&difference.message)));
+        }
+        style.line("");
+    }
+
     style.line(&format!("  {}", summary_line(style, report)));
+    if let Some(breakdown) = render::matched_breakdown(report) {
+        style.line(&format!("  {}", style.dim(&format!("unchanged: {breakdown}"))));
+    }
+    if let Some(state) = render::state_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
+    }
     style.line(&format!(
         "  {}",
         style.dim(&format!(

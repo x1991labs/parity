@@ -29,6 +29,20 @@ pub struct Source {
     pub variation: Option<String>,
 }
 
+/// What a scenario is meant to provoke. It never affects whether two responses
+/// are equal; it decides how a *match* is described — two identical errors are
+/// only reassuring when an error is what the scenario asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Expectation {
+    /// The request is meant to work. Matching errors mean the behaviour was not exercised.
+    #[default]
+    Success,
+    /// The request is deliberately invalid; a client error is the behaviour under test.
+    ClientError,
+    /// An edge case whose validity the source does not determine; either result is acceptable.
+    Any,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub id: String,
@@ -44,6 +58,7 @@ pub struct Scenario {
     pub comparison: Option<ComparisonOverride>,
     /// Run alone, before the concurrent scenarios (for workflows that reset shared state).
     pub serial: bool,
+    pub expects: Expectation,
 }
 
 #[derive(Debug, Clone)]
@@ -414,6 +429,12 @@ fn request_from_parts(
     })
 }
 
+/// Parses a request written as `METHOD /path` or as a mapping, the same forms a workflow step accepts.
+pub fn parse_request(value: &Value, context: &str) -> Result<RequestSpec, ConfigError> {
+    let raw: RawRequest = serde_json::from_value(value.clone()).map_err(|e| ConfigError::new(format!("{context}: {e}")))?;
+    build_request(raw, context)
+}
+
 fn build_assertions(raw: Vec<RawAssertion>, context: &str) -> Result<Vec<Assertion>, ConfigError> {
     raw.into_iter()
         .map(|a| {
@@ -535,6 +556,7 @@ fn build_workflow(raw: RawWorkflow, file_label: &str, file_stem: &str, single: b
         teardown: build_all(raw.teardown, "teardown")?,
         comparison: raw.compare,
         serial: raw.serial,
+        expects: Expectation::Success,
     };
     let mut seen = Vec::new();
     for step in scenario.all_steps() {
@@ -610,6 +632,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
         teardown: Vec::new(),
         comparison: raw.compare,
         serial: false,
+        expects: Expectation::Success,
     })
 }
 

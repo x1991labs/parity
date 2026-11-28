@@ -242,6 +242,14 @@ export function createShop(options = {}) {
       return [200, { customers: state.customers.size, orders: state.orders.size, payments: state.payments.size }];
     }],
 
+    // Puts the service back into its starting state. Parity calls it on both versions before a
+    // comparison (`state.reset` in parity.yaml), so neither carries data left by an earlier run.
+    ['POST', /^\/admin\/reset$/, ({ headers }) => {
+      if (headers.authorization !== `Bearer ${adminToken}`) throw new HttpError(401, 'unauthorized', 'a valid bearer token is required');
+      reset();
+      return [200, { reset: true }];
+    }],
+
     ['GET', /^\/export$/, ({ query }) => {
       const rows = Math.min(Number(query.get('rows') ?? 1000) || 0, 200000);
       const items = Array.from({ length: rows }, (_, i) => ({ row: i, sku: CATALOG[i % CATALOG.length].sku, quantity: (i % 7) + 1, note: 'x'.repeat(40) }));

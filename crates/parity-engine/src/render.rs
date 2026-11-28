@@ -7,7 +7,7 @@
 //! renderer escapes for its target format.
 
 use crate::diff::Difference;
-use crate::report::{Outcome, Report, ScenarioResult, Verdict};
+use crate::report::{Matched, Outcome, Report, ScenarioResult, StateStatus, Verdict};
 
 const MAX_SCENARIOS_PER_SECTION: usize = 25;
 const MAX_DIFFERENCES_PER_SCENARIO: usize = 12;
@@ -67,17 +67,79 @@ pub fn headline(report: &Report) -> String {
     if report.run.cancelled {
         return "Run cancelled".to_string();
     }
+    match report.state.as_ref().map(|s| s.status) {
+        Some(StateStatus::Differs) => return "The environments did not start from the same state; nothing was compared".to_string(),
+        Some(StateStatus::Failed) => return "The environments could not be prepared; nothing was compared".to_string(),
+        _ => {}
+    }
     if s.changed > 0 {
         format!("Behaviour changed in {} of {}", s.changed, plural(s.total, "scenario", "scenarios"))
     } else if s.errors > 0 {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
-    } else if s.inconclusive > 0 {
-        format!("No behavioural changes; {} inconclusive", s.inconclusive)
+    } else if s.matched.success == 0 && s.matched.unexpected_error > 0 {
+        // Equal errors are not a result worth the words "no changes".
+        format!(
+            "Nothing was verified: {} matched only on error responses",
+            plural(s.matched.unexpected_error, "scenario", "scenarios")
+        )
     } else {
-        format!("No behavioural changes across {}", plural(s.total, "scenario", "scenarios"))
+        let mut text = if s.inconclusive > 0 {
+            format!("No behavioural changes; {} inconclusive", s.inconclusive)
+        } else {
+            format!("No behavioural changes across {}", plural(s.total, "scenario", "scenarios"))
+        };
+        if s.matched.unexpected_error > 0 {
+            text.push_str(&format!("; {} matched only on an unexpected error", s.matched.unexpected_error));
+        }
+        text
     }
+}
+
+/// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.
+pub fn matched_breakdown(report: &Report) -> Option<String> {
+    let m = &report.summary.matched;
+    if report.summary.unchanged == 0 || (m.expected_error == 0 && m.unexpected_error == 0) {
+        return None;
+    }
+    let mut parts = vec![format!("{} on a successful response", m.success)];
+    if m.expected_error > 0 {
+        parts.push(format!("{} on an expected error", m.expected_error));
+    }
+    if m.unexpected_error > 0 {
+        parts.push(format!("{} on an unexpected error (not exercised)", m.unexpected_error));
+    }
+    Some(parts.join(" · "))
+}
+
+/// One line on whether the environments started from the same state. `None` when there is nothing to say.
+pub fn state_line(report: &Report) -> Option<String> {
+    let state = report.state.as_ref()?;
+    Some(match state.status {
+        StateStatus::NotNeeded => return None,
+        StateStatus::Prepared => "prepared (reset and seed ran on both environments; not verified by a probe)".to_string(),
+        StateStatus::Equivalent => "equivalent (verify probes returned the same answers)".to_string(),
+        StateStatus::Differs => "differs (verify probes returned different answers)".to_string(),
+        StateStatus::Failed => format!("could not be prepared — {}", state.message.as_deref().unwrap_or("a step failed")),
+        StateStatus::NotVerified => "not verified (scenarios change state; nothing resets, seeds or checks it)".to_string(),
+    })
+}
+
+/// The statuses an unexpected-error match agreed on, e.g. `404 / 404`.
+pub fn matched_statuses(scenario: &ScenarioResult) -> String {
+    scenario
+        .steps
+        .iter()
+        .rev()
+        .find_map(|step| {
+            let status = |e: &Option<crate::report::Exchange>| e.as_ref().and_then(|e| e.response.as_ref()).map(|r| r.status);
+            match (status(&step.baseline), status(&step.candidate)) {
+                (Some(b), Some(c)) if b >= 400 || c >= 400 => Some(format!("{b} / {c}")),
+                _ => None,
+            }
+        })
+        .unwrap_or_default()
 }
 
 fn md_section(out: &mut String, title: &str, scenarios: &[&ScenarioResult], with_differences: bool) {
@@ -149,6 +211,12 @@ pub fn markdown(report: &Report) -> String {
         s.requests,
         report.run.duration_ms as f64 / 1000.0
     ));
+    if let Some(breakdown) = matched_breakdown(report) {
+        out.push_str(&format!("**Unchanged** {}\n\n", md_escape(&breakdown)));
+    }
+    if let Some(state) = state_line(report) {
+        out.push_str(&format!("**Starting state** {}\n\n", md_escape(&state)));
+    }
     let env = |info: &crate::report::EnvironmentInfo| match &info.revision {
         Some(rev) => format!("{} at {}", md_code(&info.url), md_code(&short_revision(rev))),
         None => md_code(&info.url),
@@ -169,6 +237,29 @@ pub fn markdown(report: &Report) -> String {
     md_section(&mut out, "Behavioural changes", &of(Outcome::Changed), true);
     md_section(&mut out, "Environment errors — not behavioural results", &of(Outcome::Error), false);
     md_section(&mut out, "Inconclusive", &of(Outcome::Inconclusive), false);
+    let unexercised: Vec<&ScenarioResult> = report
+        .scenarios
+        .iter()
+        .filter(|s| s.matched == Some(Matched::UnexpectedError))
+        .collect();
+    if !unexercised.is_empty() {
+        out.push_str(&format!(
+            "\n### Matched only on an unexpected error — not exercised ({})\n\nBoth environments returned the same error. That is not evidence the behaviour behind it is the same.\n\n",
+            unexercised.len()
+        ));
+        for scenario in unexercised.iter().take(MAX_SCENARIOS_PER_SECTION) {
+            out.push_str(&format!("- **{}** — {}\n", md_escape(&scenario.name), md_code(&matched_statuses(scenario))));
+        }
+        if unexercised.len() > MAX_SCENARIOS_PER_SECTION {
+            out.push_str(&format!("\n…and {} more.\n", unexercised.len() - MAX_SCENARIOS_PER_SECTION));
+        }
+    }
+    if let Some(state) = report.state.as_ref().filter(|s| !s.differences.is_empty()) {
+        out.push_str("\n### Starting state differs\n\n| Probe | Where | What differs |\n|---|---|---|\n");
+        for d in state.differences.iter().take(MAX_DIFFERENCES_PER_SCENARIO) {
+            out.push_str(&format!("| verify | {} | {} |\n", md_code(&d.path), md_escape(&d.message)));
+        }
+    }
     let skipped = of(Outcome::Skipped);
     if !skipped.is_empty() && !report.run.dry_run {
         md_section(&mut out, "Skipped", &skipped, false);
@@ -227,7 +318,7 @@ pub fn junit(report: &Report) -> String {
         s.total,
         s.changed,
         s.errors,
-        s.inconclusive + s.skipped,
+        s.inconclusive + s.skipped + s.matched.unexpected_error,
         report.run.duration_ms as f64 / 1000.0
     ));
     out.push_str(&format!(
@@ -235,7 +326,7 @@ pub fn junit(report: &Report) -> String {
         s.total,
         s.changed,
         s.errors,
-        s.inconclusive + s.skipped,
+        s.inconclusive + s.skipped + s.matched.unexpected_error,
         xml_escape(&report.run.started_at)
     ));
     for scenario in &report.scenarios {
@@ -252,6 +343,11 @@ pub fn junit(report: &Report) -> String {
         ));
         let reason = xml_escape(scenario.reason.as_deref().unwrap_or(""));
         match scenario.outcome {
+            // Two equal errors are not a passed test: report them as not run.
+            Outcome::Unchanged if scenario.matched == Some(Matched::UnexpectedError) => out.push_str(&format!(
+                ">\n      <skipped message=\"not exercised: both environments returned an error ({})\"/>\n    </testcase>\n",
+                xml_escape(&matched_statuses(scenario))
+            )),
             Outcome::Unchanged => out.push_str("/>\n"),
             Outcome::Changed => out.push_str(&format!(
                 ">\n      <failure type=\"behaviour_changed\" message=\"{}\">{}</failure>\n    </testcase>\n",

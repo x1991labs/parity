@@ -91,10 +91,15 @@ fn random_hex(bytes: usize) -> String {
 
 /// sha256 over the settings that decide what is compared and how.
 pub fn config_fingerprint(config: &Config) -> String {
+    // Everything that decides which scenarios exist and what counts as a difference: the
+    // sources with their filters and scoped rules, the global rules, generation and state.
     let doc = serde_json::json!({
         "version": config.version,
         "comparison": config.comparison,
         "generation": config.generation,
+        "sources": format!("{:?}", config.sources),
+        "state": config.state,
+        "replay_mutating": config.execution.replay_mutating,
     });
     format!("sha256:{}", hex::encode(Sha256::digest(doc.to_string().as_bytes())))
 }
@@ -132,6 +137,19 @@ pub async fn run<T: Transport>(
     });
 
     let total = scenarios.len();
+    let state = if options.dry_run {
+        None
+    } else {
+        prepare_state(&ctx, scenarios.iter().any(|s| s.is_mutating())).await?
+    };
+    let stopped = state.as_ref().and_then(|s| match s.status {
+        StateStatus::Differs => Some((
+            ReasonCode::StateDiffers,
+            "Not run: the two environments did not start from the same state, so a difference could not be attributed to the candidate.",
+        )),
+        StateStatus::Failed => Some((ReasonCode::StatePreparationFailed, "Not run: the environments could not be prepared.")),
+        _ => None,
+    });
     on_event(Event::Started { total });
     let completed = AtomicUsize::new(0);
     let mut results: Vec<Option<ScenarioResult>> = (0..total).map(|_| None).collect();
@@ -148,12 +166,19 @@ pub async fn run<T: Transport>(
     };
 
     // Serial scenarios first, one at a time; then everything else with bounded concurrency.
-    for (index, scenario) in scenarios.iter().enumerate().filter(|(_, s)| s.serial) {
+    if let Some((code, reason)) = stopped {
+        for (index, scenario) in scenarios.iter().enumerate() {
+            let result = skeleton(scenario, Outcome::Skipped, code, reason.to_string(), Vec::new());
+            finish(index, &result);
+            results[index] = Some(result);
+        }
+    }
+    for (index, scenario) in scenarios.iter().enumerate().filter(|(_, s)| s.serial && stopped.is_none()) {
         let result = run_scenario(&ctx, scenario).await;
         finish(index, &result);
         results[index] = Some(result);
     }
-    let concurrent = scenarios.iter().enumerate().filter(|(_, s)| !s.serial);
+    let concurrent = scenarios.iter().enumerate().filter(|(_, s)| !s.serial && stopped.is_none());
     let mut stream = futures::stream::iter(concurrent)
         .map(|(index, scenario)| {
             let ctx = &ctx;
@@ -172,7 +197,7 @@ pub async fn run<T: Transport>(
     let scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
-    let policy = PolicyResult::evaluate(&config.policy, &summary, cancelled, options.dry_run);
+    let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let report = Report {
         schema: REPORT_SCHEMA.to_string(),
         run: RunInfo {
@@ -204,6 +229,7 @@ pub async fn run<T: Transport>(
         summary,
         policy,
         comparison: config.comparison.clone(),
+        state,
         scenarios,
     };
     Ok(scrubbed(report, &ctx.redactor))
@@ -258,6 +284,8 @@ fn skeleton(scenario: &Scenario, outcome: Outcome, code: ReasonCode, reason: Str
         duration_ms: 0,
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
+        matched: None,
+        noise_check: None,
         steps,
     }
 }
@@ -403,14 +431,19 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     let cancelled_midway = ctx.cancel.is_cancelled() && steps.iter().any(|s| s.outcome == Outcome::Skipped && s.phase != Phase::Teardown);
     let mut difference_count: usize = steps.iter().map(|s| s.differences.len()).sum();
 
-    // Fields that vary between two baseline runs cannot be blamed on the candidate.
-    if difference_count > 0
-        && !cancelled_midway
-        && ctx.config.execution.nondeterminism_check == NondeterminismCheck::Auto
-        && !scenario.is_mutating()
-        && abort.as_ref().map(|a| a.outcome != Outcome::Error).unwrap_or(true)
-    {
-        mark_nondeterministic(ctx, scenario, &scenario_rules, &kept, &mut steps).await;
+    // Fields that vary between two baseline runs cannot be blamed on the candidate. Whether that
+    // check ran is part of the result: a difference that was never checked is not the same claim.
+    let mut noise_check = None;
+    if difference_count > 0 && !cancelled_midway && abort.as_ref().map(|a| a.outcome != Outcome::Error).unwrap_or(true) {
+        noise_check = Some(if ctx.config.execution.nondeterminism_check != NondeterminismCheck::Auto {
+            NoiseCheck::Off
+        } else if scenario.is_mutating() && !ctx.config.execution.replay_mutating {
+            NoiseCheck::NotRunMutating
+        } else if mark_nondeterministic(ctx, scenario, &scenario_rules, &kept, &mut steps).await {
+            NoiseCheck::Checked
+        } else {
+            NoiseCheck::Failed
+        });
     }
     let deterministic = steps.iter().flat_map(|s| &s.differences).filter(|d| !d.nondeterministic).count();
     let noisy: Vec<String> = {
@@ -440,8 +473,24 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     } else if let Some(a) = abort.as_ref().filter(|a| a.outcome == Outcome::Error) {
         (Outcome::Error, Some(a.code), Some(a.message.clone()))
     } else if deterministic > 0 {
-        let reason = abort.as_ref().map(|a| format!("The workflow stopped early: {}", a.message));
-        (Outcome::Changed, None, reason)
+        let mut notes: Vec<String> = abort.iter().map(|a| format!("The workflow stopped early: {}", a.message)).collect();
+        if one_sided_conflict(&steps) {
+            notes.push(
+                "One environment reported a conflict (409) and the other did not. That usually means the two did not begin from the same starting state, not that behaviour changed; see `state` in the configuration."
+                    .to_string(),
+            );
+        }
+        match noise_check {
+            Some(NoiseCheck::NotRunMutating) => notes.push(
+                "Not checked for nondeterminism: the scenario makes mutating requests (set `execution.replay_mutating` to check it)."
+                    .to_string(),
+            ),
+            Some(NoiseCheck::Failed) => {
+                notes.push("The nondeterminism check could not be completed: replaying the baseline failed.".to_string())
+            }
+            _ => {}
+        }
+        (Outcome::Changed, None, if notes.is_empty() { None } else { Some(notes.join(" ")) })
     } else if difference_count > 0 {
         (
             Outcome::Inconclusive,
@@ -459,6 +508,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         (Outcome::Unchanged, None, None)
     };
 
+    let matched = (outcome == Outcome::Unchanged).then(|| classify_match(scenario, &steps));
     if outcome == Outcome::Unchanged && !ctx.config.report.include_unchanged_bodies {
         for step in &mut steps {
             for exchange in [&mut step.baseline, &mut step.candidate].into_iter().flatten() {
@@ -482,8 +532,307 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         duration_ms: started.elapsed().as_millis() as u64,
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
+        matched,
+        noise_check,
         steps,
     }
+}
+
+/// What an unchanged scenario's environments agreed on. Judged per compared step:
+/// a status the step declared with `expect` is as intended; otherwise a 2xx/3xx is
+/// a success, and a 4xx/5xx is as intended only when the scenario was built to
+/// provoke one. One unexpected error makes the whole scenario unexpected, because
+/// whatever came after it was not exercised.
+fn classify_match(scenario: &Scenario, steps: &[StepResult]) -> Matched {
+    use crate::scenario::Expectation;
+    let declared: Vec<Option<&Vec<u16>>> = phases(scenario).map(|(_, step)| step.expect_status.as_ref()).collect();
+    let (mut successes, mut expected_errors) = (0usize, 0usize);
+    for (index, step) in steps.iter().enumerate() {
+        if step.phase != Phase::Step || !step.compared {
+            continue;
+        }
+        let statuses: Vec<u16> = [&step.baseline, &step.candidate]
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.response.as_ref().map(|r| r.status))
+            .collect();
+        let Some(worst) = statuses.iter().copied().max() else { continue };
+        let was_declared = declared.get(index).copied().flatten().is_some_and(|list| statuses.iter().all(|s| list.contains(s)));
+        if worst < 400 {
+            successes += 1;
+        } else if was_declared || (worst < 500 && scenario.expects != Expectation::Success) {
+            expected_errors += 1;
+        } else {
+            return Matched::UnexpectedError;
+        }
+    }
+    if successes == 0 && expected_errors > 0 {
+        Matched::ExpectedError
+    } else {
+        Matched::Success
+    }
+}
+
+fn one_sided_conflict(steps: &[StepResult]) -> bool {
+    steps.iter().any(|step| {
+        let status = |e: &Option<Exchange>| e.as_ref().and_then(|e| e.response.as_ref()).map(|r| r.status);
+        matches!((status(&step.baseline), status(&step.candidate)), (Some(b), Some(c)) if (b == 409) != (c == 409))
+    })
+}
+
+// ───────────────────────────── starting state ─────────────────────────────
+
+/// Runs `state.reset` and `state.seed` on both environments, then compares the
+/// `state.verify` probes. Returns `None` when there is nothing to prepare and
+/// nothing in the run depends on state.
+async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Result<Option<StateReport>, crate::config::ConfigError> {
+    use crate::config::{ConfigError, EnvironmentName, StateAction};
+    let plan = &ctx.config.state;
+    if plan.is_empty() {
+        return Ok(any_mutating.then(|| StateReport {
+            status: StateStatus::NotVerified,
+            message: Some(
+                "Scenarios change state, and nothing resets, seeds or verifies it. If the environments hold different data, differences can come from the data rather than the code."
+                    .to_string(),
+            ),
+            steps: Vec::new(),
+            differences: Vec::new(),
+        }));
+    }
+    let environments = &ctx.config.environments;
+    let holder = Scenario {
+        id: "state".to_string(),
+        name: "state".to_string(),
+        description: None,
+        source: crate::scenario::Source {
+            kind: crate::scenario::SourceKind::Workflow,
+            file: None,
+            operation: None,
+            variation: None,
+        },
+        tags: Vec::new(),
+        variables: IndexMap::new(),
+        setup: Vec::new(),
+        steps: Vec::new(),
+        teardown: Vec::new(),
+        comparison: None,
+        serial: true,
+        expects: crate::scenario::Expectation::Success,
+    };
+    let mut report = StateReport {
+        status: StateStatus::Prepared,
+        message: None,
+        steps: Vec::new(),
+        differences: Vec::new(),
+    };
+    plan.check()?;
+    let phases: [(&str, &Vec<StateAction>); 3] = [("reset", &plan.reset), ("seed", &plan.seed), ("verify", &plan.verify)];
+    // Before anything is sent: every write the plan makes must be authorised on the environment
+    // it goes to. Otherwise one environment would be reset and the other left as it was.
+    if !ctx.options.allow_mutations {
+        for (phase, actions) in phases {
+            for (index, action) in actions.iter().enumerate() {
+                let Some(value) = &action.request else { continue };
+                let request = crate::scenario::parse_request(value, &format!("state.{phase}[{index}]"))?;
+                if crate::scenario::is_safe_method(&request.method) {
+                    continue;
+                }
+                for (side, env, label) in [
+                    (EnvironmentName::Baseline, &environments.baseline, "baseline"),
+                    (EnvironmentName::Candidate, &environments.candidate, "candidate"),
+                ] {
+                    if action.only.is_none_or(|only| only == side) && !env.mutations_allowed() {
+                        let name = action.name.clone().unwrap_or_else(|| format!("{} {}", request.method, request.path));
+                        report.steps.push(StateStep {
+                            phase: phase.to_string(),
+                            name: name.clone(),
+                            baseline: None,
+                            candidate: None,
+                            ok: false,
+                        });
+                        report.status = StateStatus::Failed;
+                        report.message = Some(format!(
+                            "`{name}` is a mutating request and the {label} environment is not a local address, so nothing was sent to either environment. Set `allow_mutations: true` on it or pass --allow-mutations."
+                        ));
+                        return Ok(Some(report));
+                    }
+                }
+            }
+        }
+    }
+    for (phase, actions) in phases {
+        for (index, action) in actions.iter().enumerate() {
+            let context = format!("state.{phase}[{index}]");
+            let request = match (&action.request, &action.command) {
+                (Some(value), None) => Some(crate::scenario::parse_request(value, &context)?),
+                (None, Some(_)) => None,
+                _ => return Err(ConfigError::new(format!("{context} needs exactly one of `request` or `command`"))),
+            };
+            if phase == "verify" {
+                match &request {
+                    Some(r) if crate::scenario::is_safe_method(&r.method) => {}
+                    _ => {
+                        return Err(ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
+                            .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"))
+                    }
+                }
+            }
+            let name = action.name.clone().unwrap_or_else(|| match (&request, &action.command) {
+                (Some(r), _) => format!("{} {}", r.method, r.path),
+                (None, Some(c)) => c.clone(),
+                _ => context.clone(),
+            });
+            let wanted = |side: EnvironmentName| action.only.is_none_or(|only| only == side);
+            let mut step = StateStep {
+                phase: phase.to_string(),
+                name: name.clone(),
+                baseline: None,
+                candidate: None,
+                ok: true,
+            };
+            let fail = |report: &mut StateReport, step: StateStep, message: String| {
+                report.steps.push(StateStep { ok: false, ..step });
+                report.status = StateStatus::Failed;
+                report.message = Some(message);
+            };
+
+            let Some(request) = request else {
+                // A local command, once per environment.
+                let command = action.command.as_deref().unwrap_or_default();
+                for (side, env, slot) in [
+                    (EnvironmentName::Baseline, &environments.baseline, 0),
+                    (EnvironmentName::Candidate, &environments.candidate, 1),
+                ] {
+                    if !wanted(side) {
+                        continue;
+                    }
+                    let label = if slot == 0 { "baseline" } else { "candidate" };
+                    let outcome = run_command(command, label, &display_url(&ctx.redactor, &env.url), &ctx.config.base_dir).await;
+                    let shown = match &outcome {
+                        Ok(()) => "exit 0".to_string(),
+                        Err(e) => ctx.redactor.text(e),
+                    };
+                    if slot == 0 {
+                        step.baseline = Some(shown.clone());
+                    } else {
+                        step.candidate = Some(shown.clone());
+                    }
+                    if outcome.is_err() {
+                        fail(&mut report, step, format!("`{name}` failed for the {label} environment: {shown}"));
+                        return Ok(Some(report));
+                    }
+                }
+                report.steps.push(step);
+                continue;
+            };
+
+            let mutating = !crate::scenario::is_safe_method(&request.method);
+            let spec = Step {
+                id: format!("{phase}-{}", index + 1),
+                name: name.clone(),
+                request,
+                extract: IndexMap::new(),
+                compare: phase == "verify",
+                comparison: None,
+                expect_status: None,
+                assertions: Vec::new(),
+            };
+            let mut observed: [Option<Observed>; 2] = [None, None];
+            for (slot, (side, env, transport_side)) in [
+                (EnvironmentName::Baseline, &environments.baseline, Side::Baseline),
+                (EnvironmentName::Candidate, &environments.candidate, Side::Candidate),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !wanted(side) {
+                    continue;
+                }
+                let label = if slot == 0 { "baseline" } else { "candidate" };
+                if mutating && !ctx.options.allow_mutations && !env.mutations_allowed() {
+                    fail(
+                        &mut report,
+                        step,
+                        format!(
+                            "`{name}` is a mutating request and the {label} environment is not a local address. Set `allow_mutations: true` on it or pass --allow-mutations."
+                        ),
+                    );
+                    return Ok(Some(report));
+                }
+                let built = match build_request(ctx, &holder, &spec, env, &env.variables) {
+                    Ok(built) => built,
+                    Err(e) => return Err(ConfigError::new(format!("{context}: {e}"))),
+                };
+                let sent = send(ctx, transport_side, &built.prepared, false).await;
+                let (shown, ok) = match &sent {
+                    Ok(raw) => (raw.status.to_string(), raw.status < 400),
+                    Err(e) => (ctx.redactor.text(&e.message), false),
+                };
+                if slot == 0 {
+                    step.baseline = Some(shown.clone());
+                } else {
+                    step.candidate = Some(shown.clone());
+                }
+                if !ok {
+                    fail(&mut report, step, format!("`{name}` did not succeed on the {label} environment ({shown})"));
+                    return Ok(Some(report));
+                }
+                observed[slot] = sent.ok().as_ref().map(observe);
+            }
+            if phase == "verify" {
+                if let [Some(b), Some(c)] = &observed {
+                    let mut differences = diff::compare(b, c, &ctx.rules, &Correlation::default());
+                    for difference in &mut differences {
+                        ctx.redactor.difference(difference);
+                        bound_difference(difference, ctx.config.report.max_body_bytes);
+                        difference.id = fingerprint("state", &spec.id, difference);
+                    }
+                    step.ok = differences.is_empty();
+                    report.differences.extend(differences);
+                }
+            }
+            report.steps.push(step);
+        }
+    }
+    if !report.differences.is_empty() {
+        report.status = StateStatus::Differs;
+        report.message = Some(
+            "The verify probes returned different answers, so the environments hold different data. Scenarios were not run: any difference could come from the data rather than the code."
+                .to_string(),
+        );
+    } else if !plan.verify.is_empty() {
+        report.status = StateStatus::Equivalent;
+    }
+    Ok(Some(report))
+}
+
+/// Runs one preparation command through the platform shell.
+async fn run_command(command: &str, environment: &str, url: &str, dir: &std::path::Path) -> Result<(), String> {
+    let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+    let (command, environment, url, dir) = (command.to_string(), environment.to_string(), url.to_string(), dir.to_path_buf());
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(shell)
+            .arg(flag)
+            .arg(&command)
+            .current_dir(if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir })
+            .env("PARITY_ENVIRONMENT", &environment)
+            .env("PARITY_URL", &url)
+            .stdin(std::process::Stdio::null())
+            .output()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("could not start: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    Err(format!(
+        "exit {}{}",
+        output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "by signal".to_string()),
+        if last.is_empty() { String::new() } else { format!(": {}", last.chars().take(200).collect::<String>()) }
+    ))
 }
 
 fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Environment) -> Vars {
@@ -528,6 +877,10 @@ fn build_request<T: Transport>(
     let path = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
     let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (name, value) in &request.query {
+        // A generated value never replaces a query parameter the environment configures (an API key, for one).
+        if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
+            continue;
+        }
         match tctx.render_json(value)? {
             Value::Null => {}
             Value::Array(items) => {
@@ -591,7 +944,21 @@ fn build_request<T: Transport>(
             Some(rendered.into_bytes())
         }
     };
+    // What the environment configures (credentials, fixed headers) is known to be right. A value
+    // invented by the generator for a header the API description happens to declare is not, so it
+    // never replaces one. A hand-written scenario may still override on purpose.
+    let generated = scenario.source.kind == crate::scenario::SourceKind::Openapi;
+    let mut configured: Vec<String> = env.headers.keys().map(|k| k.to_ascii_lowercase()).collect();
+    match &env.auth {
+        Some(Auth::Header { name, .. }) => configured.push(name.to_ascii_lowercase()),
+        Some(_) => configured.push("authorization".to_string()),
+        None if url_credentials.is_some() => configured.push("authorization".to_string()),
+        None => {}
+    }
     for (name, value) in &request.headers {
+        if generated && configured.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
         let rendered = tctx.render_text(value, &|s| s.to_string())?;
         set(name, rendered);
     }
@@ -975,6 +1342,32 @@ async fn execute_step<T: Transport>(
         );
     }
 
+    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) {
+        // One side lets the request in and the other does not. Far more often a credential or
+        // permission that differs between the environments than a change in behaviour, and the
+        // bodies behind it were never comparable. Declaring the status makes it the behaviour under test.
+        let (who, other, status, other_status) = if rejected(observed_c.status) {
+            ("candidate", "baseline", observed_c.status, observed_b.status)
+        } else {
+            ("baseline", "candidate", observed_b.status, observed_c.status)
+        };
+        let message = format!(
+            "Step `{}` was rejected by the {who} only ({status}) while the {other} answered {other_status}. \
+             Check `auth` for the {who} environment. If this rejection is the change under test, declare it with `expect: {{ status: {other_status} }}` and it will be reported as a difference.",
+            step.name
+        );
+        result.outcome = Outcome::Inconclusive;
+        result.reason = Some(message.clone());
+        return done(
+            result,
+            Some(Abort {
+                outcome: Outcome::Inconclusive,
+                code: ReasonCode::CredentialsRejected,
+                message,
+            }),
+        );
+    }
+
     let mut abort: Option<Abort> = None;
     let mut unmet = Vec::new();
 
@@ -1049,6 +1442,7 @@ async fn execute_step<T: Transport>(
         }
         for difference in &mut differences {
             ctx.redactor.difference(difference);
+            bound_difference(difference, ctx.config.report.max_body_bytes);
             difference.id = fingerprint(&scenario.id, &step.id, difference);
         }
         if !differences.is_empty() {
@@ -1097,6 +1491,26 @@ async fn execute_step<T: Transport>(
         abort,
         unmet,
         baseline_observed: Some(observed_b),
+    }
+}
+
+/// Keeps a difference from carrying more than `report.max_body_bytes` per side.
+/// The comparison already happened on the full values; only the report is shortened.
+fn bound_difference(difference: &mut Difference, limit: usize) {
+    let mut shortened = false;
+    for value in [&mut difference.baseline, &mut difference.candidate].into_iter().flatten() {
+        let size = match value {
+            Value::String(s) => s.len(),
+            Value::Object(_) | Value::Array(_) => value.to_string().len(),
+            _ => 0,
+        };
+        if size > limit {
+            *value = Value::String(format!("<{size} bytes, left out of the report: larger than report.max_body_bytes>"));
+            shortened = true;
+        }
+    }
+    if shortened && !difference.message.contains("report.max_body_bytes") {
+        difference.message.push_str(" The values are larger than report.max_body_bytes and were left out of the report.");
     }
 }
 
@@ -1167,8 +1581,9 @@ const MAX_REPLAYS: usize = 3;
 /// millisecond clock have moved on.
 const REPLAY_PAUSE: Duration = Duration::from_millis(3);
 
-/// Replays a read-only scenario against the baseline and flags every difference
-/// whose location also differs between baseline runs.
+/// Replays a scenario against the baseline and flags every difference whose
+/// location also differs between baseline runs. Returns `false` when a replay
+/// could not be completed, in which case nothing can be said about noise.
 ///
 /// One replay is not always enough: two baseline responses can agree by chance
 /// at a location that is in fact unstable (a random pick from a short list, a
@@ -1177,57 +1592,108 @@ const REPLAY_PAUSE: Duration = Duration::from_millis(3);
 /// is replayed again: once more if no replay has shown any variation yet, and a
 /// third time only when the baseline has been seen to vary. A scenario whose
 /// differences are all explained stops after the first replay.
+///
+/// A scenario that mutates is replayed against the candidate as well (its
+/// responses are discarded), so both environments receive the same writes and
+/// their state stays in step.
 async fn mark_nondeterministic<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
     rules: &CompiledComparison,
     kept: &[Kept],
     steps: &mut [StepResult],
-) {
+) -> bool {
     let mut varied = false;
     for pass in 0..MAX_REPLAYS {
         if pass > 0 {
             let unexplained = steps.iter().flat_map(|s| &s.differences).any(|d| !d.nondeterministic);
             if !unexplained || (pass == 2 && !varied) || ctx.cancel.is_cancelled() {
-                return;
+                return true;
             }
             tokio::time::sleep(REPLAY_PAUSE).await;
         }
-        match replay_baseline(ctx, scenario, rules, kept, steps).await {
+        if scenario.is_mutating() && replay(ctx, scenario, Side::Candidate, rules, kept, None).await.is_none() {
+            return false;
+        }
+        match replay(ctx, scenario, Side::Baseline, rules, kept, Some(&mut *steps)).await {
             Some(saw_variation) => varied |= saw_variation,
-            None => return,
+            None => return pass > 0,
         }
     }
+    true
 }
 
-/// One replay. Returns whether the baseline differed from its first run
-/// anywhere, or `None` when the replay could not be completed.
-async fn replay_baseline<T: Transport>(
+/// Whether a difference the baseline shows against itself explains a candidate difference.
+///
+/// The same location (array indices generalised) always does. A location *above* it
+/// does only when the baseline's own difference replaced that whole value: if the
+/// baseline's `$.user` is sometimes an object and sometimes null, anything under it is
+/// unstable too. A list that merely gained or lost an element, or was reordered, says
+/// nothing about the members of the elements that stayed.
+fn explains(own: &Difference, candidate: &Difference) -> bool {
+    if own.location != candidate.location {
+        return false;
+    }
+    let (own_path, target) = (generalise(&own.path), generalise(&candidate.path));
+    if own_path == target {
+        return true;
+    }
+    let below = target.starts_with(&format!("{own_path}.")) || target.starts_with(&format!("{own_path}["));
+    below
+        && !matches!(
+            own.kind,
+            DifferenceKind::ElementAdded | DifferenceKind::ElementRemoved | DifferenceKind::OrderChanged
+        )
+}
+
+/// One replay against one environment. With `steps`, the replayed baseline is
+/// compared with its first run and matching differences are flagged; the return
+/// value says whether the baseline varied anywhere. `None` means the replay
+/// could not be completed.
+async fn replay<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
+    side: Side,
     rules: &CompiledComparison,
     kept: &[Kept],
-    steps: &mut [StepResult],
+    mut steps: Option<&mut [StepResult]>,
 ) -> Option<bool> {
     let mut varied = false;
-    let env = &ctx.config.environments.baseline;
+    let env = if side == Side::Baseline {
+        &ctx.config.environments.baseline
+    } else {
+        &ctx.config.environments.candidate
+    };
     let mut vars = initial_vars(ctx, scenario, env);
+    let mut completed = true;
     for (step_index, (phase, step)) in phases(scenario).enumerate() {
-        if phase == Phase::Teardown || ctx.cancel.is_cancelled() {
+        let teardown = phase == Phase::Teardown;
+        // A read-only replay has nothing to clean up; one that mutates must leave nothing behind,
+        // even when it could not finish.
+        if teardown && !scenario.is_mutating() {
             break;
         }
+        if !teardown && (!completed || ctx.cancel.is_cancelled()) {
+            continue;
+        }
         let Ok(built) = build_request(ctx, scenario, step, env, &vars) else {
-            return None;
+            completed = false;
+            continue;
         };
-        let Ok(raw) = send(ctx, Side::Baseline, &built.prepared, false).await else {
-            return None;
+        let Ok(raw) = send(ctx, side, &built.prepared, teardown).await else {
+            completed = false;
+            continue;
         };
-        let replay = observe(&raw);
+        if teardown {
+            continue;
+        }
+        let replayed = observe(&raw);
         for (name, spec) in &step.extract {
-            if let Some(value) = extract_value(&spec.from, &replay) {
+            if let Some(value) = extract_value(&spec.from, &replayed) {
                 vars.insert(name.clone(), value);
             }
         }
+        let Some(steps) = steps.as_deref_mut() else { continue };
         let Some(original) = kept.iter().find(|k| k.step_index == step_index) else {
             continue;
         };
@@ -1244,21 +1710,14 @@ async fn replay_baseline<T: Transport>(
             }
             None => rules.clone(),
         };
-        let self_diff = diff::compare(&original.baseline, &replay, &step_rules, &Correlation::default());
+        // Identifiers this very replay generated are not noise: pair them with the first run's.
+        let self_diff = diff::compare(&original.baseline, &replayed, &step_rules, &Correlation::default());
         if self_diff.is_empty() {
             continue;
         }
         varied = true;
         for difference in &mut steps[step_index].differences {
-            // Compare locations with array indices generalised: if `items[1].score` varies
-            // between baseline runs, `items[0].score` is the same unstable field.
-            let target = generalise(&difference.path);
-            let noisy = self_diff.iter().any(|own| {
-                let own_path = generalise(&own.path);
-                own.location == difference.location
-                    && (own_path == target || target.starts_with(&format!("{own_path}.")) || target.starts_with(&format!("{own_path}[")))
-            });
-            if noisy {
+            if self_diff.iter().any(|own| explains(own, difference)) {
                 difference.nondeterministic = true;
                 if !difference.message.contains("baseline runs") {
                     difference.message.push_str(" This location also varies between two baseline runs.");
@@ -1266,5 +1725,5 @@ async fn replay_baseline<T: Transport>(
             }
         }
     }
-    Some(varied)
+    completed.then_some(varied)
 }

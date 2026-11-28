@@ -12,6 +12,14 @@ environments:
     auth:
       bearer: ${SHOP_ADMIN_TOKEN:-demo-admin-token}
 
+# Both versions keep their data in memory, so a run can leave one of them with customers the
+# other does not have. Reset both first, then check they agree before comparing anything.
+state:
+  reset:
+    - request: POST /admin/reset
+  verify:
+    - request: GET /admin/stats
+
 sources:
   - openapi: ./openapi.yaml
     # Single requests cannot correlate generated identifiers the way workflows do.

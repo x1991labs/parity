@@ -1,0 +1,512 @@
+//! Regression tests for the findings of PRODUCT_READINESS.md (28 November 2026).
+//!
+//! Each test was written to reproduce a finding before its fix existed; the
+//! finding's id in REMEDIATION.md is in the test's doc comment. New report
+//! fields are read through the serialised JSON, which is what every consumer
+//! (terminal, HTML, hosted workspace) actually sees.
+
+use parity_engine::config::Config;
+use parity_engine::report::{Outcome, Report};
+use parity_engine::runner::{config_fingerprint, run, RunOptions};
+use parity_engine::scenario::{parse_workflows, Scenario};
+use parity_engine::sources::openapi;
+use parity_engine::transport::{PreparedRequest, RawResponse, Side, Transport, TransportError};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+type Handler = dyn Fn(Side, &PreparedRequest) -> Result<(u16, Value), TransportError> + Send + Sync;
+
+/// A scripted transport. A JSON string value starting with `text:` is sent as `text/plain`.
+struct Scripted {
+    handler: Box<Handler>,
+    log: Mutex<Vec<(Side, PreparedRequest)>>,
+}
+
+impl Scripted {
+    fn new(handler: impl Fn(Side, &PreparedRequest) -> Result<(u16, Value), TransportError> + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Scripted {
+            handler: Box::new(handler),
+            log: Mutex::new(Vec::new()),
+        })
+    }
+    fn sent(&self, side: Side) -> Vec<PreparedRequest> {
+        self.log.lock().unwrap().iter().filter(|(s, _)| *s == side).map(|(_, r)| r.clone()).collect()
+    }
+    fn lines(&self, side: Side) -> Vec<String> {
+        self.sent(side).iter().map(|r| format!("{} {}", r.method, r.url)).collect()
+    }
+}
+
+impl Transport for Scripted {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        self.log.lock().unwrap().push((side, request.clone()));
+        let (status, body) = (self.handler)(side, request)?;
+        let (content_type, bytes) = match &body {
+            Value::Null => ("application/json", Vec::new()),
+            Value::String(s) if s.starts_with("text:") => ("text/plain", s[5..].as_bytes().to_vec()),
+            other => ("application/json", serde_json::to_vec(other).unwrap()),
+        };
+        Ok(RawResponse {
+            status,
+            headers: vec![("content-type".into(), content_type.into())],
+            body: bytes,
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+fn config(extra: &str) -> Config {
+    let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\n{extra}");
+    Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
+}
+
+fn workflow(raw: &str) -> Vec<Scenario> {
+    parse_workflows(raw, Path::new("w.yaml"), "w.yaml").unwrap()
+}
+
+async fn execute(config: &Config, scenarios: &[Scenario], transport: &Arc<Scripted>) -> Report {
+    run(config, scenarios, transport, &RunOptions::default(), &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap()
+}
+
+fn as_json(report: &Report) -> Value {
+    serde_json::to_value(report).unwrap()
+}
+
+fn generated(document: &str, config: &Config) -> Vec<Scenario> {
+    let root: Value = serde_yaml_ng::from_str(document).unwrap();
+    openapi::generate(&root, "openapi.yaml", &config.generation, &openapi::Filter::default(), &[]).unwrap()
+}
+
+// ───────────────────────────── T1, T3: redaction and bounds ─────────────────────────────
+
+const SECRET: &str = "hunter2hunter2";
+
+/// T1 — a sensitive member that is removed, added or changed must not appear anywhere in the report.
+#[tokio::test]
+async fn redaction_covers_difference_messages_for_removed_added_and_changed_members() {
+    let cases: Vec<(Value, Value)> = vec![
+        // removed: the whole parent object goes away, carrying the password with it
+        (json!({"user": {"name": "a", "password": SECRET}}), json!({})),
+        // added
+        (json!({}), json!({"user": {"name": "a", "password": SECRET}})),
+        // changed: an object replaced by a scalar
+        (json!({"user": {"name": "a", "api_key": SECRET}}), json!({"user": "none"})),
+        // inside an array element that is removed
+        (json!({"users": [{"name": "a", "token": SECRET}]}), json!({"users": []})),
+        // a sensitive member whose own value changes
+        (json!({"password": SECRET}), json!({"password": "other-value-123"})),
+    ];
+    for (baseline, candidate) in cases {
+        let (b, c) = (baseline.clone(), candidate.clone());
+        let transport = Scripted::new(move |side, _| Ok((200, if side == Side::Baseline { b.clone() } else { c.clone() })));
+        let scenarios = workflow("name: Profile\nsteps:\n  - request: GET /me\n");
+        let report = execute(&config(""), &scenarios, &transport).await;
+        assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{baseline} vs {candidate}");
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(!text.contains(SECRET), "secret leaked for {baseline} vs {candidate}:\n{text}");
+    }
+}
+
+/// T3 — `report.max_body_bytes` bounds the values carried by differences, not only response bodies.
+#[tokio::test]
+async fn difference_values_are_bounded() {
+    let transport = Scripted::new(|side, _| {
+        let fill = if side == Side::Baseline { "a" } else { "b" };
+        Ok((200, Value::String(format!("text:{}", fill.repeat(400_000)))))
+    });
+    let scenarios = workflow("name: Page\nsteps:\n  - request: GET /page\n");
+    let cfg = config("report: { max_body_bytes: 65536 }\n");
+    let report = execute(&cfg, &scenarios, &transport).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
+    let size = serde_json::to_string(&report).unwrap().len();
+    assert!(size < 200_000, "report is {size} bytes for two 400 KB bodies with a 64 KiB limit");
+}
+
+// ───────────────────────────── T4: credentials ─────────────────────────────
+
+const KEYED: &str = r#"
+openapi: 3.0.3
+info: { title: Keyed, version: "1" }
+paths:
+  /things:
+    get:
+      parameters:
+        - { name: X-API-Key, in: header, required: true, schema: { type: string } }
+        - { name: Authorization, in: header, schema: { type: string } }
+      responses: { "200": { description: ok } }
+"#;
+
+/// T4 — a header declared as an OpenAPI parameter never replaces the configured credential.
+#[tokio::test]
+async fn configured_credentials_win_over_generated_headers() {
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", auth: { header: { name: X-API-Key, value: real-key-000001 } } }\n  candidate: { url: \"http://candidate.test\", auth: { header: { name: X-API-Key, value: real-key-000002 } } }\n";
+    let cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let scenarios = generated(KEYED, &cfg);
+    assert!(!scenarios.is_empty());
+    let transport = Scripted::new(|_, _| Ok((200, json!({"ok": true}))));
+    execute(&cfg, &scenarios, &transport).await;
+    for (side, expected) in [(Side::Baseline, "real-key-000001"), (Side::Candidate, "real-key-000002")] {
+        for request in transport.sent(side) {
+            let sent: Vec<&str> = request.headers.iter().filter(|(k, _)| k == "x-api-key").map(|(_, v)| v.as_str()).collect();
+            assert_eq!(sent, vec![expected], "{} {}", request.method, request.url);
+        }
+    }
+}
+
+// ───────────────────────────── T6, T7: what "unchanged" means ─────────────────────────────
+
+/// T6 — two matching error responses are not reported as a matching success.
+#[tokio::test]
+async fn matching_errors_are_not_reported_as_success() {
+    let transport = Scripted::new(|_, request| {
+        Ok(if request.url.ends_with("/ok") {
+            (200, json!({"ok": true}))
+        } else if request.url.ends_with("/missing") {
+            (404, json!({"error": "not found"}))
+        } else {
+            (422, json!({"error": "invalid"}))
+        })
+    });
+    let scenarios = workflow(
+        "workflows:\n  - name: Works\n    steps:\n      - request: GET /ok\n  - name: Never found\n    steps:\n      - request: GET /missing\n  - name: Rejects bad input\n    steps:\n      - request: POST /invalid\n        expect: { status: 422 }\n",
+    );
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://127.0.0.1:1\" }\n  candidate: { url: \"http://127.0.0.1:2\" }\n";
+    let cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let report = execute(&cfg, &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["summary"]["unchanged"], 3);
+    assert_eq!(v["summary"]["matched"]["success"], 1, "{}", v["summary"]);
+    assert_eq!(v["summary"]["matched"]["expected_error"], 1, "{}", v["summary"]);
+    assert_eq!(v["summary"]["matched"]["unexpected_error"], 1, "{}", v["summary"]);
+    assert_eq!(v["scenarios"][1]["matched"], "unexpected_error");
+    let warnings = v["policy"]["warnings"].to_string();
+    assert!(warnings.contains("error response"), "the verdict must mention it: {warnings}");
+}
+
+/// T7 — a run in which nothing matched on a successful response is not a clean pass.
+#[tokio::test]
+async fn a_run_with_no_successful_match_is_not_a_pass() {
+    let transport = Scripted::new(|_, _| Ok((404, json!({"error": "not found"}))));
+    let scenarios = workflow("workflows:\n  - name: A\n    steps:\n      - request: GET /a\n  - name: B\n    steps:\n      - request: GET /b\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    assert_ne!(report.policy.exit_code, 0, "{:?}", report.policy);
+}
+
+// ───────────────────────────── T8, T9, T10: nondeterminism ─────────────────────────────
+
+/// T8 — noise in a list (it grows between baseline runs) does not hide a member the candidate changed.
+#[tokio::test]
+async fn noise_in_a_list_does_not_hide_a_changed_member() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let transport = Scripted::new(move |side, _| {
+        if side == Side::Candidate {
+            return Ok((200, json!({"items": [{"sku": "a", "price": 99}]})));
+        }
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        let mut items = vec![json!({"sku": "a", "price": 10})];
+        for i in 0..n {
+            items.push(json!({"sku": format!("extra-{i}"), "price": 1}));
+        }
+        Ok((200, json!({"items": items})))
+    });
+    let scenarios = workflow("name: List\nsteps:\n  - request: GET /items\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{:?}", report.scenarios[0].reason);
+    let price = report.scenarios[0].steps[0].differences.iter().find(|d| d.path.ends_with(".price")).expect("price difference");
+    assert!(!price.nondeterministic, "the price never varied in the baseline");
+}
+
+/// T9 — a changed scenario that was not checked for noise says so.
+#[tokio::test]
+async fn unchecked_scenarios_say_so() {
+    let transport = Scripted::new(|side, _| Ok((201, json!({"id": "x", "total": if side == Side::Baseline { 1 } else { 2 }}))));
+    let scenarios = workflow("name: Create\nsteps:\n  - request: { method: POST, path: /orders, body: { a: 1 } }\n");
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://127.0.0.1:1\" }\n  candidate: { url: \"http://127.0.0.1:2\" }\n";
+    let cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let report = execute(&cfg, &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["scenarios"][0]["outcome"], "changed");
+    assert_eq!(v["scenarios"][0]["noise_check"], "not_run_mutating", "{}", v["scenarios"][0]);
+}
+
+/// T10 — when the replay itself fails, the report says the check could not complete.
+#[tokio::test]
+async fn a_failed_replay_is_reported() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let transport = Scripted::new(move |side, _| {
+        if side == Side::Candidate {
+            return Ok((200, json!({"v": 2})));
+        }
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok((200, json!({"v": 1})))
+        } else {
+            Err(TransportError::new(parity_engine::report::TransportErrorKind::Connect, "connection refused"))
+        }
+    });
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /v\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["scenarios"][0]["outcome"], "changed");
+    assert_eq!(v["scenarios"][0]["noise_check"], "failed", "{}", v["scenarios"][0]);
+}
+
+// ───────────────────────────── T13: fingerprint ─────────────────────────────
+
+/// T13 — configurations that compare different things have different fingerprints.
+#[test]
+fn fingerprint_covers_everything_that_decides_the_comparison() {
+    let a = config("sources:\n  - workflows: ./a\n");
+    let b = config("sources:\n  - workflows: ./b\n");
+    let c = config("sources:\n  - workflows: ./a\n    compare: { body: ignore, status: ignore }\n");
+    let d = config("sources:\n  - workflows: ./a\n    exclude: [\"GET /x\"]\n");
+    let prints: Vec<String> = [&a, &b, &c, &d].iter().map(|c| config_fingerprint(c)).collect();
+    for i in 0..prints.len() {
+        for j in (i + 1)..prints.len() {
+            assert_ne!(prints[i], prints[j], "configurations {i} and {j} share a fingerprint");
+        }
+    }
+}
+
+// ───────────────────────────── T15: one-sided rejection ─────────────────────────────
+
+/// T15 — credentials rejected by one environment only are a configuration problem, not a behaviour change.
+#[tokio::test]
+async fn one_sided_auth_rejection_is_not_a_behaviour_change() {
+    let transport = Scripted::new(|side, _| {
+        Ok(if side == Side::Baseline {
+            (200, json!({"ok": true}))
+        } else {
+            (401, json!({"error": "unauthorised"}))
+        })
+    });
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /me\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Inconclusive, "{:?}", report.scenarios[0].reason);
+    assert!(report.scenarios[0].reason.as_deref().unwrap_or_default().contains("candidate"));
+}
+
+// ───────────────────────────── T11, T12: starting state ─────────────────────────────
+
+/// T11 — reset and seed steps run on both environments before any scenario.
+#[tokio::test]
+async fn reset_and_seed_run_before_scenarios_on_both_sides() {
+    let transport = Scripted::new(|_, _| Ok((200, json!({"ok": true}))));
+    let cfg = config(
+        "state:\n  reset:\n    - request: POST /__reset\n  seed:\n    - request: { method: POST, path: /customers, body: { name: Ada } }\nenvironments_note: ignored\n"
+            .replace("environments_note: ignored\n", "")
+            .as_str(),
+    );
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /customers\n");
+    let options = RunOptions {
+        allow_mutations: true,
+        ..RunOptions::default()
+    };
+    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    for side in [Side::Baseline, Side::Candidate] {
+        let lines = transport.lines(side);
+        assert!(lines[0].starts_with("POST ") && lines[0].ends_with("/__reset"), "{lines:?}");
+        assert!(lines[1].starts_with("POST ") && lines[1].ends_with("/customers"), "{lines:?}");
+        assert!(lines[2].ends_with("/customers") && lines[2].starts_with("GET "), "{lines:?}");
+    }
+    assert_eq!(as_json(&report)["state"]["status"], "prepared");
+}
+
+/// T12 — when the environments do not start from the same state, that is what the run reports.
+#[tokio::test]
+async fn unequal_starting_state_is_reported_not_blamed_on_the_candidate() {
+    let transport = Scripted::new(|side, request| {
+        if request.url.ends_with("/stats") {
+            return Ok((200, json!({"customers": if side == Side::Baseline { 12 } else { 0 }})));
+        }
+        // The symptom from the audit: the same create conflicts on the used environment only.
+        Ok(if side == Side::Baseline {
+            (409, json!({"error": "exists"}))
+        } else {
+            (201, json!({"id": "c1"}))
+        })
+    });
+    let cfg = config("state:\n  verify:\n    - request: GET /stats\n");
+    let scenarios = workflow("name: Create\nsteps:\n  - request: { method: POST, path: /customers, body: { email: a@example.test } }\n");
+    let options = RunOptions {
+        allow_mutations: true,
+        ..RunOptions::default()
+    };
+    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    let v = as_json(&report);
+    assert_eq!(v["state"]["status"], "differs", "{}", v["state"]);
+    assert_eq!(v["summary"]["changed"], 0, "no regression may be reported from unequal state");
+    assert_eq!(report.policy.exit_code, 4);
+    assert!(transport.lines(Side::Baseline).iter().all(|l| !l.starts_with("POST ")), "scenarios must not run");
+}
+
+/// T12 — without any state configuration, a run with mutating scenarios says equivalence was not established,
+/// and a conflict on one side only carries a hint instead of reading as a plain regression.
+#[tokio::test]
+async fn unverified_state_and_one_sided_conflicts_are_called_out() {
+    let transport = Scripted::new(|side, _| {
+        Ok(if side == Side::Baseline {
+            (409, json!({"error": "exists"}))
+        } else {
+            (201, json!({"id": "c1"}))
+        })
+    });
+    let scenarios = workflow("name: Create\nsteps:\n  - request: { method: POST, path: /customers, body: { email: a@example.test } }\n");
+    let options = RunOptions {
+        allow_mutations: true,
+        ..RunOptions::default()
+    };
+    let report = run(&config(""), &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    let v = as_json(&report);
+    assert_eq!(v["state"]["status"], "not_verified", "{}", v["state"]);
+    let reason = v["scenarios"][0]["reason"].as_str().unwrap_or_default().to_string();
+    assert!(reason.contains("starting state"), "a one-sided conflict needs the hint: {reason}");
+}
+
+// ───────────────────────────── T5: references that leave the document ─────────────────────────────
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("parity-audit-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const SPLIT: &str = r#"
+openapi: 3.0.3
+info: { title: Split, version: "1" }
+paths:
+  /things:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./schemas/thing.yaml#/Thing" }
+      responses: { "201": { description: created } }
+"#;
+
+/// T5 — a reference to a file beside the document is resolved, including references inside that file.
+#[test]
+fn external_refs_inside_the_document_directory_resolve() {
+    let dir = scratch("resolve");
+    std::fs::create_dir_all(dir.join("schemas")).unwrap();
+    std::fs::write(dir.join("openapi.yaml"), SPLIT).unwrap();
+    std::fs::write(
+        dir.join("schemas/thing.yaml"),
+        "Thing:\n  type: object\n  required: [name, size]\n  properties:\n    name: { type: string, example: widget }\n    size: { $ref: \"#/Size\" }\nSize:\n  type: integer\n  minimum: 1\n  example: 3\n",
+    )
+    .unwrap();
+    let root: Value = serde_yaml_ng::from_str(SPLIT).unwrap();
+    let bundled = openapi::bundle(root, &dir.join("openapi.yaml")).unwrap();
+    let scenarios = openapi::generate(&bundled, "openapi.yaml", &config("").generation, &openapi::Filter::default(), &[]).unwrap();
+    let valid = scenarios.iter().find(|s| s.id.ends_with("#valid")).expect("a valid scenario");
+    match &valid.steps[0].request.body {
+        parity_engine::scenario::Body::Json(body) => assert_eq!(body, &json!({"name": "widget", "size": 3})),
+        other => panic!("expected a JSON body, got {other:?}"),
+    }
+}
+
+/// T5 — references that cannot be followed safely are errors that name the reference; nothing is made up.
+#[test]
+fn external_refs_that_cannot_be_followed_are_errors() {
+    let dir = scratch("refuse");
+    std::fs::write(dir.join("secret.yaml"), "Thing: { type: string }\n").unwrap();
+    let inner = dir.join("api");
+    std::fs::create_dir_all(&inner).unwrap();
+    for (reference, expected) in [
+        ("https://example.com/schemas.yaml#/Thing", "remote references are not fetched"),
+        ("../secret.yaml#/Thing", "leaves the document's directory"),
+        ("/etc/passwd", "absolute path"),
+        ("./missing.yaml#/Thing", "cannot be read"),
+        ("#/components/schemas/Nope", "does not resolve"),
+    ] {
+        let document = SPLIT.replace("./schemas/thing.yaml#/Thing", reference);
+        let root: Value = serde_yaml_ng::from_str(&document).unwrap();
+        let error = openapi::bundle(root, &inner.join("openapi.yaml")).expect_err(reference);
+        assert!(error.message.contains(expected), "{reference}: {}", error.message);
+        assert!(error.message.contains(reference), "the error must name the reference: {}", error.message);
+    }
+}
+
+// ───────────────────────────── T9, T11: more of the new behaviour ─────────────────────────────
+
+/// T9 — with `execution.replay_mutating`, a mutating scenario is replayed on both environments
+/// (so their state stays in step) and its differences are checked like any other.
+#[tokio::test]
+async fn mutating_scenarios_can_be_replayed_on_both_sides() {
+    let transport = Scripted::new(|side, request| {
+        if request.method == "DELETE" {
+            return Ok((204, Value::Null));
+        }
+        Ok((201, json!({"id": "x", "total": if side == Side::Baseline { 1 } else { 2 }})))
+    });
+    let scenarios = workflow(
+        "name: Create\nsteps:\n  - request: { method: POST, path: /orders, body: { a: 1 } }\n    extract: { id: $.id }\nteardown:\n  - request: DELETE /orders/{{id}}\n",
+    );
+    let report = execute(&config("execution: { replay_mutating: true }\n"), &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["scenarios"][0]["noise_check"], "checked", "{}", v["scenarios"][0]);
+    assert_eq!(v["scenarios"][0]["outcome"], "changed");
+    let (b, c) = (transport.lines(Side::Baseline), transport.lines(Side::Candidate));
+    let count = |lines: &[String], method: &str| lines.iter().filter(|l| l.starts_with(method)).count();
+    assert_eq!(count(&b, "POST"), count(&c, "POST"), "both environments must receive the same writes: {b:?} {c:?}");
+    assert_eq!(count(&b, "DELETE"), count(&b, "POST"), "every replayed create is cleaned up: {b:?}");
+    assert_eq!(count(&c, "DELETE"), count(&c, "POST"), "{c:?}");
+}
+
+/// T11 — a reset step that fails stops the run as an environment problem and names the step.
+#[tokio::test]
+async fn a_failed_reset_stops_the_run_and_names_the_step() {
+    let transport = Scripted::new(|side, request| {
+        if request.url.ends_with("/__reset") && side == Side::Candidate {
+            return Ok((500, json!({"error": "no"})));
+        }
+        Ok((200, json!({"ok": true})))
+    });
+    let cfg = config("state:\n  reset:\n    - request: POST /__reset\n");
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /x\n");
+    let report = execute(&cfg, &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["state"]["status"], "failed");
+    assert!(v["state"]["message"].as_str().unwrap().contains("POST /__reset"), "{}", v["state"]);
+    assert!(v["state"]["message"].as_str().unwrap().contains("candidate"), "{}", v["state"]);
+    assert_eq!(report.policy.exit_code, 2);
+    assert_eq!(v["summary"]["skipped"], 1);
+}
+
+/// T11 — preparation can be a local command; it runs once per environment and knows which one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reset_command_runs_once_per_environment() {
+    let dir = scratch("command");
+    let transport = Scripted::new(|_, _| Ok((200, json!({"ok": true}))));
+    let raw = format!(
+        "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nstate:\n  reset:\n    - command: 'echo \"$PARITY_ENVIRONMENT $PARITY_URL\" >> ran.txt'\n"
+    );
+    let cfg = Config::parse(&raw, &dir.join("parity.yaml"), dir.clone(), &|_| None).unwrap();
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /x\n");
+    let report = execute(&cfg, &scenarios, &transport).await;
+    assert_eq!(as_json(&report)["state"]["status"], "prepared");
+    let ran = std::fs::read_to_string(dir.join("ran.txt")).unwrap();
+    assert_eq!(ran, "baseline http://baseline.test\ncandidate http://candidate.test\n");
+}
+
+/// T11 — a verify step must be read-only; anything else is a configuration error, not a surprise write.
+#[tokio::test]
+async fn verify_steps_must_be_read_only() {
+    let transport = Scripted::new(|_, _| Ok((200, json!({}))));
+    let cfg = config("state:\n  verify:\n    - request: POST /stats\n");
+    let scenarios = workflow("name: Read\nsteps:\n  - request: GET /x\n");
+    let error = run(&cfg, &scenarios, &transport, &RunOptions::default(), &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("read-only"), "{}", error.message);
+}

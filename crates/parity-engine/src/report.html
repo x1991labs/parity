@@ -77,14 +77,18 @@ var S=R.summary||{};
 document.getElementById("verdict").appendChild(el("span","dot "+(S.changed?"changed":S.errors?"error":S.inconclusive?"inconclusive":"unchanged")));
 var meta=document.getElementById("meta");
 function rev(e){return e.url+(e.revision?" @ "+String(e.revision).slice(0,12):"")}
-[["baseline",rev(R.run.baseline)],["candidate",rev(R.run.candidate)],["seed",R.run.seed],["duration",(R.run.duration_ms/1000).toFixed(1)+"s"],["run",R.run.id]].forEach(function(p){var s=el("span");s.appendChild(el("span","k",p[0]+" "));s.appendChild(el("span","mono",p[1]));meta.appendChild(s)});
+var M=S.matched||{success:S.unchanged||0,expected_error:0,unexpected_error:0};
+var extra=[];
+if(M.expected_error||M.unexpected_error)extra.push(["unchanged",M.success+" on success, "+M.expected_error+" on expected errors, "+M.unexpected_error+" on unexpected errors (not exercised)"]);
+if(R.state&&R.state.status!=="not_needed")extra.push(["starting state",String(R.state.status).replace(/_/g," ")+(R.state.message?" — "+R.state.message:"")]);
+[["baseline",rev(R.run.baseline)],["candidate",rev(R.run.candidate)],["seed",R.run.seed],["duration",(R.run.duration_ms/1000).toFixed(1)+"s"],["run",R.run.id]].concat(extra).forEach(function(p){var s=el("span");s.appendChild(el("span","k",p[0]+" "));s.appendChild(el("span","mono",p[1]));meta.appendChild(s)});
 var filters=document.getElementById("filters");
 [["all","All",S.total],["changed","Changed",S.changed],["error","Errors",S.errors],["inconclusive","Inconclusive",S.inconclusive],["unchanged","Unchanged",S.unchanged],["skipped","Skipped",S.skipped]].forEach(function(f){
   if(f[0]!=="all"&&!f[2])return;var b=el("button",null,f[1]+" "+f[2]);b.setAttribute("aria-pressed",f[0]===state.f);b.onclick=function(){state.f=f[0];Array.prototype.forEach.call(filters.children,function(c){c.setAttribute("aria-pressed","false")});b.setAttribute("aria-pressed","true");renderList()};filters.appendChild(b)});
 var list=document.getElementById("list"),main=document.getElementById("main"),wrap=document.getElementById("wrap");
 function visible(){var q=state.q.toLowerCase();return scenarios.filter(function(x){var s=x.s;if(state.f!=="all"&&s.outcome!==state.f)return false;if(!q)return true;return(s.name+" "+s.id+" "+(s.tags||[]).join(" ")).toLowerCase().indexOf(q)>=0})}
 function renderList(){list.textContent="";var v=visible();if(!v.length){list.appendChild(el("div","empty","No scenarios match."));return}
-  v.slice(0,2000).forEach(function(x){var s=x.s,b=el("button","row "+s.outcome);b.appendChild(el("span","dot"));b.appendChild(el("span","name",s.name));var n=count(s);b.appendChild(el("span","n",n?n:(s.outcome==="unchanged"?"":s.outcome)));b.title=s.name;if(state.sel===x.i)b.setAttribute("aria-current","true");b.onclick=function(){state.sel=x.i;renderList();renderDetail(s)};list.appendChild(b)});
+  v.slice(0,2000).forEach(function(x){var s=x.s,b=el("button","row "+s.outcome);b.appendChild(el("span","dot"));b.appendChild(el("span","name",s.name));var n=count(s);b.appendChild(el("span","n",n?n:(s.outcome==="unchanged"?(s.matched==="unexpected_error"?"not exercised":s.matched==="expected_error"?"expected error":""):s.outcome)));b.title=s.name;if(state.sel===x.i)b.setAttribute("aria-current","true");b.onclick=function(){state.sel=x.i;renderList();renderDetail(s)};list.appendChild(b)});
   if(v.length>2000)list.appendChild(el("div","empty","Showing the first 2000 of "+v.length+". Narrow the filter."))}
 function pathKey(parent,key,isIndex){if(isIndex)return parent+"["+key+"]";return/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)?parent+"."+key:parent+"['"+String(key).replace(/\\/g,"\\\\").replace(/'/g,"\\'")+"']"}
 function jsonLines(value,marks,pre){
@@ -111,6 +115,9 @@ function renderDetail(s){wrap.classList.add("detail-open");main.textContent="";
   var h=el("h2",null,s.name);main.appendChild(h);
   var sub=el("div","sub");sub.appendChild(el("span","dot "+s.outcome));sub.appendChild(document.createTextNode(" "+s.outcome+" · "+s.source.kind+(s.source.file?" · "+s.source.file:"")+" · "+s.duration_ms+"ms"));
   if(s.mutating)sub.appendChild(el("span","tag","mutating"));if(s.state_verified===false)sub.appendChild(el("span","tag","state not read back"));(s.tags||[]).forEach(function(t){sub.appendChild(el("span","tag",t))});main.appendChild(sub);
+  if(s.matched==="unexpected_error")main.appendChild(el("div","note","Both environments returned the same error, and nothing declared an error as expected. The responses match, but the behaviour behind the error was not exercised."));
+  if(s.noise_check==="not_run_mutating")main.appendChild(el("div","note","Not checked for nondeterminism: this scenario makes mutating requests."));
+  if(s.noise_check==="failed")main.appendChild(el("div","note","The nondeterminism check could not be completed."));
   if(s.reason)main.appendChild(el("div","note",s.reason));
   (s.steps||[]).forEach(function(st,idx){var d=el("details","step"),sum=el("summary");d.open=(st.differences||[]).length>0||st.outcome==="error"||st.outcome==="inconclusive"||(s.steps.length===1);
     sum.appendChild(el("span","phase",st.phase==="step"?"step "+(idx+1):st.phase));sum.appendChild(el("span","dot "+st.outcome));sum.appendChild(el("span",null,st.name));

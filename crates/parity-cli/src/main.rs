@@ -423,6 +423,29 @@ fn describe_sources(loaded: &Loaded, total: usize) -> String {
 
 // ───────────────────────────── compare ─────────────────────────────
 
+/// Resolves on Ctrl-C, and on SIGTERM where the platform has it.
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     let style = Style::detect(color, args.ci, quiet, args.json);
     let mut config = match load_config(&args.source) {
@@ -506,18 +529,18 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
 
-    // Ctrl-C cancels cleanly (teardown still runs); a second Ctrl-C exits immediately.
+    // Ctrl-C — and SIGTERM, which is what a CI runner sends when a job is cancelled or times
+    // out — cancel cleanly: teardown still runs and the report is still written. A second
+    // signal exits immediately.
     let cancel = CancellationToken::new();
     {
         let cancel = cancel.clone();
         tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                eprintln!("\ncancelling — finishing teardown (press Ctrl-C again to abort)");
-                cancel.cancel();
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    std::process::exit(exit::CANCELLED);
-                }
-            }
+            interrupted().await;
+            eprintln!("\ncancelling — finishing teardown (interrupt again to abort)");
+            cancel.cancel();
+            interrupted().await;
+            std::process::exit(exit::CANCELLED);
         });
     }
 
@@ -684,7 +707,17 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             return exit::CONFIG;
         }
     };
+    if let Err(e) = config.state.check() {
+        style.config_error(&e);
+        return exit::CONFIG;
+    }
     let mut warnings = loaded.warnings.clone();
+    if config.state.is_empty() && loaded.scenarios.iter().any(|s| s.is_mutating()) {
+        warnings.push(
+            "scenarios change state and no `state` section resets, seeds or verifies it; if the two environments hold different data, differences can come from the data rather than the code"
+                .to_string(),
+        );
+    }
     let env = &config.environments;
     for (name, e) in [("baseline", &env.baseline), ("candidate", &env.candidate)] {
         if e.url.trim().is_empty() {

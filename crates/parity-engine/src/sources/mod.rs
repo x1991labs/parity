@@ -75,6 +75,7 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
         let path = config.resolve_path(file);
         let label = display(config, &path);
         let document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        let document = openapi::bundle(document, &path).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
         let scenarios = openapi::generate(&document, &label, &config.generation, &filter, &spec.tags).map_err(|e| {
             if e.file.is_none() {
                 e.in_file(&path)

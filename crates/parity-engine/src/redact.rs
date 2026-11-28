@@ -235,9 +235,19 @@ impl Redactor {
         } else {
             Vec::new()
         };
+        let mut changed = false;
         for value in [&mut diff.baseline, &mut diff.candidate].into_iter().flatten() {
             let mut path = prefix.clone();
-            *value = self.walk_from(value, &mut path);
+            let redacted = self.walk_from(value, &mut path);
+            changed |= redacted != *value;
+            *value = redacted;
+        }
+        if changed {
+            // The message was written from the original values. Write it again from the
+            // redacted ones; if this kind of message cannot be rebuilt, say less rather than risk more.
+            // (`redacted` stays false: the difference still carries its non-sensitive members.)
+            diff.message = crate::diff::message_from_values(diff.kind, &diff.path, diff.baseline.as_ref(), diff.candidate.as_ref())
+                .unwrap_or_else(|| format!("`{}` differs (values partly redacted).", diff.path));
         }
         diff.message = self.text(&diff.message);
     }
@@ -391,7 +401,7 @@ mod tests {
             path: "$.account".into(),
             baseline: Some(json!({"id": 1, "password": "hunter2"})),
             candidate: None,
-            message: "x".into(),
+            message: "`$.account` was removed (baseline had {\"id\":1,\"password\":\"hunter2\"}).".into(),
             delta: None,
             nondeterministic: false,
             redacted: false,
@@ -399,6 +409,8 @@ mod tests {
         r.difference(&mut d);
         assert!(!d.redacted);
         assert_eq!(d.baseline, Some(json!({"id": 1, "password": REDACTED})));
+        assert!(!d.message.contains("hunter2"), "{}", d.message);
+        assert!(d.message.contains("was removed"), "{}", d.message);
     }
 
     #[test]
