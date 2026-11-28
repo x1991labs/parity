@@ -89,6 +89,23 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   `PARITY_UPLOADS=1` and `PARITY_PUBLIC_REGISTRATION=1` (or an allowlist) set on purpose**, and
   `PARITY_ENVIRONMENT`. Development defaults are unchanged.
 
+- **The engine is frozen at `b664c42` (owner, 2026-11-28).** Do not change `crates/` until the
+  owner approves `ENGINE_QUALITY.md` (acceptance criteria, two-round stopping condition).
+  `EVALUATION.md` is the evidence and lists the frozen engine's known defects. The first is a
+  regression from this phase: a `servers` URL without a scheme (Directus) is taken for a base
+  path and nothing is reached. Not fixed, on instruction.
+- Release blockers for the next phase, set by the owner: automatic content-only identity
+  pairing, and automatic timestamp suppression (`resource_times`). Results must distinguish
+  observed equivalence, verified correspondence, user-approved normalization and unresolved
+  differences; likely noise gets a proposed rule, accepted with one command and persisted.
+- Evaluation rules: every result carries the engine revision (the rig refuses a binary older
+  than the last engine commit); first-pass results stay unmodified in `tests/heldout/`; a
+  rerun on an application already seen is a regression check, never validation. Exposed so
+  far: Directus, PostgREST, httpbin, Vikunja, Meilisearch (engine changed because of them) and
+  Mealie, Gotify, Homebox (seen, not fixed against).
+- The Docker VM disk on this machine fills up (it invalidated one evaluation pass). Check
+  `docker run --rm alpine df -h /` before a long run.
+
 Things learned the hard way in this programme
 
 - One clean run proves nothing about false positives. `scripts/measure-discovery.mjs` compares

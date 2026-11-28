@@ -285,6 +285,16 @@ environments are paired only where a workflow or generated chain extracts them (
 resources nested in lists inside lists are not discovered; evidence comes from the first page of
 a list.
 
+### Second held-out set, and the freeze
+
+Mealie, Vikunja, Gotify, Meilisearch at first contact (`923fe0f`); Homebox added later. Two
+serious defects were found within hours (web pages counted as successes; a changed identifier
+explained away), fixed, and their applications retired. The engine is frozen at `b664c42`.
+**Results, revisions and the frozen engine's known defects: [`EVALUATION.md`](./EVALUATION.md).**
+Proposed acceptance criteria and stopping condition, awaiting approval:
+[`ENGINE_QUALITY.md`](./ENGINE_QUALITY.md). The statement in Q1 above about Directus holds for
+revision `923fe0f` only: at the frozen revision Directus reaches nothing (EVALUATION §5.1).
+
 ## Phase 4 — production workspace
 
 Preparation only. **Nothing provisioned, nothing deployed, no migration applied to any remote
