@@ -10,9 +10,9 @@
 //   SHA256SUMS.sig   ECDSA P-256 / SHA-256 signature of SHA256SUMS, DER
 //   manifest.json    the same facts for programs; listed in SHA256SUMS, so covered by the signature
 //
-// The private key comes from --key or from PARITY_RELEASE_SIGNING_KEY (PEM text). It is never
-// written anywhere. Without a key the list is written unsigned and the script says so and exits 2:
-// an unsigned release cannot be installed by the installers.
+// With --key (a throwaway key, in tests and rehearsals) the list is also signed. Without one
+// it is written unsigned: the production key is held offline by the founder and is applied
+// afterwards with scripts/release/sign-release.sh. An unsigned release cannot be installed.
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -63,7 +63,7 @@ if (archives.length === 0) {
   process.exit(3);
 }
 
-const keyText = option('--key') ? readFileSync(option('--key'), 'utf8') : process.env.PARITY_RELEASE_SIGNING_KEY;
+const keyText = option('--key') ? readFileSync(option('--key'), 'utf8') : null;
 const privateKey = keyText ? createPrivateKey(keyText) : null;
 if (privateKey && (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1')) {
   console.error('the release key must be an ECDSA P-256 key');
@@ -73,7 +73,9 @@ if (privateKey && (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetri
 const manifest = {
   schema: 'parity.release/v1',
   version,
-  signing: privateKey ? { algorithm: 'ecdsa-p256-sha256', key_id: keyId(createPublicKey(privateKey)) } : null,
+  // Nothing about the key: the list must be byte-identical whoever signs it, so that the
+  // checksums CI computed are exactly what is signed later, offline.
+  signing: { algorithm: 'ecdsa-p256-sha256', file: 'SHA256SUMS.sig' },
   assets: archives.map((name) => ({
     name,
     target: name.slice(prefix.length).replace(/\.(tar\.gz|zip)$/, ''),
@@ -88,8 +90,8 @@ const sums = listed.map((name) => `${sha256(path.join(dir, name))}  ${name}\n`).
 writeFileSync(path.join(dir, 'SHA256SUMS'), sums);
 
 if (!privateKey) {
-  console.error('SHA256SUMS written UNSIGNED: no key given (--key or PARITY_RELEASE_SIGNING_KEY). This release cannot be installed.');
-  process.exit(2);
+  console.log(`${listed.length} files listed, UNSIGNED. Installers refuse this release until SHA256SUMS.sig is added (scripts/release/sign-release.sh).`);
+  process.exit(0);
 }
 writeFileSync(path.join(dir, 'SHA256SUMS.sig'), sign('sha256', Buffer.from(sums), privateKey));
-console.log(`${listed.length} files listed and signed; key ${manifest.signing.key_id}`);
+console.log(`${listed.length} files listed and signed; key ${keyId(createPublicKey(privateKey))}`);

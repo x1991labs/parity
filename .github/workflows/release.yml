@@ -8,8 +8,8 @@ name: Release
 # to the GitHub Marketplace, Homebrew, crates.io or npm. Those are manual steps taken after
 # the owner approves a release (distribution/README.md).
 #
-# Run it by hand ("Run workflow") to rehearse a release without a tag. A rehearsal with no
-# signing key configured signs with a throwaway key and says so.
+# Run it by hand ("Run workflow") to rehearse a release without a tag. The production signing
+# key is never present here: the draft release is unsigned until the founder signs it offline.
 on:
   push:
     tags: ["v*.*.*"]
@@ -63,11 +63,16 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          mkdir -p out
+          # The licences of the crates linked into the binary travel with it.
+          mkdir -p out pkg
+          node scripts/release/third-party-notices.mjs --target "$TARGET" --out pkg/THIRD-PARTY-NOTICES.txt
+          cp distribution/public/BINARY-LICENSE.md pkg/LICENSE.md
           if [[ "$TARGET" == *windows* ]]; then
-            (cd "target/$TARGET/release" && 7z a -tzip "$GITHUB_WORKSPACE/out/parity-$VERSION-$TARGET.zip" parity.exe >/dev/null)
+            cp "target/$TARGET/release/parity.exe" pkg/
+            (cd pkg && 7z a -tzip "$GITHUB_WORKSPACE/out/parity-$VERSION-$TARGET.zip" parity.exe THIRD-PARTY-NOTICES.txt LICENSE.md >/dev/null)
           else
-            tar -czf "out/parity-$VERSION-$TARGET.tar.gz" -C "target/$TARGET/release" parity
+            cp "target/$TARGET/release/parity" pkg/
+            tar -czf "out/parity-$VERSION-$TARGET.tar.gz" -C pkg parity THIRD-PARTY-NOTICES.txt LICENSE.md
           fi
       - name: The binary runs where it was built
         if: matrix.target != 'x86_64-apple-darwin'
@@ -90,12 +95,11 @@ jobs:
           retention-days: 7
 
   sign:
-    name: Checksums and signature
+    name: Checksums and rehearsal copy
     needs: build
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      rehearsal: ${{ steps.key.outputs.rehearsal }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -109,52 +113,32 @@ jobs:
       - name: Version
         id: version
         run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
-      # The release key is a repository secret. Without it a tag cannot be released; a rehearsal
-      # signs with a key made on the spot, and everything downstream is marked as a test.
-      - name: Signing key
-        id: key
+      # The production key is held offline by the founder and never reaches GitHub. CI writes the
+      # checksums; the founder signs that exact list afterwards (scripts/release/sign-release.sh).
+      # To test the installers here, a copy is signed with a key made on the spot and discarded.
+      - name: Write SHA256SUMS
         env:
-          PARITY_RELEASE_SIGNING_KEY: ${{ secrets.PARITY_RELEASE_SIGNING_KEY }}
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/release/checksums.mjs assets --version "$VERSION"
+      - name: A rehearsal copy, signed with a throwaway key
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p keys
-          if [[ -n "$PARITY_RELEASE_SIGNING_KEY" && -f distribution/release.pub.pem ]]; then
-            cp distribution/release.pub.pem keys/public.pem
-            echo "rehearsal=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$IS_TAG" == "true" ]]; then
-            echo "::error::A tagged release needs the PARITY_RELEASE_SIGNING_KEY secret and distribution/release.pub.pem."
-            exit 1
-          else
-            openssl ecparam -name prime256v1 -genkey -noout -out keys/rehearsal.key
-            openssl ec -in keys/rehearsal.key -pubout -out keys/public.pem
-            echo "rehearsal=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Rehearsal: signed with a throwaway key. These files must not be published."
-          fi
-      - name: Write and sign SHA256SUMS
-        env:
-          PARITY_RELEASE_SIGNING_KEY: ${{ secrets.PARITY_RELEASE_SIGNING_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
-          REHEARSAL: ${{ steps.key.outputs.rehearsal }}
-        run: |
-          if [[ "$REHEARSAL" == "true" ]]; then
-            node scripts/release/checksums.mjs assets --version "$VERSION" --key keys/rehearsal.key
-          else
-            node scripts/release/checksums.mjs assets --version "$VERSION"
-          fi
+          openssl ecparam -name prime256v1 -genkey -noout -out keys/rehearsal.key
+          openssl ec -in keys/rehearsal.key -pubout -out keys/public.pem
+          cp -R assets rehearsal
+          node scripts/release/checksums.mjs rehearsal --version "$VERSION" --key keys/rehearsal.key
           rm -f keys/rehearsal.key
-      - name: The signature verifies against the public key
-        run: node scripts/release/checksums.mjs verify assets --key keys/public.pem
-      - name: Stage the public repository, downloads and formula
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          REHEARSAL: ${{ steps.key.outputs.rehearsal }}
-        run: |
-          if [[ "$REHEARSAL" == "true" ]]; then
-            node scripts/release/stage.mjs --version "$VERSION" --assets assets --out staged --test-key keys/public.pem
-          else
-            node scripts/release/stage.mjs --version "$VERSION" --assets assets --out staged
-          fi
-          cat staged/v*/NOT-PUBLISHABLE.txt 2>/dev/null || true
+          cmp assets/SHA256SUMS rehearsal/SHA256SUMS
+          node scripts/release/checksums.mjs verify rehearsal --key keys/public.pem
+          node scripts/release/stage.mjs --version "$VERSION" --assets rehearsal --out staged --test-key keys/public.pem
+          cat staged/v*/NOT-PUBLISHABLE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-assets
+          path: assets
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: staged-release
@@ -168,7 +152,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        # macos-15-intel is the only place the x86-64 macOS binary is actually run.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     env:
       VERSION: ${{ needs.sign.outputs.version }}
       PARITY_DOWNLOAD_BASE: http://127.0.0.1:18473/assets
@@ -198,6 +183,33 @@ jobs:
             echo "::error::a modified archive was installed"; exit 1
           fi
           test ! -e "$RUNNER_TEMP/bad/parity"
+      - name: The archive carries the third-party notices and the licence
+        if: runner.os != 'Windows'
+        run: |
+          for f in staged/v"$VERSION"/assets/parity-*.tar.gz; do
+            tar -tzf "$f" | sort | tr '\n' ' ' | grep -q "LICENSE.md THIRD-PARTY-NOTICES.txt parity" || { echo "::error::$f is missing a file"; exit 1; }
+          done
+      - name: Homebrew installs the formula
+        if: runner.os == 'macOS' || matrix.os == 'ubuntu-latest'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          command -v brew >/dev/null || eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git x1991labs/rehearsal >/dev/null
+          # The formula as staged, with the release address swapped for the local server.
+          sed "s|https://github.com/x1991labs/parity-action/releases/download/v$VERSION|http://127.0.0.1:18473/assets|g" \
+            "staged/v$VERSION/homebrew/parity.rb" > "$(brew --repository x1991labs/rehearsal)/Formula/parity.rb"
+          brew install x1991labs/rehearsal/parity
+          brew test x1991labs/rehearsal/parity
+          test "$("$(brew --prefix)/bin/parity" --version)" = "parity $VERSION"
+          test -f "$(brew --prefix parity)/THIRD-PARTY-NOTICES.txt"
+          # A formula whose checksum does not match the archive must not install.
+          brew uninstall parity
+          sed -i.bak -E 's/sha256 "[0-9a-f]{8}/sha256 "00000000/' "$(brew --repository x1991labs/rehearsal)/Formula/parity.rb"
+          rm -rf "$(brew --cache)"/downloads/*parity-*
+          if brew install x1991labs/rehearsal/parity; then echo "::error::Homebrew installed an archive with the wrong checksum"; exit 1; fi
       - name: install.ps1 (Windows PowerShell 5.1)
         if: runner.os == 'Windows'
         shell: powershell
@@ -242,8 +254,8 @@ jobs:
           grep -q '^bin=' "$GITHUB_OUTPUT"
 
   release:
-    name: Draft release (private repository)
-    if: startsWith(github.ref, 'refs/tags/v') && needs.sign.outputs.rehearsal == 'false'
+    name: Draft release, unsigned (private repository)
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [sign, install]
     runs-on: ubuntu-latest
     permissions:
@@ -251,10 +263,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: staged-release
-          path: staged
+          name: unsigned-assets
+          path: assets
+      # No SHA256SUMS.sig: the installers refuse this release until the founder signs it.
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" staged/"$TAG"/assets/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
+        run: gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft

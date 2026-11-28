@@ -99,7 +99,7 @@ Delete the binary: `~/.local/bin/parity`, or `%LOCALAPPDATA%\Programs\Parity` on
 
 ## Licence
 
-See [LICENSE.md](./LICENSE.md). Parity is proprietary software; the command-line program is free to use.
+Two licences apply. The files in this repository — the Action, the install scripts, the examples — are under the [MIT licence](./LICENSE). The compiled Parity programs attached to releases are proprietary and are covered by the [binary distribution licence](./BINARY-LICENSE.md): free to install and run, not to redistribute or modify. The source code of the programs is not published.
 
 ## Security
 

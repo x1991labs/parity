@@ -13,7 +13,7 @@ Parity is pre-release and has not had an independent security audit.
 - The action runs the exact version it was published with.
 - The binaries are **not** notarised by Apple and **not** signed with a Windows code-signing certificate. The release signature does not replace either. See the README for what each operating system does as a result.
 
-If the release key is ever replaced, the new key will be announced in this file and in the release notes, and for one release both keys will be accepted.
+The private half of the release key is kept offline and is not held by GitHub or by the build system. If the key is ever replaced, the new key will be announced in this file and in the release notes, and for one release both keys will be accepted. If it is ever compromised, a security advisory here will say which releases are affected and how to check an installed binary.
 
 ## How Parity handles your data
 

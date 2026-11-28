@@ -73,8 +73,8 @@ const missing = WANTED.filter((target) => !present.has(target));
 if (missing.length > 0) reasons.push(`no build for: ${missing.join(', ')}`);
 
 // ---- fill in the templates ----
-const licence = readFileSync(path.join(ROOT, 'distribution/public/LICENSE.md'), 'utf8');
-if (/DRAFT/.test(licence)) reasons.push('distribution/public/LICENSE.md is still a draft');
+const licence = readFileSync(path.join(ROOT, 'distribution/public/BINARY-LICENSE.md'), 'utf8');
+if (/DRAFT/.test(licence)) reasons.push('distribution/public/BINARY-LICENSE.md is still a draft');
 
 const fill = (text) =>
   text
@@ -100,7 +100,8 @@ write(path.join(repo, 'scripts/install.ps1'), template('distribution/install.ps1
 write(path.join(repo, 'release.pub.pem'), `${keysPem}\n`);
 write(path.join(repo, 'README.md'), template('distribution/public/README.md'));
 write(path.join(repo, 'SECURITY.md'), template('distribution/public/SECURITY.md'));
-write(path.join(repo, 'LICENSE.md'), licence);
+write(path.join(repo, 'BINARY-LICENSE.md'), licence);
+write(path.join(repo, 'LICENSE'), readFileSync(path.join(ROOT, 'distribution/public/LICENSE'), 'utf8'));
 
 const downloads = path.join(out, 'downloads');
 write(path.join(downloads, 'install.sh'), template('distribution/install.sh'), 0o755);
@@ -123,7 +124,6 @@ write(path.join(out, 'homebrew/parity.rb'), formula);
 const FORBIDDEN = [
   [/__PARITY_[A-Z_]+__/, 'an unfilled placeholder'],
   [/github\.com\/x1991labs\/parity(?!-action)/, 'a link to the private repository'],
-  [/PARITY_RELEASE_SIGNING_KEY/, 'the name of the signing secret'],
   [/-----BEGIN (EC |)PRIVATE KEY-----/, 'a private key'],
   [/crates\/parity-|apps\/web|supabase\//, 'a path inside the private repository'],
 ];

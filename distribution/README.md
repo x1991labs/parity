@@ -7,9 +7,11 @@ What is needed to release Parity without publishing its source. **Nothing here i
 | `install.sh` | Installer for Linux, macOS and Git Bash. Also what the GitHub Action runs |
 | `install.ps1` | Installer for Windows PowerShell |
 | `homebrew/parity.rb.tmpl` | Formula for a tap (`x1991labs/homebrew-tap`) |
-| `public/` | README, SECURITY and LICENSE for the public repository `x1991labs/parity-action` |
+| `public/` | README, SECURITY, the MIT `LICENSE` and the draft `BINARY-LICENSE.md` for `x1991labs/parity-action` |
 | `../action/` | The GitHub Action |
-| `../scripts/release/checksums.mjs` | Writes and signs `SHA256SUMS` |
+| `../scripts/release/checksums.mjs` | Writes `SHA256SUMS` (and signs it with a throwaway key in tests) |
+| `../scripts/release/sign-release.sh` | The founder's offline signing step |
+| `../scripts/release/third-party-notices.mjs` | The licences of the crates linked into the binary |
 | `../scripts/release/stage.mjs` | Assembles the public repository tree, the `/downloads/` files and the formula into `dist/release/` |
 | `../scripts/release/test-install.sh` | Runs the installers in clean containers against a locally served release |
 
@@ -17,26 +19,31 @@ What is needed to release Parity without publishing its source. **Nothing here i
 
 ## The release key
 
-An ECDSA P-256 key. The private half signs `SHA256SUMS` in the release workflow and exists nowhere else; the public half is built into the installers.
+Held offline by the founder; never a GitHub secret, never in this repository. Generation, storage,
+backup, rotation and revocation: [`KEYS.md`](./KEYS.md). Sigstore and build provenance as a second
+mechanism: [`SUPPLY-CHAIN.md`](./SUPPLY-CHAIN.md). The open legal questions on the binary licence:
+[`LEGAL-QUESTIONS.md`](./LEGAL-QUESTIONS.md).
 
-Create it once, on a trusted machine, without writing the private key to disk:
+Until `distribution/release.pub.pem` exists, `stage.mjs` only works with `--test-key`, and what it
+produces is marked as a test and must not be published.
 
-```bash
-openssl ecparam -name prime256v1 -genkey -noout \
-  | tee >(openssl ec -pubout 2>/dev/null > distribution/release.pub.pem) \
-  | gh secret set PARITY_RELEASE_SIGNING_KEY --repo x1991labs/parity
-```
+## Licences
 
-Commit `distribution/release.pub.pem`. Keep an offline copy of the private key if you want to be able to sign without GitHub; otherwise losing the secret means rotating the key (add the new public key next to the old one in `release.pub.pem`, release once with both accepted, then remove the old one).
-
-Until `distribution/release.pub.pem` exists, `stage.mjs` only works with `--test-key`, and what it produces is marked as a test and must not be published.
+`public/LICENSE` (MIT) covers the Action, the install scripts and the examples. `public/BINARY-LICENSE.md`
+covers the compiled programs and is a **draft**. Every archive carries `THIRD-PARTY-NOTICES.txt`,
+generated per target by `scripts/release/third-party-notices.mjs`.
 
 ## Releasing (after approval)
 
-1. Tag `vX.Y.Z` in this repository. The release workflow builds the five targets, writes and signs `SHA256SUMS`, verifies its own signature, and creates a **draft** release in this private repository.
-2. `node scripts/release/stage.mjs --version X.Y.Z --assets <downloaded release assets>` assembles `dist/release/vX.Y.Z/`.
-3. `scripts/release/test-install.sh dist/release/vX.Y.Z` installs from it in clean containers.
-4. Only then, by hand: push `public-repo/` to `x1991labs/parity-action`, create its release with the assets, copy `downloads/` into the site and deploy, push the formula to the tap.
+1. Tag `vX.Y.Z` in this repository. The release workflow builds the five targets, writes
+   `SHA256SUMS`, tests the installers and Homebrew against a copy signed with a throwaway key, and
+   creates an **unsigned draft** release in this private repository.
+2. The founder runs `scripts/release/sign-release.sh vX.Y.Z --key <offline key>`.
+3. `gh release download vX.Y.Z --dir assets && node scripts/release/stage.mjs --version X.Y.Z --assets assets`
+   assembles `dist/release/vX.Y.Z/` and says whether it is publishable.
+4. `scripts/release/test-install.sh` for a last local check.
+5. Only then, by hand: push `public-repo/` to `x1991labs/parity-action`, create its release with the
+   assets, copy `downloads/` into the site and deploy, push the formula to `x1991labs/homebrew-tap`.
 
 ## What is not done
 
