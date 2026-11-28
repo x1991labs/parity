@@ -1,0 +1,213 @@
+//! Turns the `sources:` section of the configuration into scenarios.
+
+pub mod openapi;
+pub mod postman;
+
+use crate::config::{Config, ConfigError, RequestsSource, SourceSpec};
+use crate::scenario::{self, Scenario, SourceKind};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct SourceSummary {
+    pub kind: SourceKind,
+    pub label: String,
+    pub scenarios: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub scenarios: Vec<Scenario>,
+    pub sources: Vec<SourceSummary>,
+    pub warnings: Vec<String>,
+}
+
+fn read(path: &Path, what: &str) -> Result<String, ConfigError> {
+    std::fs::read_to_string(path).map_err(|e| ConfigError::new(format!("cannot read {what}: {e}")).in_file(path))
+}
+
+fn display(config: &Config, path: &Path) -> String {
+    path.strip_prefix(&config.base_dir)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .trim_start_matches("./")
+        .to_string()
+}
+
+fn parse_document(raw: &str, path: &Path) -> Result<Value, ConfigError> {
+    // YAML is a superset of JSON for our purposes, so one parser handles both.
+    serde_yaml_ng::from_str::<Value>(raw).map_err(|e| ConfigError::from_yaml(e, path))
+}
+
+fn workflow_files(root: &Path) -> Result<Vec<PathBuf>, ConfigError> {
+    if root.is_file() {
+        return Ok(vec![root.to_path_buf()]);
+    }
+    if !root.is_dir() {
+        return Err(ConfigError::new("workflow path does not exist")
+            .in_file(root)
+            .hint("create the directory or fix `sources[].workflows`"));
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| ConfigError::new(format!("cannot list directory: {e}")).in_file(&dir))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if matches!(path.extension().and_then(|e| e.to_str()), Some("yaml") | Some("yml")) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String, Vec<Scenario>, Vec<String>), ConfigError> {
+    let filter = openapi::Filter {
+        include: spec.include.clone(),
+        exclude: spec.exclude.clone(),
+    };
+    let mut warnings = Vec::new();
+    if let Some(file) = &spec.openapi {
+        let path = config.resolve_path(file);
+        let label = display(config, &path);
+        let document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        let scenarios = openapi::generate(&document, &label, &config.generation, &filter, &spec.tags).map_err(|e| {
+            if e.file.is_none() {
+                e.in_file(&path)
+            } else {
+                e
+            }
+        })?;
+        if scenarios.is_empty() {
+            warnings.push(format!(
+                "{label}: no scenarios were generated (check `include`/`exclude`, `generation.methods` and `generation.variations`)"
+            ));
+        }
+        return Ok((SourceKind::Openapi, label, scenarios, warnings));
+    }
+    let (kind, label, mut scenarios) = if let Some(dir) = &spec.workflows {
+        let root = config.resolve_path(dir);
+        let mut scenarios = Vec::new();
+        for file in workflow_files(&root)? {
+            let label = display(config, &file);
+            scenarios.extend(scenario::parse_workflows(&read(&file, "workflow")?, &file, &label)?);
+        }
+        (SourceKind::Workflow, display(config, &root), scenarios)
+    } else if let Some(requests) = &spec.requests {
+        match requests {
+            RequestsSource::File(file) => {
+                let path = config.resolve_path(file);
+                let label = display(config, &path);
+                let scenarios = scenario::parse_requests(&read(&path, "requests file")?, &path, &label)?;
+                (SourceKind::Request, label, scenarios)
+            }
+            RequestsSource::Inline(items) => (
+                SourceKind::Request,
+                "parity.yaml (inline requests)".to_string(),
+                scenario::parse_inline_requests(items)?,
+            ),
+        }
+    } else if let Some(file) = &spec.postman {
+        let path = config.resolve_path(file);
+        let label = display(config, &path);
+        let document = parse_document(&read(&path, "Postman collection")?, &path)?;
+        let (scenarios, import_warnings) =
+            postman::import(&document, &label).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
+        warnings.extend(import_warnings);
+        (SourceKind::Postman, label, scenarios)
+    } else {
+        return Err(ConfigError::new(
+            "a source must define one of `openapi`, `workflows`, `requests` or `postman`",
+        ));
+    };
+    scenarios.retain(|s| {
+        filter.allows(&s.name)
+            || (!filter.include.is_empty()
+                && filter.include.iter().any(|p| openapi::glob_match(p, &s.id))
+                && !filter.exclude.iter().any(|p| openapi::glob_match(p, &s.id)))
+    });
+    for s in &mut scenarios {
+        s.tags.extend(spec.tags.iter().cloned());
+    }
+    Ok((kind, label, scenarios, warnings))
+}
+
+/// Loads every configured source. Fails on anything that would make the run
+/// misleading (duplicate ids, variables that nothing defines).
+pub fn load(config: &Config) -> Result<Loaded, ConfigError> {
+    let mut loaded = Loaded::default();
+    for spec in &config.sources {
+        let (kind, label, mut scenarios, warnings) = load_source(config, spec)?;
+        if let Some(source_rules) = &spec.compare {
+            for s in &mut scenarios {
+                s.comparison = Some(match &s.comparison {
+                    Some(own) => source_rules.merged(own),
+                    None => source_rules.clone(),
+                });
+            }
+        }
+        loaded.sources.push(SourceSummary {
+            kind,
+            label,
+            scenarios: scenarios.len(),
+        });
+        loaded.warnings.extend(warnings);
+        loaded.scenarios.extend(scenarios);
+    }
+
+    let mut seen = std::collections::HashMap::new();
+    for s in &loaded.scenarios {
+        if let Some(previous) = seen.insert(s.id.clone(), s.source.file.clone()) {
+            return Err(ConfigError::new(format!(
+                "two scenarios share the id `{}` ({} and {})",
+                s.id,
+                previous.unwrap_or_else(|| "inline".into()),
+                s.source.file.clone().unwrap_or_else(|| "inline".into())
+            ))
+            .hint("give one of them an explicit `id`"));
+        }
+    }
+
+    // A variable is usable only if both environments will have it.
+    let envs = &config.environments;
+    let shared: Vec<&str> = envs
+        .baseline
+        .variables
+        .keys()
+        .filter(|k| envs.candidate.variables.contains_key(*k))
+        .map(|k| k.as_str())
+        .collect();
+    for s in &loaded.scenarios {
+        if let Some((step, name)) = s.undefined_variables(&shared).into_iter().next() {
+            let one_sided = envs.baseline.variables.contains_key(&name) != envs.candidate.variables.contains_key(&name);
+            let mut err = ConfigError::new(format!(
+                "scenario `{}`: step `{step}` uses `{{{{{name}}}}}`, which nothing defines",
+                s.name
+            ));
+            if let Some(file) = &s.source.file {
+                err = err.in_file(config.resolve_path(file));
+            }
+            return Err(err.hint(if one_sided {
+                format!("`{name}` is set for only one environment; define it under both environments' `variables`")
+            } else {
+                format!("add `{name}` to the scenario's `variables`, to both environments' `variables`, or `extract` it in an earlier step")
+            }));
+        }
+        if s.source.kind == SourceKind::Workflow && s.state_verified() == Some(false) {
+            loaded.warnings.push(format!(
+                "workflow `{}` ends on a mutation that is never read back. Matching responses do not prove matching state — add a follow-up GET.",
+                s.name
+            ));
+        }
+    }
+    if loaded.scenarios.is_empty() {
+        loaded
+            .warnings
+            .push("no scenarios found — add `sources` to parity.yaml (an OpenAPI document, workflows or requests)".to_string());
+    }
+    Ok(loaded)
+}

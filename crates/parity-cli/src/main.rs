@@ -1,0 +1,872 @@
+//! `parity` — behavioural regression testing for APIs.
+
+mod init;
+mod ui;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use parity_engine::config::{Config, ConfigError, PolicyAction, SourceSpec, DEFAULT_CONFIG_FILE};
+use parity_engine::report::{exit, GitInfo, Outcome, Report};
+use parity_engine::runner::{self, Event, RunOptions};
+use parity_engine::scenario::Scenario;
+use parity_engine::sources::{self, openapi::glob_match, Loaded};
+use parity_engine::transport::{HttpOptions, HttpTransport};
+use parity_engine::{render, upload};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+use ui::{ColorChoice, Style};
+
+const DEFAULT_API_URL: &str = "https://parity.x1991labs.com";
+
+#[derive(Parser)]
+#[command(
+    name = "parity",
+    version,
+    about = "Your code changed. Did its behaviour?",
+    long_about = "Parity compares how two versions of an API actually behave and reports the differences.\n\nIt runs entirely on your machine or CI runner. No account is required.",
+    after_help = "Exit codes:\n  0  no policy violation\n  1  behavioural changes\n  2  environment errors (nothing can be concluded about behaviour)\n  3  invalid configuration or usage\n  4  inconclusive, or nothing was compared\n  130  cancelled\n\nDocs: https://parity.x1991labs.com/docs"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+
+    /// Colour output: auto, always or never (NO_COLOR is honoured)
+    #[arg(long, global = true, value_enum, default_value = "auto")]
+    color: ColorChoice,
+
+    /// Shorthand for --color never
+    #[arg(long, global = true)]
+    no_color: bool,
+
+    /// Only print the result
+    #[arg(short, long, global = true)]
+    quiet: bool,
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum Command {
+    /// Create parity.yaml and an example workflow
+    Init(init::InitArgs),
+    /// Compare the behaviour of the baseline and candidate environments
+    Compare(CompareArgs),
+    /// Check the configuration and scenario sources without sending requests
+    Validate(ValidateArgs),
+    /// Render an existing report (terminal, Markdown, JUnit, HTML or JSON)
+    Report(ReportArgs),
+    /// Send a report to a hosted Parity workspace (optional)
+    Upload(UploadArgs),
+}
+
+#[derive(Args, Clone, Default)]
+struct SourceArgs {
+    /// Configuration file
+    #[arg(short, long, env = "PARITY_CONFIG", value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Baseline environment URL (overrides the configuration)
+    #[arg(long, env = "PARITY_BASELINE_URL", value_name = "URL")]
+    baseline: Option<String>,
+
+    /// Candidate environment URL (overrides the configuration)
+    #[arg(long, env = "PARITY_CANDIDATE_URL", value_name = "URL")]
+    candidate: Option<String>,
+
+    /// Add an OpenAPI 3.x document as a scenario source
+    #[arg(long, value_name = "FILE")]
+    openapi: Vec<String>,
+
+    /// Add a workflow file or directory as a scenario source
+    #[arg(long, value_name = "PATH")]
+    workflows: Vec<String>,
+
+    /// Add a requests file as a scenario source
+    #[arg(long, value_name = "FILE")]
+    requests: Vec<String>,
+
+    /// Add a Postman collection (v2.1) as a scenario source
+    #[arg(long, value_name = "FILE")]
+    postman: Vec<String>,
+
+    /// Seed for scenario generation
+    #[arg(long, value_name = "N")]
+    seed: Option<u64>,
+
+    /// Upper bound on generated scenarios
+    #[arg(long, value_name = "N")]
+    max_scenarios: Option<usize>,
+
+    /// Only scenarios whose name or id matches (glob with *, repeatable)
+    #[arg(short, long, value_name = "PATTERN")]
+    filter: Vec<String>,
+
+    /// Only scenarios with this tag (repeatable)
+    #[arg(long, value_name = "TAG")]
+    tag: Vec<String>,
+}
+
+#[derive(Args)]
+struct CompareArgs {
+    #[command(flatten)]
+    source: SourceArgs,
+
+    /// Revision (commit SHA, tag) deployed as the baseline
+    #[arg(long, env = "PARITY_BASELINE_REVISION", value_name = "REV")]
+    baseline_revision: Option<String>,
+
+    /// Revision (commit SHA, tag) deployed as the candidate
+    #[arg(long, env = "PARITY_CANDIDATE_REVISION", value_name = "REV")]
+    candidate_revision: Option<String>,
+
+    /// Number of scenarios executed at once
+    #[arg(long, value_name = "N")]
+    concurrency: Option<usize>,
+
+    /// Per-request timeout in milliseconds
+    #[arg(long, value_name = "MS")]
+    timeout_ms: Option<u64>,
+
+    /// Show what would run without sending any request
+    #[arg(long)]
+    dry_run: bool,
+
+    /// Authorise mutating requests (POST, PUT, PATCH, DELETE) against non-local environments.
+    /// Only use this with disposable test environments.
+    #[arg(long)]
+    allow_mutations: bool,
+
+    /// Where to write the JSON report
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+
+    /// Print the JSON report to stdout (human output moves to stderr)
+    #[arg(long)]
+    json: bool,
+
+    /// Also write a self-contained HTML report
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
+
+    /// Also write a JUnit XML report
+    #[arg(long, value_name = "FILE")]
+    junit: Option<PathBuf>,
+
+    /// Also write a Markdown summary (appends when the file is $GITHUB_STEP_SUMMARY)
+    #[arg(long, value_name = "FILE")]
+    summary: Option<PathBuf>,
+
+    /// Write `key=value` results (verdict, exit_code, counts) to a file, e.g. $GITHUB_OUTPUT
+    #[arg(long, value_name = "FILE")]
+    outputs: Option<PathBuf>,
+
+    /// Non-interactive output for automation: no progress line, GitHub annotations when available
+    #[arg(long, env = "CI", value_parser = clap::builder::FalseyValueParser::new())]
+    ci: bool,
+
+    /// Override a policy, e.g. --policy unexpected_changes=warn (repeatable)
+    #[arg(long, value_name = "NAME=ACTION")]
+    policy: Vec<String>,
+
+    /// Reuse a previous run's nonce to reproduce it exactly
+    #[arg(long, value_name = "NONCE")]
+    nonce: Option<String>,
+
+    /// Pull request number to record in the report
+    #[arg(long, env = "PARITY_PULL_REQUEST", value_name = "N")]
+    pull_request: Option<u64>,
+
+    /// Print every difference and every scenario
+    #[arg(short, long)]
+    verbose: bool,
+
+    /// Upload the report to a hosted workspace afterwards (needs PARITY_TOKEN)
+    #[arg(long)]
+    upload: bool,
+
+    /// Hosted workspace URL for --upload
+    #[arg(long, env = "PARITY_API_URL", value_name = "URL", default_value = DEFAULT_API_URL)]
+    api_url: String,
+}
+
+#[derive(Args)]
+struct ValidateArgs {
+    #[command(flatten)]
+    source: SourceArgs,
+
+    /// List every scenario
+    #[arg(long)]
+    list: bool,
+
+    /// Print the result as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum ReportFormat {
+    Pretty,
+    Markdown,
+    Junit,
+    Html,
+    Json,
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Report file
+    #[arg(value_name = "FILE", default_value = ".parity/report.json")]
+    file: PathBuf,
+
+    #[arg(short, long, value_enum, default_value = "pretty")]
+    format: ReportFormat,
+
+    /// Write to a file instead of stdout
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+
+    /// Write an HTML report next to the JSON one and open it in a browser
+    #[arg(long)]
+    open: bool,
+
+    /// Exit with the report's policy exit code instead of 0
+    #[arg(long)]
+    exit_code: bool,
+
+    /// Print every difference and every scenario
+    #[arg(short, long)]
+    verbose: bool,
+}
+
+#[derive(Args)]
+struct UploadArgs {
+    /// Report file
+    #[arg(value_name = "FILE", default_value = ".parity/report.json")]
+    file: PathBuf,
+
+    /// Hosted workspace URL
+    #[arg(long, env = "PARITY_API_URL", value_name = "URL", default_value = DEFAULT_API_URL)]
+    api_url: String,
+}
+
+fn main() -> ExitCode {
+    // Usage errors exit 3 (clap's default of 2 would read as "environment error" to CI).
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let informational = matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            );
+            let _ = error.print();
+            return ExitCode::from(if informational { 0 } else { exit::CONFIG as u8 });
+        }
+    };
+    let color = if cli.no_color { ColorChoice::Never } else { cli.color };
+    let code = match cli.command {
+        Command::Init(args) => init::run(args, &Style::detect(color, false, cli.quiet, false)),
+        Command::Validate(args) => validate(args, color, cli.quiet),
+        Command::Report(args) => report(args, color, cli.quiet),
+        Command::Compare(args) => runtime().block_on(compare(args, color, cli.quiet)),
+        Command::Upload(args) => runtime().block_on(upload_command(args, color, cli.quiet)),
+    };
+    ExitCode::from(code.clamp(0, 255) as u8)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start the async runtime")
+}
+
+// ───────────────────────────── configuration ─────────────────────────────
+
+fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
+    let explicit = args.config.clone();
+    let path = explicit.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
+    let has_inline_sources = !(args.openapi.is_empty() && args.workflows.is_empty() && args.requests.is_empty() && args.postman.is_empty());
+    let mut config = if path.exists() || explicit.is_some() {
+        Config::load(&path)?
+    } else if has_inline_sources {
+        // Config-less use: everything comes from flags.
+        Config::default()
+    } else {
+        return Err(ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(
+            "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml",
+        ));
+    };
+    if let Some(url) = &args.baseline {
+        config.environments.baseline.url = url.clone();
+    }
+    if let Some(url) = &args.candidate {
+        config.environments.candidate.url = url.clone();
+    }
+    // Paths given on the command line are relative to the working directory, not the config file.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let absolute = |p: &String| cwd.join(p).to_string_lossy().into_owned();
+    for file in &args.openapi {
+        config.sources.push(SourceSpec {
+            openapi: Some(absolute(file)),
+            ..Default::default()
+        });
+    }
+    for path in &args.workflows {
+        config.sources.push(SourceSpec {
+            workflows: Some(absolute(path)),
+            ..Default::default()
+        });
+    }
+    for file in &args.requests {
+        config.sources.push(SourceSpec {
+            requests: Some(parity_engine::config::RequestsSource::File(absolute(file))),
+            ..Default::default()
+        });
+    }
+    for file in &args.postman {
+        config.sources.push(SourceSpec {
+            postman: Some(absolute(file)),
+            ..Default::default()
+        });
+    }
+    config.collect_auth_secrets();
+    if let Some(seed) = args.seed {
+        config.generation.seed = seed;
+    }
+    if let Some(max) = args.max_scenarios {
+        config.generation.max_scenarios = max;
+    }
+    config.validate()?;
+    Ok(config)
+}
+
+fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
+    if !args.filter.is_empty() {
+        let patterns: Vec<String> = args
+            .filter
+            .iter()
+            .map(|f| if f.contains('*') { f.clone() } else { format!("*{f}*") })
+            .collect();
+        loaded
+            .scenarios
+            .retain(|s| patterns.iter().any(|p| glob_match(p, &s.name) || glob_match(p, &s.id)));
+    }
+    if !args.tag.is_empty() {
+        loaded
+            .scenarios
+            .retain(|s| args.tag.iter().any(|t| s.tags.iter().any(|st| st.eq_ignore_ascii_case(t))));
+    }
+    loaded
+}
+
+fn apply_policy_overrides(config: &mut Config, overrides: &[String]) -> Result<(), ConfigError> {
+    for item in overrides {
+        let (name, action) = item
+            .split_once('=')
+            .ok_or_else(|| ConfigError::new(format!("--policy `{item}` must look like name=action")))?;
+        let action = match action.trim() {
+            "fail" => PolicyAction::Fail,
+            "warn" => PolicyAction::Warn,
+            "ignore" => PolicyAction::Ignore,
+            other => {
+                return Err(ConfigError::new(format!(
+                    "unknown policy action `{other}` (use fail, warn or ignore)"
+                )))
+            }
+        };
+        match name.trim() {
+            "unexpected_changes" => config.policy.unexpected_changes = action,
+            "environment_errors" => config.policy.environment_errors = action,
+            "inconclusive" => config.policy.inconclusive = action,
+            other => {
+                return Err(ConfigError::new(format!("unknown policy `{other}`"))
+                    .hint("policies are unexpected_changes, environment_errors and inconclusive"))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn git_info(pull_request: Option<u64>) -> Option<GitInfo> {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let git_ref = var("GITHUB_REF");
+    let from_ref = git_ref
+        .as_deref()
+        .and_then(|r| r.strip_prefix("refs/pull/"))
+        .and_then(|r| r.split('/').next())
+        .and_then(|n| n.parse().ok());
+    let run_url = match (var("GITHUB_SERVER_URL"), var("GITHUB_REPOSITORY"), var("GITHUB_RUN_ID")) {
+        (Some(server), Some(repo), Some(run)) => Some(format!("{server}/{repo}/actions/runs/{run}")),
+        _ => None,
+    };
+    let info = GitInfo {
+        repository: var("GITHUB_REPOSITORY"),
+        git_ref: var("GITHUB_HEAD_REF").or(git_ref),
+        pull_request: pull_request.or(from_ref),
+        workflow_run_url: run_url,
+    };
+    (!info.is_empty()).then_some(info)
+}
+
+fn write_file(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn describe_sources(loaded: &Loaded, total: usize) -> String {
+    let n = loaded.sources.len();
+    format!("{total} from {n} source{}", if n == 1 { "" } else { "s" })
+}
+
+// ───────────────────────────── compare ─────────────────────────────
+
+async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
+    let style = Style::detect(color, args.ci, quiet, args.json);
+    let mut config = match load_config(&args.source) {
+        Ok(c) => c,
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    if let Err(e) = config
+        .require_urls()
+        .and_then(|_| apply_policy_overrides(&mut config, &args.policy))
+    {
+        style.config_error(&e);
+        return exit::CONFIG;
+    }
+    if let Some(rev) = args.baseline_revision.clone().filter(|r| !r.is_empty()) {
+        config.environments.baseline.revision = Some(rev);
+    }
+    if let Some(rev) = args.candidate_revision.clone().filter(|r| !r.is_empty()) {
+        config.environments.candidate.revision = Some(rev);
+    }
+    if let Some(n) = args.concurrency {
+        config.execution.concurrency = n;
+    }
+    if let Some(ms) = args.timeout_ms {
+        config.execution.timeout_ms = ms;
+    }
+    let token = std::env::var("PARITY_TOKEN").ok().filter(|t| !t.is_empty());
+    if let Some(token) = &token {
+        config.add_secret(token.clone());
+    }
+    if let Err(e) = config.validate() {
+        style.config_error(&e);
+        return exit::CONFIG;
+    }
+
+    let loaded = match sources::load(&config) {
+        Ok(l) => select(l, &args.source),
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    for warning in &loaded.warnings {
+        style.warn(warning);
+    }
+    let scenarios: &[Scenario] = &loaded.scenarios;
+
+    let redactor = parity_engine::redact::Redactor::new(&config.redaction, &config.secrets).expect("validated above");
+    let env = &config.environments;
+    ui::header(
+        &style,
+        &runner::display_url(&redactor, &env.baseline.url),
+        &runner::display_url(&redactor, &env.candidate.url),
+        env.baseline.revision.as_deref(),
+        env.candidate.revision.as_deref(),
+        &format!(
+            "{} · seed {} · concurrency {}{}",
+            describe_sources(&loaded, scenarios.len()),
+            config.generation.seed,
+            config.execution.concurrency,
+            if args.dry_run { " · dry run" } else { "" }
+        ),
+    );
+    if env.baseline.url.trim_end_matches('/') == env.candidate.url.trim_end_matches('/') && !args.dry_run {
+        style.warn("baseline and candidate point at the same URL; every scenario will be unchanged by construction");
+    }
+
+    let transport = match HttpTransport::new(HttpOptions {
+        timeout: Duration::from_millis(config.execution.timeout_ms),
+        baseline_timeout: env.baseline.timeout_ms.map(Duration::from_millis),
+        candidate_timeout: env.candidate.timeout_ms.map(Duration::from_millis),
+        max_response_bytes: config.execution.max_response_bytes,
+        connect_retries: config.execution.retries,
+    }) {
+        Ok(t) => t,
+        Err(e) => {
+            style.error(&e, None);
+            return exit::CONFIG;
+        }
+    };
+
+    // Ctrl-C cancels cleanly (teardown still runs); a second Ctrl-C exits immediately.
+    let cancel = CancellationToken::new();
+    {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                eprintln!("\ncancelling — finishing teardown (press Ctrl-C again to abort)");
+                cancel.cancel();
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    std::process::exit(exit::CANCELLED);
+                }
+            }
+        });
+    }
+
+    let (changed, errors) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let on_event = |event: Event| {
+        if let Event::ScenarioFinished {
+            completed, total, outcome, ..
+        } = event
+        {
+            match outcome {
+                Outcome::Changed => {
+                    changed.fetch_add(1, Ordering::Relaxed);
+                }
+                Outcome::Error => {
+                    errors.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            style.progress(&format!(
+                "  {}  {}",
+                style.dim(&format!("{completed}/{total}")),
+                style.dim(&format!(
+                    "{} changed · {} errors",
+                    changed.load(Ordering::Relaxed),
+                    errors.load(Ordering::Relaxed)
+                ))
+            ));
+        }
+    };
+    let options = RunOptions {
+        dry_run: args.dry_run,
+        allow_mutations: args.allow_mutations,
+        nonce: args.nonce.clone(),
+        git: git_info(args.pull_request),
+    };
+    let report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
+        Ok(r) => r,
+        Err(e) => {
+            style.clear_progress();
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    style.clear_progress();
+
+    ui::print_report(&style, &report, args.verbose);
+
+    // Artefacts.
+    let output = args.output.clone().unwrap_or_else(|| config.resolve_path(&config.report.output));
+    let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+    let mut written = Vec::new();
+    let mut failed = false;
+    let mut save = |path: &Path, contents: &str, label: &str| match write_file(path, contents) {
+        Ok(()) => written.push(format!("{label}  {}", path.display().to_string().trim_start_matches("./"))),
+        Err(e) => {
+            style.error(&e, None);
+            failed = true;
+        }
+    };
+    save(&output, &json, "report ");
+    if let Some(path) = &args.html {
+        save(path, &render::html(&report), "html   ");
+    }
+    if let Some(path) = &args.junit {
+        save(path, &render::junit(&report), "junit  ");
+    }
+    if let Some(path) = &args.summary {
+        let markdown = render::markdown(&report);
+        // The GitHub job summary file is shared by every step: append, never truncate.
+        let result = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(markdown.as_bytes())
+        });
+        match result {
+            Ok(()) => written.push(format!("summary  {}", path.display())),
+            Err(e) => {
+                style.error(&format!("cannot write {}: {e}", path.display()), None);
+                failed = true;
+            }
+        }
+    }
+    if let Some(path) = &args.outputs {
+        let s = &report.summary;
+        let lines = format!(
+            "verdict={}\nexit_code={}\ntotal={}\nunchanged={}\nchanged={}\nerrors={}\ninconclusive={}\nskipped={}\nrun_id={}\nreport={}\n",
+            if report.policy.exit_code == exit::PASS { "pass" } else { "fail" },
+            report.policy.exit_code,
+            s.total,
+            s.unchanged,
+            s.changed,
+            s.errors,
+            s.inconclusive,
+            s.skipped,
+            report.run.id,
+            output.display()
+        );
+        let result = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(lines.as_bytes())
+        });
+        if let Err(e) = result {
+            style.error(&format!("cannot write {}: {e}", path.display()), None);
+            failed = true;
+        }
+    }
+    if !style.quiet {
+        style.line("");
+        for line in &written {
+            style.line(&format!("  {}", style.dim(line)));
+        }
+        if args.html.is_none() && !args.ci && !args.dry_run {
+            style.line(&format!("  {}", style.dim("view     parity report --open")));
+        }
+        style.line("");
+    }
+    if args.ci && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        ui::github_annotations(&report);
+    }
+    if args.json {
+        println!("{json}");
+    }
+
+    if args.upload && !args.dry_run {
+        match &token {
+            None => style.warn(
+                "--upload was requested but PARITY_TOKEN is not set; the report was not uploaded (expected for pull requests from forks)",
+            ),
+            Some(token) => match upload::upload(&report, &args.api_url, token).await {
+                Ok(done) => style.say(&format!(
+                    "  {}",
+                    style.dim(&format!(
+                        "uploaded {}{}",
+                        done.run_url.unwrap_or_default(),
+                        if done.duplicate { " (already present)" } else { "" }
+                    ))
+                )),
+                // An upload problem is not a behavioural result and must not change the verdict.
+                Err(e) => style.warn(&format!("upload failed: {e}")),
+            },
+        }
+    }
+
+    if failed && report.policy.exit_code == exit::PASS {
+        return exit::CONFIG;
+    }
+    report.policy.exit_code
+}
+
+// ───────────────────────────── validate ─────────────────────────────
+
+fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
+    let style = Style::detect(color, false, quiet, args.json);
+    let config = match load_config(&args.source) {
+        Ok(c) => c,
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    let loaded = match sources::load(&config) {
+        Ok(l) => select(l, &args.source),
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    let mut warnings = loaded.warnings.clone();
+    let env = &config.environments;
+    for (name, e) in [("baseline", &env.baseline), ("candidate", &env.candidate)] {
+        if e.url.trim().is_empty() {
+            warnings.push(format!(
+                "no URL configured for the {name} environment (pass --{name} when comparing)"
+            ));
+        }
+    }
+    let mutating = loaded.scenarios.iter().filter(|s| s.is_mutating()).count();
+    let blocked: Vec<&str> = [("baseline", &env.baseline), ("candidate", &env.candidate)]
+        .iter()
+        .filter(|(_, e)| !e.url.trim().is_empty() && !e.mutations_allowed())
+        .map(|(n, _)| *n)
+        .collect();
+    if mutating > 0 && !blocked.is_empty() {
+        warnings.push(format!(
+            "{mutating} scenario{} send mutating requests, which are not authorised for the {} environment; they will be skipped unless you set `allow_mutations: true` there",
+            if mutating == 1 { "" } else { "s" },
+            blocked.join(" and ")
+        ));
+    }
+
+    if args.json {
+        let doc = serde_json::json!({
+            "valid": true,
+            "scenarios": loaded.scenarios.len(),
+            "mutating": mutating,
+            "config_fingerprint": runner::config_fingerprint(&config),
+            "sources": loaded.sources.iter().map(|s| serde_json::json!({"kind": s.kind, "label": s.label, "scenarios": s.scenarios})).collect::<Vec<_>>(),
+            "warnings": warnings,
+            "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        return exit::PASS;
+    }
+
+    style.line("");
+    style.line(&format!("  {} configuration is valid", style.green("✓")));
+    for source in &loaded.sources {
+        let kind = format!("{:?}", source.kind).to_lowercase();
+        style.line(&format!(
+            "  {} {:<9} {}  {}",
+            style.green("✓"),
+            kind,
+            source.label,
+            style.dim(&format!("{} scenarios", source.scenarios))
+        ));
+    }
+    style.line("");
+    style.line(&format!(
+        "  {} scenarios selected ({} mutating) · seed {} · {}",
+        loaded.scenarios.len(),
+        mutating,
+        config.generation.seed,
+        style.dim(&runner::config_fingerprint(&config).chars().take(19).collect::<String>())
+    ));
+    if args.list {
+        style.line("");
+        for s in &loaded.scenarios {
+            style.line(&format!("  {}  {}", s.id, style.dim(&s.name)));
+        }
+    }
+    style.line("");
+    for warning in &warnings {
+        style.warn(warning);
+    }
+    exit::PASS
+}
+
+// ───────────────────────────── report / upload ─────────────────────────────
+
+fn read_report(path: &Path, style: &Style) -> Result<Report, i32> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        style.error(
+            &format!("cannot read {}: {e}", path.display()),
+            Some("run `parity compare` first, or pass the path to a report"),
+        );
+        exit::CONFIG
+    })?;
+    Report::from_json(&text).map_err(|e| {
+        style.error(&format!("{}: {e}", path.display()), None);
+        exit::CONFIG
+    })
+}
+
+fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
+    let style = Style::detect(color, false, quiet, false);
+    let report = match read_report(&args.file, &style) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let done = if args.exit_code { report.policy.exit_code } else { exit::PASS };
+
+    if args.open {
+        let path = args.output.clone().unwrap_or_else(|| args.file.with_extension("html"));
+        if let Err(e) = write_file(&path, &render::html(&report)) {
+            style.error(&e, None);
+            return exit::CONFIG;
+        }
+        style.say(&format!("  {} {}", style.dim("html"), path.display()));
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(target_os = "windows") {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        if std::process::Command::new(opener).arg(&path).status().is_err() {
+            style.warn(&format!("could not launch a browser; open {} yourself", path.display()));
+        }
+        return done;
+    }
+
+    let rendered = match args.format {
+        ReportFormat::Pretty => {
+            if let Some(path) = &args.output {
+                style.error(
+                    &format!("--output {} needs --format markdown, junit, html or json", path.display()),
+                    None,
+                );
+                return exit::CONFIG;
+            }
+            let env = &report.run;
+            ui::header(
+                &style,
+                &env.baseline.url,
+                &env.candidate.url,
+                env.baseline.revision.as_deref(),
+                env.candidate.revision.as_deref(),
+                &format!("{} · seed {} · {}", report.summary.total, env.seed, env.started_at),
+            );
+            ui::print_report(&style, &report, args.verbose);
+            style.line("");
+            return done;
+        }
+        ReportFormat::Markdown => render::markdown(&report),
+        ReportFormat::Junit => render::junit(&report),
+        ReportFormat::Html => render::html(&report),
+        ReportFormat::Json => serde_json::to_string_pretty(&report).unwrap_or_default(),
+    };
+    match &args.output {
+        Some(path) => {
+            if let Err(e) = write_file(path, &rendered) {
+                style.error(&e, None);
+                return exit::CONFIG;
+            }
+        }
+        None => println!("{rendered}"),
+    }
+    done
+}
+
+async fn upload_command(args: UploadArgs, color: ColorChoice, quiet: bool) -> i32 {
+    let style = Style::detect(color, false, quiet, false);
+    let report = match read_report(&args.file, &style) {
+        Ok(r) => r,
+        Err(code) => return code,
+    };
+    let Some(token) = std::env::var("PARITY_TOKEN").ok().filter(|t| !t.is_empty()) else {
+        style.error(
+            "PARITY_TOKEN is not set",
+            Some("create a project token in the workspace under Settings → Tokens and export it as PARITY_TOKEN"),
+        );
+        return exit::CONFIG;
+    };
+    match upload::upload(&report, &args.api_url, &token).await {
+        Ok(done) => {
+            style.say(&format!(
+                "  {} uploaded {}{}",
+                style.green("✓"),
+                done.run_url.unwrap_or_else(|| report.run.id.clone()),
+                if done.duplicate {
+                    style.dim(" (already present)")
+                } else {
+                    String::new()
+                }
+            ));
+            exit::PASS
+        }
+        Err(e) => {
+            style.error(&e, None);
+            exit::ENVIRONMENT
+        }
+    }
+}

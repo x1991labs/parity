@@ -1,0 +1,411 @@
+//! Redaction of secrets and sensitive fields before anything leaves the process.
+//!
+//! Comparison always runs on the real values; redaction is applied to what is
+//! written into reports and terminal output. Three layers:
+//!
+//! 1. header names (`authorization`, `cookie`, …),
+//! 2. JSON member names (`password`, `api_key`, …) and configured JSONPaths,
+//! 3. literal secret values known to the run (from `${ENV}` interpolation and
+//!    `auth:` blocks), scrubbed from every string wherever they appear.
+
+use crate::config::{ConfigError, Redaction};
+use crate::diff::Difference;
+use crate::jsonpath::{JsonPath, PathElem, PathSet};
+use indexmap::IndexMap;
+use serde_json::Value;
+
+pub const REDACTED: &str = "[REDACTED]";
+
+const DEFAULT_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "x-auth-token",
+    "x-csrf-token",
+    "x-amz-security-token",
+];
+
+/// Matched against member names lower-cased with `-` and `_` removed, as a suffix.
+const DEFAULT_FIELDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "authorization",
+    "cardnumber",
+    "cvv",
+    "cvc",
+    "ssn",
+];
+
+const SENSITIVE_QUERY: &[&str] = &["token", "key", "apikey", "secret", "password", "signature", "sig", "accesstoken"];
+
+#[derive(Debug, Clone)]
+pub struct Redactor {
+    headers: Vec<String>,
+    fields: Vec<String>,
+    paths: PathSet,
+    secrets: Vec<String>,
+}
+
+fn normalise(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+impl Redactor {
+    pub fn new(config: &Redaction, secrets: &[String]) -> Result<Self, ConfigError> {
+        let mut headers: Vec<String> = DEFAULT_HEADERS.iter().map(|s| s.to_string()).collect();
+        headers.extend(config.headers.iter().map(|h| h.to_ascii_lowercase()));
+        let mut fields: Vec<String> = DEFAULT_FIELDS.iter().map(|s| s.to_string()).collect();
+        fields.extend(config.fields.iter().map(|f| normalise(f)));
+        // Longest first, and ignore trivially short values that would shred unrelated text.
+        let mut secrets: Vec<String> = secrets.iter().filter(|s| s.len() >= 6).cloned().collect();
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        secrets.dedup();
+        Ok(Redactor {
+            headers,
+            fields,
+            paths: PathSet::parse(&config.paths).map_err(|e| ConfigError::new(e.to_string()))?,
+            secrets,
+        })
+    }
+
+    pub fn has_secrets(&self) -> bool {
+        !self.secrets.is_empty()
+    }
+
+    pub fn is_sensitive_header(&self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        self.headers.contains(&lower)
+    }
+
+    pub fn is_sensitive_field(&self, name: &str) -> bool {
+        let n = normalise(name);
+        self.fields.iter().any(|f| n.ends_with(f.as_str()))
+    }
+
+    fn is_sensitive_path(&self, path: &[PathElem]) -> bool {
+        if self.paths.matches(path) {
+            return true;
+        }
+        path.iter()
+            .any(|elem| matches!(elem, PathElem::Key(k) if self.is_sensitive_field(k)))
+    }
+
+    /// Scrubs literal secrets from free text.
+    pub fn text(&self, input: &str) -> String {
+        let mut out = input.to_string();
+        for secret in &self.secrets {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), REDACTED);
+            }
+        }
+        out
+    }
+
+    pub fn headers(&self, headers: &[(String, String)]) -> IndexMap<String, String> {
+        let mut out = IndexMap::new();
+        for (name, value) in headers {
+            let key = name.to_ascii_lowercase();
+            let value = if self.is_sensitive_header(&key) {
+                REDACTED.to_string()
+            } else {
+                self.text(value)
+            };
+            match out.get_mut(&key) {
+                Some(existing) => {
+                    let existing: &mut String = existing;
+                    if existing != REDACTED {
+                        existing.push_str(", ");
+                        existing.push_str(&value);
+                    }
+                }
+                None => {
+                    out.insert(key, value);
+                }
+            }
+        }
+        out
+    }
+
+    /// Strips credentials from a URL and redacts sensitive query parameters.
+    pub fn url(&self, raw: &str) -> String {
+        let Ok(mut parsed) = url::Url::parse(raw) else {
+            return self.text(raw);
+        };
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        if parsed.query().is_some() {
+            let pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .map(|(k, v)| {
+                    let n = normalise(&k);
+                    let sensitive = SENSITIVE_QUERY.iter().any(|s| n == *s || n.ends_with(s)) || self.is_sensitive_field(&k);
+                    (k.to_string(), if sensitive { REDACTED.to_string() } else { v.to_string() })
+                })
+                .collect();
+            parsed.query_pairs_mut().clear().extend_pairs(pairs);
+        }
+        self.text(parsed.as_str())
+    }
+
+    /// Redacts a JSON document rooted at `$`.
+    pub fn body(&self, value: &Value) -> Value {
+        let mut path = Vec::new();
+        self.walk(value, &mut path)
+    }
+
+    fn walk(&self, value: &Value, path: &mut Vec<PathElem>) -> Value {
+        if !path.is_empty() && self.is_sensitive_leaf(path) && !value.is_null() {
+            return Value::String(REDACTED.to_string());
+        }
+        match value {
+            Value::String(s) => Value::String(self.text(s)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        path.push(PathElem::Index(i));
+                        let out = self.walk(v, path);
+                        path.pop();
+                        out
+                    })
+                    .collect(),
+            ),
+            Value::Object(map) => {
+                let mut out = serde_json::Map::with_capacity(map.len());
+                for (k, v) in map {
+                    path.push(PathElem::Key(k.clone()));
+                    out.insert(k.clone(), self.walk(v, path));
+                    path.pop();
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn is_sensitive_leaf(&self, path: &[PathElem]) -> bool {
+        if self.paths.matches(path) {
+            return true;
+        }
+        matches!(path.last(), Some(PathElem::Key(k)) if self.is_sensitive_field(k))
+    }
+
+    /// Redacts the values carried by a difference. The location and kind of
+    /// the difference stay visible; only the values are withheld.
+    pub fn difference(&self, diff: &mut Difference) {
+        use crate::diff::Location;
+        let sensitive = match diff.location {
+            Location::Header => self.is_sensitive_header(&diff.path),
+            Location::Body => JsonPath::parse(&diff.path)
+                .ok()
+                .and_then(|p| p.to_concrete())
+                .map(|concrete| self.is_sensitive_path(&concrete))
+                .unwrap_or(false),
+            _ => false,
+        };
+        if sensitive {
+            if diff.baseline.as_ref().is_some_and(|v| !v.is_null()) {
+                diff.baseline = Some(Value::String(REDACTED.to_string()));
+            }
+            if diff.candidate.as_ref().is_some_and(|v| !v.is_null()) {
+                diff.candidate = Some(Value::String(REDACTED.to_string()));
+            }
+            diff.delta = None;
+            diff.redacted = true;
+            diff.message = match diff.location {
+                Location::Header => format!("Header `{}` differs (values redacted).", diff.path),
+                _ => format!("`{}` differs (values redacted).", diff.path),
+            };
+            return;
+        }
+        // Not sensitive itself, but it may carry sensitive members or literal secrets.
+        let prefix = if diff.location == Location::Body {
+            JsonPath::parse(&diff.path).ok().and_then(|p| p.to_concrete()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for value in [&mut diff.baseline, &mut diff.candidate].into_iter().flatten() {
+            let mut path = prefix.clone();
+            *value = self.walk_from(value, &mut path);
+        }
+        diff.message = self.text(&diff.message);
+    }
+
+    fn walk_from(&self, value: &Value, path: &mut Vec<PathElem>) -> Value {
+        match value {
+            Value::Object(_) | Value::Array(_) => {
+                // Children are checked against their full paths; the root itself was judged by the caller.
+                match value {
+                    Value::Array(items) => Value::Array(
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| {
+                                path.push(PathElem::Index(i));
+                                let out = self.walk(v, path);
+                                path.pop();
+                                out
+                            })
+                            .collect(),
+                    ),
+                    Value::Object(map) => {
+                        let mut out = serde_json::Map::with_capacity(map.len());
+                        for (k, v) in map {
+                            path.push(PathElem::Key(k.clone()));
+                            out.insert(k.clone(), self.walk(v, path));
+                            path.pop();
+                        }
+                        Value::Object(out)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Value::String(s) => Value::String(self.text(s)),
+            other => other.clone(),
+        }
+    }
+
+    /// Last line of defence: scrub literal secrets from every string in a serialised document.
+    pub fn scrub(&self, value: &mut Value) {
+        if self.secrets.is_empty() {
+            return;
+        }
+        match value {
+            Value::String(s) => {
+                if self.secrets.iter().any(|secret| s.contains(secret.as_str())) {
+                    *s = self.text(s);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.scrub(v)),
+            Value::Object(map) => {
+                let keys: Vec<String> = map
+                    .keys()
+                    .filter(|k| self.secrets.iter().any(|s| k.contains(s.as_str())))
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    if let Some(v) = map.shift_remove(&key) {
+                        map.insert(self.text(&key), v);
+                    }
+                }
+                map.values_mut().for_each(|v| self.scrub(v));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{DifferenceKind, Location};
+    use serde_json::json;
+
+    fn redactor() -> Redactor {
+        Redactor::new(
+            &Redaction {
+                headers: vec!["X-Internal".into()],
+                fields: vec!["iban".into()],
+                paths: vec!["$.customer.email".into()],
+            },
+            &["tok_live_abcdef123456".to_string(), "abc".to_string()],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn redacts_headers_fields_paths_and_literals() {
+        let r = redactor();
+        let headers = r.headers(&[
+            ("Authorization".into(), "Bearer tok_live_abcdef123456".into()),
+            ("X-Internal".into(), "1".into()),
+            ("X-Trace".into(), "t-tok_live_abcdef123456".into()),
+            ("Content-Type".into(), "application/json".into()),
+        ]);
+        assert_eq!(headers["authorization"], REDACTED);
+        assert_eq!(headers["x-internal"], REDACTED);
+        assert_eq!(headers["x-trace"], "t-[REDACTED]");
+        assert_eq!(headers["content-type"], "application/json");
+
+        let body = r.body(&json!({
+            "customer": {"email": "a@b.c", "name": "Ada", "api_key": "k", "IBAN": "DE00"},
+            "items": [{"accessToken": "x", "note": "uses tok_live_abcdef123456", "token_count": 3}],
+            "password": null
+        }));
+        assert_eq!(
+            body,
+            json!({
+                "customer": {"email": REDACTED, "name": "Ada", "api_key": REDACTED, "IBAN": REDACTED},
+                "items": [{"accessToken": REDACTED, "note": "uses [REDACTED]", "token_count": 3}],
+                "password": null
+            })
+        );
+        // Short "secrets" are not scrubbed: that would mangle unrelated text.
+        assert_eq!(r.text("abcabc"), "abcabc");
+    }
+
+    #[test]
+    fn redacts_urls() {
+        let r = redactor();
+        assert_eq!(
+            r.url("https://user:pw@api.example.com/v1/x?api_key=123&limit=5&X-Signature=zz"),
+            "https://api.example.com/v1/x?api_key=%5BREDACTED%5D&limit=5&X-Signature=%5BREDACTED%5D"
+        );
+    }
+
+    #[test]
+    fn redacts_difference_values_but_keeps_the_finding() {
+        let r = redactor();
+        let mut d = Difference {
+            id: String::new(),
+            kind: DifferenceKind::ValueChanged,
+            location: Location::Body,
+            path: "$.customer.api_key".into(),
+            baseline: Some(json!("old-key")),
+            candidate: Some(json!("new-key")),
+            message: "`$.customer.api_key` changed from \"old-key\" to \"new-key\".".into(),
+            delta: None,
+            nondeterministic: false,
+            redacted: false,
+        };
+        r.difference(&mut d);
+        assert!(d.redacted);
+        assert_eq!(d.baseline, Some(json!(REDACTED)));
+        assert!(!d.message.contains("old-key") && !d.message.contains("new-key"));
+
+        let mut d = Difference {
+            id: String::new(),
+            kind: DifferenceKind::FieldRemoved,
+            location: Location::Body,
+            path: "$.account".into(),
+            baseline: Some(json!({"id": 1, "password": "hunter2"})),
+            candidate: None,
+            message: "x".into(),
+            delta: None,
+            nondeterministic: false,
+            redacted: false,
+        };
+        r.difference(&mut d);
+        assert!(!d.redacted);
+        assert_eq!(d.baseline, Some(json!({"id": 1, "password": REDACTED})));
+    }
+
+    #[test]
+    fn scrub_reaches_every_string() {
+        let r = redactor();
+        let mut doc = json!({"a": ["x tok_live_abcdef123456 y"], "tok_live_abcdef123456": {"b": "tok_live_abcdef123456"}});
+        r.scrub(&mut doc);
+        assert!(!doc.to_string().contains("tok_live_abcdef123456"));
+    }
+}

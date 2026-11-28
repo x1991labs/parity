@@ -1,0 +1,14 @@
+# Manually defined single requests.
+requests:
+  - name: Admin statistics
+    path: /admin/stats
+    tags: [admin]
+    expect: { status: 200 }
+    compare:
+      # Counters depend on what else ran; only the shape matters here.
+      body: ignore
+
+  - name: Books, first two
+    path: /products
+    query: { category: books, limit: 2 }
+    tags: [catalog]

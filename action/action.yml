@@ -1,0 +1,136 @@
+name: Parity — API behaviour check
+description: Compare how two versions of an API behave and fail the check on unintended differences.
+author: x1991 Labs
+branding:
+  icon: git-pull-request
+  color: gray-dark
+
+inputs:
+  baseline:
+    description: URL of the baseline environment (the version you trust). Overrides the configuration file.
+    required: false
+  candidate:
+    description: URL of the candidate environment (the version under review). Overrides the configuration file.
+    required: false
+  config:
+    description: Path to the Parity configuration file.
+    required: false
+    default: parity.yaml
+  working-directory:
+    description: Directory to run in. Paths in the configuration resolve relative to the configuration file.
+    required: false
+    default: .
+  baseline-revision:
+    description: Revision deployed as the baseline. Defaults to the pull request base SHA (or the previous commit on push).
+    required: false
+  candidate-revision:
+    description: Revision deployed as the candidate. Defaults to the pull request head SHA (or the pushed commit).
+    required: false
+  args:
+    description: Extra arguments for `parity compare`, e.g. `--filter "workflow:*" --policy inconclusive=fail`.
+    required: false
+    default: ""
+  version:
+    description: Parity release to install, e.g. `v0.1.0`. Ignored when `parity-path` is set.
+    required: false
+    default: latest
+  parity-path:
+    description: Path to an existing `parity` binary. Skips the download.
+    required: false
+  upload-artifact:
+    description: Upload the JSON, HTML and JUnit reports as a workflow artifact.
+    required: false
+    default: "true"
+  artifact-name:
+    description: Name of the uploaded artifact.
+    required: false
+    default: parity-report
+  artifact-retention-days:
+    description: How long GitHub keeps the artifact.
+    required: false
+    default: "14"
+  token:
+    description: >-
+      Optional project token for a hosted Parity workspace. When empty (as it is for pull requests
+      from forks, which do not receive secrets) the upload is skipped and the check still runs.
+    required: false
+  api-url:
+    description: Hosted workspace URL, when `token` is set.
+    required: false
+    default: https://parity.x1991labs.com
+
+outputs:
+  verdict:
+    description: "`pass` or `fail`."
+    value: ${{ steps.compare.outputs.verdict }}
+  exit-code:
+    description: "0 pass · 1 behavioural changes · 2 environment errors · 3 configuration · 4 inconclusive."
+    value: ${{ steps.compare.outputs.exit_code }}
+  changed:
+    description: Number of scenarios with behavioural changes.
+    value: ${{ steps.compare.outputs.changed }}
+  errors:
+    description: Number of scenarios that could not be executed.
+    value: ${{ steps.compare.outputs.errors }}
+  inconclusive:
+    description: Number of inconclusive scenarios.
+    value: ${{ steps.compare.outputs.inconclusive }}
+  report:
+    description: Path to the JSON report.
+    value: ${{ steps.compare.outputs.report_dir }}/report.json
+
+runs:
+  using: composite
+  steps:
+    # Every input reaches the scripts through the environment, never by being
+    # interpolated into shell source: branch names, PR titles and input values
+    # are attacker-controlled on public repositories.
+    - name: Install Parity
+      id: install
+      shell: bash
+      env:
+        PARITY_INPUT_PATH: ${{ inputs.parity-path }}
+        PARITY_INPUT_VERSION: ${{ inputs.version }}
+        PARITY_ACTION_PATH: ${{ github.action_path }}
+      run: bash "$PARITY_ACTION_PATH/install.sh"
+
+    - name: Compare behaviour
+      id: compare
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PARITY_BIN: ${{ steps.install.outputs.bin }}
+        PARITY_INPUT_BASELINE: ${{ inputs.baseline }}
+        PARITY_INPUT_CANDIDATE: ${{ inputs.candidate }}
+        PARITY_INPUT_CONFIG: ${{ inputs.config }}
+        PARITY_INPUT_ARGS: ${{ inputs.args }}
+        PARITY_INPUT_BASELINE_REVISION: ${{ inputs.baseline-revision || github.event.pull_request.base.sha || github.event.before }}
+        PARITY_INPUT_CANDIDATE_REVISION: ${{ inputs.candidate-revision || github.event.pull_request.head.sha || github.sha }}
+        PARITY_INPUT_PULL_REQUEST: ${{ github.event.pull_request.number }}
+        PARITY_TOKEN: ${{ inputs.token }}
+        PARITY_API_URL: ${{ inputs.api-url }}
+        PARITY_ACTION_PATH: ${{ github.action_path }}
+      run: bash "$PARITY_ACTION_PATH/run.sh"
+
+    - name: Upload reports
+      if: ${{ always() && inputs.upload-artifact == 'true' && steps.compare.outputs.report_dir != '' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.compare.outputs.report_dir }}
+        retention-days: ${{ inputs.artifact-retention-days }}
+        if-no-files-found: warn
+
+    # The verdict is applied last so the summary and artifact exist even when the check fails.
+    - name: Apply policy
+      shell: bash
+      env:
+        PARITY_EXIT_CODE: ${{ steps.compare.outputs.exit_code }}
+      run: |
+        case "${PARITY_EXIT_CODE:-3}" in
+          0) echo "Parity: no policy violation." ;;
+          1) echo "::error title=Parity::Behaviour changed. Review the differences in the job summary."; exit 1 ;;
+          2) echo "::error title=Parity::An environment could not be reached. This is an execution failure, not a behavioural result."; exit 2 ;;
+          4) echo "::error title=Parity::The comparison was inconclusive or compared nothing."; exit 4 ;;
+          *) echo "::error title=Parity::Parity could not run (exit ${PARITY_EXIT_CODE:-unknown}). Check the configuration."; exit 3 ;;
+        esac

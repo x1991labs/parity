@@ -1,0 +1,605 @@
+/** Ingestion, project tokens and run artifacts (chunking, encryption at rest, blob stores). */
+import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { setBlobStoreForTests, type BlobStore } from '../src/server/adapters/blob/index.ts';
+import { createPostgresBlobStore } from '../src/server/adapters/blob/postgres.ts';
+import { createR2BlobStore } from '../src/server/adapters/blob/r2.ts';
+import { BlobStoreError } from '../src/server/adapters/blob/types.ts';
+import { chunkKey, drainBlobPurgeQueue, packArtifacts } from '../src/server/artifacts.ts';
+import { flushBackground } from '../src/server/background.ts';
+import { dataKey, decryptJson, encryptJson } from '../src/server/crypto.ts';
+import { query } from '../src/server/db.ts';
+import { config } from '../src/server/env.ts';
+import { canonicalJson, stripUrlCredentials } from '../src/server/ingest.ts';
+import {
+  actor,
+  auditActions,
+  call,
+  createProject,
+  createToken,
+  difference,
+  ingest,
+  makeReport,
+  resetDb,
+  scenario,
+  setPlan,
+  shutdown,
+  step,
+  workspace,
+} from './helpers.ts';
+
+beforeEach(resetDb);
+afterAll(shutdown);
+
+const MARKER = 'PLAINTEXT-MARKER-7f3a9c';
+const count = async (table: string): Promise<number> => (await query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table}`))[0]!.n;
+
+/** An S3-compatible server in memory, behind an injected fetch. */
+function fakeS3() {
+  const objects = new Map<string, Uint8Array>();
+  const requests: { method: string; url: string; headers: Headers }[] = [];
+  const state = { failPutAfter: Infinity, puts: 0, failDeletes: false };
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
+    const key = new URL(req.url).pathname;
+    if (req.method === 'PUT') {
+      if (++state.puts > state.failPutAfter) return new Response('<Error><Code>InternalError</Code></Error>', { status: 500 });
+      objects.set(key, new Uint8Array(await req.arrayBuffer()));
+      return new Response(null, { status: 200 });
+    }
+    if (req.method === 'GET') {
+      const value = objects.get(key);
+      return value ? new Response(value as BodyInit, { status: 200 }) : new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
+    }
+    if (req.method === 'DELETE') {
+      if (state.failDeletes) return new Response('nope', { status: 503 });
+      objects.delete(key);
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 405 });
+  }) as typeof fetch;
+  const store = createR2BlobStore({ accountId: 'acct123', accessKeyId: 'AKIATEST', secretAccessKey: 'secret-value', bucket: 'parity-artifacts', fetch: fetchImpl });
+  return { objects, requests, state, store };
+}
+
+describe('project tokens', () => {
+  test('created once, stored as a hash, listed without the secret', async () => {
+    const { admin, project } = await workspace();
+    const res = await call('POST', `/api/orgs/${admin.orgId}/projects/${project.id}/tokens`, { cookie: admin.cookie, body: { name: 'github' } });
+    expect(res.status).toBe(201);
+    expect(res.body.secret).toMatch(/^pty_[A-Za-z0-9_-]{43}$/);
+    expect(res.body.token).toMatchObject({ name: 'github', scope: 'ingest', prefix: res.body.secret.slice(0, 8), last_used_at: null, revoked_at: null });
+    const rows = await query<Record<string, unknown>>('SELECT * FROM parity.project_tokens WHERE id = $1', [res.body.token.id]);
+    expect(JSON.stringify(rows)).not.toContain(res.body.secret);
+    expect(rows[0]!.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    const list = await call('GET', `/api/orgs/${admin.orgId}/projects/${project.id}/tokens`, { cookie: admin.cookie });
+    expect(list.body.tokens).toHaveLength(2);
+    expect(JSON.stringify(list.body)).not.toContain(res.body.secret.slice(8));
+  });
+
+  test('a token only ever writes to its own project', async () => {
+    const { admin, project, token } = await workspace();
+    const other = await createProject(admin, 'other-api');
+    const res = await ingest(token.secret, makeReport());
+    expect(res.status).toBe(201);
+    expect(await query('SELECT project_id FROM parity.runs')).toEqual([{ project_id: project.id }]);
+    const runs = await call('GET', `/api/orgs/${admin.orgId}/projects/${other.id}/runs`, { cookie: admin.cookie });
+    expect(runs.body.runs).toHaveLength(0);
+    // The token id of one project cannot be revoked through another project.
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/projects/${other.id}/tokens/${token.id}`, { cookie: admin.cookie })).status).toBe(404);
+    expect((await ingest(token.secret, makeReport())).status).toBe(201);
+  });
+
+  test('revocation is immediate and idempotent; last_used_at is recorded', async () => {
+    const { admin, project, token } = await workspace();
+    expect((await ingest(token.secret, makeReport())).status).toBe(201);
+    const used = await call('GET', `/api/orgs/${admin.orgId}/projects/${project.id}/tokens`, { cookie: admin.cookie });
+    expect(used.body.tokens[0].last_used_at).not.toBeNull();
+    const revoked = await call('DELETE', `/api/orgs/${admin.orgId}/projects/${project.id}/tokens/${token.id}`, { cookie: admin.cookie });
+    expect(revoked.body.token.revoked_at).not.toBeNull();
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/projects/${project.id}/tokens/${token.id}`, { cookie: admin.cookie })).status).toBe(200);
+    const res = await ingest(token.secret, makeReport());
+    expect(res.status).toBe(401);
+    expect((await auditActions(admin.orgId)).filter((a) => a.startsWith('token.'))).toEqual(['token.create', 'token.revoke']);
+  });
+
+  test('missing, malformed and unknown credentials are 401', async () => {
+    await workspace();
+    for (const secret of [null, 'nope', 'pty_' + 'A'.repeat(43), 'pty_' + 'x'.repeat(300)]) {
+      expect((await ingest(secret, makeReport())).status).toBe(401);
+    }
+    expect((await ingest(null, makeReport(), { headers: { authorization: 'Basic abc' } })).status).toBe(401);
+    expect(await count('parity.runs')).toBe(0);
+  });
+});
+
+describe('ingest', () => {
+  test('happy path: 201, run URL, light rows, audit entry', async () => {
+    const { admin, project, token } = await workspace();
+    const report = makeReport();
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({ run: { id: expect.stringMatching(/^run_[0-9a-f]{16}$/), url: `http://localhost:3000/app/projects/shop-api/runs/${res.body.run.id}` }, duplicate: false });
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(detail.body.run).toMatchObject({
+      report_run_id: report.run.id,
+      verdict: 'fail',
+      exit_code: 1,
+      seed: 42,
+      baseline: { url: 'https://baseline.example.test', revision: 'base-1' },
+      candidate: { revision: 'cand-1' },
+      pull_request: 7,
+      repository: 'x1991labs/parity',
+      config_fingerprint: 'cfg-aaaa',
+      summary: { total: 2, changed: 1, differences: 2 },
+    });
+    expect(detail.body.project).toMatchObject({ id: project.id, slug: 'shop-api' });
+    expect(detail.body.scenarios.map((s: any) => [s.scenario_id, s.outcome, s.difference_count, s.review?.unreviewed ?? null])).toEqual([
+      ['get-order', 'changed', 2, 2],
+      ['list-orders', 'unchanged', 0, null],
+    ]);
+    expect(detail.body.policy.verdict).toBe('fail');
+    expect(await auditActions(admin.orgId)).toContain('ingest.run');
+  });
+
+  test('same body again → 200 duplicate; key order and whitespace do not matter', async () => {
+    const { token } = await workspace();
+    const report = makeReport();
+    const first = await ingest(token.secret, report);
+    const again = await ingest(token.secret, report);
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual({ run: first.body.run, duplicate: true });
+    const reordered = JSON.stringify(Object.fromEntries(Object.entries(report).reverse()), null, 2);
+    const third = await ingest(token.secret, reordered, { headers: { 'content-type': 'application/json' } });
+    expect(third.status).toBe(200);
+    expect(third.body.duplicate).toBe(true);
+    expect(await count('parity.runs')).toBe(1);
+    expect(await count('parity.blobs')).toBe(1);
+    expect(canonicalJson({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe('{"a":[2,{"c":2,"d":1}],"b":1}');
+  });
+
+  test('same run id with a different body → 409 run_conflict, nothing overwritten', async () => {
+    const { token } = await workspace();
+    const report = makeReport();
+    const first = await ingest(token.secret, report);
+    const changed = { ...report, summary: { ...report.summary, requests: 999 } };
+    const res = await ingest(token.secret, changed);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('run_conflict');
+    expect(await query('SELECT id, requests FROM parity.runs')).toEqual([{ id: first.body.run.id, requests: 4 }]);
+    expect(await count('parity.blobs')).toBe(1);
+  });
+
+  test('two concurrent posts of the same report create exactly one run', async () => {
+    const { token } = await workspace();
+    const report = makeReport();
+    const results = await Promise.all(Array.from({ length: 6 }, () => ingest(token.secret, report)));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 200, 201]);
+    expect(new Set(results.map((r) => r.body.run.id)).size).toBe(1);
+    expect(await count('parity.runs')).toBe(1);
+    expect(await count('parity.scenarios')).toBe(2);
+    // The losers' artifacts were removed again.
+    await flushBackground();
+    expect(await count('parity.blobs')).toBe(1);
+    expect(await count('parity.blob_purge_queue')).toBe(0);
+  });
+
+  test('the same run id in two projects is two runs', async () => {
+    const a = await workspace();
+    const b = await workspace();
+    const report = makeReport();
+    expect((await ingest(a.token.secret, report)).status).toBe(201);
+    expect((await ingest(b.token.secret, report)).status).toBe(201);
+    expect(await count('parity.runs')).toBe(2);
+  });
+
+  test('413: the body limit is enforced on the stream, with or without Content-Length', async () => {
+    const { token } = await workspace();
+    process.env.PARITY_INGEST_MAX_BODY_BYTES = '2048';
+    const big = JSON.stringify({ ...makeReport(), padding: 'x'.repeat(5000) });
+    const declared = await ingest(token.secret, big);
+    expect(declared.status).toBe(413);
+    expect(declared.body.error.code).toBe('payload_too_large');
+    // Chunked upload without a length header: cut off while streaming.
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new TextEncoder().encode('x'.repeat(1024)));
+        if (pulled > 200) controller.close();
+      },
+    });
+    const streamed = await ingest(token.secret, null, { raw: stream as unknown as BodyInit });
+    expect(streamed.status).toBe(413);
+    expect(pulled).toBeLessThan(50);
+    expect(await count('parity.runs')).toBe(0);
+  });
+
+  test('413: more than the scenario limit', async () => {
+    const { token } = await workspace();
+    process.env.PARITY_INGEST_MAX_SCENARIOS = '3';
+    const scenarios = Array.from({ length: 4 }, (_, i) => scenario(`s${i}`, [step('a')]));
+    const res = await ingest(token.secret, makeReport({ scenarios }));
+    expect(res.status).toBe(413);
+    expect(config.limits.ingestScenarios).toBe(3);
+    delete process.env.PARITY_INGEST_MAX_SCENARIOS;
+    expect(config.limits.ingestScenarios).toBe(10_000);
+  });
+
+  test('400: invalid JSON, wrong schema, bad fields, duplicate scenario ids — without echoing the payload', async () => {
+    const { token } = await workspace();
+    const invalid = await ingest(token.secret, `{"schema": "parity.report/v1", "secret": "${MARKER}"`, { headers: { 'content-type': 'application/json' } });
+    expect(invalid.status).toBe(400);
+    expect(JSON.stringify(invalid.body)).not.toContain(MARKER);
+    expect((await ingest(token.secret, '')).status).toBe(400);
+    expect((await ingest(token.secret, { ...makeReport(), schema: 'parity.report/v2' })).status).toBe(400);
+    const bad = makeReport();
+    (bad.run as any).started_at = MARKER;
+    const res = await ingest(token.secret, bad);
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('invalid_request');
+    expect(res.body.error.issues[0].path).toBe('run.started_at');
+    expect(JSON.stringify(res.body)).not.toContain(MARKER);
+    const dup = makeReport({ scenarios: [scenario('same', [step('a')]), scenario('same', [step('b')])] });
+    expect((await ingest(token.secret, dup)).status).toBe(400);
+    expect(await count('parity.runs')).toBe(0);
+    expect(await count('parity.blobs')).toBe(0);
+  });
+
+  test('429 with Retry-After: per-token rate limit', async () => {
+    const { admin, project, token } = await workspace();
+    process.env.PARITY_INGEST_RATE_PER_MIN = '2';
+    expect((await ingest(token.secret, makeReport())).status).toBe(201);
+    expect((await ingest(token.secret, makeReport())).status).toBe(201);
+    const limited = await ingest(token.secret, makeReport());
+    expect(limited.status).toBe(429);
+    expect(limited.body.error).toMatchObject({ code: 'rate_limited', retry_after: expect.any(Number) });
+    expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+    // Another token has its own budget.
+    const second = await createToken(admin, project.id);
+    expect((await ingest(second.secret, makeReport())).status).toBe(201);
+  });
+
+  test('sensitive headers are redacted again on the server, and URL credentials are stripped', async () => {
+    const { admin, token } = await workspace();
+    const leaky = step('get', [difference('h1', { location: 'header', path: 'Set-Cookie', baseline: 'sid=one', candidate: 'sid=two' }), difference('d1')]);
+    leaky.baseline!.request!.headers = { Authorization: 'Bearer live-secret', 'X-Api-Key': 'key-1', accept: 'application/json', Cookie: 'a=b', 'Proxy-Authorization': 'Basic zzz', 'x-auth-token': 't' };
+    leaky.baseline!.request!.url = 'https://user:hunter2@baseline.example.test/orders/1';
+    leaky.candidate!.response!.headers = { 'set-cookie': 'sid=two', 'content-type': 'application/json' };
+    const report = makeReport({ scenarios: [scenario('leaky', [leaky])] });
+    report.run.baseline.url = 'https://ci:pw@baseline.example.test';
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(run.body.run.baseline.url).toBe('https://baseline.example.test/');
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    const stored = detail.body.result.steps[0];
+    expect(stored.baseline.request.headers).toEqual({ Authorization: '[REDACTED]', 'X-Api-Key': '[REDACTED]', accept: 'application/json', Cookie: '[REDACTED]', 'Proxy-Authorization': '[REDACTED]', 'x-auth-token': '[REDACTED]' });
+    expect(stored.baseline.request.url).toBe('https://baseline.example.test/orders/1');
+    expect(stored.candidate.response.headers['set-cookie']).toBe('[REDACTED]');
+    expect(stored.differences[0]).toMatchObject({ baseline: '[REDACTED]', candidate: '[REDACTED]', redacted: true });
+    expect(stored.differences[1]).toMatchObject({ baseline: 10, candidate: 12 });
+    for (const secret of ['live-secret', 'hunter2', 'sid=one', 'sid=two', 'key-1']) expect(detail.text).not.toContain(secret);
+    expect(stripUrlCredentials('not a url @')).toBe('not a url @');
+  });
+
+  test('an over-limit scenario has its bodies stripped and is marked truncated', async () => {
+    const { admin, token } = await workspace();
+    process.env.PARITY_INGEST_MAX_SCENARIO_BYTES = '4096';
+    const heavy = step('get', [difference('d1')]);
+    heavy.baseline!.response!.body = { blob: 'x'.repeat(10_000) };
+    heavy.candidate!.response!.body_text = 'y'.repeat(10_000);
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('heavy', [heavy]), scenario('light', [step('ok')])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(run.body.scenarios.map((s: any) => s.truncated)).toEqual([true, false]);
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    const stored = detail.body.result;
+    expect(stored.truncated).toBe(true);
+    expect(stored.steps[0].baseline.response).toMatchObject({ truncated: true, status: 200 });
+    expect(stored.steps[0].baseline.response.body).toBeUndefined();
+    expect(stored.steps[0].candidate.response.body_text).toBeUndefined();
+    expect(stored.steps[0].differences).toHaveLength(1);
+  });
+
+  test('NUL bytes in untrusted strings do not break ingestion', async () => {
+    const { admin, token } = await workspace();
+    const report = makeReport({ scenarios: [scenario('nul', [step('a')], { name: 'bad\u0000name', tags: ['t\u0000ag'] })] });
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(run.body.scenarios[0].name).toBe('bad�name');
+  });
+
+  test('free plan: only the first project ingests; run list paginates newest first with filters', async () => {
+    const { admin, project, token } = await workspace('pro');
+    const second = await createProject(admin, 'second');
+    const secondToken = await createToken(admin, second.id);
+    await setPlan(admin.orgId, 'free');
+    const blocked = await ingest(secondToken.secret, makeReport());
+    expect(blocked.status).toBe(402);
+    expect(blocked.body.error).toMatchObject({ code: 'plan_required', required_plan: 'pro', limit: 'max_projects' });
+    for (let i = 0; i < 5; i++) {
+      const res = await ingest(token.secret, makeReport({ startedAt: `2026-11-2${i}T10:00:00.000Z`, pullRequest: i < 2 ? 11 : 12, ...(i === 4 ? { scenarios: [scenario('ok', [step('a')])] } : {}) }));
+      expect(res.status).toBe(201);
+    }
+    const base = `/api/orgs/${admin.orgId}/projects/${project.id}/runs`;
+    const page1 = await call('GET', `${base}?limit=2`, { cookie: admin.cookie });
+    expect(page1.body.runs.map((r: any) => r.started_at.slice(8, 10))).toEqual(['24', '23']);
+    const page2 = await call('GET', `${base}?limit=2&cursor=${page1.body.next_cursor}`, { cookie: admin.cookie });
+    const page3 = await call('GET', `${base}?limit=2&cursor=${page2.body.next_cursor}`, { cookie: admin.cookie });
+    expect([...page2.body.runs, ...page3.body.runs].map((r: any) => r.started_at.slice(8, 10))).toEqual(['22', '21', '20']);
+    expect(page3.body.next_cursor).toBeNull();
+    expect((await call('GET', `${base}?verdict=pass`, { cookie: admin.cookie })).body.runs).toHaveLength(1);
+    expect((await call('GET', `${base}?pr=11`, { cookie: admin.cookie })).body.runs).toHaveLength(2);
+    expect((await call('GET', `${base}?verdict=maybe`, { cookie: admin.cookie })).status).toBe(400);
+    expect((await call('GET', `${base}?cursor=garbage`, { cookie: admin.cookie })).status).toBe(400);
+    expect((await call('GET', `${base}?limit=0`, { cookie: admin.cookie })).status).toBe(400);
+  });
+});
+
+describe('artifacts', () => {
+  const bigReport = (n = 12) =>
+    makeReport({
+      scenarios: Array.from({ length: n }, (_, i) => {
+        const s = step('get', [difference(`d${i}`)]);
+        s.baseline!.response!.body = { index: i, marker: MARKER, filler: `${i}`.repeat(600) };
+        return scenario(`scenario-${i}`, [s]);
+      }),
+    });
+
+  test('scenarios are packed into several chunks and every one reads back exactly', async () => {
+    const { admin, token } = await workspace();
+    process.env.PARITY_ARTIFACT_CHUNK_BYTES = '4096';
+    const report = bigReport();
+    const res = await ingest(token.secret, report);
+    const runRow = (await query<{ artifact_prefix: string; chunk_count: number; data_key_id: string; artifact_bytes: number }>('SELECT artifact_prefix, chunk_count, data_key_id, artifact_bytes FROM parity.runs'))[0]!;
+    expect(runRow.artifact_prefix).toMatch(new RegExp(`^parity/${admin.orgId}/prj_[0-9a-f]{16}/${res.body.run.id}$`));
+    expect(runRow.chunk_count).toBeGreaterThan(2);
+    expect(runRow.chunk_count).toBeLessThan(12);
+    expect(runRow.data_key_id).toBe('k1');
+    const blobs = await query<{ key: string; size: number }>('SELECT key, size FROM parity.blobs ORDER BY key');
+    expect(blobs.map((b) => b.key).sort()).toEqual(Array.from({ length: runRow.chunk_count }, (_, i) => `${runRow.artifact_prefix}/${i}`).sort());
+    expect(blobs.reduce((n, b) => n + b.size, 0)).toBe(runRow.artifact_bytes);
+    // No payload column exists on scenario rows at all.
+    const columns = (await query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'parity' AND table_name = 'scenarios'")).map((c) => c.column_name);
+    expect(columns).not.toContain('payload');
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(run.body.scenarios).toHaveLength(12);
+    for (const [i, row] of run.body.scenarios.entries()) {
+      const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${row.id}`, { cookie: admin.cookie });
+      expect(detail.status).toBe(200);
+      expect(detail.body.result).toEqual(JSON.parse(JSON.stringify(report.scenarios[i])));
+    }
+  });
+
+  test('packing: target size respected, order preserved, an oversized scenario gets its own chunk', async () => {
+    const items = [{ v: 'a'.repeat(300) }, { v: 'b'.repeat(300) }, { v: 'c'.repeat(5000) }, { v: 'd'.repeat(10) }];
+    const packed = await packArtifacts('parity/o/p/r', items, 1000);
+    expect(packed.placements).toEqual([
+      { chunk_index: 0, chunk_offset: 0 },
+      { chunk_index: 0, chunk_offset: 1 },
+      { chunk_index: 1, chunk_offset: 0 },
+      { chunk_index: 2, chunk_offset: 0 },
+    ]);
+    expect(packed.chunks.map((c) => c.key)).toEqual(['parity/o/p/r/0', 'parity/o/p/r/1', 'parity/o/p/r/2']);
+    expect(await decryptJson(packed.chunks[0]!.bytes, 'parity/o/p/r/0')).toEqual(items.slice(0, 2));
+    expect((await packArtifacts('p', [], 1000)).chunks).toEqual([]);
+  });
+
+  test('encryption: AES-256-GCM with a random IV, bound to its key path, tamper-evident, rotatable', async () => {
+    const value = { secret: MARKER, n: 1 };
+    const a = await encryptJson(value, 'parity/o/p/r/0');
+    const b = await encryptJson(value, 'parity/o/p/r/0');
+    expect(Buffer.from(a.bytes).equals(Buffer.from(b.bytes))).toBe(false); // random IV
+    expect(Buffer.from(a.bytes).includes(MARKER)).toBe(false);
+    expect(await decryptJson(a.bytes, 'parity/o/p/r/0')).toEqual(value);
+    await expect(decryptJson(a.bytes, 'parity/o/p/r/1')).rejects.toThrow(); // moved to another key
+    const flipped = new Uint8Array(a.bytes);
+    flipped[flipped.length - 3]! ^= 1;
+    await expect(decryptJson(flipped, 'parity/o/p/r/0')).rejects.toThrow();
+    // Rotation: a new current key, the old one kept for reading.
+    const oldKey = process.env.PARITY_DATA_KEY!;
+    process.env.PARITY_DATA_KEY = Buffer.alloc(32, 9).toString('base64');
+    process.env.PARITY_DATA_KEY_ID = 'k2';
+    await expect(decryptJson(a.bytes, 'parity/o/p/r/0')).rejects.toThrow(/No data key with id "k1"/);
+    process.env.PARITY_DATA_KEYS_PREVIOUS = `k1:${oldKey}`;
+    expect(await decryptJson(a.bytes, 'parity/o/p/r/0')).toEqual(value);
+    expect((await encryptJson(value, 'x')).keyId).toBe('k2');
+  });
+
+  test('the data key is mandatory in production and must be 32 bytes', () => {
+    const env = process.env as Record<string, string | undefined>;
+    const saved = env.PARITY_DATA_KEY;
+    try {
+      env.PARITY_DATA_KEY = Buffer.alloc(16).toString('base64');
+      expect(() => dataKey()).toThrow(/32 bytes/);
+      delete env.PARITY_DATA_KEY;
+      expect(dataKey().id).toBe('dev');
+      env.NODE_ENV = 'production';
+      expect(() => dataKey()).toThrow(/required in production/);
+    } finally {
+      env.NODE_ENV = 'test';
+      env.PARITY_DATA_KEY = saved;
+    }
+  });
+
+  test('encryption at rest: the plaintext marker is in no stored byte — Postgres blob store', async () => {
+    const { token } = await workspace();
+    expect((await ingest(token.secret, bigReport(3))).status).toBe(201);
+    const blobs = await query<{ data: Uint8Array }>('SELECT data FROM parity.blobs');
+    expect(blobs.length).toBeGreaterThan(0);
+    for (const blob of blobs) expect(Buffer.from(blob.data).includes(MARKER)).toBe(false);
+    // Nor in any table row of the run.
+    for (const table of ['parity.runs', 'parity.scenarios', 'parity.run_differences', 'parity.audit_log']) {
+      expect(JSON.stringify(await query(`SELECT * FROM ${table}`)), table).not.toContain(MARKER);
+    }
+  });
+
+  test('encryption at rest and round-trip — R2 blob store (S3 API, injected fetch)', async () => {
+    const { admin, token } = await workspace();
+    const s3 = fakeS3();
+    setBlobStoreForTests(s3.store);
+    const res = await ingest(token.secret, bigReport(3));
+    expect(res.status).toBe(201);
+    expect(await count('parity.blobs')).toBe(0);
+    expect(s3.objects.size).toBe(1);
+    for (const [key, bytes] of s3.objects) {
+      expect(key).toMatch(new RegExp(`^/parity-artifacts/parity/${admin.orgId}/prj_[0-9a-f]+/${res.body.run.id}/0$`));
+      expect(Buffer.from(bytes).includes(MARKER)).toBe(false);
+    }
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[1].id}`, { cookie: admin.cookie });
+    expect(detail.body.result.steps[0].baseline.response.body.marker).toBe(MARKER);
+    // Deleting the run deletes the objects.
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie })).status).toBe(200);
+    expect(s3.objects.size).toBe(0);
+  });
+
+  test('R2 adapter: SigV4-signed requests to <endpoint>/<bucket>/<key>, no credentials in the URL', async () => {
+    const s3 = fakeS3();
+    await s3.store.put('parity/org_1/prj 1/run_1/0', new Uint8Array([1, 2, 3]));
+    expect(await s3.store.get('parity/org_1/prj 1/run_1/0')).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await s3.store.get('parity/missing')).toBeNull();
+    await s3.store.delete(['parity/org_1/prj 1/run_1/0', 'parity/never-existed']);
+    expect(s3.objects.size).toBe(0);
+    const put = s3.requests[0]!;
+    expect(put.method).toBe('PUT');
+    expect(put.url).toBe('https://acct123.r2.cloudflarestorage.com/parity-artifacts/parity/org_1/prj%201/run_1/0');
+    const authz = put.headers.get('authorization')!;
+    expect(authz).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIATEST\/\d{8}\/auto\/s3\/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]{64}$/);
+    expect(put.headers.get('x-amz-date')).toMatch(/^\d{8}T\d{6}Z$/);
+    expect(put.headers.get('x-amz-content-sha256')).toBeTruthy();
+    for (const r of s3.requests) {
+      expect(r.url).not.toContain('secret-value');
+      expect(r.headers.get('authorization')).not.toContain('secret-value');
+    }
+    expect(s3.requests.map((r) => r.method)).toEqual(['PUT', 'GET', 'GET', 'DELETE', 'DELETE']);
+    // R2_ENDPOINT makes any S3-compatible store work.
+    const urls: string[] = [];
+    const custom = createR2BlobStore({ endpoint: 'http://minio.local:9000/', accessKeyId: 'a', secretAccessKey: 'b', bucket: 'bkt', region: 'us-east-1', fetch: (async (input: Request) => { urls.push(input.url); return new Response(null, { status: 200 }); }) as never });
+    await custom.put('k/1', new Uint8Array([1]));
+    expect(urls).toEqual(['http://minio.local:9000/bkt/k/1']);
+    expect(() => createR2BlobStore({ accessKeyId: 'a', secretAccessKey: 'b', bucket: 'c' })).toThrow(/R2_ACCOUNT_ID or R2_ENDPOINT/);
+    // Errors never carry the signed request.
+    s3.state.failDeletes = true;
+    s3.objects.set('/parity-artifacts/x', new Uint8Array([1]));
+    await expect(s3.store.delete(['x'])).rejects.toBeInstanceOf(BlobStoreError);
+    const failing = createR2BlobStore({ accountId: 'a', accessKeyId: 'a', secretAccessKey: 'topsecret', bucket: 'c', fetch: (async () => { throw new Error('ECONNRESET topsecret'); }) as never });
+    await expect(failing.get('k')).rejects.toThrow(/^Blob store unreachable \(GET\)$/);
+  });
+
+  test('the blob store is selected by environment variables only', async () => {
+    const { getBlobStore } = await import('../src/server/adapters/blob/index.ts');
+    expect(getBlobStore().name).toBe('postgres');
+    process.env.BLOB_STORE = 'r2';
+    expect(() => getBlobStore()).toThrow(/requires R2_ACCESS_KEY_ID/);
+    Object.assign(process.env, { R2_ACCOUNT_ID: 'acct', R2_ACCESS_KEY_ID: 'k', R2_SECRET_ACCESS_KEY: 's', R2_BUCKET: 'b' });
+    expect(getBlobStore().name).toBe('r2');
+    delete process.env.BLOB_STORE;
+    expect(config.blobStore).toBe('r2'); // implied by R2_BUCKET + key
+    process.env.BLOB_STORE = 'postgres';
+    expect(getBlobStore().name).toBe('postgres');
+    process.env.BLOB_STORE = 'ftp';
+    expect(() => config.blobStore).toThrow(/BLOB_STORE must be one of/);
+  });
+
+  test('a failed blob write fails the ingest cleanly: 503, no run, no rows, no leftover chunks', async () => {
+    const { admin, token } = await workspace();
+    process.env.PARITY_ARTIFACT_CHUNK_BYTES = '2048';
+    const s3 = fakeS3();
+    s3.state.failPutAfter = 2;
+    setBlobStoreForTests(s3.store);
+    const report = bigReport(10);
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('storage_unavailable');
+    expect(res.headers.get('retry-after')).toBe('30');
+    expect(await count('parity.runs')).toBe(0);
+    expect(await count('parity.scenarios')).toBe(0);
+    expect(await count('parity.run_differences')).toBe(0);
+    expect(s3.objects.size).toBe(0);
+    expect((await auditActions(admin.orgId)).includes('ingest.run')).toBe(false);
+    // The client's retry succeeds once storage is back, as a fresh run.
+    s3.state.failPutAfter = Infinity;
+    const retry = await ingest(token.secret, report);
+    expect(retry.status).toBe(201);
+    expect(retry.body.duplicate).toBe(false);
+    expect(s3.objects.size).toBeGreaterThan(1);
+  });
+
+  test('a failed database write after the blobs were written removes them again', async () => {
+    const { token } = await workspace();
+    const report = makeReport();
+    const store = createPostgresBlobStore();
+    let puts = 0;
+    const counting: BlobStore = { ...store, name: 'memory', put: async (k, d) => { puts++; await store.put(k, d); } };
+    setBlobStoreForTests(counting);
+    // Make the transaction fail after the run row was inserted: no difference row can satisfy this.
+    await query('ALTER TABLE parity.run_differences ADD CONSTRAINT test_kind_short CHECK (length(kind) < 3)');
+    try {
+      const res = await ingest(token.secret, report);
+      expect(res.status).toBe(500);
+      expect(res.body.error).toEqual({ code: 'internal', message: 'Internal server error' });
+      expect(puts).toBe(1);
+      expect(await count('parity.runs')).toBe(0);
+      expect(await count('parity.blobs')).toBe(0);
+    } finally {
+      await query('ALTER TABLE parity.run_differences DROP CONSTRAINT test_kind_short');
+    }
+  });
+
+  test('deleting a run, a project, and unreadable artifacts', async () => {
+    const { admin, project, token } = await workspace();
+    const a = (await ingest(token.secret, makeReport())).body.run.id;
+    const b = (await ingest(token.secret, makeReport())).body.run.id;
+    expect(await count('parity.blobs')).toBe(2);
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/runs/${a}`, { cookie: admin.cookie })).status).toBe(200);
+    expect((await query<{ key: string }>('SELECT key FROM parity.blobs')).map((r) => r.key)).toEqual([`parity/${admin.orgId}/${project.id}/${b}/0`]);
+    expect((await call('GET', `/api/orgs/${admin.orgId}/runs/${a}`, { cookie: admin.cookie })).status).toBe(404);
+    expect(await auditActions(admin.orgId)).toContain('run.delete');
+
+    // A chunk that vanished from the store is a clean 404, not a crash.
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${b}`, { cookie: admin.cookie });
+    await query('DELETE FROM parity.blobs');
+    const gone = await call('GET', `/api/orgs/${admin.orgId}/runs/${b}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    expect(gone.status).toBe(404);
+    expect(gone.body.error.code).toBe('artifact_missing');
+
+    const c = (await ingest(token.secret, makeReport())).body.run.id;
+    expect(await count('parity.blobs')).toBe(1);
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/projects/${project.id}`, { cookie: admin.cookie })).status).toBe(200);
+    await flushBackground();
+    expect(await count('parity.blobs')).toBe(0);
+    expect(await count('parity.runs')).toBe(0);
+    expect(await count('parity.blob_purge_queue')).toBe(0);
+    expect(c).toMatch(/^run_/);
+  });
+
+  test('when the store cannot delete right now, the keys stay queued and the next drain removes them', async () => {
+    const { admin, token } = await workspace();
+    const s3 = fakeS3();
+    setBlobStoreForTests(s3.store);
+    const run = (await ingest(token.secret, makeReport())).body.run.id;
+    s3.state.failDeletes = true;
+    expect((await call('DELETE', `/api/orgs/${admin.orgId}/runs/${run}`, { cookie: admin.cookie })).status).toBe(200);
+    await flushBackground();
+    expect(s3.objects.size).toBe(1);
+    expect(await count('parity.blob_purge_queue')).toBe(1);
+    s3.state.failDeletes = false;
+    expect(await drainBlobPurgeQueue()).toBe(1);
+    expect(s3.objects.size).toBe(0);
+    expect(await count('parity.blob_purge_queue')).toBe(0);
+    expect(chunkKey('a/b', 3)).toBe('a/b/3');
+  });
+
+  test('another organisation cannot read a scenario even with every id', async () => {
+    const a = await workspace();
+    const b = await actor();
+    const run = (await ingest(a.token.secret, makeReport())).body.run.id;
+    const row = (await call('GET', `/api/orgs/${a.org}/runs/${run}`, { cookie: a.admin.cookie })).body.scenarios[0].id;
+    expect((await call('GET', `/api/orgs/${b.orgId}/runs/${run}/scenarios/${row}`, { cookie: b.cookie })).status).toBe(404);
+    expect((await call('GET', `/api/orgs/${a.org}/runs/${run}/scenarios/${row}`, { cookie: b.cookie })).status).toBe(404);
+  });
+});

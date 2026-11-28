@@ -1,0 +1,53 @@
+name: Payment retried with the same idempotency key
+description: A retried payment must not charge twice.
+tags: [payments, stateful]
+
+variables:
+  email: "grace+{{$run}}@example.test"
+  key: "pay-{{$uuid}}"
+
+steps:
+  - id: create_customer
+    name: Create a customer
+    request:
+      method: POST
+      path: /customers
+      body: { name: Grace Hopper, email: "{{email}}" }
+    extract: { customer_id: $.id }
+    expect: { status: 201 }
+
+  - id: create_order
+    name: Create an order
+    request:
+      method: POST
+      path: /orders
+      body:
+        customer_id: "{{customer_id}}"
+        items: [{ sku: TOOL-001, quantity: 1 }]
+    extract: { order_id: $.id }
+    expect: { status: 201 }
+
+  - id: pay
+    name: Capture the payment
+    request:
+      method: POST
+      path: /payments
+      headers: { Idempotency-Key: "{{key}}" }
+      body: { order_id: "{{order_id}}", amount: 129.0 }
+    extract: { payment_id: $.id }
+    expect: { status: 201 }
+
+  - id: retry
+    name: Retry with the same key
+    request:
+      method: POST
+      path: /payments
+      headers: { Idempotency-Key: "{{key}}" }
+      body: { order_id: "{{order_id}}", amount: 129.0 }
+
+  - id: list_payments
+    name: List the order's payments
+    request: GET /orders/{{order_id}}/payments
+    assert:
+      - path: $.items
+        length: 1

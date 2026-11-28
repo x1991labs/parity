@@ -1,0 +1,15 @@
+{
+  "name": "parity",
+  "private": true,
+  "description": "Parity — behavioural regression testing for APIs. An x1991 Labs product.",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "npm run dev -w @x1991/parity-web",
+    "build": "npm run build -w @x1991/parity-web",
+    "test:web": "npm test -w @x1991/parity-web",
+    "test:e2e": "node --test tests/e2e/",
+    "demo:baseline": "node examples/shop-api/server.mjs --variant baseline --port 8080",
+    "demo:candidate": "node examples/shop-api/server.mjs --variant candidate --port 8081"
+  },
+  "engines": { "node": ">=22.13" }
+}

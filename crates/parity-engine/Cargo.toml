@@ -1,0 +1,28 @@
+[package]
+name = "parity-engine"
+description = "Deterministic behavioural comparison engine for HTTP/JSON APIs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+futures = "0.3.34"
+getrandom = "0.3.4"
+hex = "0.4.3"
+indexmap = { version = "2.11.4", features = ["serde"] }
+percent-encoding = "2.3.2"
+reqwest = { version = "0.13.3", default-features = false, features = ["rustls", "gzip"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_yaml_ng = "0.10.0"
+sha2 = "0.10.9"
+thiserror = "2.0.21"
+time = { version = "0.3.41", features = ["formatting", "parsing"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-util"] }
+tokio-util = "0.7.19"
+url = "2.5.9"

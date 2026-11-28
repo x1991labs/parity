@@ -1,0 +1,49 @@
+# Parity configuration for the Shop API example.
+# Reference: https://parity.x1991labs.com/docs/configuration
+version: 1
+
+environments:
+  baseline:
+    url: http://localhost:8080
+    auth:
+      bearer: ${SHOP_ADMIN_TOKEN:-demo-admin-token}
+  candidate:
+    url: http://localhost:8081
+    auth:
+      bearer: ${SHOP_ADMIN_TOKEN:-demo-admin-token}
+
+sources:
+  - openapi: ./openapi.yaml
+    # Single requests cannot correlate generated identifiers the way workflows do.
+    compare:
+      ignore: [$.id]
+    # Counters depend on everything else that ran; covered by tests/requests.yaml instead.
+    exclude: ["GET /admin/stats"]
+  - workflows: ./tests/parity/
+  - requests: ./tests/requests.yaml
+
+comparison:
+  status: exact
+  body: semantic
+  headers: [content-type]
+  ignore:
+    - $.requestId
+    - $.timestamp
+    - $..created_at
+    - $..api_key          # generated per environment; redacted in reports either way
+  array_rules:
+    - path: $.items
+      order: ordered
+
+generation:
+  seed: 42
+  max_scenarios: 500
+
+execution:
+  concurrency: 8
+  timeout_ms: 5000
+
+policy:
+  unexpected_changes: fail
+  environment_errors: fail
+  inconclusive: warn

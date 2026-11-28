@@ -1,0 +1,437 @@
+// End-to-end tests: the real `parity` binary against two in-process instances
+// of the Shop API example. Run with `npm run test:e2e` after `cargo build`.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, cpSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createShop, CHANGES } from '../../examples/shop-api/server.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const EXAMPLE = path.join(ROOT, 'examples/shop-api');
+const BIN = process.env.PARITY_BIN || path.join(ROOT, 'target/debug/parity');
+
+const servers = [];
+async function shop(options) {
+  const instance = createShop(options);
+  const log = [];
+  instance.server.on('request', (req) => log.push(`${req.method} ${req.url}`));
+  await new Promise((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
+  servers.push(instance.server);
+  return { url: `http://127.0.0.1:${instance.server.address().port}`, log };
+}
+
+/** Runs the CLI without blocking the event loop (the servers live in this process). */
+function parity(args, { cwd, env = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(BIN, args, { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+/** A scratch copy of the example project. */
+function workspace() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-e2e-'));
+  cpSync(EXAMPLE, dir, { recursive: true, filter: (src) => !src.includes('.parity') });
+  return dir;
+}
+
+function scratch(files) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-e2e-'));
+  for (const [name, contents] of Object.entries(files)) writeFileSync(path.join(dir, name), contents);
+  return dir;
+}
+
+const readReport = (dir) => JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+const byId = (report, id) => {
+  const scenario = report.scenarios.find((s) => s.id === id);
+  assert.ok(scenario, `scenario ${id} not in report; have ${report.scenarios.map((s) => s.id).slice(0, 200).join(', ')}`);
+  return scenario;
+};
+const diffs = (scenario) => scenario.steps.flatMap((step) => step.differences.map((d) => ({ step: step.id, ...d })));
+
+let baseline;
+let candidate;
+before(async () => {
+  assert.ok(existsSync(BIN), `parity binary not found at ${BIN}; run \`cargo build\` first`);
+  baseline = await shop({ variant: 'baseline' });
+  candidate = await shop({ variant: 'candidate' });
+});
+after(() => servers.forEach((s) => s.close()));
+
+test('the example run finds every seeded regression and nothing spurious', async () => {
+  const dir = workspace();
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url, '--baseline-revision', 'a'.repeat(40), '--candidate-revision', 'b'.repeat(40)], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  const report = readReport(dir);
+  assert.equal(report.schema, 'parity.report/v1');
+  assert.equal(report.policy.verdict, 'fail');
+  assert.equal(report.run.baseline.revision, 'a'.repeat(40));
+  assert.equal(report.run.candidate.revision, 'b'.repeat(40));
+  assert.match(report.run.config_fingerprint, /^sha256:[0-9a-f]{64}$/);
+
+  // price_as_string — changed response field
+  const product = diffs(byId(report, 'openapi:GET /products/{sku}#valid'));
+  assert.ok(product.some((d) => d.kind === 'type_changed' && d.path === '$.price'));
+  // product_currency — the intentional change is reported too; classifying it is a human decision
+  assert.ok(product.some((d) => d.kind === 'field_added' && d.path === '$.currency'));
+
+  // cancel_returns_200 — changed status code
+  const cancel = diffs(byId(report, 'workflow:order-cancel'));
+  assert.ok(cancel.some((d) => d.kind === 'status_changed' && d.baseline === 204 && d.candidate === 200));
+
+  // omit_null_phone — null versus missing
+  const profile = diffs(byId(report, 'workflow:customer-profile'));
+  const phone = profile.find((d) => d.kind === 'null_vs_missing' && d.path === '$.phone' && d.step === 'read');
+  assert.ok(phone);
+  assert.equal(phone.baseline, null);
+  assert.ok(!('candidate' in phone), 'missing must be absent from the report, not null');
+
+  // accept_zero_quantity — changed validation
+  const zero = diffs(byId(report, 'openapi:POST /orders#numeric_boundary:body.items[0].quantity=below_minimum'));
+  assert.ok(zero.some((d) => d.kind === 'status_changed' && d.baseline === 422 && d.candidate === 201));
+
+  // float_tax — numeric precision
+  const invoice = diffs(byId(report, 'workflow:invoice'));
+  assert.deepEqual(invoice.map((d) => d.path), ['$.tax']);
+  assert.ok(Math.abs(invoice[0].delta) < 0.01);
+
+  // duplicate_payments — the retry creates a second payment
+  const payments = byId(report, 'workflow:payment-idempotency');
+  const listed = payments.steps.find((s) => s.id === 'list_payments').differences;
+  assert.ok(listed.some((d) => d.kind === 'element_added' && d.path === '$.items[1]'));
+  assert.ok(listed.some((d) => d.path === '$.total_captured' && d.delta === 129));
+  assert.ok(listed.some((d) => d.kind === 'assertion_diverged'));
+
+  // discount_not_persisted — identical responses, divergent state
+  const lifecycle = byId(report, 'workflow:order-lifecycle');
+  assert.equal(lifecycle.steps.find((s) => s.id === 'apply_discount').differences.length, 0, 'the discount responses themselves are identical');
+  const readBack = lifecycle.steps.find((s) => s.id === 'read_order').differences;
+  assert.ok(readBack.some((d) => d.path === '$.total' && d.kind === 'value_changed'));
+  assert.ok(readBack.some((d) => d.path === '$.discount'));
+  assert.equal(lifecycle.state_verified, true);
+
+  // random_ids — generated identifiers differ in every response, and must never be reported
+  for (const scenario of report.scenarios.filter((s) => s.source.kind === 'workflow')) {
+    const idNoise = diffs(scenario).filter((d) => /(^|\.)(id|customer_id|order_id)$/.test(d.path) && d.step !== 'retry');
+    assert.deepEqual(idNoise, [], `${scenario.id} reported generated identifiers as differences`);
+  }
+  assert.notEqual(lifecycle.steps[0].extracted.baseline.customer_id, lifecycle.steps[0].extracted.candidate.customer_id);
+
+  // Nondeterministic endpoints are inconclusive, never "changed"
+  for (const id of ['openapi:GET /health#valid', 'openapi:GET /recommendations#valid']) {
+    const scenario = byId(report, id);
+    assert.equal(scenario.outcome, 'inconclusive', id);
+    assert.equal(scenario.reason_code, 'nondeterministic');
+    assert.ok(diffs(scenario).every((d) => d.nondeterministic));
+  }
+
+  // Counters add up, and unchanged scenarios really are the majority.
+  const s = report.summary;
+  assert.equal(s.total, s.unchanged + s.changed + s.errors + s.inconclusive + s.skipped);
+  assert.equal(s.errors, 0);
+  assert.ok(s.unchanged > s.changed);
+  assert.match(run.stdout, /Behaviour changed in \d+ of \d+ scenarios/);
+});
+
+test('each environment keeps its own variables: candidate identifiers never reach the baseline', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'candidate' });
+  const dir = workspace();
+  await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  const randomId = /_(?=[0-9a-f]*[a-f])[0-9a-f]{10}\b/; // candidate ids are 10 hex chars; baseline ids are sequential numbers
+  assert.ok(c.log.some((line) => randomId.test(line)), 'sanity: the candidate did receive its own identifiers');
+  assert.deepEqual(b.log.filter((line) => randomId.test(line)), []);
+  assert.ok(b.log.some((line) => /\/orders\/ord_\d+$/.test(line)));
+  assert.deepEqual(c.log.filter((line) => /_(1\d{3})\b/.test(line)), [], 'baseline identifiers leaked into the candidate');
+});
+
+test('two identical versions produce no changes and exit 0', async () => {
+  const [one, other] = [await shop({ variant: 'baseline' }), await shop({ variant: 'baseline' })];
+  const dir = workspace();
+  const run = await parity(['compare', '--baseline', one.url, '--candidate', other.url], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  const report = readReport(dir);
+  assert.equal(report.summary.changed, 0);
+  assert.equal(report.policy.verdict, 'pass');
+});
+
+test('every seeded difference is detected on its own', async (t) => {
+  const expectations = {
+    price_as_string: 'openapi:GET /products/{sku}#valid',
+    cancel_returns_200: 'workflow:order-cancel',
+    omit_null_phone: 'workflow:customer-profile',
+    accept_zero_quantity: 'openapi:POST /orders#numeric_boundary:body.items[0].quantity=below_minimum',
+    float_tax: 'workflow:invoice',
+    duplicate_payments: 'workflow:payment-idempotency',
+    discount_not_persisted: 'workflow:order-lifecycle',
+    product_currency: 'openapi:GET /products#valid',
+  };
+  assert.deepEqual(Object.keys(expectations).sort(), Object.keys(CHANGES).filter((k) => k !== 'random_ids').sort());
+  for (const [flag, scenarioId] of Object.entries(expectations)) {
+    await t.test(flag, async () => {
+      const [reference, variant] = [await shop({ variant: 'baseline' }), await shop({ variant: 'baseline', flags: [flag] })];
+      const dir = workspace();
+      const run = await parity(['compare', '--baseline', reference.url, '--candidate', variant.url], { cwd: dir });
+      assert.equal(run.code, 1, `${flag} was not detected\n${run.stdout}`);
+      const report = readReport(dir);
+      assert.equal(byId(report, scenarioId).outcome, 'changed');
+      // Precision: one seeded difference must not light up unrelated scenarios.
+      assert.ok(report.summary.changed <= 8, `${flag} changed ${report.summary.changed} scenarios`);
+    });
+  }
+  await t.test('random_ids alone is not a behavioural change', async () => {
+    const [reference, variant] = [await shop({ variant: 'baseline' }), await shop({ variant: 'baseline', flags: ['random_ids'] })];
+    const dir = workspace();
+    const run = await parity(['compare', '--baseline', reference.url, '--candidate', variant.url, '--filter', 'workflow:*'], { cwd: dir });
+    assert.equal(run.code, 0, run.stdout);
+  });
+});
+
+test('numeric tolerances absorb precision differences when configured', async () => {
+  const variant = await shop({ variant: 'baseline', flags: ['float_tax'] });
+  const baseline = await shop({ variant: 'baseline' });
+  const dir = workspace();
+  const config = readFileSync(path.join(dir, 'parity.yaml'), 'utf8').replace('comparison:\n', 'comparison:\n  tolerances:\n    - path: $.tax\n      absolute: 0.01\n');
+  writeFileSync(path.join(dir, 'parity.yaml'), config);
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', variant.url, '--filter', 'workflow:invoice'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+});
+
+test('an unreachable environment is an environment error, not a behavioural change', async () => {
+  const dir = workspace();
+  const dead = 'http://127.0.0.1:9'; // discard port: nothing listens
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *'], { cwd: dir });
+  assert.equal(run.code, 2, run.stdout + run.stderr);
+  const report = readReport(dir);
+  assert.equal(report.summary.changed, 0);
+  assert.ok(report.summary.errors > 0);
+  for (const scenario of report.scenarios) {
+    assert.equal(scenario.outcome, 'error');
+    assert.equal(scenario.reason_code, 'candidate_unreachable');
+    assert.equal(diffs(scenario).length, 0);
+  }
+  assert.match(run.stdout, /infrastructure failure, not a\s+behavioural result/);
+
+  // Policy decides whether that fails the build — but a run that compared nothing never passes silently.
+  const warned = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=warn'], { cwd: dir });
+  assert.equal(warned.code, 4);
+  const ignored = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=ignore', '--policy', 'inconclusive=ignore'], { cwd: dir });
+  assert.equal(ignored.code, 0);
+});
+
+test('timeouts are environment errors', async () => {
+  const dir = scratch({
+    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`,
+  });
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 2, run.stdout + run.stderr);
+  const [scenario] = readReport(dir).scenarios;
+  assert.equal(scenario.outcome, 'error');
+  assert.equal(scenario.reason_code, 'timeout');
+});
+
+test('authentication failures: rejected by both is inconclusive, rejected by one is a change', async () => {
+  const config = (b, c) => `version: 1
+environments:
+  baseline: { auth: { bearer: ${b} } }
+  candidate: { auth: { bearer: ${c} } }
+sources:
+  - requests:
+      - name: Admin statistics
+        path: /admin/stats
+        compare: { body: ignore }
+`;
+  let dir = scratch({ 'parity.yaml': config('wrong-token-000', 'wrong-token-000') });
+  let run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  let [scenario] = readReport(dir).scenarios;
+  assert.equal(scenario.outcome, 'inconclusive');
+  assert.equal(scenario.reason_code, 'auth_rejected');
+  assert.equal(run.code, 4, 'nothing was compared, so this must not pass');
+
+  dir = scratch({ 'parity.yaml': config('demo-admin-token', 'wrong-token-000') });
+  run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  [scenario] = readReport(dir).scenarios;
+  assert.equal(scenario.outcome, 'changed');
+  assert.ok(diffs(scenario).some((d) => d.kind === 'status_changed' && d.candidate === 401));
+  assert.equal(run.code, 1);
+});
+
+test('secrets never reach reports or terminal output', async () => {
+  const secret = 'tok_e2e_5up3r-s3cr3t-value';
+  const b = await shop({ variant: 'baseline', adminToken: secret });
+  const c = await shop({ variant: 'candidate', adminToken: secret });
+  const dir = workspace();
+  const outputs = [];
+  const run = await parity(
+    ['compare', '--baseline', b.url.replace('http://', 'http://user:url-password-1@'), '--candidate', c.url, '--verbose', '--html', 'out/report.html', '--junit', 'out/junit.xml', '--summary', 'out/summary.md', '--json'],
+    { cwd: dir, env: { SHOP_ADMIN_TOKEN: secret } },
+  );
+  outputs.push(run.stdout, run.stderr);
+  for (const file of ['.parity/report.json', 'out/report.html', 'out/junit.xml', 'out/summary.md']) outputs.push(readFileSync(path.join(dir, file), 'utf8'));
+  const all = outputs.join('\n');
+  assert.ok(!all.includes(secret), 'the bearer token leaked');
+  assert.ok(!all.includes('url-password-1'), 'URL credentials leaked');
+  assert.ok(!/sk_demo_[0-9a-f]{8}/.test(all), 'an api_key from a response body leaked');
+  const report = readReport(dir);
+  const stats = byId(report, 'request:admin-statistics');
+  assert.equal(stats.outcome, 'unchanged', 'the token itself still worked');
+  assert.equal(stats.steps[0].baseline.request.headers.authorization, '[REDACTED]');
+  const created = byId(report, 'workflow:customer-profile').steps[0].candidate.response.body;
+  assert.equal(created.api_key, '[REDACTED]');
+  assert.equal(JSON.parse(run.stdout).run.id, report.run.id, '--json prints the same report to stdout');
+});
+
+test('malformed configuration fails fast with a location and exit code 3', async () => {
+  let dir = scratch({ 'parity.yaml': 'version: 1\ncomparison:\n  ignor:\n    - $.a\n' });
+  let run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /parity\.yaml:3:\d+: .*unknown field `ignor`/);
+
+  dir = scratch({ 'parity.yaml': 'version: 1\nsources: [\n' });
+  run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /error:/);
+
+  dir = scratch({});
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /parity init/);
+
+  dir = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: http://localhost:1, auth: { bearer: "${MISSING_TOKEN}" } }\n' });
+  run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /MISSING_TOKEN/);
+
+  dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - workflows: ./flows\n', });
+  run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 3);
+
+  dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - workflows: ./w.yaml\n', 'w.yaml': 'name: Broken\nsteps:\n  - request: GET /orders/{{never_defined}}\n' });
+  run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 3);
+  assert.match(run.stderr, /never_defined/);
+});
+
+test('large payloads are compared in full but kept out of the report', async () => {
+  const requests = `version: 1\nsources:\n  - requests:\n      - name: Large export\n        path: /export\n        query: { rows: 20000 }\n`;
+  let dir = scratch({ 'parity.yaml': requests + 'report:\n  include_unchanged_bodies: true\n' });
+  let run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  const raw = readFileSync(path.join(dir, '.parity/report.json'), 'utf8');
+  const response = JSON.parse(raw).scenarios[0].steps[0].baseline.response;
+  assert.ok(response.body_bytes > 1_000_000);
+  assert.equal(response.truncated, true);
+  assert.ok(raw.length < 20_000, `report is ${raw.length} bytes`);
+
+  dir = scratch({ 'parity.yaml': requests + 'execution:\n  max_response_bytes: 100000\n' });
+  run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  const [scenario] = readReport(dir).scenarios;
+  assert.equal(scenario.outcome, 'inconclusive');
+  assert.equal(scenario.reason_code, 'response_too_large');
+});
+
+test('CI failure policies map to exit codes', async () => {
+  const dir = workspace();
+  const args = ['compare', '--baseline', baseline.url, '--candidate', candidate.url];
+  assert.equal((await parity([...args, '--policy', 'unexpected_changes=warn'], { cwd: dir })).code, 0);
+  assert.equal(readReport(dir).policy.verdict, 'pass');
+  assert.ok(readReport(dir).policy.warnings.length > 0);
+  // Only the nondeterministic endpoint: inconclusive warns by default, fails on request.
+  const only = [...args, '--filter', 'openapi:GET /health#valid'];
+  assert.equal((await parity([...only, '--policy', 'inconclusive=ignore'], { cwd: dir })).code, 0);
+  assert.equal((await parity([...only, '--policy', 'inconclusive=fail'], { cwd: dir })).code, 4);
+  assert.equal((await parity([...args, '--policy', 'nonsense=fail'], { cwd: dir })).code, 3);
+});
+
+test('mutating requests are not sent where they are not authorised', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'candidate' });
+  const dir = workspace();
+  const config = readFileSync(path.join(dir, 'parity.yaml'), 'utf8').replace('  candidate:\n', '  candidate:\n    allow_mutations: false\n');
+  writeFileSync(path.join(dir, 'parity.yaml'), config);
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  const report = readReport(dir);
+  const blocked = report.scenarios.filter((s) => s.reason_code === 'mutation_blocked');
+  assert.ok(blocked.length > 10);
+  assert.ok(blocked.every((s) => s.mutating && s.outcome === 'skipped'));
+  assert.ok(report.scenarios.filter((s) => s.mutating).every((s) => s.outcome === 'skipped'));
+  for (const log of [b.log, c.log]) assert.deepEqual(log.filter((line) => !line.startsWith('GET ')), [], 'a mutating request was sent');
+  assert.match(run.stdout, /allow_mutations/);
+});
+
+test('dry run sends nothing', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'candidate' });
+  const dir = workspace();
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url, '--dry-run'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.deepEqual([...b.log, ...c.log], []);
+  const report = readReport(dir);
+  assert.equal(report.run.dry_run, true);
+  assert.ok(report.scenarios.length > 50);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'skipped' && s.reason_code === 'dry_run'));
+});
+
+test('generation is reproducible for a seed and changes with it', async () => {
+  const dir = workspace();
+  const plan = async (seed) => {
+    await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url, '--dry-run', '--seed', String(seed)], { cwd: dir });
+    return readReport(dir).scenarios.filter((s) => s.source.kind === 'openapi').map((s) => [s.id, s.steps[0].baseline.request.url, s.steps[0].baseline.request.body ?? null]);
+  };
+  const first = await plan(42);
+  assert.deepEqual(await plan(42), first);
+  const other = await plan(7);
+  assert.deepEqual(other.map((x) => x[0]), first.map((x) => x[0]), 'the set of scenarios is the same');
+  assert.notDeepEqual(other, first, 'seeded samples differ');
+  const bounded = await parity(['validate', '--json', '--max-scenarios', '10'], { cwd: dir });
+  assert.equal(JSON.parse(bounded.stdout).sources.find((s) => s.kind === 'openapi').scenarios, 10);
+});
+
+test('reports render to Markdown, JUnit and HTML without trusting their content', async () => {
+  const hostile = '</script><img src=x onerror=alert(1)> @octocat | `x`';
+  const dir = scratch({
+    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: ${JSON.stringify(hostile)}\n        path: /products/BOOK-001\n`,
+  });
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 1);
+  const markdown = (await parity(['report', '--format', 'markdown'], { cwd: dir })).stdout;
+  assert.match(markdown, /## ✗ Parity — Behaviour changed in 1 of 1 scenario/);
+  assert.ok(!markdown.includes('<img'), 'raw HTML in the job summary');
+  assert.ok(!/@octocat/.test(markdown.replace(/@&#8203;octocat/g, '')), 'unescaped mention');
+  const junit = (await parity(['report', '--format', 'junit'], { cwd: dir })).stdout;
+  assert.match(junit, /<testsuites name="parity" tests="1" failures="1" errors="0"/);
+  assert.ok(!junit.includes('<img'));
+  const html = (await parity(['report', '--format', 'html'], { cwd: dir })).stdout;
+  assert.equal(html.match(/<\/script>/g).length, 2, 'report content must not be able to close the data script element');
+  assert.match(html, /Content-Security-Policy/);
+  assert.equal((await parity(['report', '--exit-code'], { cwd: dir })).code, 1);
+  assert.equal((await parity(['report'], { cwd: dir })).code, 0);
+  assert.equal((await parity(['report', 'nope.json'], { cwd: dir })).code, 3);
+});
+
+test('init writes a configuration that validates', async () => {
+  const dir = scratch({ 'openapi.yaml': readFileSync(path.join(EXAMPLE, 'openapi.yaml'), 'utf8') });
+  const init = await parity(['init'], { cwd: dir });
+  assert.equal(init.code, 0, init.stderr);
+  assert.match(init.stdout, /Found .*openapi\.yaml/);
+  assert.equal((await parity(['init'], { cwd: dir })).code, 3, 'init must not overwrite without --force');
+  const validated = await parity(['validate'], { cwd: dir });
+  assert.equal(validated.code, 0, validated.stderr);
+  assert.match(validated.stdout, /configuration is valid/);
+});
+
+test('config-less use: everything from flags', async () => {
+  const dir = scratch({});
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url, '--openapi', path.join(EXAMPLE, 'openapi.yaml'), '--filter', 'openapi:GET /products/*'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  assert.ok(readReport(dir).scenarios.length >= 1);
+  rmSync(dir, { recursive: true, force: true });
+});

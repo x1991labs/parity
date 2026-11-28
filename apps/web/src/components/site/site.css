@@ -1,0 +1,148 @@
+/* Styles for the public site that are not expressible as utilities:
+   rendered Markdown (code blocks, anchors, tables) and search highlights.
+   Colours come from the shared tokens only. */
+
+.doc-code {
+  position: relative;
+}
+.doc-code pre {
+  overflow-x: auto;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--x-line);
+  border-radius: var(--x-radius-lg);
+  background: var(--x-surface);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--x-fg);
+  tab-size: 2;
+}
+.doc-code pre:focus-visible {
+  outline-offset: -1.5px;
+}
+.doc-code code {
+  font-family: var(--font-mono);
+}
+.doc-code-lang {
+  position: absolute;
+  top: 9px;
+  right: 14px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--x-fg-3);
+  pointer-events: none;
+  transition: opacity var(--x-fast);
+}
+.doc-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 5px;
+  background: var(--x-raised);
+  color: var(--x-fg-2);
+  font-size: 11.5px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity var(--x-fast), color var(--x-fast);
+}
+.doc-copy:hover {
+  color: var(--x-fg);
+}
+.doc-code:hover .doc-copy,
+.doc-code:focus-within .doc-copy,
+.doc-copy:focus-visible {
+  opacity: 1;
+}
+.doc-code:hover .doc-code-lang,
+.doc-code:focus-within .doc-code-lang {
+  opacity: 0;
+}
+@media (hover: none) {
+  .doc-copy {
+    opacity: 1;
+  }
+  .doc-code-lang {
+    display: none;
+  }
+}
+
+.doc-heading {
+  position: relative;
+}
+.doc-anchor {
+  position: absolute;
+  left: -1.1em;
+  width: 1.1em;
+  color: var(--x-fg-3) !important;
+  font-weight: 400;
+  text-decoration: none !important;
+  opacity: 0;
+  transition: opacity var(--x-fast);
+}
+.doc-heading:hover .doc-anchor,
+.doc-anchor:focus-visible {
+  opacity: 1;
+}
+@media (max-width: 767px) {
+  .doc-anchor {
+    display: none;
+  }
+}
+
+.doc-table {
+  overflow-x: auto;
+}
+.doc-table table {
+  min-width: 480px;
+}
+.doc-table td code,
+.doc-table th code {
+  white-space: nowrap;
+}
+
+.x-prose li > p + p,
+.x-prose li > .doc-code {
+  margin-top: 0.7em;
+}
+.x-prose li > ul,
+.x-prose li > ol {
+  margin-top: 0.35em;
+}
+.x-prose h2:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.x-prose blockquote > * + * {
+  margin-top: 0.6em;
+}
+
+mark.doc-hit {
+  background: var(--x-warn-soft);
+  color: var(--x-fg);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* Terminal transcript glyph tones (landing page). */
+.term-bad {
+  color: var(--x-bad);
+}
+.term-warn {
+  color: var(--x-warn);
+}
+.term-ok {
+  color: var(--x-ok);
+}
+.term-dim {
+  color: var(--x-fg-3);
+}

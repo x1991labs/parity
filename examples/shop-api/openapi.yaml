@@ -1,0 +1,193 @@
+openapi: 3.0.3
+info:
+  title: Shop API
+  version: 1.0.0
+  description: Demonstration API used by the Parity examples. Not a real service.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get:
+      summary: Liveness
+      tags: [meta]
+      responses:
+        "200": { description: OK }
+  /products:
+    get:
+      summary: List products
+      tags: [catalog]
+      parameters:
+        - name: category
+          in: query
+          schema: { type: string, enum: [books, games, tools] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200": { description: A page of products }
+        "422": { description: Invalid query }
+  /products/{sku}:
+    get:
+      summary: Get a product
+      tags: [catalog]
+      parameters:
+        - name: sku
+          in: path
+          required: true
+          schema: { type: string }
+          example: BOOK-001
+      responses:
+        "200": { description: The product }
+        "404": { description: Unknown SKU }
+  /recommendations:
+    get:
+      summary: Recommended products (order and scores vary per call)
+      tags: [catalog]
+      responses:
+        "200": { description: OK }
+  /customers:
+    post:
+      summary: Create a customer
+      tags: [customers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewCustomer" }
+      responses:
+        "201": { description: Created }
+        "409": { description: Email already registered }
+        "422": { description: Validation failed }
+  /customers/{id}:
+    get:
+      summary: Get a customer
+      tags: [customers]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: cus_demo
+      responses:
+        "200": { description: The customer }
+        "404": { description: Unknown customer }
+  /orders:
+    post:
+      summary: Create an order
+      tags: [orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewOrder" }
+      responses:
+        "201": { description: Created }
+        "422": { description: Validation failed }
+  /orders/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+        example: ord_unknown
+    get:
+      summary: Get an order
+      tags: [orders]
+      responses:
+        "200": { description: The order }
+        "404": { description: Unknown order }
+    delete:
+      summary: Cancel an order
+      tags: [orders]
+      responses:
+        "204": { description: Cancelled }
+        "404": { description: Unknown order }
+  /orders/{id}/discount:
+    post:
+      summary: Apply a discount code
+      tags: [orders]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string }, example: ord_unknown }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, enum: [WELCOME10, SPRING25] }
+      responses:
+        "200": { description: Applied }
+        "404": { description: Unknown order }
+  /orders/{id}/invoice:
+    get:
+      summary: Invoice totals for an order
+      tags: [orders]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string }, example: ord_unknown }
+      responses:
+        "200": { description: Totals }
+  /orders/{id}/payments:
+    get:
+      summary: Payments captured for an order
+      tags: [payments]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string }, example: ord_unknown }
+      responses:
+        "200": { description: Payments }
+  /payments:
+    post:
+      summary: Capture a payment
+      tags: [payments]
+      # Exercised by a workflow instead: a payment needs an order that exists.
+      x-parity-skip: true
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, amount]
+              properties:
+                order_id: { type: string }
+                amount: { type: number, minimum: 0.01 }
+      responses:
+        "201": { description: Captured }
+  /admin/stats:
+    get:
+      summary: Counters (requires the admin bearer token)
+      tags: [admin]
+      security: [{ bearer: [] }]
+      responses:
+        "200": { description: Counters }
+        "401": { description: Missing or wrong token }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  schemas:
+    NewCustomer:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80, example: Ada Lovelace }
+        email: { type: string, format: email }
+        phone: { type: string, nullable: true, example: "+44 20 7946 0000" }
+    NewOrder:
+      type: object
+      required: [customer_id, items]
+      properties:
+        customer_id: { type: string, example: cus_demo }
+        note: { type: string, maxLength: 280, nullable: true, example: Leave at the door }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            required: [sku, quantity]
+            properties:
+              sku: { type: string, enum: [BOOK-001, BOOK-002, GAME-001, GAME-002, TOOL-001] }
+              quantity: { type: integer, minimum: 1, maximum: 100 }

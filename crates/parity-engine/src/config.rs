@@ -1,0 +1,1126 @@
+//! `parity.yaml` — parsing, validation, environment interpolation.
+
+use crate::jsonpath::{JsonPath, PathElem, PathSet};
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub const CONFIG_VERSION: u32 = 1;
+pub const DEFAULT_CONFIG_FILE: &str = "parity.yaml";
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub struct ConfigError {
+    pub file: Option<PathBuf>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(file) = &self.file {
+            write!(f, "{}", file.display())?;
+            if let Some(line) = self.line {
+                write!(f, ":{line}")?;
+                if let Some(col) = self.column {
+                    write!(f, ":{col}")?;
+                }
+            }
+            write!(f, ": ")?;
+        }
+        write!(f, "{}", self.message)
+    }
+}
+
+impl ConfigError {
+    pub fn new(message: impl Into<String>) -> Self {
+        ConfigError {
+            file: None,
+            line: None,
+            column: None,
+            message: message.into(),
+            hint: None,
+        }
+    }
+    pub fn in_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.file = Some(file.into());
+        self
+    }
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+    pub fn from_yaml(err: serde_yaml_ng::Error, file: &Path) -> Self {
+        let location = err.location();
+        let mut message = err.to_string();
+        // serde_yaml appends " at line X column Y"; we print the location as a prefix instead.
+        if let Some(idx) = message.rfind(" at line ") {
+            message.truncate(idx);
+        }
+        ConfigError {
+            file: Some(file.to_path_buf()),
+            line: location.as_ref().map(|l| l.line()),
+            column: location.as_ref().map(|l| l.column()),
+            message,
+            hint: None,
+        }
+    }
+}
+
+// ───────────────────────────── top level ─────────────────────────────
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub version: u32,
+    #[serde(default)]
+    pub environments: Environments,
+    #[serde(default)]
+    pub sources: Vec<SourceSpec>,
+    #[serde(default)]
+    pub comparison: Comparison,
+    #[serde(default)]
+    pub generation: Generation,
+    #[serde(default)]
+    pub execution: Execution,
+    #[serde(default)]
+    pub policy: Policy,
+    #[serde(default)]
+    pub redaction: Redaction,
+    #[serde(default)]
+    pub report: ReportConfig,
+
+    /// Directory that relative paths resolve against (the config file's directory).
+    #[serde(skip)]
+    pub base_dir: PathBuf,
+    /// Literal secret values that must never appear in output.
+    #[serde(skip)]
+    pub secrets: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            version: CONFIG_VERSION,
+            environments: Environments::default(),
+            sources: Vec::new(),
+            comparison: Comparison::default(),
+            generation: Generation::default(),
+            execution: Execution::default(),
+            policy: Policy::default(),
+            redaction: Redaction::default(),
+            report: ReportConfig::default(),
+            base_dir: PathBuf::from("."),
+            secrets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environments {
+    #[serde(default)]
+    pub baseline: Environment,
+    #[serde(default)]
+    pub candidate: Environment,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    #[serde(default)]
+    pub url: String,
+    /// Headers sent with every request to this environment.
+    #[serde(default)]
+    pub headers: IndexMap<String, String>,
+    /// Query parameters appended to every request to this environment.
+    #[serde(default)]
+    pub query: IndexMap<String, String>,
+    #[serde(default)]
+    pub auth: Option<Auth>,
+    /// Initial variables for this environment's context only.
+    #[serde(default)]
+    pub variables: IndexMap<String, Value>,
+    /// Explicit authorisation to send mutating requests here. Defaults to
+    /// `true` for loopback/private hosts and `false` for everything else.
+    #[serde(default)]
+    pub allow_mutations: Option<bool>,
+    /// Source revision deployed in this environment (commit SHA, tag, …).
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "AuthRaw")]
+pub enum Auth {
+    Bearer(String),
+    Basic { username: String, password: String },
+    Header { name: String, value: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BasicRaw {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderRaw {
+    name: String,
+    value: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthRaw {
+    #[serde(default)]
+    bearer: Option<String>,
+    #[serde(default)]
+    basic: Option<BasicRaw>,
+    #[serde(default)]
+    header: Option<HeaderRaw>,
+}
+
+impl TryFrom<AuthRaw> for Auth {
+    type Error = String;
+    fn try_from(raw: AuthRaw) -> Result<Self, Self::Error> {
+        match (raw.bearer, raw.basic, raw.header) {
+            (Some(token), None, None) => Ok(Auth::Bearer(token)),
+            (None, Some(b), None) => Ok(Auth::Basic {
+                username: b.username,
+                password: b.password,
+            }),
+            (None, None, Some(h)) => Ok(Auth::Header {
+                name: h.name,
+                value: h.value,
+            }),
+            _ => Err("auth needs exactly one of `bearer`, `basic` or `header`".to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceSpec {
+    #[serde(default)]
+    pub openapi: Option<String>,
+    #[serde(default)]
+    pub workflows: Option<String>,
+    #[serde(default)]
+    pub requests: Option<RequestsSource>,
+    #[serde(default)]
+    pub postman: Option<String>,
+    /// Only operations/scenarios matching one of these globs (`GET /orders*`, `name*`).
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Comparison rules for every scenario from this source (scenario rules still apply on top).
+    #[serde(default)]
+    pub compare: Option<ComparisonOverride>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum RequestsSource {
+    File(String),
+    Inline(Vec<serde_json::Value>),
+}
+
+// ───────────────────────────── comparison ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusMode {
+    #[default]
+    Exact,
+    /// 2xx equals 2xx, 4xx equals 4xx, …
+    Class,
+    Ignore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyMode {
+    #[default]
+    Semantic,
+    Exact,
+    Ignore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrayMode {
+    #[default]
+    Ordered,
+    Unordered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NullMode {
+    /// `{"a": null}` and `{}` are different (default).
+    #[default]
+    Distinct,
+    Equivalent,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrayRule {
+    pub path: String,
+    #[serde(default)]
+    pub order: ArrayMode,
+    /// Match elements by this member instead of by position or whole-value equality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToleranceRule {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Comparison {
+    #[serde(default)]
+    pub status: StatusMode,
+    #[serde(default)]
+    pub body: BodyMode,
+    /// Response headers to compare (case-insensitive). Nothing is compared by default.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// JSONPaths excluded from comparison (the whole subtree is skipped).
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub arrays: ArrayMode,
+    #[serde(default)]
+    pub array_rules: Vec<ArrayRule>,
+    #[serde(default)]
+    pub null_vs_missing: NullMode,
+    /// Absolute tolerance applied to every number unless a rule in `tolerances` matches.
+    #[serde(default)]
+    pub numeric_tolerance: f64,
+    #[serde(default)]
+    pub tolerances: Vec<ToleranceRule>,
+}
+
+impl Default for Comparison {
+    fn default() -> Self {
+        Comparison {
+            status: StatusMode::Exact,
+            body: BodyMode::Semantic,
+            headers: Vec::new(),
+            ignore: Vec::new(),
+            arrays: ArrayMode::Ordered,
+            array_rules: Vec::new(),
+            null_vs_missing: NullMode::Distinct,
+            numeric_tolerance: 0.0,
+            tolerances: Vec::new(),
+        }
+    }
+}
+
+/// Per-scenario / per-step adjustments. Scalars replace, lists append.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComparisonOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<BodyMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrays: Option<ArrayMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub array_rules: Vec<ArrayRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub null_vs_missing: Option<NullMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric_tolerance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tolerances: Vec<ToleranceRule>,
+}
+
+impl ComparisonOverride {
+    /// `self` first, then `more` on top (scalars from `more` win, lists append).
+    pub fn merged(&self, more: &ComparisonOverride) -> ComparisonOverride {
+        let mut out = self.clone();
+        out.status = more.status.or(out.status);
+        out.body = more.body.or(out.body);
+        out.arrays = more.arrays.or(out.arrays);
+        out.null_vs_missing = more.null_vs_missing.or(out.null_vs_missing);
+        out.numeric_tolerance = more.numeric_tolerance.or(out.numeric_tolerance);
+        out.headers.extend(more.headers.iter().cloned());
+        out.ignore.extend(more.ignore.iter().cloned());
+        let mut rules = more.array_rules.clone();
+        rules.extend(out.array_rules);
+        out.array_rules = rules;
+        let mut tolerances = more.tolerances.clone();
+        tolerances.extend(out.tolerances);
+        out.tolerances = tolerances;
+        out
+    }
+}
+
+impl Comparison {
+    pub fn with(&self, over: &ComparisonOverride) -> Comparison {
+        let mut out = self.clone();
+        if let Some(v) = over.status {
+            out.status = v;
+        }
+        if let Some(v) = over.body {
+            out.body = v;
+        }
+        if let Some(v) = over.arrays {
+            out.arrays = v;
+        }
+        if let Some(v) = over.null_vs_missing {
+            out.null_vs_missing = v;
+        }
+        if let Some(v) = over.numeric_tolerance {
+            out.numeric_tolerance = v;
+        }
+        out.headers.extend(over.headers.iter().cloned());
+        out.ignore.extend(over.ignore.iter().cloned());
+        // More specific rules first so they win.
+        let mut rules = over.array_rules.clone();
+        rules.extend(out.array_rules);
+        out.array_rules = rules;
+        let mut tolerances = over.tolerances.clone();
+        tolerances.extend(out.tolerances);
+        out.tolerances = tolerances;
+        out
+    }
+
+    pub fn compile(&self) -> Result<CompiledComparison, ConfigError> {
+        let bad = |e: crate::jsonpath::JsonPathError| ConfigError::new(e.to_string());
+        if !(self.numeric_tolerance.is_finite() && self.numeric_tolerance >= 0.0) {
+            return Err(ConfigError::new("comparison.numeric_tolerance must be a non-negative number"));
+        }
+        let mut array_rules = Vec::new();
+        for rule in &self.array_rules {
+            array_rules.push((JsonPath::parse(&rule.path).map_err(bad)?, rule.order, rule.key.clone()));
+        }
+        let mut tolerances = Vec::new();
+        for rule in &self.tolerances {
+            let abs = rule.absolute.unwrap_or(0.0);
+            let rel = rule.relative.unwrap_or(0.0);
+            if !(abs.is_finite() && abs >= 0.0 && rel.is_finite() && rel >= 0.0) {
+                return Err(ConfigError::new(format!(
+                    "tolerance for `{}` must use non-negative numbers",
+                    rule.path
+                )));
+            }
+            if rule.absolute.is_none() && rule.relative.is_none() {
+                return Err(ConfigError::new(format!(
+                    "tolerance for `{}` needs `absolute` and/or `relative`",
+                    rule.path
+                )));
+            }
+            tolerances.push((JsonPath::parse(&rule.path).map_err(bad)?, abs, rel));
+        }
+        Ok(CompiledComparison {
+            status: self.status,
+            body: self.body,
+            headers: self.headers.iter().map(|h| h.to_ascii_lowercase()).collect(),
+            ignore: PathSet::parse(&self.ignore).map_err(bad)?,
+            arrays: self.arrays,
+            array_rules,
+            null_vs_missing: self.null_vs_missing,
+            numeric_tolerance: self.numeric_tolerance,
+            tolerances,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompiledComparison {
+    pub status: StatusMode,
+    pub body: BodyMode,
+    pub headers: Vec<String>,
+    pub ignore: PathSet,
+    pub arrays: ArrayMode,
+    pub array_rules: Vec<(JsonPath, ArrayMode, Option<String>)>,
+    pub null_vs_missing: NullMode,
+    pub numeric_tolerance: f64,
+    pub tolerances: Vec<(JsonPath, f64, f64)>,
+}
+
+impl CompiledComparison {
+    pub fn array_semantics(&self, path: &[PathElem]) -> (ArrayMode, Option<&str>) {
+        for (pattern, mode, key) in &self.array_rules {
+            if pattern.matches(path) {
+                return (*mode, key.as_deref());
+            }
+        }
+        (self.arrays, None)
+    }
+
+    /// (absolute, relative) tolerance in effect at `path`.
+    pub fn tolerance(&self, path: &[PathElem]) -> (f64, f64) {
+        for (pattern, abs, rel) in &self.tolerances {
+            if pattern.matches(path) {
+                return (*abs, *rel);
+            }
+        }
+        (self.numeric_tolerance, 0.0)
+    }
+}
+
+// ───────────────────────────── generation ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Variation {
+    Valid,
+    MissingRequired,
+    Null,
+    NumericBoundary,
+    InvalidEnum,
+    Empty,
+    StringLength,
+    InvalidType,
+}
+
+impl Variation {
+    pub const ALL: [Variation; 8] = [
+        Variation::Valid,
+        Variation::MissingRequired,
+        Variation::Null,
+        Variation::NumericBoundary,
+        Variation::InvalidEnum,
+        Variation::Empty,
+        Variation::StringLength,
+        Variation::InvalidType,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Variation::Valid => "valid",
+            Variation::MissingRequired => "missing_required",
+            Variation::Null => "null",
+            Variation::NumericBoundary => "numeric_boundary",
+            Variation::InvalidEnum => "invalid_enum",
+            Variation::Empty => "empty",
+            Variation::StringLength => "string_length",
+            Variation::InvalidType => "invalid_type",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generation {
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    /// Upper bound on generated scenarios across all OpenAPI sources.
+    #[serde(default = "default_max_scenarios")]
+    pub max_scenarios: usize,
+    #[serde(default = "default_max_per_operation")]
+    pub max_per_operation: usize,
+    /// How deep into nested objects/arrays variations are applied.
+    #[serde(default = "default_max_depth")]
+    pub max_depth: usize,
+    #[serde(default = "default_variations")]
+    pub variations: Vec<Variation>,
+    /// Additional valid requests per operation built from seeded random choices.
+    #[serde(default = "default_random_valid")]
+    pub random_valid: usize,
+    /// Restrict generation to these HTTP methods (default: all).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<String>>,
+}
+
+fn default_seed() -> u64 {
+    1
+}
+fn default_max_scenarios() -> usize {
+    500
+}
+fn default_max_per_operation() -> usize {
+    40
+}
+fn default_max_depth() -> usize {
+    4
+}
+fn default_variations() -> Vec<Variation> {
+    Variation::ALL.to_vec()
+}
+fn default_random_valid() -> usize {
+    1
+}
+
+impl Default for Generation {
+    fn default() -> Self {
+        Generation {
+            seed: default_seed(),
+            max_scenarios: default_max_scenarios(),
+            max_per_operation: default_max_per_operation(),
+            max_depth: default_max_depth(),
+            variations: default_variations(),
+            random_valid: default_random_valid(),
+            methods: None,
+        }
+    }
+}
+
+// ───────────────────────────── execution ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NondeterminismCheck {
+    /// Re-run the baseline for changed, read-only scenarios to find fields that vary on their own.
+    #[default]
+    Auto,
+    Off,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    /// Retries for requests that never reached the server (connection failures only).
+    #[serde(default)]
+    pub retries: u32,
+    #[serde(default = "default_max_response_bytes")]
+    pub max_response_bytes: usize,
+    #[serde(default)]
+    pub nondeterminism_check: NondeterminismCheck,
+    /// Statuses treated as infrastructure failures rather than behaviour.
+    #[serde(default = "default_infra_statuses")]
+    pub infrastructure_statuses: Vec<u16>,
+    /// Abort the run after this many seconds.
+    #[serde(default)]
+    pub max_duration_s: Option<u64>,
+}
+
+fn default_concurrency() -> usize {
+    8
+}
+fn default_timeout_ms() -> u64 {
+    10_000
+}
+fn default_max_response_bytes() -> usize {
+    10 * 1024 * 1024
+}
+fn default_infra_statuses() -> Vec<u16> {
+    vec![502, 503, 504]
+}
+
+impl Default for Execution {
+    fn default() -> Self {
+        Execution {
+            concurrency: default_concurrency(),
+            timeout_ms: default_timeout_ms(),
+            retries: 0,
+            max_response_bytes: default_max_response_bytes(),
+            nondeterminism_check: NondeterminismCheck::Auto,
+            infrastructure_statuses: default_infra_statuses(),
+            max_duration_s: None,
+        }
+    }
+}
+
+// ───────────────────────────── policy / redaction / report ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyAction {
+    Fail,
+    Warn,
+    Ignore,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    #[serde(default = "policy_fail")]
+    pub unexpected_changes: PolicyAction,
+    #[serde(default = "policy_fail")]
+    pub environment_errors: PolicyAction,
+    #[serde(default = "policy_warn")]
+    pub inconclusive: PolicyAction,
+}
+
+fn policy_fail() -> PolicyAction {
+    PolicyAction::Fail
+}
+fn policy_warn() -> PolicyAction {
+    PolicyAction::Warn
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy {
+            unexpected_changes: PolicyAction::Fail,
+            environment_errors: PolicyAction::Fail,
+            inconclusive: PolicyAction::Warn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redaction {
+    /// Additional header names to redact (the built-in list always applies).
+    #[serde(default)]
+    pub headers: Vec<String>,
+    /// Additional JSON member names to redact wherever they appear.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// JSONPaths to redact in request and response bodies.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportConfig {
+    #[serde(default = "default_report_output")]
+    pub output: String,
+    /// Bodies larger than this are compared in full but omitted from the report.
+    #[serde(default = "default_max_body_bytes")]
+    pub max_body_bytes: usize,
+    /// Keep request/response bodies for unchanged scenarios too.
+    #[serde(default)]
+    pub include_unchanged_bodies: bool,
+}
+
+fn default_report_output() -> String {
+    ".parity/report.json".to_string()
+}
+fn default_max_body_bytes() -> usize {
+    256 * 1024
+}
+
+impl Default for ReportConfig {
+    fn default() -> Self {
+        ReportConfig {
+            output: default_report_output(),
+            max_body_bytes: default_max_body_bytes(),
+            include_unchanged_bodies: false,
+        }
+    }
+}
+
+// ───────────────────────────── loading ─────────────────────────────
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            let mut err = ConfigError::new(format!("cannot read configuration: {e}")).in_file(path);
+            if e.kind() == std::io::ErrorKind::NotFound {
+                err = err.hint("run `parity init` to create one, or pass --config <file>");
+            }
+            err
+        })?;
+        let base_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        Self::parse(&raw, path, base_dir, &|name| std::env::var(name).ok())
+    }
+
+    /// Parses configuration text. `env` resolves `${NAME}` references.
+    pub fn parse(raw: &str, file: &Path, base_dir: PathBuf, env: &dyn Fn(&str) -> Option<String>) -> Result<Config, ConfigError> {
+        if raw.trim().is_empty() {
+            return Err(ConfigError::new("configuration file is empty")
+                .in_file(file)
+                .hint("run `parity init --force` to regenerate it"));
+        }
+        // Pass 1: typed parse of the raw text, purely for precise error locations.
+        if let Err(e) = serde_yaml_ng::from_str::<Config>(raw) {
+            let mut err = ConfigError::from_yaml(e, file);
+            if err.message.contains("missing field `version`") {
+                err = err.hint("add `version: 1` at the top of the file");
+            }
+            return Err(err);
+        }
+        // Pass 2: interpolate ${ENV} references on the value tree, then build the final config.
+        let mut tree: serde_yaml_ng::Value = serde_yaml_ng::from_str(raw).map_err(|e| ConfigError::from_yaml(e, file))?;
+        let mut secrets = Vec::new();
+        let mut missing = Vec::new();
+        interpolate_yaml(&mut tree, env, &mut secrets, &mut missing);
+        if !missing.is_empty() {
+            missing.sort();
+            missing.dedup();
+            return Err(ConfigError::new(format!(
+                "environment variable{} not set: {}",
+                if missing.len() == 1 { "" } else { "s" },
+                missing.join(", ")
+            ))
+            .in_file(file)
+            .hint("export the variable, or give it a default with ${NAME:-default}"));
+        }
+        let mut config: Config = serde_yaml_ng::from_value(tree).map_err(|e| ConfigError::from_yaml(e, file))?;
+        config.base_dir = base_dir;
+        config.secrets = secrets;
+        config.collect_auth_secrets();
+        config.validate().map_err(|e| if e.file.is_none() { e.in_file(file) } else { e })?;
+        Ok(config)
+    }
+
+    /// Registers credentials found in `auth` blocks and environment URLs as secrets.
+    /// Call again after changing environment URLs.
+    pub fn collect_auth_secrets(&mut self) {
+        let mut found = Vec::new();
+        for env in [&self.environments.baseline, &self.environments.candidate] {
+            match &env.auth {
+                Some(Auth::Bearer(token)) => found.push(token.clone()),
+                Some(Auth::Basic { password, .. }) => found.push(password.clone()),
+                Some(Auth::Header { value, .. }) => found.push(value.clone()),
+                None => {}
+            }
+        }
+        for env in [&self.environments.baseline, &self.environments.candidate] {
+            if let Some(password) = url::Url::parse(&env.url).ok().and_then(|u| u.password().map(|p| p.to_string())) {
+                found.push(password);
+            }
+        }
+        for s in found {
+            if !s.is_empty() && !self.secrets.contains(&s) {
+                self.secrets.push(s);
+            }
+        }
+    }
+
+    /// Register a literal that must be scrubbed from all output.
+    pub fn add_secret(&mut self, secret: impl Into<String>) {
+        let s = secret.into();
+        if !s.is_empty() && !self.secrets.contains(&s) {
+            self.secrets.push(s);
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.version != CONFIG_VERSION {
+            return Err(ConfigError::new(format!(
+                "unsupported configuration version {} (this build understands version {CONFIG_VERSION})",
+                self.version
+            )));
+        }
+        for (name, env) in [
+            ("baseline", &self.environments.baseline),
+            ("candidate", &self.environments.candidate),
+        ] {
+            if env.url.trim().is_empty() {
+                continue; // may be supplied on the command line; checked by `require_urls`.
+            }
+            validate_url(name, &env.url)?;
+        }
+        for (i, source) in self.sources.iter().enumerate() {
+            let set = [
+                source.openapi.is_some(),
+                source.workflows.is_some(),
+                source.requests.is_some(),
+                source.postman.is_some(),
+            ]
+            .iter()
+            .filter(|b| **b)
+            .count();
+            if set != 1 {
+                return Err(ConfigError::new(format!(
+                    "sources[{i}] must define exactly one of `openapi`, `workflows`, `requests` or `postman`"
+                )));
+            }
+        }
+        self.comparison.compile()?;
+        for (i, source) in self.sources.iter().enumerate() {
+            if let Some(over) = &source.compare {
+                self.comparison
+                    .with(over)
+                    .compile()
+                    .map_err(|e| ConfigError::new(format!("sources[{i}].compare: {}", e.message)))?;
+            }
+        }
+        PathSet::parse(&self.redaction.paths).map_err(|e| ConfigError::new(e.to_string()))?;
+        if self.execution.concurrency == 0 || self.execution.concurrency > 256 {
+            return Err(ConfigError::new("execution.concurrency must be between 1 and 256"));
+        }
+        if self.execution.timeout_ms == 0 {
+            return Err(ConfigError::new("execution.timeout_ms must be greater than 0"));
+        }
+        if self.generation.max_scenarios == 0 {
+            return Err(ConfigError::new("generation.max_scenarios must be at least 1"));
+        }
+        Ok(())
+    }
+
+    pub fn require_urls(&self) -> Result<(), ConfigError> {
+        for (name, env) in [
+            ("baseline", &self.environments.baseline),
+            ("candidate", &self.environments.candidate),
+        ] {
+            if env.url.trim().is_empty() {
+                return Err(ConfigError::new(format!("no URL configured for the {name} environment"))
+                    .hint(format!("set environments.{name}.url in parity.yaml or pass --{name} <url>")));
+            }
+            validate_url(name, &env.url)?;
+        }
+        Ok(())
+    }
+
+    pub fn resolve_path(&self, relative: &str) -> PathBuf {
+        let p = Path::new(relative);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.base_dir.join(p)
+        }
+    }
+}
+
+fn validate_url(name: &str, raw: &str) -> Result<(), ConfigError> {
+    let parsed = url::Url::parse(raw).map_err(|e| ConfigError::new(format!("environments.{name}.url `{raw}` is not a valid URL: {e}")))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(ConfigError::new(format!(
+            "environments.{name}.url must use http or https (got `{}`)",
+            parsed.scheme()
+        )));
+    }
+    if parsed.host_str().is_none() {
+        return Err(ConfigError::new(format!("environments.{name}.url `{raw}` has no host")));
+    }
+    Ok(())
+}
+
+impl Environment {
+    /// Whether mutating requests may be sent here.
+    pub fn mutations_allowed(&self) -> bool {
+        self.allow_mutations.unwrap_or_else(|| is_local_url(&self.url))
+    }
+}
+
+/// Loopback, private-range and conventional local-only host names.
+pub fn is_local_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else { return false };
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            host == "localhost"
+                || host == "host.docker.internal"
+                || [".localhost", ".local", ".test", ".internal", ".localdomain"]
+                    .iter()
+                    .any(|s| host.ends_with(s))
+                || !host.contains('.') // single-label names: docker-compose services, CI service containers
+        }
+        None => false,
+    }
+}
+
+fn interpolate_yaml(
+    value: &mut serde_yaml_ng::Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    secrets: &mut Vec<String>,
+    missing: &mut Vec<String>,
+) {
+    match value {
+        serde_yaml_ng::Value::String(s) => {
+            if s.contains("${") {
+                *s = interpolate_str(s, env, secrets, missing);
+            }
+        }
+        serde_yaml_ng::Value::Sequence(items) => {
+            for item in items {
+                interpolate_yaml(item, env, secrets, missing);
+            }
+        }
+        serde_yaml_ng::Value::Mapping(map) => {
+            for (_, v) in map.iter_mut() {
+                interpolate_yaml(v, env, secrets, missing);
+            }
+        }
+        serde_yaml_ng::Value::Tagged(tagged) => interpolate_yaml(&mut tagged.value, env, secrets, missing),
+        _ => {}
+    }
+}
+
+/// Replaces `${NAME}` and `${NAME:-default}`. `$${` escapes a literal `${`.
+pub fn interpolate_str(input: &str, env: &dyn Fn(&str) -> Option<String>, secrets: &mut Vec<String>, missing: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        if start > 0 && rest.as_bytes()[start - 1] == b'$' {
+            out.push_str(&rest[..start - 1]);
+            out.push_str("${");
+            rest = &rest[start + 2..];
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let expr = &after[..end];
+        let (name, default) = match expr.split_once(":-") {
+            Some((n, d)) => (n.trim(), Some(d)),
+            None => (expr.trim(), None),
+        };
+        match env(name) {
+            Some(v) if !v.is_empty() => {
+                if !secrets.contains(&v) {
+                    secrets.push(v.clone());
+                }
+                out.push_str(&v);
+            }
+            _ => match default {
+                Some(d) => out.push_str(d),
+                None => missing.push(name.to_string()),
+            },
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> Result<Config, ConfigError> {
+        Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|name| match name {
+            "API_TOKEN" => Some("s3cr3t-token-value".into()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn parses_the_documented_example() {
+        let cfg = parse(
+            r#"
+version: 1
+environments:
+  baseline:
+    url: http://localhost:8080
+  candidate:
+    url: http://localhost:8081
+sources:
+  - openapi: ./openapi.yaml
+  - workflows: ./tests/parity/
+comparison:
+  status: exact
+  body: semantic
+  ignore:
+    - $.requestId
+    - $.timestamp
+generation:
+  seed: 42
+  max_scenarios: 500
+policy:
+  unexpected_changes: fail
+  environment_errors: fail
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.generation.seed, 42);
+        assert_eq!(cfg.sources.len(), 2);
+        assert_eq!(cfg.comparison.ignore.len(), 2);
+        assert_eq!(cfg.policy.inconclusive, PolicyAction::Warn);
+    }
+
+    #[test]
+    fn reports_unknown_fields_with_a_location() {
+        let err = parse("version: 1\ncomparison:\n  ignor:\n    - $.a\n").unwrap_err();
+        assert!(err.message.contains("unknown field `ignor`"), "{}", err.message);
+        assert_eq!(err.line, Some(3));
+    }
+
+    #[test]
+    fn rejects_missing_version_empty_file_and_bad_yaml() {
+        assert!(parse("environments: {}\n").unwrap_err().hint.unwrap().contains("version: 1"));
+        assert!(parse("   \n").unwrap_err().message.contains("empty"));
+        assert!(parse("version: 1\nsources: [\n").is_err());
+        assert!(parse("version: 2\n")
+            .unwrap_err()
+            .message
+            .contains("unsupported configuration version"));
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        assert!(parse("version: 1\nenvironments:\n  baseline:\n    url: ftp://x\n").is_err());
+        assert!(parse("version: 1\ncomparison:\n  ignore: ['$[']\n").is_err());
+        assert!(parse("version: 1\nsources:\n  - openapi: a\n    workflows: b\n").is_err());
+        assert!(parse("version: 1\nexecution:\n  concurrency: 0\n").is_err());
+        assert!(parse("version: 1\npolicy:\n  unexpected_changes: explode\n").is_err());
+    }
+
+    #[test]
+    fn interpolates_environment_and_tracks_secrets() {
+        let cfg = parse(
+            "version: 1\nenvironments:\n  baseline:\n    url: http://localhost:1\n    auth:\n      bearer: ${API_TOKEN}\n  candidate:\n    url: ${CANDIDATE_URL:-http://localhost:2}\n",
+        )
+        .unwrap();
+        assert!(matches!(&cfg.environments.baseline.auth, Some(Auth::Bearer(t)) if t == "s3cr3t-token-value"));
+        assert_eq!(cfg.environments.candidate.url, "http://localhost:2");
+        assert!(cfg.secrets.contains(&"s3cr3t-token-value".to_string()));
+
+        let err = parse("version: 1\nenvironments:\n  baseline:\n    url: ${NOPE}\n").unwrap_err();
+        assert!(err.message.contains("NOPE"));
+    }
+
+    #[test]
+    fn mutation_guard_defaults_follow_locality() {
+        assert!(is_local_url("http://localhost:8080"));
+        assert!(is_local_url("http://127.0.0.1:1"));
+        assert!(is_local_url("http://10.2.3.4"));
+        assert!(is_local_url("http://[::1]:9"));
+        assert!(is_local_url("http://api:8080"));
+        assert!(is_local_url("http://shop.test"));
+        assert!(!is_local_url("https://api.example.com"));
+        assert!(!is_local_url("https://8.8.8.8"));
+        let env = Environment {
+            url: "https://api.example.com".into(),
+            ..Default::default()
+        };
+        assert!(!env.mutations_allowed());
+        let env = Environment {
+            url: "https://api.example.com".into(),
+            allow_mutations: Some(true),
+            ..Default::default()
+        };
+        assert!(env.mutations_allowed());
+    }
+
+    #[test]
+    fn overrides_merge_onto_base_rules() {
+        let base = Comparison {
+            ignore: vec!["$.a".into()],
+            ..Default::default()
+        };
+        let merged = base.with(&ComparisonOverride {
+            ignore: vec!["$.b".into()],
+            arrays: Some(ArrayMode::Unordered),
+            ..Default::default()
+        });
+        assert_eq!(merged.ignore, vec!["$.a".to_string(), "$.b".to_string()]);
+        assert_eq!(merged.arrays, ArrayMode::Unordered);
+    }
+}

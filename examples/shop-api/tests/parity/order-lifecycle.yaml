@@ -1,0 +1,48 @@
+# The headline workflow: every response to the discount request is identical,
+# yet the two versions end up in different states. Only the read-back shows it.
+name: Order lifecycle with discount
+description: Create a customer and an order, apply a discount, then read the order back.
+tags: [orders, stateful]
+
+variables:
+  email: "ada+{{$run}}@example.test"
+
+steps:
+  - id: create_customer
+    name: Create a customer
+    request:
+      method: POST
+      path: /customers
+      body: { name: Ada Lovelace, email: "{{email}}", phone: "+44 20 7946 0000" }
+    extract:
+      customer_id: $.id
+    expect: { status: 201 }
+
+  - id: create_order
+    name: Create an order for that customer
+    request:
+      method: POST
+      path: /orders
+      body:
+        customer_id: "{{customer_id}}"
+        items:
+          - { sku: BOOK-001, quantity: 1 }
+          - { sku: GAME-001, quantity: 1 }
+    extract:
+      order_id: $.id
+    expect: { status: 201 }
+
+  - id: apply_discount
+    name: Apply a discount
+    request:
+      method: POST
+      path: /orders/{{order_id}}/discount
+      body: { code: WELCOME10 }
+    expect: { status: 200 }
+
+  - id: read_order
+    name: Retrieve the order
+    request: GET /orders/{{order_id}}
+    assert:
+      - path: $.discount.code
+        equals: WELCOME10

@@ -1,0 +1,90 @@
+/*
+ * x1991 Labs design tokens.
+ *
+ * Monochrome by default. Colour appears only where it carries meaning
+ * (unchanged / changed / needs attention). Every product imports this file
+ * and maps the variables into its own styling layer.
+ */
+:root {
+  color-scheme: light;
+
+  /* Surfaces — warm off-white */
+  --x-bg: #fbfaf7;
+  --x-surface: #f5f3ee;
+  --x-raised: #ffffff;
+  --x-sunken: #efede7;
+  --x-overlay: rgb(26 25 23 / 0.32);
+
+  /* Lines */
+  --x-line: #e4e1d9;
+  --x-line-strong: #d3cfc5;
+
+  /* Text */
+  --x-fg: #1a1917;
+  --x-fg-2: #5f5c55;
+  --x-fg-3: #8e8a81;
+  --x-fg-inverse: #fbfaf7;
+
+  /* Meaning */
+  --x-ok: #2f7d4f;
+  --x-ok-soft: rgb(47 125 79 / 0.1);
+  --x-bad: #b93a32;
+  --x-bad-soft: rgb(185 58 50 / 0.09);
+  --x-warn: #a66a00;
+  --x-warn-soft: rgb(166 106 0 / 0.1);
+
+  /* Interaction */
+  --x-hover: rgb(26 25 23 / 0.045);
+  --x-active: rgb(26 25 23 / 0.08);
+  --x-focus: rgb(26 25 23 / 0.55);
+  --x-selection: rgb(26 25 23 / 0.12);
+
+  /* Shape and rhythm */
+  --x-radius-sm: 4px;
+  --x-radius: 6px;
+  --x-radius-lg: 8px;
+  --x-shadow-pop: 0 0 0 1px rgb(26 25 23 / 0.06), 0 8px 24px -6px rgb(26 25 23 / 0.16);
+  --x-ease: cubic-bezier(0.2, 0, 0, 1);
+  --x-fast: 90ms;
+  --x-base: 140ms;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces — near black */
+  --x-bg: #0a0a0b;
+  --x-surface: #111113;
+  --x-raised: #17171a;
+  --x-sunken: #060607;
+  --x-overlay: rgb(0 0 0 / 0.6);
+
+  --x-line: #232326;
+  --x-line-strong: #303035;
+
+  --x-fg: #ededeb;
+  --x-fg-2: #a1a19c;
+  --x-fg-3: #6e6e69;
+  --x-fg-inverse: #0a0a0b;
+
+  --x-ok: #4cc38a;
+  --x-ok-soft: rgb(76 195 138 / 0.12);
+  --x-bad: #f2675f;
+  --x-bad-soft: rgb(242 103 95 / 0.13);
+  --x-warn: #e2a336;
+  --x-warn-soft: rgb(226 163 54 / 0.13);
+
+  --x-hover: rgb(255 255 255 / 0.05);
+  --x-active: rgb(255 255 255 / 0.09);
+  --x-focus: rgb(255 255 255 / 0.6);
+  --x-selection: rgb(255 255 255 / 0.16);
+
+  --x-shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --x-fast: 0ms;
+    --x-base: 0ms;
+  }
+}

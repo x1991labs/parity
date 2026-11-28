@@ -1,0 +1,447 @@
+//! Terminal presentation. Quiet by default, dense when something changed.
+
+use parity_engine::config::ConfigError;
+use parity_engine::render;
+use parity_engine::report::{Outcome, Report, ScenarioResult, Verdict};
+use std::io::{IsTerminal, Write};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    pub color: bool,
+    pub interactive: bool,
+    pub quiet: bool,
+    /// Write human output to stderr (used when stdout carries JSON).
+    pub to_stderr: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ColorChoice {
+    Auto,
+    Always,
+    Never,
+}
+
+impl Style {
+    pub fn detect(choice: ColorChoice, ci: bool, quiet: bool, to_stderr: bool) -> Style {
+        let tty = if to_stderr {
+            std::io::stderr().is_terminal()
+        } else {
+            std::io::stdout().is_terminal()
+        };
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let forced = std::env::var_os("FORCE_COLOR").is_some_and(|v| !v.is_empty() && v != "0");
+        let color = match choice {
+            ColorChoice::Always => true,
+            ColorChoice::Never => false,
+            ColorChoice::Auto => !no_color && (tty || forced),
+        };
+        Style {
+            color,
+            interactive: tty && !ci,
+            quiet,
+            to_stderr,
+        }
+    }
+
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+    pub fn bold(&self, t: &str) -> String {
+        self.paint("1", t)
+    }
+    pub fn dim(&self, t: &str) -> String {
+        self.paint("2", t)
+    }
+    pub fn red(&self, t: &str) -> String {
+        self.paint("31", t)
+    }
+    pub fn green(&self, t: &str) -> String {
+        self.paint("32", t)
+    }
+    pub fn amber(&self, t: &str) -> String {
+        self.paint("33", t)
+    }
+
+    pub fn line(&self, text: &str) {
+        if self.to_stderr {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    }
+
+    pub fn say(&self, text: &str) {
+        if !self.quiet {
+            self.line(text);
+        }
+    }
+
+    /// Rewrites the current line (interactive terminals only).
+    pub fn progress(&self, text: &str) {
+        if self.interactive && !self.quiet {
+            let mut err = std::io::stderr();
+            let _ = write!(err, "\r\x1b[2K{text}");
+            let _ = err.flush();
+        }
+    }
+
+    pub fn clear_progress(&self) {
+        if self.interactive && !self.quiet {
+            let mut err = std::io::stderr();
+            let _ = write!(err, "\r\x1b[2K");
+            let _ = err.flush();
+        }
+    }
+
+    pub fn error(&self, message: &str, hint: Option<&str>) {
+        eprintln!("{} {message}", self.paint("1;31", "error:"));
+        if let Some(hint) = hint {
+            eprintln!("  {} {hint}", self.dim("hint:"));
+        }
+    }
+
+    pub fn warn(&self, message: &str) {
+        eprintln!("{} {message}", self.paint("33", "warning:"));
+    }
+
+    pub fn config_error(&self, error: &ConfigError) {
+        self.error(&error.to_string(), error.hint.as_deref());
+    }
+}
+
+fn glyph(style: &Style, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Unchanged => style.green("✓"),
+        Outcome::Changed => style.red("✗"),
+        Outcome::Error => style.amber("!"),
+        Outcome::Inconclusive => style.amber("?"),
+        Outcome::Skipped => style.dim("–"),
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
+}
+
+fn short_revision(revision: &str) -> String {
+    if revision.len() >= 12 && revision.chars().all(|c| c.is_ascii_hexdigit()) {
+        revision[..7].to_string()
+    } else {
+        truncate(revision, 24)
+    }
+}
+
+/// Strips control characters so report content cannot drive the terminal.
+fn clean(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+fn wrap(text: &str, width: usize, indent: &str) -> String {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in clean(text).split_whitespace() {
+        if !current.is_empty() && current.chars().count() + word.chars().count() + 1 > width {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines.join(&format!("\n{indent}"))
+}
+
+pub fn header(style: &Style, baseline: &str, candidate: &str, baseline_rev: Option<&str>, candidate_rev: Option<&str>, detail: &str) {
+    let rev = |r: Option<&str>| r.map(|r| format!("  {}", style.dim(&short_revision(r)))).unwrap_or_default();
+    style.say("");
+    style.say(&format!("  {}  {}{}", style.dim("baseline "), baseline, rev(baseline_rev)));
+    style.say(&format!("  {}  {}{}", style.dim("candidate"), candidate, rev(candidate_rev)));
+    style.say(&format!("  {}  {}", style.dim("scenarios"), detail));
+    style.say("");
+}
+
+fn scenario_meta(scenario: &ScenarioResult) -> String {
+    let kind = format!("{:?}", scenario.source.kind).to_lowercase();
+    let steps = scenario.steps.iter().filter(|s| s.compared).count();
+    if steps > 1 {
+        format!("{kind} · {steps} steps · {}ms", scenario.duration_ms)
+    } else {
+        format!("{kind} · {}ms", scenario.duration_ms)
+    }
+}
+
+fn print_changed(style: &Style, scenario: &ScenarioResult, verbose: bool) {
+    style.line(&format!(
+        "  {} {}  {}",
+        glyph(style, scenario.outcome),
+        style.bold(&clean(&scenario.name)),
+        style.dim(&scenario_meta(scenario))
+    ));
+    let limit = if verbose { usize::MAX } else { 8 };
+    let total = scenario.difference_count();
+    let mut shown = 0;
+    let multi = scenario.steps.len() > 1;
+    for (index, step) in scenario.steps.iter().enumerate() {
+        if step.differences.is_empty() {
+            continue;
+        }
+        if shown >= limit {
+            break;
+        }
+        if multi {
+            let b = step.baseline.as_ref().and_then(|e| e.request.as_ref());
+            let request = b.map(|r| format!(" · {} {}", r.method, url_path(&r.url))).unwrap_or_default();
+            style.line(&format!(
+                "      {}",
+                style.dim(&format!("step {} · {}{}", index + 1, clean(&step.name), clean(&request)))
+            ));
+        }
+        // Collapse the same change repeated across array elements into one line.
+        let mut groups: Vec<(&parity_engine::diff::Difference, String, usize)> = Vec::new();
+        for d in &step.differences {
+            let general = parity_engine::runner::generalise(&d.path);
+            let message = d.message.replace(&format!("`{}`", d.path), &format!("`{general}`"));
+            match groups
+                .iter_mut()
+                .find(|(first, m, _)| first.kind == d.kind && *m == message && general != d.path)
+            {
+                Some((_, _, n)) => *n += 1,
+                None => groups.push((d, message, 1)),
+            }
+        }
+        for (d, general_message, count) in groups {
+            if shown >= limit {
+                break;
+            }
+            let sign = match (d.baseline.is_some(), d.candidate.is_some()) {
+                (true, false) => style.red("-"),
+                (false, true) => style.green("+"),
+                _ => style.amber("~"),
+            };
+            let text = if count > 1 {
+                format!("{general_message} ×{count}")
+            } else {
+                d.message.clone()
+            };
+            let mut message = wrap(&text, 96, "        ");
+            if d.nondeterministic {
+                message = style.dim(&message);
+            }
+            style.line(&format!("      {sign} {message}"));
+            shown += count;
+        }
+    }
+    if total > shown {
+        style.line(&format!(
+            "      {}",
+            style.dim(&format!("… {} more (use --verbose, or open the report)", total - shown))
+        ));
+    }
+    if let Some(reason) = &scenario.reason {
+        style.line(&format!("      {}", style.dim(&wrap(reason, 96, "      "))));
+    }
+    if scenario.state_verified == Some(false) {
+        style.line(&format!(
+            "      {}",
+            style.dim("note: this scenario never reads state back after its last mutation")
+        ));
+    }
+    style.line("");
+}
+
+fn url_path(url: &str) -> String {
+    match url.find("://").and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j)) {
+        Some(start) => url[start..].to_string(),
+        None => url.to_string(),
+    }
+}
+
+fn print_brief(style: &Style, scenario: &ScenarioResult) {
+    style.line(&format!(
+        "  {} {}",
+        glyph(style, scenario.outcome),
+        style.bold(&clean(&scenario.name))
+    ));
+    if let Some(reason) = &scenario.reason {
+        style.line(&format!("      {}", style.dim(&wrap(reason, 96, "      "))));
+    }
+}
+
+pub fn summary_line(style: &Style, report: &Report) -> String {
+    let s = &report.summary;
+    let mut parts = vec![format!("{} scenarios", s.total)];
+    let mut push = |n: usize, label: &str, paint: &dyn Fn(&str) -> String| {
+        if n > 0 {
+            parts.push(paint(&format!("{n} {label}")));
+        }
+    };
+    push(s.unchanged, "unchanged", &|t| style.green(t));
+    push(s.changed, "changed", &|t| style.red(t));
+    push(s.errors, if s.errors == 1 { "error" } else { "errors" }, &|t| style.amber(t));
+    push(s.inconclusive, "inconclusive", &|t| style.amber(t));
+    push(s.skipped, "skipped", &|t| style.dim(t));
+    parts.join(&style.dim("  ·  "))
+}
+
+/// The full human-readable result.
+pub fn print_report(style: &Style, report: &Report, verbose: bool) {
+    let of = |outcome: Outcome| report.scenarios.iter().filter(move |s| s.outcome == outcome);
+
+    if report.run.dry_run {
+        for scenario in &report.scenarios {
+            style.line(&format!("  {} {}", style.dim("○"), clean(&scenario.name)));
+            if verbose || scenario.steps.len() > 1 {
+                for step in &scenario.steps {
+                    if let Some(request) = step.baseline.as_ref().and_then(|e| e.request.as_ref()) {
+                        style.line(&format!(
+                            "      {}",
+                            style.dim(&format!("{:<6} {}", request.method, clean(&url_path(&request.url))))
+                        ));
+                    }
+                }
+            }
+        }
+        style.line("");
+        style.line(&format!("  {}", style.bold(&render::headline(report))));
+        style.line(&format!("  {}", style.dim("No requests were sent. Remove --dry-run to execute.")));
+        style.line("");
+        return;
+    }
+
+    for scenario in of(Outcome::Changed) {
+        print_changed(style, scenario, verbose);
+    }
+    let errors: Vec<_> = of(Outcome::Error).collect();
+    for scenario in errors.iter().take(if verbose { usize::MAX } else { 6 }) {
+        print_brief(style, scenario);
+    }
+    if !verbose && errors.len() > 6 {
+        style.line(&format!(
+            "      {}",
+            style.dim(&format!("… {} more environment errors", errors.len() - 6))
+        ));
+    }
+    if !errors.is_empty() {
+        style.line("");
+    }
+    let inconclusive: Vec<_> = of(Outcome::Inconclusive).collect();
+    for scenario in inconclusive.iter().take(if verbose { usize::MAX } else { 6 }) {
+        print_brief(style, scenario);
+    }
+    if !verbose && inconclusive.len() > 6 {
+        style.line(&format!(
+            "      {}",
+            style.dim(&format!("… {} more inconclusive", inconclusive.len() - 6))
+        ));
+    }
+    if !inconclusive.is_empty() {
+        style.line("");
+    }
+    let skipped: Vec<_> = of(Outcome::Skipped).collect();
+    if !skipped.is_empty() {
+        // Group by reason: a hundred identical "mutation blocked" lines help nobody.
+        let mut groups: Vec<(String, usize)> = Vec::new();
+        for scenario in &skipped {
+            let reason = scenario.reason.clone().unwrap_or_else(|| "skipped".to_string());
+            match groups.iter_mut().find(|(r, _)| *r == reason) {
+                Some((_, n)) => *n += 1,
+                None => groups.push((reason, 1)),
+            }
+        }
+        for (reason, n) in groups {
+            style.line(&format!("  {} {}", style.dim("–"), style.bold(&format!("{n} skipped"))));
+            style.line(&format!("      {}", style.dim(&wrap(&reason, 96, "      "))));
+        }
+        style.line("");
+    }
+    if verbose {
+        for scenario in of(Outcome::Unchanged) {
+            style.line(&format!(
+                "  {} {}",
+                glyph(style, scenario.outcome),
+                style.dim(&clean(&scenario.name))
+            ));
+        }
+        style.line("");
+    }
+
+    style.line(&format!("  {}", summary_line(style, report)));
+    style.line(&format!(
+        "  {}",
+        style.dim(&format!(
+            "{} differences · {} requests · {:.1}s · seed {}",
+            report.summary.differences,
+            report.summary.requests,
+            report.run.duration_ms as f64 / 1000.0,
+            report.run.seed
+        ))
+    ));
+    style.line("");
+
+    let headline = render::headline(report);
+    match report.policy.verdict {
+        Verdict::Pass => style.line(&format!("  {} {}", style.green("✓"), style.bold(&headline))),
+        Verdict::Fail => {
+            style.line(&format!("  {} {}", style.red("✗"), style.bold(&headline)));
+            for violation in &report.policy.violations {
+                style.line(&format!(
+                    "    {}",
+                    style.dim(&format!("policy: {violation} → exit {}", report.policy.exit_code))
+                ));
+            }
+        }
+    }
+    for warning in &report.policy.warnings {
+        style.line(&format!("    {}", style.dim(&format!("warning: {warning}"))));
+    }
+}
+
+/// GitHub Actions workflow commands. Values are escaped per the runner's rules.
+pub fn github_annotations(report: &Report) {
+    fn data(s: &str) -> String {
+        s.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A")
+    }
+    fn property(s: &str) -> String {
+        data(s).replace(':', "%3A").replace(',', "%2C")
+    }
+    let mut emitted = 0;
+    for scenario in &report.scenarios {
+        let level = match scenario.outcome {
+            Outcome::Changed => "error",
+            Outcome::Error => "warning",
+            Outcome::Inconclusive => "notice",
+            _ => continue,
+        };
+        if emitted == 10 {
+            break;
+        }
+        let title = match scenario.outcome {
+            Outcome::Changed => format!("Behaviour changed: {}", scenario.name),
+            Outcome::Error => format!("Environment error: {}", scenario.name),
+            _ => format!("Inconclusive: {}", scenario.name),
+        };
+        let file = scenario
+            .source
+            .file
+            .as_deref()
+            .map(|f| format!("file={},", property(f)))
+            .unwrap_or_default();
+        println!(
+            "::{level} {file}title={}::{}",
+            property(&truncate(&title, 120)),
+            data(&render::annotation(scenario))
+        );
+        emitted += 1;
+    }
+}

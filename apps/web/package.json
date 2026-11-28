@@ -1,0 +1,49 @@
+{
+  "name": "@x1991/parity-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "seed": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/seed.ts",
+    "db:migrate": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts",
+    "db:status": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts --status",
+    "purge": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/purge.ts",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:preview": "opennextjs-cloudflare preview"
+  },
+  "dependencies": {
+    "@clerk/nextjs": "^7.10.10",
+    "@electric-sql/pglite": "^0.6.1",
+    "@tanstack/react-virtual": "^3.14.28",
+    "@x1991/email": "*",
+    "@x1991/parity-report": "*",
+    "@x1991/ui": "*",
+    "aws4fetch": "^1.0.20",
+    "geist": "^1.9.2",
+    "marked": "^18.3.0",
+    "next": "^16.4.6",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "shiki": "^4.6.0",
+    "swr": "^2.5.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.19",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.0"
+  }
+}

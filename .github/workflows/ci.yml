@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Pull requests from forks run with a read-only token and no secrets; nothing below needs more.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: "24"
+
+jobs:
+  engine:
+    name: Engine (fmt, clippy, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all
+
+  e2e:
+    name: End-to-end (CLI against the example APIs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: cargo build
+      - run: node --test tests/e2e/
+
+  web:
+    name: Web (tests, typecheck, build)
+    runs-on: ubuntu-latest
+    env:
+      # No external service is contacted: local identity, in-process Postgres, local adapters.
+      PARITY_AUTH: local
+      BILLING_PROVIDER: local
+      EMAIL_PROVIDER: local
+      ANALYTICS_PROVIDER: none
+      BLOB_STORE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm test -w @x1991/email
+      - run: npm test -w @x1991/parity-web
+      - run: npm run typecheck -w @x1991/parity-web
+      - run: npm run build -w @x1991/parity-web
+
+  action:
+    name: GitHub Action (finds the seeded regressions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: cargo build --release
+
+      - name: Start baseline and candidate
+        run: |
+          node examples/shop-api/server.mjs --variant baseline  --port 8080 --quiet &
+          node examples/shop-api/server.mjs --variant candidate --port 8081 --quiet &
+          for port in 8080 8081; do
+            for attempt in $(seq 1 30); do
+              curl --silent --fail "http://localhost:$port/health" >/dev/null && break
+              sleep 0.5
+            done
+          done
+
+      # The candidate contains deliberate regressions, so this step is expected to fail.
+      - name: Check API behaviour
+        id: parity
+        continue-on-error: true
+        uses: ./action
+        with:
+          baseline: http://localhost:8080
+          candidate: http://localhost:8081
+          config: parity.yaml
+          working-directory: examples/shop-api
+          parity-path: target/release/parity
+          artifact-name: parity-report-example
+
+      - name: The check must have failed for the right reason
+        env:
+          OUTCOME: ${{ steps.parity.outcome }}
+          EXIT_CODE: ${{ steps.parity.outputs.exit-code }}
+          CHANGED: ${{ steps.parity.outputs.changed }}
+          ERRORS: ${{ steps.parity.outputs.errors }}
+        run: |
+          echo "outcome=$OUTCOME exit=$EXIT_CODE changed=$CHANGED errors=$ERRORS"
+          test "$OUTCOME" = "failure"
+          test "$EXIT_CODE" = "1"      # behavioural changes, not an environment error
+          test "$CHANGED" -ge 7
+          test "$ERRORS" = "0"
+
+      - name: Identical versions must pass
+        run: |
+          node examples/shop-api/server.mjs --variant baseline --port 8082 --quiet &
+          sleep 1
+          cd examples/shop-api
+          ../../target/release/parity compare --ci --baseline http://localhost:8080 --candidate http://localhost:8082
+
+  self-test:
+    name: Parity against its own backend
+    runs-on: ubuntu-latest
+    env:
+      PARITY_AUTH: local
+      BILLING_PROVIDER: local
+      EMAIL_PROVIDER: local
+      ANALYTICS_PROVIDER: none
+      BLOB_STORE: postgres
+      PARITY_DEV_SESSION_SECRET: ci-only-not-a-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: cargo build --release
+      - run: npm run build -w @x1991/parity-web
+      # Two instances of the same revision, each with its own in-process database.
+      # Any difference between them is a nondeterminism bug in the backend (or in Parity).
+      - name: Compare two instances of the hosted API
+        run: node tests/self/run.mjs
+        env:
+          PARITY_BIN: target/release/parity

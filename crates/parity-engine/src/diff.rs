@@ -1,0 +1,1268 @@
+//! Semantic comparison of two observed responses.
+//!
+//! Everything here is a pure function of its inputs: the same pair of
+//! responses and the same rules always produce the same differences, in the
+//! same order, with the same wording.
+
+use crate::config::{ArrayMode, BodyMode, CompiledComparison, NullMode, StatusMode};
+use crate::jsonpath::{render, PathElem};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DifferenceKind {
+    StatusChanged,
+    HeaderChanged,
+    HeaderAdded,
+    HeaderRemoved,
+    ValueChanged,
+    TypeChanged,
+    FieldAdded,
+    FieldRemoved,
+    NullVsMissing,
+    ElementAdded,
+    ElementRemoved,
+    OrderChanged,
+    BodyFormatChanged,
+    BodyChanged,
+    AssertionDiverged,
+}
+
+impl DifferenceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DifferenceKind::StatusChanged => "status_changed",
+            DifferenceKind::HeaderChanged => "header_changed",
+            DifferenceKind::HeaderAdded => "header_added",
+            DifferenceKind::HeaderRemoved => "header_removed",
+            DifferenceKind::ValueChanged => "value_changed",
+            DifferenceKind::TypeChanged => "type_changed",
+            DifferenceKind::FieldAdded => "field_added",
+            DifferenceKind::FieldRemoved => "field_removed",
+            DifferenceKind::NullVsMissing => "null_vs_missing",
+            DifferenceKind::ElementAdded => "element_added",
+            DifferenceKind::ElementRemoved => "element_removed",
+            DifferenceKind::OrderChanged => "order_changed",
+            DifferenceKind::BodyFormatChanged => "body_format_changed",
+            DifferenceKind::BodyChanged => "body_changed",
+            DifferenceKind::AssertionDiverged => "assertion_diverged",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Location {
+    Status,
+    Header,
+    Body,
+    Assertion,
+}
+
+impl Location {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Location::Status => "status",
+            Location::Header => "header",
+            Location::Body => "body",
+            Location::Assertion => "assertion",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Difference {
+    /// Stable fingerprint, assigned by the runner once the scenario and step are known.
+    #[serde(default)]
+    pub id: String,
+    pub kind: DifferenceKind,
+    pub location: Location,
+    pub path: String,
+    /// Absent when the value does not exist on that side; `null` when it exists and is null.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub baseline: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub candidate: Option<Value>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nondeterministic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redacted: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Deserialises a present JSON value — including `null` — as `Some`. Serde's
+/// default would turn `null` into `None` and erase the very distinction
+/// (null versus missing) this tool exists to report.
+pub fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+impl Difference {
+    fn new(
+        kind: DifferenceKind,
+        location: Location,
+        path: String,
+        baseline: Option<Value>,
+        candidate: Option<Value>,
+        message: String,
+    ) -> Self {
+        Difference {
+            id: String::new(),
+            kind,
+            location,
+            path,
+            baseline,
+            candidate,
+            message,
+            delta: None,
+            nondeterministic: false,
+            redacted: false,
+        }
+    }
+}
+
+/// The body of a response as the comparison sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObservedBody {
+    Empty,
+    Json(Value),
+    Text(String),
+    /// Not valid UTF-8: length and SHA-256.
+    Binary(usize, String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observed {
+    pub status: u16,
+    /// Lower-cased names; repeated headers are joined with `, `.
+    pub headers: Vec<(String, String)>,
+    pub body: ObservedBody,
+}
+
+impl Observed {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn json(&self) -> Option<&Value> {
+        match &self.body {
+            ObservedBody::Json(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+// ───────────────────────────── correlation ─────────────────────────────
+
+/// Pairs of values that mean "the same thing" in each environment.
+///
+/// When a workflow extracts `order_id` and the baseline generated `ord_17`
+/// while the candidate generated `ord_9f3a`, a later response that echoes the
+/// ID differs textually but not behaviourally. A difference is suppressed only
+/// when the two values are exactly such a pair (or strings that become equal
+/// once the paired values are substituted) — never by pattern or by position.
+#[derive(Debug, Clone, Default)]
+pub struct Correlation {
+    strings: Vec<(String, String, String)>,
+    others: Vec<(String, Value, Value)>,
+}
+
+impl Correlation {
+    pub fn add(&mut self, name: &str, baseline: &Value, candidate: &Value) {
+        if baseline == candidate {
+            return;
+        }
+        match (baseline, candidate) {
+            (Value::String(b), Value::String(c)) => {
+                self.strings.retain(|(n, _, _)| n != name);
+                self.strings.push((name.to_string(), b.clone(), c.clone()));
+                // Longest first so `ord_171` is replaced before `ord_17`.
+                self.strings
+                    .sort_by(|a, b| b.1.len().max(b.2.len()).cmp(&a.1.len().max(a.2.len())).then(a.0.cmp(&b.0)));
+            }
+            (b, c) if !b.is_object() && !b.is_array() && !c.is_object() && !c.is_array() => {
+                self.others.retain(|(n, _, _)| n != name);
+                self.others.push((name.to_string(), b.clone(), c.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strings.is_empty() && self.others.is_empty()
+    }
+
+    fn canon(&self, input: &str, baseline_side: bool) -> String {
+        let mut out = input.to_string();
+        for (name, b, c) in &self.strings {
+            let needle = if baseline_side { b } else { c };
+            if needle.is_empty() {
+                continue;
+            }
+            if out == *needle {
+                return format!("\u{27E8}{name}\u{27E9}");
+            }
+            // Substring replacement only for values long enough to be unambiguous.
+            if needle.len() >= 6 && out.contains(needle.as_str()) {
+                out = out.replace(needle.as_str(), &format!("\u{27E8}{name}\u{27E9}"));
+            }
+        }
+        out
+    }
+
+    pub fn strings_equal(&self, baseline: &str, candidate: &str) -> bool {
+        if baseline == candidate {
+            return true;
+        }
+        if self.strings.is_empty() {
+            return false;
+        }
+        self.canon(baseline, true) == self.canon(candidate, false)
+    }
+
+    fn scalars_paired(&self, baseline: &Value, candidate: &Value) -> bool {
+        self.others.iter().any(|(_, b, c)| b == baseline && c == candidate)
+    }
+
+    fn key_string(&self, value: &Value, baseline_side: bool) -> String {
+        match value {
+            Value::String(s) => format!("s:{}", self.canon(s, baseline_side)),
+            other => {
+                for (name, b, c) in &self.others {
+                    if (baseline_side && b == other) || (!baseline_side && c == other) {
+                        return format!("v:\u{27E8}{name}\u{27E9}");
+                    }
+                }
+                format!("j:{other}")
+            }
+        }
+    }
+}
+
+// ───────────────────────────── entry points ─────────────────────────────
+
+/// Compares two observed responses under `rules`.
+pub fn compare(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
+    let mut out = Vec::new();
+    compare_status(baseline.status, candidate.status, rules.status, &mut out);
+    compare_headers(baseline, candidate, rules, corr, &mut out);
+    // A success compared with an error is two different documents, not one document with
+    // many changed fields. Report it once instead of field by field.
+    let class_changed = baseline.status / 100 != candidate.status / 100;
+    match (&baseline.body, &candidate.body) {
+        (ObservedBody::Json(b), ObservedBody::Json(c)) if class_changed && rules.body != BodyMode::Ignore => {
+            let mut scratch = Vec::new();
+            compare_bodies(&baseline.body, &candidate.body, rules, corr, &mut scratch);
+            if !scratch.is_empty() {
+                out.push(Difference::new(
+                    DifferenceKind::BodyChanged,
+                    Location::Body,
+                    "$".to_string(),
+                    Some(b.clone()),
+                    Some(c.clone()),
+                    format!(
+                        "The response body is a different document ({} versus {}); compared as a whole because the status class changed.",
+                        status_label(baseline.status),
+                        status_label(candidate.status)
+                    ),
+                ));
+            }
+        }
+        _ => compare_bodies(&baseline.body, &candidate.body, rules, corr, &mut out),
+    }
+    out
+}
+
+fn compare_status(baseline: u16, candidate: u16, mode: StatusMode, out: &mut Vec<Difference>) {
+    let differs = match mode {
+        StatusMode::Exact => baseline != candidate,
+        StatusMode::Class => baseline / 100 != candidate / 100,
+        StatusMode::Ignore => false,
+    };
+    if differs {
+        out.push(Difference::new(
+            DifferenceKind::StatusChanged,
+            Location::Status,
+            "status".to_string(),
+            Some(Value::from(baseline)),
+            Some(Value::from(candidate)),
+            format!("Status changed from {} to {}.", status_label(baseline), status_label(candidate)),
+        ));
+    }
+}
+
+fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation, out: &mut Vec<Difference>) {
+    for name in &rules.headers {
+        match (baseline.header(name), candidate.header(name)) {
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
+                DifferenceKind::HeaderChanged,
+                Location::Header,
+                name.clone(),
+                Some(Value::String(b.to_string())),
+                Some(Value::String(c.to_string())),
+                format!("Header `{name}` changed from {} to {}.", quote(b), quote(c)),
+            )),
+            (Some(b), None) => out.push(Difference::new(
+                DifferenceKind::HeaderRemoved,
+                Location::Header,
+                name.clone(),
+                Some(Value::String(b.to_string())),
+                None,
+                format!("Header `{name}` is no longer sent (baseline sent {}).", quote(b)),
+            )),
+            (None, Some(c)) => out.push(Difference::new(
+                DifferenceKind::HeaderAdded,
+                Location::Header,
+                name.clone(),
+                None,
+                Some(Value::String(c.to_string())),
+                format!("Header `{name}` is new in the candidate ({}).", quote(c)),
+            )),
+            _ => {}
+        }
+    }
+}
+
+fn compare_bodies(
+    baseline: &ObservedBody,
+    candidate: &ObservedBody,
+    rules: &CompiledComparison,
+    corr: &Correlation,
+    out: &mut Vec<Difference>,
+) {
+    if rules.body == BodyMode::Ignore {
+        return;
+    }
+    use ObservedBody::*;
+    match (baseline, candidate) {
+        (Empty, Empty) => {}
+        (Json(b), Json(c)) if rules.body == BodyMode::Semantic => {
+            let mut walker = Walker {
+                rules,
+                corr,
+                probe: false,
+                out,
+            };
+            let mut path = Vec::new();
+            walker.value(&mut path, b, c);
+        }
+        (Json(b), Json(c)) => {
+            // Exact mode: the documents must serialise identically (member order included).
+            let (bs, cs) = (b.to_string(), c.to_string());
+            if !corr.strings_equal(&bs, &cs) {
+                out.push(Difference::new(
+                    DifferenceKind::BodyChanged,
+                    Location::Body,
+                    "$".to_string(),
+                    Some(b.clone()),
+                    Some(c.clone()),
+                    "Response bodies are not byte-for-byte identical (comparison.body is `exact`).".to_string(),
+                ));
+            }
+        }
+        (Text(b), Text(c)) => {
+            if !corr.strings_equal(b, c) {
+                let at = first_difference(b, c);
+                out.push(Difference::new(
+                    DifferenceKind::BodyChanged,
+                    Location::Body,
+                    "$".to_string(),
+                    Some(Value::String(b.clone())),
+                    Some(Value::String(c.clone())),
+                    format!("Response text differs starting at line {}, column {}.", at.0, at.1),
+                ));
+            }
+        }
+        (Binary(bl, bh), Binary(cl, ch)) => {
+            if bh != ch {
+                out.push(Difference::new(
+                    DifferenceKind::BodyChanged,
+                    Location::Body,
+                    "$".to_string(),
+                    Some(Value::String(format!("<{bl} bytes, sha256:{bh}>"))),
+                    Some(Value::String(format!("<{cl} bytes, sha256:{ch}>"))),
+                    format!("Binary response changed ({bl} bytes in baseline, {cl} bytes in candidate)."),
+                ));
+            }
+        }
+        (b, c) => {
+            let describe = |body: &ObservedBody| match body {
+                Empty => "an empty body",
+                Json(_) => "JSON",
+                Text(_) => "non-JSON text",
+                Binary(..) => "binary data",
+            };
+            let to_value = |body: &ObservedBody| match body {
+                Empty => None,
+                Json(v) => Some(v.clone()),
+                Text(t) => Some(Value::String(t.clone())),
+                Binary(len, hash) => Some(Value::String(format!("<{len} bytes, sha256:{hash}>"))),
+            };
+            let kind = if matches!(b, Empty) || matches!(c, Empty) {
+                DifferenceKind::BodyChanged
+            } else {
+                DifferenceKind::BodyFormatChanged
+            };
+            out.push(Difference::new(
+                kind,
+                Location::Body,
+                "$".to_string(),
+                to_value(b),
+                to_value(c),
+                format!("Baseline returned {}; candidate returned {}.", describe(b), describe(c)),
+            ));
+        }
+    }
+}
+
+/// Compares two JSON documents (used directly by tests and by the nondeterminism check).
+pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
+    let mut out = Vec::new();
+    let mut walker = Walker {
+        rules,
+        corr,
+        probe: false,
+        out: &mut out,
+    };
+    walker.value(&mut Vec::new(), baseline, candidate);
+    out
+}
+
+// ───────────────────────────── the walker ─────────────────────────────
+
+struct Walker<'a> {
+    rules: &'a CompiledComparison,
+    corr: &'a Correlation,
+    /// Probe mode stops at the first difference (used for equality tests).
+    probe: bool,
+    out: &'a mut Vec<Difference>,
+}
+
+const ALIGNMENT_BUDGET: usize = 250_000;
+
+impl Walker<'_> {
+    fn done(&self) -> bool {
+        self.probe && !self.out.is_empty()
+    }
+
+    fn push(&mut self, kind: DifferenceKind, path: &[PathElem], baseline: Option<&Value>, candidate: Option<&Value>, message: String) {
+        self.out.push(Difference::new(
+            kind,
+            Location::Body,
+            render(path),
+            baseline.cloned(),
+            candidate.cloned(),
+            message,
+        ));
+    }
+
+    fn equal(&self, path: &mut Vec<PathElem>, b: &Value, c: &Value) -> bool {
+        let mut scratch = Vec::new();
+        let mut probe = Walker {
+            rules: self.rules,
+            corr: self.corr,
+            probe: true,
+            out: &mut scratch,
+        };
+        probe.value(path, b, c);
+        scratch.is_empty()
+    }
+
+    fn value(&mut self, path: &mut Vec<PathElem>, b: &Value, c: &Value) {
+        if self.done() || self.rules.ignore.matches(path) {
+            return;
+        }
+        match (b, c) {
+            (Value::Null, Value::Null) => {}
+            (Value::Bool(x), Value::Bool(y)) => {
+                if x != y {
+                    let message = format!("`{}` changed from {x} to {y}.", render(path));
+                    self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                }
+            }
+            (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
+            (Value::String(x), Value::String(y)) => {
+                if !self.corr.strings_equal(x, y) {
+                    let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
+                    self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                }
+            }
+            (Value::Array(x), Value::Array(y)) => self.array(path, x, y),
+            (Value::Object(x), Value::Object(y)) => self.object(path, x, y),
+            _ => {
+                if self.corr.scalars_paired(b, c) {
+                    return;
+                }
+                let (bt, ct) = (type_name(b), type_name(c));
+                if b.is_null() || c.is_null() {
+                    let message = format!("`{}` changed from {} to {}.", render(path), preview(b), preview(c));
+                    self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                } else {
+                    let message = format!(
+                        "`{}` changed type from {bt} to {ct} ({} → {}).",
+                        render(path),
+                        preview(b),
+                        preview(c)
+                    );
+                    self.push(DifferenceKind::TypeChanged, path, Some(b), Some(c), message);
+                }
+            }
+        }
+    }
+
+    fn number(&mut self, path: &[PathElem], b: &Value, c: &Value, x: &serde_json::Number, y: &serde_json::Number) {
+        // Integers are compared exactly; anything else numerically.
+        let exact_equal = match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
+            (Some(a), Some(b), _, _) => Some(a == b),
+            (_, _, Some(a), Some(b)) => Some(a == b),
+            _ => None,
+        };
+        if exact_equal == Some(true) {
+            return;
+        }
+        let (xf, yf) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
+        if exact_equal.is_none() && xf == yf {
+            return;
+        }
+        let delta = yf - xf;
+        let (abs_tol, rel_tol) = self.rules.tolerance(path);
+        let magnitude = xf.abs().max(yf.abs());
+        // Two distinct integers can collapse to the same f64; that is still a difference.
+        let representable = delta != 0.0;
+        if representable && (delta.abs() <= abs_tol || (rel_tol > 0.0 && delta.abs() <= rel_tol * magnitude)) {
+            return;
+        }
+        if self.corr.scalars_paired(b, c) {
+            return;
+        }
+        let mut message = if representable {
+            format!("`{}` changed from {x} to {y} (Δ {}).", render(path), format_delta(delta))
+        } else {
+            format!("`{}` changed from {x} to {y}.", render(path))
+        };
+        if !representable {
+        } else if abs_tol > 0.0 || rel_tol > 0.0 {
+            let mut parts = Vec::new();
+            if abs_tol > 0.0 {
+                parts.push(format!("±{abs_tol}"));
+            }
+            if rel_tol > 0.0 {
+                parts.push(format!("±{}%", rel_tol * 100.0));
+            }
+            message.push_str(&format!(" Outside the configured tolerance of {}.", parts.join(" / ")));
+        } else if delta.abs() <= 1e-9 * magnitude.max(1.0) {
+            message.push_str(" This looks like floating-point noise; a numeric tolerance would absorb it.");
+        }
+        let mut diff = Difference::new(
+            DifferenceKind::ValueChanged,
+            Location::Body,
+            render(path),
+            Some(b.clone()),
+            Some(c.clone()),
+            message,
+        );
+        if representable {
+            diff.delta = Some(delta);
+        }
+        self.out.push(diff);
+    }
+
+    fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
+        for (key, bv) in b {
+            if self.done() {
+                return;
+            }
+            path.push(PathElem::Key(key.clone()));
+            match c.get(key) {
+                Some(cv) => self.value(path, bv, cv),
+                None => {
+                    if !self.rules.ignore.matches(path) {
+                        if bv.is_null() {
+                            if self.rules.null_vs_missing == NullMode::Distinct {
+                                let message = format!("`{}` is null in the baseline but absent from the candidate.", render(path));
+                                self.push(DifferenceKind::NullVsMissing, path, Some(bv), None, message);
+                            }
+                        } else {
+                            let message = format!("`{}` was removed (baseline had {}).", render(path), preview(bv));
+                            self.push(DifferenceKind::FieldRemoved, path, Some(bv), None, message);
+                        }
+                    }
+                }
+            }
+            path.pop();
+        }
+        for (key, cv) in c {
+            if self.done() {
+                return;
+            }
+            if b.contains_key(key) {
+                continue;
+            }
+            path.push(PathElem::Key(key.clone()));
+            if !self.rules.ignore.matches(path) {
+                if cv.is_null() {
+                    if self.rules.null_vs_missing == NullMode::Distinct {
+                        let message = format!("`{}` is absent from the baseline but null in the candidate.", render(path));
+                        self.push(DifferenceKind::NullVsMissing, path, None, Some(cv), message);
+                    }
+                } else {
+                    let message = format!("`{}` was added ({}).", render(path), preview(cv));
+                    self.push(DifferenceKind::FieldAdded, path, None, Some(cv), message);
+                }
+            }
+            path.pop();
+        }
+    }
+
+    fn array(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) {
+        let (mode, key) = self.rules.array_semantics(path);
+        match (mode, key) {
+            (_, Some(key)) => self.array_keyed(path, b, c, key),
+            (ArrayMode::Unordered, None) => self.array_unordered(path, b, c),
+            (ArrayMode::Ordered, None) => self.array_ordered(path, b, c),
+        }
+    }
+
+    fn removed(&mut self, path: &mut Vec<PathElem>, index: usize, value: &Value) {
+        path.push(PathElem::Index(index));
+        if !self.rules.ignore.matches(path) {
+            let message = format!("Element `{}` was removed ({}).", render(path), preview(value));
+            self.push(DifferenceKind::ElementRemoved, path, Some(value), None, message);
+        }
+        path.pop();
+    }
+
+    fn added(&mut self, path: &mut Vec<PathElem>, index: usize, value: &Value) {
+        path.push(PathElem::Index(index));
+        if !self.rules.ignore.matches(path) {
+            let message = format!("Element `{}` was added ({}).", render(path), preview(value));
+            self.push(DifferenceKind::ElementAdded, path, None, Some(value), message);
+        }
+        path.pop();
+    }
+
+    fn pair(&mut self, path: &mut Vec<PathElem>, index: usize, b: &Value, c: &Value) {
+        path.push(PathElem::Index(index));
+        self.value(path, b, c);
+        path.pop();
+    }
+
+    fn array_ordered(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) {
+        if b.len() == c.len() {
+            // Same length: detect a pure reordering first, it reads far better than N value changes.
+            if b.len() > 1 && b.len() * c.len() <= ALIGNMENT_BUDGET {
+                let mismatched = (0..b.len()).any(|i| {
+                    path.push(PathElem::Index(i));
+                    let eq = self.equal(path, &b[i], &c[i]);
+                    path.pop();
+                    !eq
+                });
+                if !mismatched {
+                    return;
+                }
+                if self.is_permutation(path, b, c) {
+                    let message = format!(
+                        "`{}` contains the same {} elements in a different order. If order is not part of the contract, compare this array as unordered.",
+                        render(path),
+                        b.len()
+                    );
+                    self.push(
+                        DifferenceKind::OrderChanged,
+                        path,
+                        Some(&Value::Array(b.to_vec())),
+                        Some(&Value::Array(c.to_vec())),
+                        message,
+                    );
+                    return;
+                }
+            }
+            for i in 0..b.len() {
+                if self.done() {
+                    return;
+                }
+                self.pair(path, i, &b[i], &c[i]);
+            }
+            return;
+        }
+        if b.len() * c.len() > ALIGNMENT_BUDGET || b.is_empty() || c.is_empty() {
+            let common = b.len().min(c.len());
+            for i in 0..common {
+                self.pair(path, i, &b[i], &c[i]);
+            }
+            for (i, v) in b.iter().enumerate().skip(common) {
+                self.removed(path, i, v);
+            }
+            for (i, v) in c.iter().enumerate().skip(common) {
+                self.added(path, i, v);
+            }
+            return;
+        }
+        // Different lengths: align on the longest common subsequence so one
+        // inserted element does not make every later element look changed.
+        let (n, m) = (b.len(), c.len());
+        let mut eq = vec![false; n * m];
+        for i in 0..n {
+            for j in 0..m {
+                path.push(PathElem::Index(i));
+                eq[i * m + j] = self.equal(path, &b[i], &c[j]);
+                path.pop();
+            }
+        }
+        let mut lcs = vec![0u32; (n + 1) * (m + 1)];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                lcs[i * (m + 1) + j] = if eq[i * m + j] {
+                    lcs[(i + 1) * (m + 1) + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * (m + 1) + j].max(lcs[i * (m + 1) + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        let (mut gap_b, mut gap_c): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        loop {
+            let matched = i < n && j < m && eq[i * m + j];
+            if matched || (i >= n && j >= m) {
+                // Flush the gap: pair up what we can, report the rest.
+                let common = gap_b.len().min(gap_c.len());
+                for k in 0..common {
+                    self.pair(path, gap_b[k], &b[gap_b[k]], &c[gap_c[k]]);
+                }
+                for &bi in &gap_b[common..] {
+                    self.removed(path, bi, &b[bi]);
+                }
+                for &cj in &gap_c[common..] {
+                    self.added(path, cj, &c[cj]);
+                }
+                gap_b.clear();
+                gap_c.clear();
+                if !matched {
+                    break;
+                }
+                i += 1;
+                j += 1;
+                continue;
+            }
+            if j >= m || (i < n && lcs[(i + 1) * (m + 1) + j] >= lcs[i * (m + 1) + j + 1]) {
+                gap_b.push(i);
+                i += 1;
+            } else {
+                gap_c.push(j);
+                j += 1;
+            }
+        }
+    }
+
+    fn is_permutation(&self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) -> bool {
+        let mut used = vec![false; c.len()];
+        'outer: for (i, bv) in b.iter().enumerate() {
+            path.push(PathElem::Index(i));
+            for (j, cv) in c.iter().enumerate() {
+                if !used[j] && self.equal(path, bv, cv) {
+                    used[j] = true;
+                    path.pop();
+                    continue 'outer;
+                }
+            }
+            path.pop();
+            return false;
+        }
+        true
+    }
+
+    fn array_unordered(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) {
+        // Fast path: exact textual matches.
+        let mut by_text: HashMap<String, Vec<usize>> = HashMap::new();
+        for (j, cv) in c.iter().enumerate().rev() {
+            by_text.entry(cv.to_string()).or_default().push(j);
+        }
+        let mut c_used = vec![false; c.len()];
+        let mut b_left = Vec::new();
+        for (i, bv) in b.iter().enumerate() {
+            match by_text.get_mut(&bv.to_string()).and_then(|v| v.pop()) {
+                Some(j) => c_used[j] = true,
+                None => b_left.push(i),
+            }
+        }
+        // Slow path: semantic equality under the rules (tolerances, ignores, correlation).
+        let c_left: Vec<usize> = (0..c.len()).filter(|j| !c_used[*j]).collect();
+        let mut c_taken = vec![false; c_left.len()];
+        let mut unmatched_b = Vec::new();
+        let within_budget = b_left.len() * c_left.len() <= ALIGNMENT_BUDGET;
+        for &i in &b_left {
+            let mut found = None;
+            if within_budget {
+                path.push(PathElem::Index(i));
+                for (slot, &j) in c_left.iter().enumerate() {
+                    if !c_taken[slot] && self.equal(path, &b[i], &c[j]) {
+                        found = Some(slot);
+                        break;
+                    }
+                }
+                path.pop();
+            }
+            match found {
+                Some(slot) => c_taken[slot] = true,
+                None => unmatched_b.push(i),
+            }
+        }
+        let unmatched_c: Vec<usize> = c_left
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| !c_taken[*slot])
+            .map(|(_, j)| *j)
+            .collect();
+        let common = unmatched_b.len().min(unmatched_c.len());
+        for k in 0..common {
+            if self.done() {
+                return;
+            }
+            self.pair(path, unmatched_b[k], &b[unmatched_b[k]], &c[unmatched_c[k]]);
+        }
+        for &i in &unmatched_b[common..] {
+            self.removed(path, i, &b[i]);
+        }
+        for &j in &unmatched_c[common..] {
+            self.added(path, j, &c[j]);
+        }
+    }
+
+    fn array_keyed(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value], key: &str) {
+        let key_of = |v: &Value, baseline_side: bool| -> Option<String> {
+            v.as_object()
+                .and_then(|o| o.get(key))
+                .map(|k| self.corr.key_string(k, baseline_side))
+        };
+        let mut c_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut c_unkeyed = Vec::new();
+        for (j, cv) in c.iter().enumerate().rev() {
+            match key_of(cv, false) {
+                Some(k) => c_by_key.entry(k).or_default().push(j),
+                None => c_unkeyed.push(j),
+            }
+        }
+        c_unkeyed.reverse();
+        let mut c_used = vec![false; c.len()];
+        let mut b_unkeyed = Vec::new();
+        for (i, bv) in b.iter().enumerate() {
+            if self.done() {
+                return;
+            }
+            match key_of(bv, true) {
+                Some(k) => match c_by_key.get_mut(&k).and_then(|v| v.pop()) {
+                    Some(j) => {
+                        c_used[j] = true;
+                        self.pair(path, i, bv, &c[j]);
+                    }
+                    None => self.removed(path, i, bv),
+                },
+                None => b_unkeyed.push(i),
+            }
+        }
+        for (j, cv) in c.iter().enumerate() {
+            if !c_used[j] && key_of(cv, false).is_some() {
+                self.added(path, j, cv);
+            }
+        }
+        // Elements without the key fall back to positional comparison among themselves.
+        let common = b_unkeyed.len().min(c_unkeyed.len());
+        for k in 0..common {
+            self.pair(path, b_unkeyed[k], &b[b_unkeyed[k]], &c[c_unkeyed[k]]);
+        }
+        for &i in &b_unkeyed[common..] {
+            self.removed(path, i, &b[i]);
+        }
+        for &j in &c_unkeyed[common..] {
+            self.added(path, j, &c[j]);
+        }
+    }
+}
+
+// ───────────────────────────── wording helpers ─────────────────────────────
+
+pub fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn quote(s: &str) -> String {
+    truncate(&Value::String(s.to_string()).to_string(), 80)
+}
+
+/// Compact, length-bounded rendering of a value for messages.
+pub fn preview(v: &Value) -> String {
+    truncate(&v.to_string(), 80)
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max - 1).collect();
+        format!("{head}…")
+    }
+}
+
+fn format_delta(delta: f64) -> String {
+    let sign = if delta > 0.0 { "+" } else { "" };
+    // Round to 12 significant digits so 0.1 + 0.2 style noise does not leak into the wording.
+    let rounded = format!("{:.12e}", delta).parse::<f64>().unwrap_or(delta);
+    format!("{sign}{rounded}")
+}
+
+fn first_difference(a: &str, b: &str) -> (usize, usize) {
+    let (mut line, mut col) = (1, 1);
+    for (x, y) in a.chars().zip(b.chars()) {
+        if x != y {
+            return (line, col);
+        }
+        if x == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+pub fn status_label(code: u16) -> String {
+    let text = match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        410 => "Gone",
+        412 => "Precondition Failed",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => return code.to_string(),
+    };
+    format!("{code} {text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ArrayRule, Comparison, ToleranceRule};
+    use serde_json::json;
+
+    fn rules(c: Comparison) -> CompiledComparison {
+        c.compile().unwrap()
+    }
+
+    fn diff(b: Value, c: Value) -> Vec<Difference> {
+        compare_json(&b, &c, &rules(Comparison::default()), &Correlation::default())
+    }
+
+    fn kinds(diffs: &[Difference]) -> Vec<(DifferenceKind, &str)> {
+        diffs.iter().map(|d| (d.kind, d.path.as_str())).collect()
+    }
+
+    #[test]
+    fn member_order_and_number_representation_do_not_matter() {
+        assert!(diff(json!({"a": 1, "b": [1.0, 2]}), json!({"b": [1, 2.0], "a": 1.0})).is_empty());
+    }
+
+    #[test]
+    fn reports_changed_added_and_removed_fields() {
+        let d = diff(
+            json!({"id": 1, "status": "pending", "legacy": true, "nested": {"x": 1}}),
+            json!({"id": 1, "status": "PENDING", "nested": {"x": 2}, "currency": "EUR"}),
+        );
+        assert_eq!(
+            kinds(&d),
+            vec![
+                (DifferenceKind::ValueChanged, "$.status"),
+                (DifferenceKind::FieldRemoved, "$.legacy"),
+                (DifferenceKind::ValueChanged, "$.nested.x"),
+                (DifferenceKind::FieldAdded, "$.currency"),
+            ]
+        );
+        assert_eq!(d[0].message, "`$.status` changed from \"pending\" to \"PENDING\".");
+        assert_eq!(d[2].delta, Some(1.0));
+    }
+
+    #[test]
+    fn distinguishes_null_from_missing_unless_told_otherwise() {
+        let d = diff(json!({"phone": null}), json!({}));
+        assert_eq!(kinds(&d), vec![(DifferenceKind::NullVsMissing, "$.phone")]);
+        assert_eq!(d[0].baseline, Some(Value::Null));
+        assert_eq!(d[0].candidate, None);
+        let d = diff(json!({}), json!({"phone": null}));
+        assert_eq!(kinds(&d), vec![(DifferenceKind::NullVsMissing, "$.phone")]);
+
+        let lenient = rules(Comparison {
+            null_vs_missing: NullMode::Equivalent,
+            ..Default::default()
+        });
+        assert!(compare_json(&json!({"phone": null}), &json!({}), &lenient, &Correlation::default()).is_empty());
+        // A null that becomes a value is always a change.
+        assert_eq!(diff(json!({"a": null}), json!({"a": 1}))[0].kind, DifferenceKind::ValueChanged);
+    }
+
+    #[test]
+    fn type_changes_are_called_out() {
+        let d = diff(json!({"total": 10}), json!({"total": "10"}));
+        assert_eq!(kinds(&d), vec![(DifferenceKind::TypeChanged, "$.total")]);
+        assert!(d[0].message.contains("from number to string"));
+    }
+
+    #[test]
+    fn ignore_rules_skip_whole_subtrees() {
+        let r = rules(Comparison {
+            ignore: vec!["$.requestId".into(), "$..updatedAt".into(), "$.meta".into()],
+            ..Default::default()
+        });
+        let d = compare_json(
+            &json!({"requestId": "a", "meta": {"x": 1}, "items": [{"updatedAt": 1, "v": 1}], "gone": 1}),
+            &json!({"requestId": "b", "meta": {"y": [2]}, "items": [{"updatedAt": 2, "v": 1}], "new": 1}),
+            &r,
+            &Correlation::default(),
+        );
+        assert_eq!(
+            kinds(&d),
+            vec![(DifferenceKind::FieldRemoved, "$.gone"), (DifferenceKind::FieldAdded, "$.new")]
+        );
+        // Ignored fields that appear or disappear are ignored too.
+        let d = compare_json(&json!({"requestId": "a"}), &json!({}), &r, &Correlation::default());
+        assert!(d.is_empty());
+    }
+
+    #[test]
+    fn numeric_tolerances_absolute_relative_and_per_path() {
+        assert_eq!(diff(json!({"t": 59.97}), json!({"t": 59.96})).len(), 1);
+        let r = rules(Comparison {
+            numeric_tolerance: 0.01,
+            ..Default::default()
+        });
+        assert!(compare_json(&json!({"t": 59.97}), &json!({"t": 59.965}), &r, &Correlation::default()).is_empty());
+        assert_eq!(
+            compare_json(&json!({"t": 59.97}), &json!({"t": 59.9}), &r, &Correlation::default()).len(),
+            1
+        );
+
+        let r = rules(Comparison {
+            tolerances: vec![ToleranceRule {
+                path: "$.items[*].weight".into(),
+                absolute: None,
+                relative: Some(0.01),
+            }],
+            ..Default::default()
+        });
+        let d = compare_json(
+            &json!({"items": [{"weight": 1000.0, "price": 1.0}]}),
+            &json!({"items": [{"weight": 1005.0, "price": 1.001}]}),
+            &r,
+            &Correlation::default(),
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.items[0].price")]);
+    }
+
+    #[test]
+    fn floating_point_noise_is_explained() {
+        let d = diff(json!({"t": 0.3}), json!({"t": 0.30000000000000004}));
+        assert_eq!(d.len(), 1);
+        assert!(d[0].message.contains("floating-point noise"), "{}", d[0].message);
+        // Large integers are compared exactly, not through f64.
+        assert_eq!(diff(json!(9007199254740993u64), json!(9007199254740992u64)).len(), 1);
+    }
+
+    #[test]
+    fn ordered_arrays_align_insertions() {
+        let d = diff(json!([1, 2, 3, 4]), json!([1, 2, 99, 3, 4]));
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ElementAdded, "$[2]")]);
+        let d = diff(json!([{"id": 1}, {"id": 2}, {"id": 3}]), json!([{"id": 1}, {"id": 3}]));
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ElementRemoved, "$[1]")]);
+        // A changed element next to an insertion is diffed in place, not reported as remove + add.
+        let d = diff(
+            json!([{"id": 1, "v": 1}, {"id": 2, "v": 1}]),
+            json!([{"id": 1, "v": 2}, {"id": 2, "v": 1}, {"id": 3, "v": 1}]),
+        );
+        assert_eq!(
+            kinds(&d),
+            vec![(DifferenceKind::ValueChanged, "$[0].v"), (DifferenceKind::ElementAdded, "$[2]")]
+        );
+    }
+
+    #[test]
+    fn reordering_is_one_difference_when_ordered_and_none_when_unordered() {
+        let (b, c) = (json!({"tags": ["a", "b", "c"]}), json!({"tags": ["c", "a", "b"]}));
+        let d = diff(b.clone(), c.clone());
+        assert_eq!(kinds(&d), vec![(DifferenceKind::OrderChanged, "$.tags")]);
+
+        let r = rules(Comparison {
+            arrays: ArrayMode::Unordered,
+            ..Default::default()
+        });
+        assert!(compare_json(&b, &c, &r, &Correlation::default()).is_empty());
+
+        let r = rules(Comparison {
+            array_rules: vec![ArrayRule {
+                path: "$.tags".into(),
+                order: ArrayMode::Unordered,
+                key: None,
+            }],
+            ..Default::default()
+        });
+        assert!(compare_json(&b, &c, &r, &Correlation::default()).is_empty());
+    }
+
+    #[test]
+    fn unordered_arrays_report_real_changes() {
+        let r = rules(Comparison {
+            arrays: ArrayMode::Unordered,
+            ..Default::default()
+        });
+        let d = compare_json(&json!([1, 2, 2, 3]), &json!([3, 2, 1]), &r, &Correlation::default());
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ElementRemoved, "$[2]")]);
+        let d = compare_json(
+            &json!([{"a": 1}, {"a": 2}]),
+            &json!([{"a": 2}, {"a": 5}]),
+            &r,
+            &Correlation::default(),
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$[0].a")]);
+    }
+
+    #[test]
+    fn keyed_arrays_match_by_member() {
+        let r = rules(Comparison {
+            array_rules: vec![ArrayRule {
+                path: "$.items".into(),
+                order: ArrayMode::Unordered,
+                key: Some("sku".into()),
+            }],
+            ..Default::default()
+        });
+        let d = compare_json(
+            &json!({"items": [{"sku": "A", "qty": 1}, {"sku": "B", "qty": 2}, {"sku": "C", "qty": 1}]}),
+            &json!({"items": [{"sku": "B", "qty": 3}, {"sku": "A", "qty": 1}, {"sku": "D", "qty": 1}]}),
+            &r,
+            &Correlation::default(),
+        );
+        assert_eq!(
+            kinds(&d),
+            vec![
+                (DifferenceKind::ValueChanged, "$.items[1].qty"),
+                (DifferenceKind::ElementRemoved, "$.items[2]"),
+                (DifferenceKind::ElementAdded, "$.items[2]"),
+            ]
+        );
+    }
+
+    #[test]
+    fn correlated_values_are_equal_only_as_exact_pairs() {
+        let mut corr = Correlation::default();
+        corr.add("order_id", &json!("ord_1001"), &json!("ord_9f3a2c"));
+        corr.add("seq", &json!(17), &json!(23));
+        let r = rules(Comparison::default());
+        // Paired values, and strings that embed them, are the same thing.
+        assert!(compare_json(
+            &json!({"id": "ord_1001", "self": "/orders/ord_1001/items", "seq": 17}),
+            &json!({"id": "ord_9f3a2c", "self": "/orders/ord_9f3a2c/items", "seq": 23}),
+            &r,
+            &corr
+        )
+        .is_empty());
+        // A coincidental 17 elsewhere is still compared honestly.
+        let d = compare_json(&json!({"qty": 17}), &json!({"qty": 18}), &r, &corr);
+        assert_eq!(d.len(), 1);
+        // The pairing is directional and exact.
+        assert_eq!(
+            compare_json(&json!({"id": "ord_9f3a2c"}), &json!({"id": "ord_1001"}), &r, &corr).len(),
+            1
+        );
+        assert_eq!(
+            compare_json(&json!({"id": "ord_1001"}), &json!({"id": "ord_other"}), &r, &corr).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn compares_status_headers_and_body_kinds() {
+        let observed = |status, ct: &str, body| Observed {
+            status,
+            headers: vec![("content-type".into(), ct.into())],
+            body,
+        };
+        let r = rules(Comparison {
+            headers: vec!["Content-Type".into(), "ETag".into()],
+            ..Default::default()
+        });
+        let d = compare(
+            &observed(201, "application/json", ObservedBody::Json(json!({"a": 1}))),
+            &observed(200, "text/plain", ObservedBody::Text("ok".into())),
+            &r,
+            &Correlation::default(),
+        );
+        assert_eq!(
+            d.iter().map(|d| d.kind).collect::<Vec<_>>(),
+            vec![
+                DifferenceKind::StatusChanged,
+                DifferenceKind::HeaderChanged,
+                DifferenceKind::BodyFormatChanged
+            ]
+        );
+        assert_eq!(d[0].message, "Status changed from 201 Created to 200 OK.");
+
+        let class = rules(Comparison {
+            status: StatusMode::Class,
+            ..Default::default()
+        });
+        let same = |s| observed(s, "x", ObservedBody::Empty);
+        assert!(compare(&same(200), &same(204), &class, &Correlation::default()).is_empty());
+        assert_eq!(compare(&same(200), &same(404), &class, &Correlation::default()).len(), 1);
+
+        let d = compare(
+            &observed(200, "x", ObservedBody::Text("a\nbc".into())),
+            &observed(200, "x", ObservedBody::Text("a\nbd".into())),
+            &rules(Comparison::default()),
+            &Correlation::default(),
+        );
+        assert!(d[0].message.contains("line 2, column 2"));
+    }
+
+    #[test]
+    fn output_is_deterministic() {
+        let b = json!({"z": [3, 1, 2], "a": {"k": [1, {"x": null}]}, "m": 1.5});
+        let c = json!({"a": {"k": [1, {}]}, "z": [1, 2, 3, 4], "m": 1.25, "n": true});
+        let first = diff(b.clone(), c.clone());
+        for _ in 0..20 {
+            assert_eq!(diff(b.clone(), c.clone()), first);
+        }
+    }
+}

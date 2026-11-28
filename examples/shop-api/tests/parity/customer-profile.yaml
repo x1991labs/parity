@@ -1,0 +1,19 @@
+name: Customer without a phone number
+tags: [customers]
+
+variables:
+  email: "alan+{{$run}}@example.test"
+
+steps:
+  - id: create
+    name: Create a customer without a phone
+    request:
+      method: POST
+      path: /customers
+      body: { name: Alan Turing, email: "{{email}}" }
+    extract: { customer_id: $.id }
+    expect: { status: 201 }
+
+  - id: read
+    name: Read the profile back
+    request: GET /customers/{{customer_id}}

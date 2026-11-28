@@ -1,0 +1,20 @@
+name: Invoice totals
+tags: [orders, money]
+
+steps:
+  - id: create_order
+    name: Create an order
+    request:
+      method: POST
+      path: /orders
+      body:
+        customer_id: cus_demo
+        items:
+          - { sku: BOOK-001, quantity: 1 }
+          - { sku: BOOK-002, quantity: 3 }
+    extract: { order_id: $.id }
+    expect: { status: 201 }
+
+  - id: invoice
+    name: Read the invoice
+    request: GET /orders/{{order_id}}/invoice

@@ -1,0 +1,21 @@
+[package]
+name = "parity-cli"
+description = "Parity — behavioural regression testing for APIs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "parity"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5.61", features = ["derive", "env"] }
+parity-engine = { path = "../parity-engine" }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-util = "0.7.19"

@@ -1,0 +1,45 @@
+// Cloudflare Workers target for the Parity web app (built by @opennextjs/cloudflare).
+//
+// Nothing secret and no account id lives in this file. Every credential is a
+// Worker secret with the SAME name as in .env.example:
+//     wrangler secret put DATABASE_URL        (Supabase transaction pooler, port 6543)
+//     wrangler secret put PARITY_DATA_KEY     … and so on
+// The account is selected by CLOUDFLARE_ACCOUNT_ID / `wrangler login` at
+// deploy time, so moving to another account needs no change here.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "parity-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": { "enabled": true },
+
+  // Non-secret configuration (provider selectors). Secrets go in `wrangler secret put`.
+  "vars": {
+    "PARITY_AUTH": "clerk",
+    "BLOB_STORE": "r2",
+    "EMAIL_PROVIDER": "resend"
+  }
+
+  // ---- declared for later ---------------------------------------------------
+  //
+  // Scheduled work. A Cron Trigger calls the Worker's `scheduled` handler, not
+  // an HTTP route, so enabling it also means switching `main` to
+  // "cloudflare/worker.ts" (a thin wrapper that forwards the tick to
+  // POST /api/internal/cron with CRON_SECRET). Until then, a scheduled GitHub
+  // Action can call that endpoint directly.
+  // "triggers": { "crons": ["*/5 * * * *"] },
+  //
+  // Artifact bucket as a native binding. The app currently reaches R2 through
+  // its S3-compatible API (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET),
+  // which also works off Cloudflare; a binding-based blob adapter can use this.
+  // "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "parity-artifacts" }],
+  //
+  // Strict rate limiting (replaces the per-isolate token bucket in
+  // src/server/adapters/ratelimit).
+  // "ratelimits": [{ "name": "INGEST_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }]
+}

@@ -1,0 +1,481 @@
+/**
+ * Request/response shapes of the hosted API, shared by the server and the UI.
+ * Types only (plus a few literal lists) — safe to import from client code.
+ */
+import type {
+  ComparisonConfig,
+  Outcome,
+  PolicyAction,
+  PolicyResult,
+  ScenarioResult,
+} from '@x1991/parity-report';
+
+// ---- errors ----------------------------------------------------------------
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    /** Present on `plan_required` (HTTP 402). */
+    required_plan?: PlanId;
+    capability?: string;
+    current_plan?: PlanId;
+    /** Present on `rate_limited` (HTTP 429), seconds. */
+    retry_after?: number;
+    /** Present on `invalid_request`: zod-style issue list. */
+    issues?: { path: string; message: string }[];
+    [key: string]: unknown;
+  };
+}
+
+// ---- plans -----------------------------------------------------------------
+
+export type PlanId = 'free' | 'pro' | 'team';
+/** Parity role (product-specific). Derived from the Clerk role unless overridden per person. */
+export type Role = 'admin' | 'member' | 'viewer';
+export const ROLES: Role[] = ['admin', 'member', 'viewer'];
+
+export type CapabilityId =
+  | 'ingest'
+  | 'full_workspace'
+  | 'review'
+  | 'review_by_members'
+  | 'team_members'
+  | 'org_default_policy'
+  | 'audit_log'
+  | 'configurable_retention'
+  | 'run_notifications';
+
+export interface EntitlementsDto {
+  plan: PlanId;
+  capabilities: Record<CapabilityId, boolean>;
+  limits: {
+    /** null = unlimited */
+    max_projects: number | null;
+    default_retention_days: number;
+    max_retention_days: number;
+  };
+}
+
+// ---- auth ------------------------------------------------------------------
+
+export interface UserDto {
+  /** Clerk user id (`user_…`). */
+  id: string;
+  email: string;
+  name: string;
+}
+
+export interface PolicySettings {
+  unexpected_changes: PolicyAction;
+  environment_errors: PolicyAction;
+  inconclusive: PolicyAction;
+}
+
+/** The active organisation (= Parity workspace) as the current user sees it. */
+export interface OrgDto {
+  /** Clerk organisation id (`org_…`). */
+  id: string;
+  slug: string;
+  name: string;
+  /** The current user's Parity role here. */
+  role: Role;
+  plan: PlanId;
+  subscription_status: string | null;
+  seats: number | null;
+  entitlements: EntitlementsDto;
+  /** Whether the current user may classify differences here (plan + role). */
+  can_review: boolean;
+  default_policy: PolicySettings | null;
+}
+
+export type AuthMode = 'clerk' | 'local';
+export type BillingProviderId = 'stripe' | 'local' | 'none';
+
+export interface FeaturesDto {
+  billing: { provider: BillingProviderId; configured: boolean };
+  /** Present when browser analytics may be initialised (public project key). */
+  analytics: { provider: 'posthog'; key: string; host: string } | null;
+  /** The `/api/dev/*` identity switcher is available (local auth mode). */
+  dev_identities: boolean;
+}
+
+export interface MeResponse {
+  /** null when nobody is signed in. */
+  user: UserDto | null;
+  auth_mode: AuthMode;
+  /** The active organisation, or null (prompt to create / select one in Clerk). */
+  org: OrgDto | null;
+  features: FeaturesDto;
+}
+
+/** Local auth mode only. */
+export interface DevSessionRequest {
+  /** Seeded identity key (`admin` | `member` | `viewer` | `outsider`) or any fake `user_…` id. */
+  user: string;
+  email?: string;
+  name?: string;
+  /** Fake `org_…` id; null = no active organisation. Defaults to the seeded identity's organisation. */
+  org?: string | null;
+  org_slug?: string;
+  org_name?: string;
+  /** Clerk-style organisation role. */
+  role?: 'org:admin' | 'org:member';
+}
+export interface DevIdentityDto {
+  key: string;
+  user: UserDto;
+  org: { id: string; slug: string; name: string };
+  provider_role: string;
+  parity_role: Role;
+  /** The seed script has created this identity's organisation. */
+  seeded: boolean;
+}
+export interface DevIdentitiesResponse {
+  identities: DevIdentityDto[];
+}
+
+// ---- organisation settings & members ------------------------------------------
+
+export interface UpdateOrgRequest {
+  /** Requires the `org_default_policy` capability; null clears it. */
+  default_policy: PolicySettings | null;
+}
+
+/** A person known in the organisation. Membership itself is managed in Clerk. */
+export interface MemberDto {
+  user_id: string;
+  email: string;
+  name: string;
+  /** Role in Clerk, e.g. `org:admin`. */
+  provider_role: string;
+  /** Parity role that follows from the Clerk role. */
+  default_role: Role;
+  /** Effective Parity role (override, else default). */
+  role: Role;
+  overridden: boolean;
+  first_seen_at: string;
+}
+export interface MembersResponse {
+  members: MemberDto[];
+  seats: number | null;
+  seats_used: number;
+}
+export interface SetMemberRoleRequest {
+  role: Role;
+}
+
+// ---- notifications ----------------------------------------------------------
+
+export interface NotificationSubscriptionResponse {
+  event: 'run_failed';
+  subscribed: boolean;
+  /** Address notifications go to (the subscriber's address at subscription time). */
+  email: string;
+  /** The plan includes run notifications. */
+  available: boolean;
+}
+
+// ---- projects --------------------------------------------------------------
+
+export interface EnvironmentMeta {
+  label?: string;
+  url?: string;
+  notes?: string;
+}
+/** Metadata only. The server never calls these URLs. */
+export interface ProjectEnvironments {
+  baseline: EnvironmentMeta;
+  candidate: EnvironmentMeta;
+}
+
+export interface ProjectDto {
+  id: string;
+  org_id: string;
+  name: string;
+  slug: string;
+  repository_url: string | null;
+  description: string;
+  environments: ProjectEnvironments;
+  policy: PolicySettings;
+  /** Project setting; null = plan default. */
+  retention_days: number | null;
+  /** What is actually enforced (bounded by the plan). */
+  effective_retention_days: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectListItem extends ProjectDto {
+  run_count: number;
+  latest_run: RunSummaryDto | null;
+  /** Differences in the latest run with no classification in that run's scope. */
+  unreviewed_changes: number;
+}
+export interface ProjectsResponse {
+  projects: ProjectListItem[];
+}
+export interface CreateProjectRequest {
+  name: string;
+  slug?: string;
+  repository_url?: string | null;
+  description?: string;
+  environments?: Partial<ProjectEnvironments>;
+  policy?: Partial<PolicySettings>;
+  retention_days?: number | null;
+}
+export type UpdateProjectRequest = Partial<CreateProjectRequest>;
+
+// ---- tokens ----------------------------------------------------------------
+
+export interface TokenDto {
+  id: string;
+  name: string;
+  /** First characters of the token, for recognition only. */
+  prefix: string;
+  scope: 'ingest';
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+export interface TokensResponse {
+  tokens: TokenDto[];
+}
+export interface CreateTokenRequest {
+  name: string;
+}
+export interface CreateTokenResponse {
+  token: TokenDto;
+  /** Plaintext credential. Returned exactly once. */
+  secret: string;
+}
+
+// ---- runs ------------------------------------------------------------------
+
+export type Verdict = 'pass' | 'fail';
+
+export interface RunSummaryDto {
+  id: string;
+  project_id: string;
+  /** `run.id` from the report. */
+  report_run_id: string;
+  verdict: Verdict;
+  exit_code: number;
+  summary: {
+    total: number;
+    unchanged: number;
+    changed: number;
+    errors: number;
+    inconclusive: number;
+    skipped: number;
+    differences: number;
+    requests: number;
+  };
+  seed: number;
+  baseline: { url: string; revision: string | null };
+  candidate: { url: string; revision: string | null };
+  pull_request: number | null;
+  repository: string | null;
+  ref: string | null;
+  /** Only ever an http(s) URL. */
+  workflow_run_url: string | null;
+  config_fingerprint: string;
+  tool_version: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number;
+  cancelled: boolean;
+  dry_run: boolean;
+  created_at: string;
+}
+
+export interface RunsResponse {
+  runs: RunSummaryDto[];
+  next_cursor: string | null;
+}
+
+export type Classification = 'unreviewed' | 'regression' | 'intentional' | 'nondeterministic';
+export const CLASSIFICATIONS: Classification[] = ['unreviewed', 'regression', 'intentional', 'nondeterministic'];
+
+/** Per-scenario counts of difference classifications in THIS run's scope. */
+export interface ReviewRollup {
+  total: number;
+  unreviewed: number;
+  regression: number;
+  intentional: number;
+  nondeterministic: number;
+}
+
+/** Light scenario row. Kept lean: run detail returns thousands of these. */
+export interface ScenarioRowDto {
+  /** Hosted row id (`scn_…`), used in URLs. */
+  id: string;
+  /** Scenario id from the report; stable across runs. */
+  scenario_id: string;
+  name: string;
+  outcome: Outcome;
+  reason_code: string | null;
+  source: { kind: string; operation: string | null; variation: string | null };
+  tags: string[];
+  difference_count: number;
+  mutating: boolean;
+  duration_ms: number;
+  step_count: number;
+  /** Bodies were stripped on ingestion because the scenario exceeded the size limit. */
+  truncated: boolean;
+  /** null when the scenario has no differences. */
+  review: ReviewRollup | null;
+}
+
+export interface RunDetailResponse {
+  run: RunSummaryDto;
+  project: { id: string; org_id: string; name: string; slug: string; repository_url: string | null };
+  policy: PolicyResult;
+  comparison: ComparisonConfig;
+  scenarios: ScenarioRowDto[];
+  review: ReviewRollup;
+  /** Whether the current user may classify differences (plan + role). */
+  can_review: boolean;
+}
+
+export interface ReviewDto {
+  scenario_id: string;
+  difference_id: string;
+  classification: Exclude<Classification, 'unreviewed'>;
+  note: string;
+  reviewed_by: { id: string | null; email: string | null };
+  reviewed_at: string;
+}
+
+/**
+ * A classification of the same (scenario, difference) made under a DIFFERENT
+ * scope (other revisions or comparison configuration). A suggestion only: it
+ * never changes the effective classification.
+ */
+export interface PriorClassification {
+  classification: Exclude<Classification, 'unreviewed'>;
+  note: string;
+  reviewed_by: { id: string | null; email: string | null };
+  reviewed_at: string;
+  baseline_revision: string | null;
+  candidate_revision: string | null;
+  config_fingerprint: string;
+  /** Which parts of the scope differ from the run being viewed. */
+  differs: ('baseline_revision' | 'candidate_revision' | 'config_fingerprint')[];
+}
+
+export interface DifferenceReviewState {
+  difference_id: string;
+  classification: Classification;
+  review: ReviewDto | null;
+  prior: PriorClassification[];
+}
+
+export interface ScenarioDetailResponse {
+  run: RunSummaryDto;
+  scenario: ScenarioRowDto;
+  /** Decrypted full result from the report (untrusted strings!). */
+  result: ScenarioResult;
+  /** One entry per difference in the scenario, keyed by difference id. */
+  reviews: Record<string, DifferenceReviewState>;
+  can_review: boolean;
+}
+
+export interface RunReviewsResponse {
+  scope: {
+    project_id: string;
+    baseline_revision: string | null;
+    candidate_revision: string | null;
+    config_fingerprint: string;
+  };
+  reviews: ReviewDto[];
+  rollup: ReviewRollup;
+}
+
+export interface PutReviewRequest {
+  /** Scenario id from the report (not the `scn_…` row id). */
+  scenario_id: string;
+  difference_id: string;
+  classification: Classification;
+  note?: string;
+}
+export interface BulkReviewRequest {
+  items: PutReviewRequest[];
+}
+export interface PutReviewsResponse {
+  /** Effective state of every item in the request, in order. */
+  results: { scenario_id: string; difference_id: string; classification: Classification; changed: boolean }[];
+  rollup: ReviewRollup;
+}
+
+// ---- audit -----------------------------------------------------------------
+
+export interface AuditEntryDto {
+  id: string;
+  org_id: string | null;
+  project_id: string | null;
+  actor: { user_id: string | null; email: string | null; token_id: string | null };
+  action: string;
+  target: { type: string | null; id: string | null };
+  metadata: Record<string, unknown>;
+  ip: string | null;
+  created_at: string;
+}
+export interface AuditResponse {
+  entries: AuditEntryDto[];
+  next_cursor: string | null;
+}
+
+// ---- billing ---------------------------------------------------------------
+
+export interface PlanInfoDto {
+  id: PlanId;
+  name: string;
+  price: { amount_usd: number; per: 'month' | 'seat_month' | null; proposed?: boolean };
+  entitlements: EntitlementsDto;
+  /** Can be bought here (a price is configured, or the local provider is active). */
+  purchasable: boolean;
+}
+
+export interface BillingResponse {
+  provider: BillingProviderId;
+  /** Checkout can be started (Stripe configured with permitted test keys, or the local provider). */
+  configured: boolean;
+  /** Why billing is unavailable, when it is not configured. */
+  reason: 'missing_configuration' | 'live_keys_not_permitted' | 'billing_disabled' | null;
+  /** The local plan switch (`setDevPlan`) is available. */
+  dev_plan_switch: boolean;
+  plan: PlanId;
+  subscription_status: string | null;
+  seats: number | null;
+  /** People known in the organisation. */
+  seats_used: number;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  has_customer: boolean;
+  plans: PlanInfoDto[];
+}
+export interface CheckoutRequest {
+  plan: 'pro' | 'team';
+  /** Team only. Defaults to the number of known members. */
+  seats?: number;
+  /** App-relative path to return to. */
+  return_path?: string;
+}
+export interface PortalRequest {
+  return_path?: string;
+}
+export interface RedirectResponse {
+  url: string;
+}
+export interface DevPlanRequest {
+  plan: PlanId;
+  seats?: number;
+}
+
+// ---- ingestion -------------------------------------------------------------
+
+export interface IngestResponse {
+  run: { id: string; url: string };
+  duplicate: boolean;
+}

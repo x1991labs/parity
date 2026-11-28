@@ -1,0 +1,25 @@
+name: Cancel an order
+tags: [orders, stateful]
+
+steps:
+  - id: create_order
+    name: Create an order
+    request:
+      method: POST
+      path: /orders
+      body:
+        customer_id: cus_demo
+        items: [{ sku: GAME-002, quantity: 2 }]
+    extract: { order_id: $.id }
+    expect: { status: 201 }
+
+  - id: cancel
+    name: Cancel it
+    request: DELETE /orders/{{order_id}}
+
+  - id: read
+    name: Confirm it is cancelled
+    request: GET /orders/{{order_id}}
+    assert:
+      - path: $.status
+        equals: cancelled

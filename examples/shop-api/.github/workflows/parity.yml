@@ -1,0 +1,52 @@
+# How a project uses Parity in CI. This file lives in the example so you can
+# copy it; in your own repository it goes in .github/workflows/.
+name: API behaviour
+
+on:
+  pull_request:
+
+# `pull_request` (not `pull_request_target`): code from a fork runs with a
+# read-only token and without secrets. Parity needs neither.
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      # Two checkouts: the version you trust and the version under review.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Starting the two instances is your pipeline's job. Each gets its own
+      # state, so a mutation in one can never be observed in the other.
+      - name: Start baseline and candidate
+        run: |
+          node baseline/server.mjs  --variant baseline --port 8080 --quiet &
+          node candidate/server.mjs --variant baseline --port 8081 --quiet &
+          for port in 8080 8081; do
+            for attempt in $(seq 1 30); do
+              curl --silent --fail "http://localhost:$port/health" >/dev/null && break
+              sleep 0.5
+            done
+          done
+
+      - name: Check API behaviour
+        uses: x1991labs/parity-action@v1
+        with:
+          baseline: http://localhost:8080
+          candidate: http://localhost:8081
+          config: parity.yaml
+          working-directory: candidate
+          # Optional: send the redacted report to a hosted workspace. Empty on fork
+          # pull requests, in which case the upload is skipped and the check still runs.
+          token: ${{ secrets.PARITY_TOKEN }}

@@ -1,0 +1,54 @@
+name: Release
+
+# Builds the CLI for each platform and attaches the archives plus checksums to a
+# GitHub release. The GitHub Action (action/install.sh) downloads from these
+# releases and refuses to run a binary whose checksum does not match.
+# This workflow does not publish to the GitHub Marketplace, crates.io or npm.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-13 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p parity-cli
+      - name: Package
+        run: |
+          tar -czf "parity-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" parity
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parity-${{ matrix.target }}
+          path: parity-${{ matrix.target }}.tar.gz
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Checksums
+        run: sha256sum parity-*.tar.gz > checksums.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" parity-*.tar.gz checksums.txt --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
