@@ -76,7 +76,8 @@ const step = z.looseObject({
     .optional(),
 });
 
-const scenario = z.looseObject({
+/** One element of `scenarios`. Exported so ingestion can validate (and release) scenarios one at a time. */
+export const scenarioSchema = z.looseObject({
   id: ident,
   name: str(500),
   description: str(4000).optional(),
@@ -153,7 +154,16 @@ export const reportSchema = z.looseObject({
     null_vs_missing: token,
     numeric_tolerance: z.number(),
   }),
-  scenarios: z.array(scenario),
+  scenarios: z.array(scenarioSchema),
 });
 
 export type ParsedReport = z.infer<typeof reportSchema>;
+export type ParsedScenario = z.infer<typeof scenarioSchema>;
+
+/**
+ * Everything except the scenarios themselves: `scenarios` only has to be an
+ * array here. Ingestion validates this first, then each scenario with
+ * `scenarioSchema`, so it never holds a second full copy of a large report.
+ */
+export const reportHeadSchema = reportSchema.extend({ scenarios: z.array(z.unknown()) });
+export type ParsedReportHead = z.infer<typeof reportHeadSchema>;

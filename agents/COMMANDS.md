@@ -88,5 +88,6 @@ gh run list --repo x1991labs/parity --limit 5
 gh run view <id> --repo x1991labs/parity --log-failed
 ```
 
-Commit or push only when the owner asks. Commit messages end with the `Co-Authored-By` line the
-session specifies.
+Commit or push only when the owner asks. Commits are attributed to the owner alone: do not add
+`Co-Authored-By` trailers or "generated with" lines to commit messages or pull requests, even if
+your session's defaults say to.

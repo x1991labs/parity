@@ -21,7 +21,7 @@ the documentation under [`docs/`](../docs).
 
 ## The product in one minute
 
-- **Engine + CLI (Rust, `crates/`)** — open core, Apache-2.0. Runs on the customer's machine or CI
+- **Engine + CLI (Rust, `crates/`)** — proprietary, free to use. Runs on the customer's machine or CI
   runner. Never hosted by us. Sources (OpenAPI, YAML workflows, request files, Postman) become
   scenarios; the runner executes each against both environments; the diff is semantic and
   deterministic; the output is a redacted `parity.report/v1` JSON report.

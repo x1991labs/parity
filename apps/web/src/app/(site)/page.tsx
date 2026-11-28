@@ -119,7 +119,6 @@ export default function LandingPage() {
     applicationCategory: 'DeveloperApplication',
     operatingSystem: 'macOS, Linux',
     softwareVersion: SITE.version,
-    license: 'https://www.apache.org/licenses/LICENSE-2.0',
     codeRepository: SITE.repository,
     publisher: { '@type': 'Organization', name: SITE.company },
     offers: PLANS.map((plan) => ({
@@ -155,7 +154,7 @@ export default function LandingPage() {
                 Explore the demo
               </Link>
             </div>
-            <p className="mt-4 text-[12.5px] text-fg-3">Open source CLI. Runs on your machine and in CI. No account required.</p>
+            <p className="mt-4 text-[12.5px] text-fg-3">Free CLI. Runs on your machine and in CI. No account required.</p>
           </div>
           <CodeBlock code={INSTALL} lang="bash" title="Install and first run" aside={<span className="hidden text-[11.5px] text-fg-3 sm:inline">Prebuilt binaries are planned</span>} />
         </div>
@@ -392,7 +391,7 @@ export default function LandingPage() {
       <Section
         id="pricing"
         title="Pricing"
-        lede="The CLI is free and open source. The hosted workspace is optional."
+        lede="The CLI is free. The hosted workspace is optional."
       >
         <div className="grid overflow-hidden rounded-[8px] border border-line md:grid-cols-3">
           {PLANS.map((plan) => (

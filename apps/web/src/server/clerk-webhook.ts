@@ -47,7 +47,11 @@ export async function applyClerkEvent(event: ClerkEvent, deliveryId: string): Pr
       case 'user.created':
       case 'user.updated': {
         const user = userFields(data);
-        if (user.id) await upsertUser(user, { overwrite: true }, now);
+        if (user.id) {
+          await upsertUser(user, { overwrite: true }, now);
+          // Notifications follow the person's current address.
+          if (user.email) await exec('UPDATE parity.notification_subscriptions SET email = $2 WHERE user_id = $1 AND email <> $2', [user.id, user.email]);
+        }
         break;
       }
       case 'user.deleted': {

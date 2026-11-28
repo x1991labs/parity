@@ -7,14 +7,15 @@ import { Badge, Button, EmptyState, SectionTitle, Select, Skeleton, useToast } f
 import { useCrumbs } from '@/components/shell/app-shell';
 import { AuditTable } from '@/components/workspace/audit-table';
 import { api, paths } from '@/lib/api-client';
-import type { AuditResponse, BillingResponse, MembersResponse, PlanId, PlanInfoDto, PolicySettings, Role } from '@/lib/api-types';
+import type { AuditResponse, BillingResponse, MembersResponse, PlanId, PlanInfoDto, PolicySettings, Role, UsageMeterDto, UsageResponse } from '@/lib/api-types';
+import { formatBytes } from '@/components/workspace/model';
 import type { PolicyAction } from '@x1991/parity-report';
 import { ROLES } from '@/lib/api-types';
 import { describeError, PLAN_NAME, useApi, useWorkspace } from '@/lib/workspace/context';
 
-const TABS = ['members', 'billing', 'policies', 'audit'] as const;
+const TABS = ['members', 'billing', 'usage', 'policies', 'audit'] as const;
 type Tab = (typeof TABS)[number];
-const TAB_LABEL: Record<Tab, string> = { members: 'Members', billing: 'Plan and billing', policies: 'Default policies', audit: 'Audit log' };
+const TAB_LABEL: Record<Tab, string> = { members: 'Members', billing: 'Plan and billing', usage: 'Usage and limits', policies: 'Default policies', audit: 'Audit log' };
 
 function Members() {
   const { org, me } = useWorkspace();
@@ -209,6 +210,70 @@ function Billing() {
   );
 }
 
+function Meter({ label, meter, format = (n: number) => n.toLocaleString('en'), hint }: { label: string; meter: UsageMeterDto; format?: (n: number) => string; hint?: string }) {
+  const ratio = meter.limit ? Math.min(1, meter.used / meter.limit) : 0;
+  const tone = meter.limit === null ? 'bg-fg-3' : ratio >= 1 ? 'bg-bad' : ratio >= 0.8 ? 'bg-warn' : 'bg-fg-2';
+  return (
+    <div className="border-b border-line px-3.5 py-3 last:border-b-0">
+      <div className="flex items-baseline justify-between gap-4">
+        <span className="text-[13px] text-fg">{label}</span>
+        <span className="tabular text-[12.5px] text-fg-2">
+          {format(meter.used)} <span className="text-fg-3">of {meter.limit === null ? 'unlimited' : format(meter.limit)}</span>
+        </span>
+      </div>
+      <div className="mt-2 h-[3px] overflow-hidden rounded-full bg-hover" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={meter.limit ?? undefined} aria-valuenow={meter.used}>
+        <div className={`h-full rounded-full ${tone}`} style={{ width: `${meter.limit === null ? 0 : Math.max(ratio * 100, meter.used > 0 ? 1.5 : 0)}%` }} />
+      </div>
+      <p className="mt-1.5 text-[12px] text-fg-3">
+        {hint}
+        {meter.resets_at ? `${hint ? ' ' : ''}Resets ${new Date(meter.resets_at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC.` : ''}
+      </p>
+    </div>
+  );
+}
+
+function Usage() {
+  const { org } = useWorkspace();
+  const { data, error } = useApi<UsageResponse>(paths.usage(org.id));
+  if (error) return <p className="text-[12.5px] text-bad">{describeError(error)}</p>;
+  if (!data) return <Skeleton className="h-56 w-full" />;
+  return (
+    <div className="space-y-6">
+      <section className="space-y-4">
+        <SectionTitle aside={`${PLAN_NAME[data.plan]} plan`}>Usage</SectionTitle>
+        {!data.ingest_enabled ? <p className="rounded-[var(--x-radius)] border border-line bg-warn-soft px-3 py-2 text-[13px] text-fg">Uploads are switched off for this deployment. Runs made by the CLI are unaffected; they cannot be uploaded until this is lifted.</p> : null}
+        <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Limits keep one workspace from exhausting the service. When one is reached the upload is refused with a clear message and nothing is dropped silently; comparisons themselves run on your machine and are never limited.</p>
+        <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
+          <Meter label="Runs uploaded today" meter={data.runs_per_day} />
+          <Meter label="Runs uploaded this month" meter={data.runs_per_month} />
+          <Meter label="Stored responses" meter={data.storage_bytes} format={formatBytes} hint={`${data.runs_stored.toLocaleString('en')} runs kept. Freed as runs pass their retention period or are deleted.`} />
+          <Meter label="Notification emails today" meter={data.emails_per_day} />
+          <Meter label="Projects" meter={data.projects} />
+        </div>
+      </section>
+      <section className="space-y-3">
+        <SectionTitle>Per-upload limits</SectionTitle>
+        <dl className="grid max-w-md grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-1.5 text-[12.5px]">
+          {(
+            [
+              ['Report size', formatBytes(data.limits.report_bytes)],
+              ['Scenarios per run', data.limits.scenarios_per_run.toLocaleString('en')],
+              ['Stored payload per scenario', formatBytes(data.limits.scenario_bytes)],
+              ['Uploads per minute, per token', String(data.limits.ingest_per_minute_per_token)],
+              ['Active tokens per project', data.limits.tokens_per_project === null ? 'unlimited' : String(data.limits.tokens_per_project)],
+            ] as Array<[string, string]>
+          ).map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-fg-2">{label}</dt>
+              <dd className="tabular text-right text-fg">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
+  );
+}
+
 const POLICY_KEYS: Array<[keyof PolicySettings, string]> = [
   ['unexpected_changes', 'Behavioural changes'],
   ['environment_errors', 'Environment errors'],
@@ -300,7 +365,7 @@ function WorkspaceSettings() {
           </button>
         ))}
       </nav>
-      <div className="min-w-0">{tab === 'members' ? <Members /> : tab === 'billing' ? <Billing /> : tab === 'policies' ? <DefaultPolicies /> : <OrgAudit />}</div>
+      <div className="min-w-0">{tab === 'members' ? <Members /> : tab === 'billing' ? <Billing /> : tab === 'usage' ? <Usage /> : tab === 'policies' ? <DefaultPolicies /> : <OrgAudit />}</div>
     </div>
   );
 }

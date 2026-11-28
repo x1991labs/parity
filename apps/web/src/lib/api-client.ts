@@ -39,6 +39,7 @@ import type {
   TokensResponse,
   UpdateOrgRequest,
   UpdateProjectRequest,
+  UsageResponse,
   Verdict,
 } from './api-types';
 
@@ -65,6 +66,10 @@ export class ApiError extends Error {
   }
   get isNotFound(): boolean {
     return this.status === 404;
+  }
+  /** A usage quota or deployment-wide cap refused the request; `details` has `quota`, `limit`, `used`, `resets_at`. */
+  get isQuotaExceeded(): boolean {
+    return this.code === 'quota_exceeded';
   }
   /** Signed in, but no active organisation: prompt to create or select one. */
   get isOrganizationRequired(): boolean {
@@ -167,6 +172,7 @@ export const paths = {
   memberRole: (org: string, userId: string) => `${orgBase(org)}/members/${seg(userId)}/role`,
   orgAudit: (org: string, q?: PageParams) => withQuery(`${orgBase(org)}/audit`, { ...q }),
   billing: (org: string) => `${orgBase(org)}/billing`,
+  usage: (org: string) => `${orgBase(org)}/usage`,
   projects: (org: string) => `${orgBase(org)}/projects`,
   project: projectBase,
   tokens: (org: string, project: string) => `${projectBase(org, project)}/tokens`,
@@ -241,6 +247,9 @@ export const api = {
     apiRequest<PutReviewsResponse>('PUT', paths.reviews(org, run), body, o),
   putReviews: (org: string, run: string, body: BulkReviewRequest, o?: O) =>
     apiRequest<PutReviewsResponse>('PUT', paths.reviewsBulk(org, run), body, o),
+
+  // ---- usage (any member; current usage against the plan's quotas) ----
+  getUsage: (org: string, o?: O) => get<UsageResponse>(paths.usage(org), o),
 
   // ---- billing ----
   getBilling: (org: string, o?: O) => get<BillingResponse>(paths.billing(org), o),

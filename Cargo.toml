@@ -5,7 +5,8 @@ members = ["crates/parity-engine", "crates/parity-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "LicenseRef-Proprietary"
+publish = false
 repository = "https://github.com/x1991labs/parity"
 homepage = "https://parity.x1991labs.com"
 authors = ["x1991 Labs"]

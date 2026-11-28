@@ -5,7 +5,7 @@ import { JsonLd } from '@/components/site/json-ld';
 import { BILLING_NOTE, FAQ, PLANS } from '@/components/site/pricing-data';
 import { SITE } from '@/lib/site';
 
-const DESCRIPTION = 'The Parity CLI is free and open source. Pro adds hosted run history and the comparison workspace for $9.99 a month; Team pricing of $19.99 per seat is proposed. Billing is not live yet.';
+const DESCRIPTION = 'The Parity CLI is free. Pro adds hosted run history and the comparison workspace for $9.99 a month; Team pricing of $19.99 per seat is proposed. Billing is not live yet.';
 
 export const metadata: Metadata = {
   title: 'Pricing',

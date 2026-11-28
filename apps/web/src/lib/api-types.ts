@@ -24,6 +24,16 @@ export interface ApiErrorBody {
     retry_after?: number;
     /** Present on `invalid_request`: zod-style issue list. */
     issues?: { path: string; message: string }[];
+    /** Present on `quota_exceeded` (HTTP 402 for an organisation quota, 503 for a deployment-wide cap). */
+    quota?: QuotaId;
+    /** `quota_exceeded`: the limit that was hit. */
+    limit?: number | string;
+    /** `quota_exceeded`: usage counted against the limit when the request was refused. */
+    used?: number;
+    /** `quota_exceeded`: ISO time at which the window resets; null for quotas that do not reset (storage, tokens). */
+    resets_at?: string | null;
+    /** `quota_exceeded`: whose quota it is. */
+    scope?: 'organization' | 'deployment';
     [key: string]: unknown;
   };
 }
@@ -46,6 +56,25 @@ export type CapabilityId =
   | 'configurable_retention'
   | 'run_notifications';
 
+/** Usage quotas of a plan. null = unlimited. */
+export interface PlanQuotasDto {
+  /** Reports accepted per UTC day. */
+  runs_per_day: number | null;
+  /** Reports accepted per UTC calendar month. */
+  runs_per_month: number | null;
+  /** Encrypted artifact bytes stored at once. */
+  storage_bytes: number | null;
+  /** Scenario rows stored at once (all runs of the organisation). */
+  scenarios_stored: number | null;
+  /** Active tokens per project. */
+  tokens_per_project: number | null;
+  /** Notification emails per UTC day. */
+  emails_per_day: number | null;
+}
+
+/** Every quota a `quota_exceeded` error can name. */
+export type QuotaId = keyof PlanQuotasDto | 'global_ingest_per_day' | 'global_emails_per_day';
+
 export interface EntitlementsDto {
   plan: PlanId;
   capabilities: Record<CapabilityId, boolean>;
@@ -55,6 +84,8 @@ export interface EntitlementsDto {
     default_retention_days: number;
     max_retention_days: number;
   };
+  /** Usage quotas of the plan as configured on this deployment. */
+  quotas?: PlanQuotasDto;
 }
 
 // ---- auth ------------------------------------------------------------------
@@ -471,6 +502,42 @@ export interface RedirectResponse {
 export interface DevPlanRequest {
   plan: PlanId;
   seats?: number;
+}
+
+// ---- usage -------------------------------------------------------------------
+
+/** One metered quantity: what is used, what is allowed, and when the window resets. */
+export interface UsageMeterDto {
+  used: number;
+  /** null = unlimited */
+  limit: number | null;
+  /** ISO time the window resets; null for quantities that do not reset (storage, projects). */
+  resets_at: string | null;
+}
+
+/** `GET /api/orgs/:org/usage` — current usage against the plan's quotas. */
+export interface UsageResponse {
+  plan: PlanId;
+  /** False when ingestion is switched off for the whole deployment (`PARITY_INGEST_DISABLED`). */
+  ingest_enabled: boolean;
+  runs_per_day: UsageMeterDto;
+  runs_per_month: UsageMeterDto;
+  /** Encrypted artifact bytes currently stored. */
+  storage_bytes: UsageMeterDto;
+  /** Scenarios currently stored across all runs. */
+  scenarios_stored: UsageMeterDto;
+  emails_per_day: UsageMeterDto;
+  projects: UsageMeterDto;
+  /** Runs currently stored (not a quota; shown next to storage). */
+  runs_stored: number;
+  /** Per-request and per-resource limits that are not metered over time. */
+  limits: {
+    tokens_per_project: number | null;
+    scenarios_per_run: number;
+    report_bytes: number;
+    scenario_bytes: number;
+    ingest_per_minute_per_token: number;
+  };
 }
 
 // ---- ingestion -------------------------------------------------------------

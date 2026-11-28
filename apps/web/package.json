@@ -13,8 +13,14 @@
     "db:migrate": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts",
     "db:status": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts --status",
     "purge": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/purge.ts",
-    "cf:build": "opennextjs-cloudflare build",
-    "cf:preview": "opennextjs-cloudflare preview"
+    "cf:build": "node scripts/cf-build.mjs",
+    "cf:verify": "node scripts/cf-build.mjs --verify-only",
+    "cf:db": "node scripts/cf-db.mjs",
+    "cf:preview": "node scripts/cf-preview.mjs",
+    "cf:smoke": "node scripts/cf-smoke.mjs",
+    "cf:bench": "node scripts/cf-bench.mjs",
+    "bench:ingest": "node --expose-gc --experimental-strip-types --disable-warning=ExperimentalWarning scripts/bench-ingest.ts",
+    "cf:size": "node scripts/cf-size.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",

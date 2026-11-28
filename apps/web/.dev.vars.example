@@ -1,0 +1,42 @@
+# Local Workers preview — variables for `wrangler dev` (npm run cf:preview).
+#
+# `npm run cf:preview` copies this file to .dev.vars on first run and fills in
+# a random PARITY_DATA_KEY. .dev.vars is gitignored; never commit it and never
+# put a real provider credential in it — the preview needs none.
+#
+# This file is ONLY for the local preview. A deployed Worker gets its
+# configuration from `vars` in wrangler.jsonc and from `wrangler secret put`.
+#
+# Wrangler reads .dev.vars INSTEAD of .env / .env.local, which is the point:
+# the secrets in .env.local never reach the Worker preview.
+
+# A production build in local workerd, with development sign-in, the local
+# billing provider and plain-TCP Postgres. The Worker refuses to serve any
+# hostname other than localhost while this is set (cloudflare/worker.ts).
+PARITY_LOCAL_PREVIEW=1
+
+# Development identities (POST /api/dev/session) instead of Clerk.
+PARITY_AUTH=local
+
+# Local substitutes for every paid or external service.
+EMAIL_PROVIDER=local
+BILLING_PROVIDER=local
+ANALYTICS_PROVIDER=none
+
+# Artifacts go to the simulated R2 bucket binding (PARITY_ARTIFACTS).
+BLOB_STORE=r2
+
+# 32 random bytes, base64. Filled in by `npm run cf:preview` on first run
+# (or: openssl rand -base64 32). Keep it stable: artifacts already written to
+# the simulated bucket cannot be read with another key.
+PARITY_DATA_KEY=
+
+# The database is NOT configured here: the HYPERDRIVE binding's
+# `localConnectionString` in wrangler.jsonc points at the Docker database that
+# `npm run cf:db` starts (127.0.0.1:54329). To use another local database:
+# CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://user:pass@127.0.0.1:5432/db
+
+# Optional: try a quota or a safeguard locally.
+# PARITY_QUOTA_TEAM_RUNS_PER_DAY=3
+# PARITY_GLOBAL_EMAILS_PER_DAY=1
+# PARITY_INGEST_DISABLED=1

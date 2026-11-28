@@ -66,6 +66,7 @@ and only link to URLs you have validated.
   value; never echo its contents.
 - Do not use proprietary ExiHub code, credentials, data or intellectual property.
 - Commit, push or open pull requests only when the owner asks.
+- No agent attribution on commits or pull requests (no `Co-Authored-By`, no "generated with").
 
 ## Working with others in the tree
 

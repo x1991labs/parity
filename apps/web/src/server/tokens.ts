@@ -13,6 +13,7 @@ import { notFound } from './errors.ts';
 import { iso, isoOrNull, parse } from './http.ts';
 import { newId } from './ids.ts';
 import { loadOrg } from './platform.ts';
+import { assertTokenQuota, isQuotaError, recordQuotaRefusal } from './quotas.ts';
 
 export const TOKEN_PREFIX = 'pty_';
 
@@ -66,7 +67,10 @@ export async function createToken(auth: AuthContext, orgRef: string, projectRef:
     last_used_at: null,
     revoked_at: null,
   };
-  await tx(async () => {
+  const insert = () => tx(async () => {
+    // Lock the project so two concurrent creates cannot both take the last slot of the quota.
+    await query('SELECT id FROM parity.projects WHERE id = $1 FOR UPDATE', [project.id]);
+    await assertTokenQuota(org, project.id);
     await exec(
       `INSERT INTO parity.project_tokens (id, project_id, name, token_hash, prefix, scope, created_by, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -83,6 +87,12 @@ export async function createToken(auth: AuthContext, orgRef: string, projectRef:
       ip,
     });
   });
+  try {
+    await insert();
+  } catch (err) {
+    if (isQuotaError(err)) await recordQuotaRefusal(err, { orgId: org.id, projectId: project.id, actor: actorOf(auth), ip });
+    throw err;
+  }
   return { token: dto(row), secret };
 }
 

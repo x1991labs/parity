@@ -33,6 +33,7 @@ import { authFromSession } from '../src/server/access.ts';
 import { setAnalyticsForTests } from '../src/server/adapters/analytics/index.ts';
 import { setStripeApiForTests } from '../src/server/adapters/billing/index.ts';
 import { setBlobStoreForTests } from '../src/server/adapters/blob/index.ts';
+import { setBindingsForTests } from '../src/server/adapters/cloudflare/index.ts';
 import { setEmailProviderForTests } from '../src/server/adapters/email/index.ts';
 import { setClerkBackendForTests } from '../src/server/adapters/identity/index.ts';
 import { sessionFromDevData } from '../src/server/adapters/identity/local.ts';
@@ -41,6 +42,7 @@ import { flushBackground } from '../src/server/background.ts';
 import { setSubscription } from '../src/server/billing.ts';
 import { closeDb, exec, getDb, query } from '../src/server/db.ts';
 import { applyMigrations } from '../src/server/migrate.ts';
+import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 
 export const ORIGIN = 'http://localhost:3000';
 const BASE_ENV = { ...process.env };
@@ -117,6 +119,8 @@ export async function call<T = any>(method: string, path: string, options: CallO
 }
 
 const TABLES = [
+  'parity.usage_counters',
+  'parity.org_usage',
   'parity.audit_log',
   'parity.blob_purge_queue',
   'parity.blobs',
@@ -159,6 +163,8 @@ export async function resetDb(): Promise<void> {
   setBlobStoreForTests(null);
   setEmailProviderForTests(null);
   setAnalyticsForTests(null);
+  setBindingsForTests(undefined);
+  setInternalTokenForTests(null);
 }
 
 export async function shutdown(): Promise<void> {

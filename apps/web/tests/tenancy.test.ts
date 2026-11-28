@@ -52,6 +52,7 @@ function requestsAgainst(org: string, f: Awaited<ReturnType<typeof fixture>>): [
     ['POST', `/api/orgs/${org}/billing/dev-plan`, { plan: 'team' }],
     ['GET', `/api/orgs/${org}/projects`],
     ['POST', `/api/orgs/${org}/projects`, { name: 'intruder' }],
+    ['GET', `/api/orgs/${org}/usage`],
     ['GET', p],
     ['PATCH', p, { name: 'renamed' }],
     ['DELETE', p],
@@ -100,7 +101,7 @@ describe('tenant isolation', () => {
 
   test("A's resource ids do not resolve under B's own organisation path", async () => {
     const f = await fixture();
-    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects']);
+    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects', '/usage']);
     for (const [method, path, body] of requestsAgainst(f.b.org, f)) {
       const rest = path.slice(`/api/orgs/${f.b.org}`.length);
       if (own.has(rest)) continue; // B's own collection endpoints: legitimately theirs

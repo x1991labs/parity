@@ -6,19 +6,22 @@
  */
 import type { IngestResponse } from '../lib/api-types.ts';
 import { capture } from './adapters/analytics/index.ts';
-import { takeToken } from './adapters/ratelimit/index.ts';
-import { artifactPrefix, deleteArtifacts, enqueueBlobPurge, packArtifacts, writeArtifacts } from './artifacts.ts';
+import { rateLimit } from './adapters/ratelimit/index.ts';
+import { ArtifactPacker, artifactPrefix, deleteArtifacts, enqueueBlobPurge, writeArtifacts, type PackedArtifacts } from './artifacts.ts';
 import { recordAudit } from './audit.ts';
 import { background } from './background.ts';
-import { safeEqual, sha256Hex } from './crypto.ts';
+import { createHash } from 'node:crypto';
+import { safeEqual } from './crypto.ts';
 import { exec, jsonb, maybeOne, query, tx, valuesClause, type Param } from './db.ts';
 import { can, limitsFor, planRequired, requireCapability } from './entitlements.ts';
 import { config } from './env.ts';
-import { HttpError, conflict, rateLimited, tooLarge, unauthorized } from './errors.ts';
-import { appOrigin, bearer, clientIp, parse, parseJsonBuffer, readBody } from './http.ts';
+import { HttpError, badRequest, conflict, rateLimited, tooLarge, unauthorized } from './errors.ts';
+import { appOrigin, bearer, clientIp, parse, parseJsonText, readBodyText } from './http.ts';
 import { newId } from './ids.ts';
-import { enqueueRunFailedEmails, processOutbox } from './outbox.ts';
-import { reportSchema, type ParsedReport } from './report-schema.ts';
+import { dispatchOutbox } from './jobs.ts';
+import { enqueueRunFailedEmails } from './outbox.ts';
+import { assertIngestEnabled, assertStorageAvailable, isQuotaError, precheckIngest, recordQuotaRefusal, reserveIngest } from './quotas.ts';
+import { reportHeadSchema, scenarioSchema, type ParsedReport, type ParsedReportHead } from './report-schema.ts';
 import { purgeExpired } from './retention.ts';
 import { isHttpUrl } from './schemas.ts';
 import { authenticateToken, type TokenAuth } from './tokens.ts';
@@ -83,8 +86,6 @@ function sanitizeScenario(scenario: Scenario): void {
   }
 }
 
-const byteLength = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
-
 function stripBodies(exchange: Exchange | undefined): void {
   if (!exchange) return;
   if (exchange.request) {
@@ -98,18 +99,32 @@ function stripBodies(exchange: Exchange | undefined): void {
   }
 }
 
+interface Serialised {
+  json: string;
+  bytes: number;
+  truncated: boolean;
+}
+
 /**
- * Brings an over-limit scenario under the per-scenario limit by removing the
- * heaviest parts first. Returns true when anything was removed.
+ * Serialises a scenario for storage, bringing an over-limit one under the
+ * per-scenario limit by removing the heaviest parts first. The common case
+ * (within the limit) costs exactly one `JSON.stringify`.
  */
-function truncateScenario(scenario: Scenario, limit: number): boolean {
-  if (byteLength(scenario) <= limit) return false;
+function serialiseScenario(scenario: Scenario, limit: number): Serialised {
+  let json = JSON.stringify(scenario);
+  let bytes = Buffer.byteLength(json);
+  if (bytes <= limit) return { json, bytes, truncated: false };
+  const fits = (): boolean => {
+    json = JSON.stringify(scenario);
+    bytes = Buffer.byteLength(json);
+    return bytes <= limit;
+  };
   (scenario as Record<string, unknown>).truncated = true;
   for (const step of scenario.steps) {
     stripBodies(step.baseline);
     stripBodies(step.candidate);
   }
-  if (byteLength(scenario) <= limit) return true;
+  if (fits()) return { json, bytes, truncated: true };
   for (const step of scenario.steps) {
     delete step.extracted;
     for (const difference of step.differences) {
@@ -117,25 +132,50 @@ function truncateScenario(scenario: Scenario, limit: number): boolean {
       delete difference.candidate;
     }
   }
-  if (byteLength(scenario) <= limit) return true;
+  if (fits()) return { json, bytes, truncated: true };
   for (const step of scenario.steps) {
     delete step.baseline;
     delete step.candidate;
   }
-  if (byteLength(scenario) <= limit) return true;
+  if (fits()) return { json, bytes, truncated: true };
   throw new HttpError(413, 'scenario_too_large', 'A scenario exceeds the size limit even without payloads');
 }
 
 /** Deterministic JSON so the idempotency hash ignores key order and whitespace. */
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (Array.isArray(value)) {
+    let out = '[';
+    for (let i = 0; i < value.length; i++) out += (i === 0 ? '' : ',') + canonicalJson(value[i]);
+    return `${out}]`;
+  }
   const obj = value as Record<string, unknown>;
-  return `{${Object.keys(obj)
-    .filter((k) => obj[k] !== undefined)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
-    .join(',')}}`;
+  const keys = Object.keys(obj).sort();
+  let out = '{';
+  let first = true;
+  for (const key of keys) {
+    const item = obj[key];
+    if (item === undefined) continue;
+    out += `${first ? '' : ','}${JSON.stringify(key)}:${canonicalJson(item)}`;
+    first = false;
+  }
+  return `${out}}`;
+}
+
+/**
+ * sha256 of the report as it was sent (before sanitising), independent of key
+ * order and whitespace. Fed one scenario at a time, so the canonical form of a
+ * large report never exists as one string. `raw` must be a JSON object whose
+ * `scenarios` is an array.
+ */
+export function reportBodyHash(raw: Record<string, unknown>, scenarios: unknown[]): string {
+  const hash = createHash('sha256');
+  hash.update(canonicalJson({ ...raw, scenarios: undefined }));
+  for (const scenario of scenarios) {
+    hash.update('\n');
+    hash.update(canonicalJson(scenario));
+  }
+  return hash.digest('hex');
 }
 
 // ---- core ------------------------------------------------------------------
@@ -148,11 +188,21 @@ export interface IngestOptions {
   ingestedAt?: number;
   /** Internal (seed script only): false = never queue notification email for this run. */
   notify?: boolean;
+  /**
+   * The caller will not use `raw` again: each raw scenario is released (set to
+   * null in `raw.scenarios`) as soon as it has been validated. The HTTP path
+   * sets this; callers that keep their report object must not.
+   */
+  consume?: boolean;
+  /** Called at the end of each phase with its name (measurement only; see PARITY_INGEST_TIMING). */
+  mark?: (phase: string) => void;
 }
 
 export interface IngestResult {
   status: 200 | 201;
   body: IngestResponse;
+  /** Wall-clock milliseconds per phase, only with PARITY_INGEST_TIMING=1 (sent as `Server-Timing`). */
+  timing?: [phase: string, ms: number][];
 }
 
 /**
@@ -186,18 +236,138 @@ const SCENARIO_COLUMNS = 18;
 const DIFFERENCE_COLUMNS = 7;
 const MAX_BATCH_ROWS = 500;
 
-/** Validates and stores a report for the token's project. `raw` is parsed JSON. */
+/**
+ * Validates and stores a report for the token's project. `raw` is parsed JSON.
+ *
+ * Built to stay inside a Workers isolate (128 MB, bounded CPU) for the largest
+ * accepted report:
+ *   - the report head is validated on its own and every scenario separately,
+ *     so there is never a second full object graph of the report;
+ *   - each scenario is serialised exactly once, and that string is what gets
+ *     compressed, encrypted and measured;
+ *   - with `consume`, each raw scenario is released as soon as it is validated.
+ */
 export async function ingestReport(auth: TokenAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
-  await assertEntitled(auth);
-  const { project, org } = auth;
+  try {
+    return await ingestParsedReport(auth, raw, options);
+  } catch (err) {
+    // JSON nested deeper than the stack: a property of the input, not a server fault.
+    if (err instanceof RangeError) throw badRequest('Invalid report: it is nested too deeply');
+    if (isQuotaError(err)) {
+      await recordQuotaRefusal(err, { orgId: auth.org.id, projectId: auth.project.id, actor: { tokenId: auth.tokenId }, ip: options.ip ?? null });
+    }
+    throw err;
+  }
+}
 
-  const rawScenarios = (raw as { scenarios?: unknown } | null)?.scenarios;
-  if (Array.isArray(rawScenarios) && rawScenarios.length > config.limits.ingestScenarios) {
+/** The validated report without its scenarios, the raw scenarios, and the idempotency hash. */
+export interface ReportHead {
+  report: ParsedReportHead;
+  rawScenarios: unknown[];
+  bodyHash: string;
+}
+
+/** CPU only. Validates everything except the scenarios and hashes the report as it was sent. */
+export function readReportHead(raw: unknown): ReportHead {
+  const rawObject = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  const rawScenarios = rawObject && Array.isArray(rawObject.scenarios) ? (rawObject.scenarios as unknown[]) : null;
+  if (rawScenarios && rawScenarios.length > config.limits.ingestScenarios) {
     throw tooLarge(`A report may contain at most ${config.limits.ingestScenarios} scenarios`);
   }
-  const report = parse(reportSchema, raw, 'Invalid report');
+  // Everything except the scenarios (a shallow copy: the scenarios are validated one by one later).
+  const report = parse(reportHeadSchema, rawObject && rawScenarios ? { ...rawObject, scenarios: [] } : raw, 'Invalid report');
+  if (!rawObject || !rawScenarios) throw badRequest('Invalid report'); // unreachable: the schema rejects these shapes
   // Hash of what was sent (before sanitising), so a byte-different resend of the same report matches.
-  const bodyHash = sha256Hex(canonicalJson(raw));
+  return { report, rawScenarios, bodyHash: reportBodyHash(rawObject, rawScenarios) };
+}
+
+export interface PreparedScenarios {
+  packed: PackedArtifacts;
+  /** One parameter row per scenario for parity.scenarios (SCENARIO_COLUMNS wide). */
+  scenarioRows: Param[][];
+  /** One parameter row per distinct difference for parity.run_differences. */
+  differenceRows: Param[][];
+}
+
+/**
+ * CPU only; nothing is written. Validates, sanitises, truncates and packs the
+ * scenarios one at a time: after its turn only a scenario's light row and its
+ * place in an encrypted chunk remain. With `consume`, each raw scenario is
+ * released (set to null in `rawScenarios`) as soon as it has been validated.
+ */
+export async function prepareScenarios(rawScenarios: unknown[], target: { runId: string; prefix: string; consume?: boolean }): Promise<PreparedScenarios> {
+  const { runId } = target;
+  const scenarioRows: Param[][] = [];
+  const differenceRows: Param[][] = [];
+  const seen = new Set<string>();
+  const packer = new ArtifactPacker(target.prefix, config.limits.chunkBytes);
+  const scenarioLimit = config.limits.scenarioBytes;
+  for (let position = 0; position < rawScenarios.length; position++) {
+    const scenario = parseScenario(rawScenarios[position], position);
+    if (target.consume) rawScenarios[position] = null;
+    if (seen.has(scenario.id)) {
+      throw new HttpError(400, 'invalid_request', 'Invalid report: scenario ids must be unique within a run');
+    }
+    seen.add(scenario.id);
+    sanitizeScenario(scenario);
+    const stored = serialiseScenario(scenario, scenarioLimit);
+    await packer.add(stored.json, stored.bytes);
+
+    let differenceCount = 0;
+    const seenDifferences = new Set<string>();
+    for (const step of scenario.steps) {
+      for (const difference of step.differences) {
+        differenceCount++;
+        if (seenDifferences.has(difference.id)) continue;
+        seenDifferences.add(difference.id);
+        differenceRows.push([
+          runId,
+          scenario.id,
+          difference.id,
+          step.id,
+          difference.kind,
+          difference.location,
+          difference.path.slice(0, 2000),
+        ]);
+      }
+    }
+    scenarioRows.push([
+      newId('scn'),
+      runId,
+      position,
+      scenario.id,
+      scenario.name,
+      scenario.outcome,
+      scenario.reason_code ?? null,
+      scenario.source.kind,
+      scenario.source.operation ?? null,
+      scenario.source.variation ?? null,
+      jsonb(scenario.tags),
+      differenceCount,
+      scenario.mutating,
+      Math.round(scenario.duration_ms),
+      scenario.steps.length,
+      stored.truncated,
+      0, // chunk_index, set below
+      0, // chunk_offset, set below
+    ]);
+  }
+  const packed = await packer.finish();
+  scenarioRows.forEach((row, position) => {
+    const placement = packed.placements[position]!;
+    row[SCENARIO_COLUMNS - 2] = placement.chunk_index;
+    row[SCENARIO_COLUMNS - 1] = placement.chunk_offset;
+  });
+  return { packed, scenarioRows, differenceRows };
+}
+
+async function ingestParsedReport(auth: TokenAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
+  await assertEntitled(auth);
+  const { project, org } = auth;
+  const mark = options.mark ?? (() => {});
+
+  const { report, rawScenarios, bodyHash } = readReportHead(raw);
+  mark('hash');
 
   const duplicateOf = async (): Promise<IngestResult | null> => {
     const existing = await maybeOne<{ id: string; body_hash: string }>(
@@ -217,77 +387,27 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
   const early = await duplicateOf();
   if (early) return early;
 
-  const seen = new Set<string>();
-  for (const scenario of report.scenarios) {
-    if (seen.has(scenario.id)) {
-      throw new HttpError(400, 'invalid_request', 'Invalid report: scenario ids must be unique within a run');
-    }
-    seen.add(scenario.id);
-  }
-
   const runId = newId('run');
   const now = options.ingestedAt ?? Date.now();
   const { run, summary, policy } = report;
   const finishedAt = Date.parse(run.finished_at);
   const workflowUrl = run.git?.workflow_run_url;
 
-  // CPU work (sanitise, truncate, pack, encrypt) happens before anything is written.
-  const scenarioRows: Param[][] = [];
-  const differenceRows: Param[][] = [];
-  report.scenarios.forEach((scenario) => {
-    sanitizeScenario(scenario);
-    truncateScenario(scenario, config.limits.scenarioBytes);
-  });
+  // CPU work (validate, sanitise, truncate, pack, encrypt) happens before anything is written.
   const prefix = artifactPrefix(org.id, project.id, runId);
-  const packed = await packArtifacts(prefix, report.scenarios, config.limits.chunkBytes);
-  report.scenarios.forEach((scenario, position) => {
-    const rowId = newId('scn');
-    let differenceCount = 0;
-    const seenDifferences = new Set<string>();
-    for (const step of scenario.steps) {
-      for (const difference of step.differences) {
-        differenceCount++;
-        if (seenDifferences.has(difference.id)) continue;
-        seenDifferences.add(difference.id);
-        differenceRows.push([
-          runId,
-          scenario.id,
-          difference.id,
-          step.id,
-          difference.kind,
-          difference.location,
-          difference.path.slice(0, 2000),
-        ]);
-      }
-    }
-    const placement = packed.placements[position]!;
-    scenarioRows.push([
-      rowId,
-      runId,
-      position,
-      scenario.id,
-      scenario.name,
-      scenario.outcome,
-      scenario.reason_code ?? null,
-      scenario.source.kind,
-      scenario.source.operation ?? null,
-      scenario.source.variation ?? null,
-      jsonb(scenario.tags),
-      differenceCount,
-      scenario.mutating,
-      Math.round(scenario.duration_ms),
-      scenario.steps.length,
-      (scenario as Record<string, unknown>).truncated === true,
-      placement.chunk_index,
-      placement.chunk_offset,
-    ]);
-  });
+  const scenarioCount = rawScenarios.length;
+  const { packed, scenarioRows, differenceRows } = await prepareScenarios(rawScenarios, { runId, prefix, consume: options.consume });
+  mark('pack');
+
+  // Refuse before anything is written when this upload would pass the storage quota.
+  await assertStorageAvailable(org, { bytes: packed.totalBytes, scenarios: scenarioCount });
 
   // Payloads go to the blob store FIRST. If that fails nothing else has been
   // written (503, the client retries). If the database step below fails or
   // loses the idempotency race, the chunks are removed again — so a run row
   // never exists without its artifacts.
   await writeArtifacts(packed);
+  mark('store');
   const discardArtifacts = async () => {
     try {
       await deleteArtifacts(prefix, packed.chunks.length);
@@ -296,7 +416,7 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
     }
   };
 
-  let emailsQueued = 0;
+  let emailIds: string[] = [];
   let created: boolean;
   try {
     created = await tx(async () => {
@@ -308,9 +428,9 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
                                 candidate_url, candidate_revision, pull_request, repository, ref, workflow_run_url,
                                 config_fingerprint, tool_version, started_at, finished_at, duration_ms, cancelled, dry_run,
                                 policy, comparison, token_id, created_at, artifact_prefix, chunk_count, artifact_bytes,
-                                data_key_id)
+                                data_key_id, org_id, scenario_rows)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-               $24, $25, $26, $27, $28, $29, $30, $31::jsonb, $32::jsonb, $33, $34, $35, $36, $37, $38)
+               $24, $25, $26, $27, $28, $29, $30, $31::jsonb, $32::jsonb, $33, $34, $35, $36, $37, $38, $39, $40)
        ON CONFLICT (project_id, report_run_id) DO NOTHING`,
       [
         runId,
@@ -351,6 +471,8 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
         packed.chunks.length,
         packed.totalBytes,
         packed.keyId,
+        org.id,
+        scenarioCount,
       ],
     );
     if (inserted === 0) return false;
@@ -384,7 +506,8 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
       metadata: {
         report_run_id: run.id,
         verdict: policy.verdict,
-        scenarios: report.scenarios.length,
+        scenarios: scenarioCount,
+        artifact_bytes: packed.totalBytes,
         pull_request: run.git?.pull_request ?? null,
       },
       ip: options.ip ?? null,
@@ -392,8 +515,11 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
     });
     // Same transaction as the run: a failed run and its notification emails commit together.
     if (policy.verdict === 'fail' && options.notify !== false && can(org, 'run_notifications')) {
-      emailsQueued = await enqueueRunFailedEmails({ runId, projectId: project.id, orgId: org.id, origin: options.origin, now });
+      emailIds = await enqueueRunFailedEmails({ runId, projectId: project.id, orgId: org.id, origin: options.origin, now });
     }
+    // Last, so the shared counters are locked only until the commit. Throws `quota_exceeded`,
+    // which rolls back everything above; quota windows follow the real clock, never `ingestedAt`.
+    await reserveIngest(org);
     return true;
     });
   } catch (err) {
@@ -408,11 +534,13 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
     if (winner) return winner;
     throw new HttpError(409, 'run_conflict', 'This run id is being ingested by another request; retry');
   }
-  // Never awaited: the response does not wait for email or analytics.
-  if (emailsQueued > 0) background('outbox', () => processOutbox({ limit: emailsQueued + 10 }));
+  // The response never waits for email delivery or analytics: a queue message
+  // on Workers, a background task elsewhere.
+  mark('db');
+  if (emailIds.length > 0) await dispatchOutbox(emailIds);
   capture('run_ingested', {
     orgId: org.id,
-    properties: { project_id: project.id, run_id: runId, verdict: policy.verdict, scenarios: report.scenarios.length },
+    properties: { project_id: project.id, run_id: runId, verdict: policy.verdict, scenarios: scenarioCount },
   });
   return {
     status: 201,
@@ -420,23 +548,65 @@ export async function ingestReport(auth: TokenAuth, raw: unknown, options: Inges
   };
 }
 
+/** Validates one scenario; issue paths read as they would for the whole report (`scenarios.3.id`). */
+function parseScenario(value: unknown, position: number): Scenario {
+  const result = scenarioSchema.safeParse(value);
+  if (result.success) return result.data;
+  const issues = result.error.issues.slice(0, 20).map((issue) => ({
+    path: ['scenarios', position, ...issue.path].map(String).join('.'),
+    // Messages describe the expectation; they never include the offending value.
+    message: issue.message.slice(0, 200),
+  }));
+  const first = issues[0];
+  throw badRequest(first ? `Invalid report: ${first.path}: ${first.message}` : 'Invalid report', { issues });
+}
+
 // ---- HTTP ------------------------------------------------------------------
 
 /** Authenticated by project token only: no cookies, no Clerk session. */
 export async function handleIngest(req: Request): Promise<IngestResult> {
+  // The kill switch answers before any database or body work.
+  assertIngestEnabled();
   const ip = clientIp(req);
   const auth = await authenticateToken(bearer(req));
   if (!auth) {
     // Slow down token guessing without affecting valid tokens.
-    const guess = takeToken(`ingest:bad:${ip ?? 'unknown'}`, 30, 60_000);
+    const guess = await rateLimit({ limiter: 'auth', key: `ingest:${ip ?? 'unknown'}`, capacity: 30, perMs: 60_000 });
     if (!guess.allowed) throw rateLimited(guess.retryAfter);
     throw unauthorized('A valid project token is required');
   }
-  const limit = takeToken(`ingest:token:${auth.tokenId}`, config.limits.ingestPerMinute, 60_000);
+  const limit = await rateLimit({ limiter: 'ingest', key: `token:${auth.tokenId}`, capacity: config.limits.ingestPerMinute, perMs: 60_000 });
   if (!limit.allowed) throw rateLimited(limit.retryAfter);
 
-  const body = await readBody(req, config.limits.ingestBodyBytes);
-  const result = await ingestReport(auth, parseJsonBuffer(body), { origin: appOrigin(req), ip });
+  // Exhausted quotas are refused here, before the body is read or parsed.
+  try {
+    await precheckIngest(auth.org);
+  } catch (err) {
+    if (isQuotaError(err)) {
+      await recordQuotaRefusal(err, { orgId: auth.org.id, projectId: auth.project.id, actor: { tokenId: auth.tokenId }, ip });
+    }
+    throw err;
+  }
+
+  // Phase timing for measurements (PARITY_INGEST_TIMING=1). On deployed Workers the clock only
+  // advances at I/O, so CPU-only phases read as 0 there; locally they are real.
+  const timing: [string, number][] | null = process.env.PARITY_INGEST_TIMING === '1' ? [] : null;
+  let last = timing ? performance.now() : 0;
+  const mark = (phase: string): void => {
+    if (!timing) return;
+    const now = performance.now();
+    timing.push([phase, Math.round((now - last) * 10) / 10]);
+    last = now;
+  };
+  mark('auth');
+  const body = await readBodyText(req, config.limits.ingestBodyBytes);
+  mark('read');
+  // The text is released before the report is processed: only the parsed value stays reachable.
+  const raw = parseJsonText(body.text);
+  body.text = '';
+  mark('parse');
+  const result = await ingestReport(auth, raw, { origin: appOrigin(req), ip, consume: true, mark });
+  if (timing) result.timing = timing;
   if (result.status === 201) {
     // Opportunistic retention, after the response.
     background('retention', () => purgeExpired({ projectId: auth.project.id }));

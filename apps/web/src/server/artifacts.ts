@@ -13,7 +13,7 @@
  * chunk header and on the run, so keys can be rotated.
  */
 import { getBlobStore } from './adapters/blob/index.ts';
-import { decryptJson, encryptJson } from './crypto.ts';
+import { decryptJson, encryptText } from './crypto.ts';
 import { exec, query } from './db.ts';
 import { HttpError } from './errors.ts';
 
@@ -34,36 +34,61 @@ export interface PackedArtifacts {
   totalBytes: number;
 }
 
-/** CPU only; nothing is written. `scenarios` must already be sanitised and size-limited. */
-export async function packArtifacts(prefix: string, scenarios: unknown[], targetBytes: number): Promise<PackedArtifacts> {
-  const groups: unknown[][] = [];
-  const placements: PackedArtifacts['placements'] = [];
-  let current: unknown[] = [];
-  let size = 0;
-  for (const scenario of scenarios) {
-    const bytes = Buffer.byteLength(JSON.stringify(scenario));
-    if (current.length > 0 && size + bytes > targetBytes) {
-      groups.push(current);
-      current = [];
-      size = 0;
-    }
-    placements.push({ chunk_index: groups.length, chunk_offset: current.length });
-    current.push(scenario);
-    size += bytes;
-  }
-  if (current.length > 0) groups.push(current);
+/**
+ * Packs scenarios into encrypted chunks one at a time. CPU only; nothing is
+ * written. Each scenario arrives as the JSON it will be stored as, so it is
+ * serialised exactly once and the object can be dropped by the caller; at most
+ * one chunk of plaintext (~`targetBytes`) is held at any moment.
+ */
+export class ArtifactPacker {
+  private readonly chunks: PackedArtifacts['chunks'] = [];
+  private readonly placements: PackedArtifacts['placements'] = [];
+  private parts: string[] = [];
+  private size = 0;
+  private keyId = '';
+  private totalBytes = 0;
+  // Plain fields, no parameter properties: the Node scripts load this file with type stripping only.
+  private readonly prefix: string;
+  private readonly targetBytes: number;
 
-  const chunks: PackedArtifacts['chunks'] = [];
-  let keyId = '';
-  let totalBytes = 0;
-  for (const [index, group] of groups.entries()) {
-    const key = chunkKey(prefix, index);
-    const sealed = await encryptJson(group, key);
-    keyId = sealed.keyId;
-    totalBytes += sealed.bytes.byteLength;
-    chunks.push({ key, bytes: sealed.bytes });
+  constructor(prefix: string, targetBytes: number) {
+    this.prefix = prefix;
+    this.targetBytes = targetBytes;
   }
-  return { prefix, chunks, placements, keyId, totalBytes };
+
+  /** `json` must be a sanitised, size-limited scenario; `bytes` its UTF-8 length. */
+  async add(json: string, bytes: number): Promise<void> {
+    if (this.parts.length > 0 && this.size + bytes > this.targetBytes) await this.seal();
+    this.placements.push({ chunk_index: this.chunks.length, chunk_offset: this.parts.length });
+    this.parts.push(json);
+    this.size += bytes;
+  }
+
+  private async seal(): Promise<void> {
+    if (this.parts.length === 0) return;
+    const key = chunkKey(this.prefix, this.chunks.length);
+    const sealed = await encryptText(`[${this.parts.join(',')}]`, key);
+    this.parts = [];
+    this.size = 0;
+    this.keyId = sealed.keyId;
+    this.totalBytes += sealed.bytes.byteLength;
+    this.chunks.push({ key, bytes: sealed.bytes });
+  }
+
+  async finish(): Promise<PackedArtifacts> {
+    await this.seal();
+    return { prefix: this.prefix, chunks: this.chunks, placements: this.placements, keyId: this.keyId, totalBytes: this.totalBytes };
+  }
+}
+
+/** Packs already-parsed scenarios (scripts, tests). `scenarios` must already be sanitised and size-limited. */
+export async function packArtifacts(prefix: string, scenarios: unknown[], targetBytes: number): Promise<PackedArtifacts> {
+  const packer = new ArtifactPacker(prefix, targetBytes);
+  for (const scenario of scenarios) {
+    const json = JSON.stringify(scenario);
+    await packer.add(json, Buffer.byteLength(json));
+  }
+  return packer.finish();
 }
 
 const storageUnavailable = () =>
@@ -128,7 +153,8 @@ export async function enqueueBlobPurge(prefix: string, chunkCount: number): Prom
 export async function enqueueRunsBlobPurge(where: string, params: (string | number)[]): Promise<void> {
   await exec(
     `INSERT INTO parity.blob_purge_queue (prefix, chunk_count, created_at)
-     SELECT r.artifact_prefix, r.chunk_count, ${Date.now()} FROM parity.runs r WHERE r.chunk_count > 0 AND ${where}`,
+     SELECT r.artifact_prefix, r.chunk_count, (extract(epoch from now()) * 1000)::bigint
+       FROM parity.runs r WHERE r.chunk_count > 0 AND ${where}`,
     params,
   );
 }

@@ -494,7 +494,7 @@ describe('artifacts', () => {
     const { getBlobStore } = await import('../src/server/adapters/blob/index.ts');
     expect(getBlobStore().name).toBe('postgres');
     process.env.BLOB_STORE = 'r2';
-    expect(() => getBlobStore()).toThrow(/requires R2_ACCESS_KEY_ID/);
+    expect(() => getBlobStore()).toThrow(/requires the PARITY_ARTIFACTS bucket binding \(Workers\) or R2_ACCESS_KEY_ID/);
     Object.assign(process.env, { R2_ACCOUNT_ID: 'acct', R2_ACCESS_KEY_ID: 'k', R2_SECRET_ACCESS_KEY: 's', R2_BUCKET: 'b' });
     expect(getBlobStore().name).toBe('r2');
     delete process.env.BLOB_STORE;

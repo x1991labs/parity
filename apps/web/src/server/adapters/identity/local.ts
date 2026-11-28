@@ -89,7 +89,7 @@ export function createLocalIdentity(): IdentityProvider {
   return {
     name: 'local',
     async authenticate(req) {
-      if (config.isProduction) return null; // belt and braces; config.authMode already throws
+      if (config.isStrictProduction) return null; // belt and braces; config.authMode already throws
       const raw = readCookie(req, DEV_COOKIE);
       const data = raw ? verifyDevSession(raw) : null;
       return data ? sessionFromDevData(data) : null;

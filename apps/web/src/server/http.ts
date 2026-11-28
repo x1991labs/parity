@@ -71,6 +71,43 @@ export async function readBody(req: Request, maxBytes: number): Promise<Buffer> 
   return Buffer.concat(chunks);
 }
 
+/**
+ * Reads a body as UTF-8 text while enforcing `maxBytes` on the stream itself.
+ * Decodes chunk by chunk, so the bytes and the decoded text of a large body
+ * are never both held in full (unlike `readBody(...).toString()`).
+ */
+export async function readBodyText(req: Request, maxBytes: number): Promise<{ text: string; bytes: number }> {
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge();
+  if (!req.body) return { text: '', bytes: 0 };
+  const reader = req.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const parts: string[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    parts.push(decoder.decode(value, { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return { text: parts.length === 1 ? parts[0]! : parts.join(''), bytes: total };
+}
+
+export function parseJsonText(text: string): unknown {
+  if (text.length === 0) throw badRequest('Request body must be JSON');
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Deliberately no detail: parser messages can quote the payload.
+    throw badRequest('Request body is not valid JSON');
+  }
+}
+
 export function parseJsonBuffer(buf: Buffer): unknown {
   if (buf.length === 0) throw badRequest('Request body must be JSON');
   try {

@@ -91,6 +91,9 @@ export function derivedSecret(purpose: string): Buffer {
 
 // ---- encryption at rest (gzip, then AES-256-GCM) ----------------------------
 
+const encoder = new TextEncoder();
+/** Largest plaintext one encrypted chunk may expand to (decompression-bomb guard; see env limits). */
+export const MAX_CHUNK_PLAINTEXT_BYTES = 32 * 1024 * 1024;
 const MAGIC = 0x50; // 'P'
 const VERSION = 2;
 const subtleKeys = new WeakMap<Buffer, Promise<CryptoKey>>();
@@ -109,17 +112,30 @@ function subtleKey(key: Buffer): Promise<CryptoKey> {
  * `aad` binds the blob to where it is stored (its blob key), so a ciphertext
  * copied to another key does not decrypt.
  */
-export async function encryptJson(value: unknown, aad: string): Promise<{ bytes: Uint8Array; keyId: string }> {
+export function encryptJson(value: unknown, aad: string): Promise<{ bytes: Uint8Array; keyId: string }> {
+  return encryptText(JSON.stringify(value), aad);
+}
+
+/** Like `encryptJson`, for JSON that is already serialised (ingestion serialises each scenario exactly once). */
+export async function encryptText(json: string, aad: string): Promise<{ bytes: Uint8Array; keyId: string }> {
   const { id, key } = dataKey();
-  const iv = randomBytes(12);
-  const plain = gzipSync(Buffer.from(JSON.stringify(value)));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  // node:zlib is native on Workers (nodejs_compat). Measured in workerd against CompressionStream: same output,
+  // same time within noise (51 vs 54 ms for 10 MB), so the synchronous call stays; see docs/cloudflare.md.
+  const plain = gzipSync(encoder.encode(json));
   const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: new TextEncoder().encode(aad), tagLength: 128 },
+    { name: 'AES-GCM', iv, additionalData: encoder.encode(aad), tagLength: 128 },
     await subtleKey(key),
-    new Uint8Array(plain),
+    plain,
   );
-  const idBytes = Buffer.from(id);
-  return { bytes: Buffer.concat([Buffer.from([MAGIC, VERSION, idBytes.length]), idBytes, iv, Buffer.from(sealed)]), keyId: id };
+  const idBytes = encoder.encode(id);
+  // One allocation for the whole blob: header | key id | iv | ciphertext+tag.
+  const bytes = new Uint8Array(3 + idBytes.length + iv.length + sealed.byteLength);
+  bytes.set([MAGIC, VERSION, idBytes.length], 0);
+  bytes.set(idBytes, 3);
+  bytes.set(iv, 3 + idBytes.length);
+  bytes.set(new Uint8Array(sealed), 3 + idBytes.length + iv.length);
+  return { bytes, keyId: id };
 }
 
 export async function decryptJson<T>(blob: Uint8Array, aad: string): Promise<T> {
@@ -135,5 +151,7 @@ export async function decryptJson<T>(blob: Uint8Array, aad: string): Promise<T> 
     await subtleKey(key),
     new Uint8Array(buf.subarray(15 + idLength)),
   );
-  return JSON.parse(gunzipSync(Buffer.from(plain), { maxOutputLength: 256 * 1024 * 1024 }).toString('utf8')) as T;
+  // Bounded: a chunk is at most the chunk target plus one scenario (a few MiB with the maximum
+  // settings). workerd refuses any maxOutputLength above 128 MiB outright, so this must stay below it.
+  return JSON.parse(gunzipSync(new Uint8Array(plain), { maxOutputLength: MAX_CHUNK_PLAINTEXT_BYTES }).toString('utf8')) as T;
 }

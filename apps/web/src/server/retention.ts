@@ -10,6 +10,7 @@ import { recordAudit } from './audit.ts';
 import { exec, query, tx } from './db.ts';
 import { effectiveRetentionDays } from './entitlements.ts';
 import { PRODUCT } from './env.ts';
+import { purgeOldCounters } from './quotas.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -89,6 +90,7 @@ export async function purgeExpired(options: { projectId?: string; now?: number }
       `DELETE FROM x1991.email_outbox WHERE product = $1 AND updated_at < $2 AND status NOT IN ('queued', 'sending')`,
       [PRODUCT, now - 90 * DAY_MS],
     );
+    await purgeOldCounters(now);
     const auditDays = Number(process.env.PARITY_AUDIT_RETENTION_DAYS);
     if (Number.isFinite(auditDays) && auditDays > 0) {
       result.audit_deleted = await exec('DELETE FROM parity.audit_log WHERE created_at < $1', [now - auditDays * DAY_MS]);

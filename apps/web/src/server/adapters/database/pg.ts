@@ -1,5 +1,6 @@
 /**
- * Production database: `pg` → Supabase PostgreSQL (DATABASE_URL).
+ * Production database: `pg` → Supabase PostgreSQL, through Cloudflare
+ * Hyperdrive on Workers or directly (DATABASE_URL).
  *
  * Written for Supabase's transaction-mode pooler (port 6543): no session
  * state, no LISTEN, no named prepared statements (every query is an unnamed
@@ -25,12 +26,14 @@ export interface PgOptions {
   max: number;
   /** Per-request pool on Workers: sockets cannot outlive the request that opened them. */
   ephemeral?: boolean;
+  /** `off` = no TLS from this process (Hyperdrive: it encrypts the hop to the origin itself). Default `configured` (PARITY_DB_SSL). */
+  tls?: 'configured' | 'off';
 }
 
 export async function openPg(url: string, options: PgOptions): Promise<Database> {
   const pg = (await import('pg')).default;
-  const mode = config.dbSsl;
-  if (mode === 'disable' && config.isProduction) {
+  const mode = options.tls === 'off' ? 'disable' : config.dbSsl;
+  if (mode === 'disable' && options.tls !== 'off' && config.isStrictProduction) {
     throw new Error('PARITY_DB_SSL=disable is not permitted in production');
   }
   const ssl =
@@ -54,8 +57,12 @@ export async function openPg(url: string, options: PgOptions): Promise<Database>
     application_name: 'parity-web',
     types: types as never,
   });
-  // An idle client dropped by the pooler must not crash the process.
-  pool.on('error', (err) => console.error('[parity] database pool error:', err.message));
+  // An idle client dropped by the pooler must not crash the process. While the pool is being
+  // closed (every request on Workers), a socket reporting its own close is expected, not an error.
+  let closing = false;
+  pool.on('error', (err) => {
+    if (!closing) console.error('[parity] database pool error:', err.message);
+  });
 
   type Runner = { query(q: string | { text: string; values?: unknown[]; types?: unknown }): Promise<{ rows: unknown[]; rowCount: number | null }> };
   const wrap = (runner: Runner): Queryable => ({
@@ -92,6 +99,9 @@ export async function openPg(url: string, options: PgOptions): Promise<Database>
         client.release(broken);
       }
     },
-    close: () => pool.end(),
+    close: () => {
+      closing = true;
+      return pool.end();
+    },
   };
 }

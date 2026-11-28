@@ -11,7 +11,9 @@ export const maxDuration = 60;
 export const POST = route(
   async (req) => {
     const result = await handleIngest(req);
-    return json(result.body, result.status);
+    // Only with PARITY_INGEST_TIMING=1 (measurements): phase durations, never content.
+    const timing: Record<string, string> = result.timing ? { 'Server-Timing': result.timing.map(([phase, ms]) => `${phase};dur=${ms}`).join(', ') } : {};
+    return json(result.body, result.status, timing);
   },
   { csrf: false },
 );

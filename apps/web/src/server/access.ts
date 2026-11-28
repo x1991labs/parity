@@ -117,6 +117,10 @@ export interface RunRow {
   artifact_bytes: number;
   data_key_id: string;
   created_at: number;
+  /** Organisation of the project, denormalised for usage accounting. */
+  org_id: string | null;
+  /** Scenario rows stored for this run (counted by the server, unlike `total`). */
+  scenario_rows: number;
 }
 
 export interface OrgAccess {

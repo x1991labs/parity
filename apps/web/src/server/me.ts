@@ -44,7 +44,7 @@ export async function getMe(req: Request): Promise<MeResponse> {
 
 /** Every /api/dev/* endpoint is 404 unless the local identity provider is active. */
 function assertLocalMode(): void {
-  if (config.authMode !== 'local' || config.isProduction) throw notFound();
+  if (config.authMode !== 'local' || config.isStrictProduction) throw notFound();
 }
 
 const id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[A-Za-z0-9_]{1,60}$`), `must look like ${prefix}_…`);

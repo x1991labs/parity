@@ -414,6 +414,13 @@ describe('Clerk webhook', () => {
     expect(await query('SELECT 1 FROM parity.projects WHERE id = $1', [project.id])).toHaveLength(1);
   });
 
+  test('user.updated moves notification subscriptions to the new address', async () => {
+    const { admin, project } = await workspace('team');
+    await call('PUT', `/api/orgs/${admin.orgId}/projects/${project.id}/notifications`, { cookie: admin.cookie });
+    await send({ type: 'user.updated', data: { id: admin.userId, first_name: 'A', primary_email_address_id: 'e1', email_addresses: [{ id: 'e1', email_address: 'new@address.example' }] } });
+    expect(await query('SELECT email FROM parity.notification_subscriptions')).toEqual([{ email: 'new@address.example' }]);
+  });
+
   test('organization.created and organizationMembership.created populate the mirror ahead of first sign-in', async () => {
     await send({ type: 'organization.created', data: { id: 'org_new', name: 'New Co', slug: 'new-co' } });
     await send({ type: 'organizationMembership.created', data: { role: 'org:admin', organization: { id: 'org_new', name: 'New Co', slug: 'new-co' }, public_user_data: { user_id: 'user_new', identifier: 'n@new.example', first_name: 'Nia' } } });

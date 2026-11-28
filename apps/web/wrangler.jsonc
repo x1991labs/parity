@@ -1,16 +1,26 @@
 // Cloudflare Workers target for the Parity web app (built by @opennextjs/cloudflare).
+// Read docs/cloudflare.md first: what each binding is for, the local preview,
+// the deploy checklist and the cost model.
 //
-// Nothing secret and no account id lives in this file. Every credential is a
-// Worker secret with the SAME name as in .env.example:
-//     wrangler secret put DATABASE_URL        (Supabase transaction pooler, port 6543)
-//     wrangler secret put PARITY_DATA_KEY     … and so on
-// The account is selected by CLOUDFLARE_ACCOUNT_ID / `wrangler login` at
-// deploy time, so moving to another account needs no change here.
+// NOTHING IN THIS FILE IS SECRET OR REAL. No account id, no resource id, no
+// credential. Every id below is a placeholder that must be replaced with the
+// value Cloudflare prints when the owner creates the resource; every credential
+// is a Worker secret with the SAME name as in .env.example:
+//     wrangler secret put PARITY_DATA_KEY --env production      … and so on
+// The account is selected by CLOUDFLARE_ACCOUNT_ID / `wrangler login` at deploy
+// time, so moving to another account needs no change here.
+//
+// Environments do not inherit bindings or vars from the top level (Wrangler
+// rule), so each one declares its own:
+//   (top level)       what `wrangler dev` uses when no --env is given: same as development
+//   env.development   the local preview (`npm run cf:preview`) and a future hosted dev Worker
+//   env.production    the real thing; needs the Workers Paid plan (CPU time, see docs)
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "parity-web",
-  "main": ".open-next/worker.js",
-  "compatibility_date": "2026-11-01",
+  // Custom entry: wraps .open-next/worker.js and adds the `queue` and `scheduled` handlers.
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-11-20",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
     "directory": ".open-next/assets",
@@ -18,28 +28,132 @@
   },
   "observability": { "enabled": true },
 
-  // Non-secret configuration (provider selectors). Secrets go in `wrangler secret put`.
+  // Non-secret configuration only (provider selectors). Secrets: `wrangler secret put`.
   "vars": {
     "PARITY_AUTH": "clerk",
     "BLOB_STORE": "r2",
-    "EMAIL_PROVIDER": "resend"
-  }
+    "EMAIL_PROVIDER": "local"
+  },
 
-  // ---- declared for later ---------------------------------------------------
-  //
-  // Scheduled work. A Cron Trigger calls the Worker's `scheduled` handler, not
-  // an HTTP route, so enabling it also means switching `main` to
-  // "cloudflare/worker.ts" (a thin wrapper that forwards the tick to
-  // POST /api/internal/cron with CRON_SECRET). Until then, a scheduled GitHub
-  // Action can call that endpoint directly.
-  // "triggers": { "crons": ["*/5 * * * *"] },
-  //
-  // Artifact bucket as a native binding. The app currently reaches R2 through
-  // its S3-compatible API (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET),
-  // which also works off Cloudflare; a binding-based blob adapter can use this.
-  // "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "parity-artifacts" }],
-  //
-  // Strict rate limiting (replaces the per-isolate token bucket in
-  // src/server/adapters/ratelimit).
-  // "ratelimits": [{ "name": "INGEST_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }]
+  // PostgreSQL through Hyperdrive. `id` is a placeholder; `localConnectionString`
+  // is the disposable Docker database started by `npm run cf:db` (a local-only
+  // credential, not a secret) and is the only part used by `wrangler dev`.
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "00000000000000000000000000000000",
+      "localConnectionString": "postgresql://parity:parity@127.0.0.1:54329/parity"
+    }
+  ],
+  // Run artifacts (encrypted scenario payloads). Simulated on disk by Miniflare locally.
+  "r2_buckets": [{ "binding": "PARITY_ARTIFACTS", "bucket_name": "parity-artifacts-dev" }],
+  // Notification email: the producer and the consumer are this same Worker.
+  "queues": {
+    "producers": [{ "binding": "PARITY_JOBS", "queue": "parity-jobs-dev" }],
+    "consumers": [
+      {
+        "queue": "parity-jobs-dev",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 5,
+        "retry_delay": 30,
+        "max_concurrency": 1,
+        "dead_letter_queue": "parity-jobs-dev-dlq"
+      }
+    ]
+  },
+  // The sweep: due email the queue did not deliver, retention, purges.
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // Workers Rate Limiting API. `namespace_id` is any integer unique within the
+  // account (chosen here, not issued by Cloudflare). The period must be 10 or 60.
+  "ratelimits": [
+    { "name": "INGEST_RATE_LIMITER", "namespace_id": "1991001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "AUTH_RATE_LIMITER", "namespace_id": "1991002", "simple": { "limit": 30, "period": 60 } }
+  ],
+
+  "env": {
+    // ---- development -----------------------------------------------------------
+    // `npm run cf:preview` runs this environment in local workerd with
+    // Miniflare-simulated R2 and Queues and Hyperdrive's local connection string.
+    // The preview's own settings (development sign-in, the data key) come from
+    // .dev.vars, never from here — see .dev.vars.example.
+    "development": {
+      "vars": {
+        "PARITY_AUTH": "clerk",
+        "BLOB_STORE": "r2",
+        "EMAIL_PROVIDER": "local"
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "00000000000000000000000000000000",
+          "localConnectionString": "postgresql://parity:parity@127.0.0.1:54329/parity"
+        }
+      ],
+      "r2_buckets": [{ "binding": "PARITY_ARTIFACTS", "bucket_name": "parity-artifacts-dev" }],
+      "queues": {
+        "producers": [{ "binding": "PARITY_JOBS", "queue": "parity-jobs-dev" }],
+        "consumers": [
+          {
+            "queue": "parity-jobs-dev",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 5,
+            "retry_delay": 30,
+            "max_concurrency": 1,
+            "dead_letter_queue": "parity-jobs-dev-dlq"
+          }
+        ]
+      },
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "ratelimits": [
+        { "name": "INGEST_RATE_LIMITER", "namespace_id": "1991001", "simple": { "limit": 60, "period": 60 } },
+        { "name": "AUTH_RATE_LIMITER", "namespace_id": "1991002", "simple": { "limit": 30, "period": 60 } }
+      ]
+    },
+
+    // ---- production ------------------------------------------------------------
+    // Not deployed. Before the first deploy the owner creates the resources and
+    // replaces the placeholders (docs/cloudflare.md, "Deploy checklist").
+    "production": {
+      "vars": {
+        "PARITY_AUTH": "clerk",
+        "BLOB_STORE": "r2",
+        "EMAIL_PROVIDER": "resend",
+        "BILLING_PROVIDER": "none"
+        // Set before deploying: the public origin (CSRF check, links in email).
+        // "PARITY_APP_URL": "https://parity.example.com"
+      },
+      // A request that burns more CPU than this is killed. Ingesting the largest
+      // accepted report measures well under it; see docs/cloudflare.md.
+      "limits": { "cpu_ms": 15000 },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          // Placeholder. `wrangler hyperdrive create parity-db --caching-disabled …` prints the real id.
+          "id": "00000000000000000000000000000000"
+        }
+      ],
+      "r2_buckets": [{ "binding": "PARITY_ARTIFACTS", "bucket_name": "parity-artifacts" }],
+      "queues": {
+        "producers": [{ "binding": "PARITY_JOBS", "queue": "parity-jobs" }],
+        "consumers": [
+          {
+            "queue": "parity-jobs",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 5,
+            "retry_delay": 30,
+            "max_concurrency": 2,
+            "dead_letter_queue": "parity-jobs-dlq"
+          }
+        ]
+      },
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "ratelimits": [
+        { "name": "INGEST_RATE_LIMITER", "namespace_id": "1991001", "simple": { "limit": 60, "period": 60 } },
+        { "name": "AUTH_RATE_LIMITER", "namespace_id": "1991002", "simple": { "limit": 30, "period": 60 } }
+      ]
+    }
+  }
 }

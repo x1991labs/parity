@@ -26,7 +26,8 @@ import { exec, maybeOne, query, tx } from './db.ts';
 import { PRODUCT, config } from './env.ts';
 import { HttpError } from './errors.ts';
 import { readBody } from './http.ts';
-import { claimWebhookEvent } from './platform.ts';
+import { claimWebhookEvent, loadOrg } from './platform.ts';
+import { recordQuotaRefusal, reserveEmail } from './quotas.ts';
 
 /** Kept here (not imported from ingest.ts) to avoid an import cycle. */
 const runUrl = (origin: string, projectSlug: string, runId: string): string =>
@@ -50,11 +51,11 @@ export interface RunFailedInput {
 
 /**
  * One queued email per `run_failed` subscriber of the project. Joins the
- * caller's transaction. Returns how many rows were actually inserted.
+ * caller's transaction. Returns the ids of the rows that were actually inserted.
  */
-export async function enqueueRunFailedEmails(input: RunFailedInput): Promise<number> {
+export async function enqueueRunFailedEmails(input: RunFailedInput): Promise<string[]> {
   const now = input.now ?? Date.now();
-  return exec(
+  const rows = await query<{ id: string }>(
     `INSERT INTO x1991.email_outbox (id, product, template, to_email, payload, idempotency_key, status, attempts,
                                      next_attempt_at, created_at, updated_at)
      SELECT 'eml_' || substr(md5(random()::text || n.id), 1, 20), $1, 'parity/run-failed', n.email,
@@ -63,9 +64,11 @@ export async function enqueueRunFailedEmails(input: RunFailedInput): Promise<num
             'parity:run_failed:' || $2::text || ':' || n.user_id, 'queued', 0, $6, $6, $6
        FROM parity.notification_subscriptions n
       WHERE n.project_id = $3 AND n.event = 'run_failed' AND n.email <> ''
-     ON CONFLICT (idempotency_key) DO NOTHING`,
+     ON CONFLICT (idempotency_key) DO NOTHING
+     RETURNING id`,
     [PRODUCT, input.runId, input.projectId, input.orgId, input.origin, now],
   );
+  return rows.map((row) => row.id);
 }
 
 // ---- unsubscribe links -------------------------------------------------------
@@ -167,6 +170,10 @@ export interface OutboxResult {
   sent: number;
   retried: number;
   failed: number;
+  /** Held back by a daily email quota or the deployment-wide cap; still queued. */
+  deferred: number;
+  /** Earliest time a retried row becomes due again (ms), or null when nothing was retried. */
+  retry_at: number | null;
 }
 
 /** Exponential backoff with ±20% jitter, never shorter than the provider's Retry-After. */
@@ -189,28 +196,61 @@ export function classifySendError(err: unknown, attempts: number): { action: 're
   return { action: 'retry', delayMs: retryDelayMs(attempts, retryAfter), message };
 }
 
-async function claim(limit: number, now: number): Promise<OutboxRow[]> {
+/** Outbox ids as this module generates them; anything else in a queue message is ignored. */
+export const OUTBOX_ID = /^eml_[0-9a-f]{1,40}$/;
+/** Most ids one claim may target (one queue message carries at most this many). */
+export const MAX_TARGET_IDS = 100;
+
+async function claim(limit: number, now: number, ids: string[] | null): Promise<OutboxRow[]> {
+  const only = ids ? ` AND id IN (${ids.map((_, i) => `$${i + 5}`).join(', ')})` : '';
   return tx(() =>
     query<OutboxRow>(
       `UPDATE x1991.email_outbox SET status = 'sending', attempts = attempts + 1, next_attempt_at = $3, updated_at = $2
         WHERE id IN (
           SELECT id FROM x1991.email_outbox
-           WHERE product = $1 AND status IN ('queued', 'sending') AND next_attempt_at <= $2
+           WHERE product = $1 AND status IN ('queued', 'sending') AND next_attempt_at <= $2${only}
            ORDER BY next_attempt_at, id
            LIMIT $4
            FOR UPDATE SKIP LOCKED)
        RETURNING id, template, to_email, payload, idempotency_key, attempts`,
-      [PRODUCT, now, now + LEASE_MS, limit],
+      [PRODUCT, now, now + LEASE_MS, limit, ...(ids ?? [])],
     ),
   );
 }
 
-export async function processOutbox(options: { limit?: number; now?: number } = {}): Promise<OutboxResult> {
+/** How long a row held back by a quota waits before it is looked at again. */
+const HOLD_MS = 30 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Puts claimed rows back in the queue without spending an attempt: the email
+ * was not tried, it was held back. Nothing is ever dropped here.
+ */
+async function hold(ids: string[], reason: string, until: number): Promise<void> {
+  if (ids.length === 0) return;
+  await exec(
+    `UPDATE x1991.email_outbox SET status = 'queued', attempts = GREATEST(0, attempts - 1), next_attempt_at = $1, last_error = $2, updated_at = $3
+      WHERE id IN (${ids.map((_, i) => `$${i + 4}`).join(', ')}) AND status = 'sending'`,
+    [until, reason, Date.now(), ...ids],
+  );
+}
+
+export interface ProcessOutboxOptions {
+  limit?: number;
+  now?: number;
+  /** Only these rows (a queue message). They are still claimed only when due and not held by another worker. */
+  ids?: string[];
+}
+
+export async function processOutbox(options: ProcessOutboxOptions = {}): Promise<OutboxResult> {
   const now = options.now ?? Date.now();
+  const result: OutboxResult = { claimed: 0, sent: 0, retried: 0, failed: 0, deferred: 0, retry_at: null };
+  const ids = options.ids ? [...new Set(options.ids.filter((id) => OUTBOX_ID.test(id)))].slice(0, MAX_TARGET_IDS) : null;
+  if (ids && ids.length === 0) return result;
   // Loaded before anything is claimed, so a load failure costs no attempt.
   const email = await loadEmailPackage();
-  const rows = await claim(Math.max(1, Math.min(options.limit ?? 50, 500)), now);
-  const result: OutboxResult = { claimed: rows.length, sent: 0, retried: 0, failed: 0 };
+  const rows = await claim(Math.max(1, Math.min(options.limit ?? ids?.length ?? 50, 500)), now, ids);
+  result.claimed = rows.length;
   if (rows.length === 0) return result;
   let provider: EmailProvider;
   try {
@@ -218,20 +258,63 @@ export async function processOutbox(options: { limit?: number; now?: number } = 
   } catch (err) {
     // A deployment problem (unknown provider, missing key): release the claims, keep the attempts.
     console.error('[parity] email provider unavailable:', err instanceof Error ? err.message : 'unknown');
+    const retryAt = now + 5 * 60_000;
     await exec(
       `UPDATE x1991.email_outbox SET status = 'queued', next_attempt_at = $1, last_error = 'email provider not configured', updated_at = $2
         WHERE id IN (${rows.map((_, i) => `$${i + 3}`).join(', ')}) AND status = 'sending'`,
-      [now + 5 * 60_000, now, ...rows.map((r) => r.id)],
+      [retryAt, now, ...rows.map((r) => r.id)],
     );
     result.retried = rows.length;
+    result.retry_at = retryAt;
     return result;
   }
 
-  for (const row of rows) {
+  // Plans are looked up once per organisation per batch.
+  const plans = new Map<string, string>();
+  const planOfOrg = async (orgId: string): Promise<string> => {
+    let plan = plans.get(orgId);
+    if (plan === undefined) {
+      plan = (await loadOrg(orgId))?.plan ?? 'free';
+      plans.set(orgId, plan);
+    }
+    return plan;
+  };
+  // Looked at again in half an hour, or when the UTC day (and with it the quota window) turns over.
+  const holdUntil = Math.min(now + HOLD_MS, Math.floor(now / DAY_MS) * DAY_MS + DAY_MS);
+
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    let reservation: { release: () => Promise<void> } | null = null;
     try {
       if (row.template !== 'parity/run-failed') throw new Obsolete(`unknown template "${row.template.slice(0, 60)}"`);
       const props = await runFailedProps(row.payload);
       const rendered = await email.renderEmail('parity/run-failed', props);
+
+      // Spending safeguards, checked right before the provider is called (so an
+      // obsolete row never uses up quota): the organisation's daily quota, then
+      // the deployment-wide daily cap — the circuit breaker.
+      const orgId = String(row.payload.org_id ?? '');
+      const reserved = await reserveEmail({ id: orgId, plan: await planOfOrg(orgId) }, now);
+      if (!reserved.ok) {
+        const deployment = reserved.error.extra.scope === 'deployment';
+        // The circuit breaker stops the whole batch; an organisation's quota only stops its own row.
+        const held = deployment ? rows.slice(index).map((r) => r.id) : [row.id];
+        await hold(
+          held,
+          deployment ? 'held: daily email cap of the service reached' : 'held: daily email quota of the organisation reached',
+          holdUntil,
+        );
+        await recordQuotaRefusal(reserved.error, {
+          orgId: deployment ? null : orgId,
+          projectId: deployment ? null : String(row.payload.project_id ?? '') || null,
+          now,
+        });
+        result.deferred += held.length;
+        if (deployment) break;
+        continue;
+      }
+      reservation = reserved;
+
       const sent = await provider.send({
         from: email.senderFor('parity', process.env),
         to: row.to_email,
@@ -242,6 +325,7 @@ export async function processOutbox(options: { limit?: number; now?: number } = 
         tags: { product: PRODUCT, template: 'run_failed' },
         headers: email.listUnsubscribeHeaders(props.unsubscribeUrl),
       });
+      reservation = null; // spent
       // Guarded by status: a delivery webhook may already have moved the row further.
       await exec(
         `UPDATE x1991.email_outbox SET status = CASE WHEN status = 'sending' THEN 'sent' ELSE status END,
@@ -250,13 +334,17 @@ export async function processOutbox(options: { limit?: number; now?: number } = 
       );
       result.sent++;
     } catch (err) {
+      // Nothing reached the provider (as far as we know): give the reservation back.
+      if (reservation) await reservation.release().catch(() => {});
       const decision = classifySendError(err, row.attempts);
       if (decision.action === 'retry') {
+        const retryAt = Date.now() + decision.delayMs;
         await exec(
           `UPDATE x1991.email_outbox SET status = 'queued', next_attempt_at = $2, last_error = $3, updated_at = $4 WHERE id = $1`,
-          [row.id, Date.now() + decision.delayMs, decision.message, Date.now()],
+          [row.id, retryAt, decision.message, Date.now()],
         );
         result.retried++;
+        result.retry_at = result.retry_at === null ? retryAt : Math.min(result.retry_at, retryAt);
       } else {
         await exec(`UPDATE x1991.email_outbox SET status = 'failed', last_error = $2, updated_at = $3 WHERE id = $1`, [
           row.id,

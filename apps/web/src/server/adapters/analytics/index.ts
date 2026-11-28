@@ -4,9 +4,12 @@
  *
  * Events carry ids and counts only — never report content, email addresses or
  * tokens (`sanitize` enforces the shape). Capturing never throws and never
- * delays or fails the request: it runs in the background.
+ * delays or fails the request: it runs in the background. Best effort: at most
+ * PARITY_ANALYTICS_MAX_EVENTS_PER_REQUEST (default 5) events per request, the
+ * rest are dropped.
  */
 import { background } from '../../background.ts';
+import { takeAnalyticsSlot } from '../database/index.ts';
 import { config, PRODUCT } from '../../env.ts';
 import { createPostHog } from './posthog.ts';
 
@@ -72,6 +75,8 @@ export function capture(
   try {
     const provider = getAnalytics();
     if (provider.name === 'none') return;
+    // Best effort and bounded: a request can never fan out into unbounded outbound calls.
+    if (!takeAnalyticsSlot(config.limits.analyticsEventsPerRequest)) return;
     const payload: AnalyticsEvent = {
       event,
       distinctId: input.userId ?? input.orgId ?? 'server',

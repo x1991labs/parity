@@ -1,6 +1,6 @@
 /** Opaque object storage. Values are always ciphertext produced by artifacts.ts. */
 export interface BlobStore {
-  readonly name: 'r2' | 'postgres' | 'memory';
+  readonly name: 'r2' | 'r2-binding' | 'postgres' | 'memory';
   put(key: string, data: Uint8Array): Promise<void>;
   /** null when the object does not exist. */
   get(key: string): Promise<Uint8Array | null>;

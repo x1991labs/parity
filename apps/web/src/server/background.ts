@@ -1,22 +1,23 @@
 /**
  * Work that must not delay the response (sending queued email, analytics).
  *
- * On Cloudflare Workers the task is handed to `ctx.waitUntil` (found through
- * the context OpenNext publishes on globalThis) so the isolate stays alive
+ * On Cloudflare Workers the task is handed to `ctx.waitUntil` (through the
+ * bindings helper, adapters/cloudflare) so the isolate stays alive
  * until it settles; Next's own request context is used when present (Vercel).
  * Elsewhere (next start, scripts, tests) it is plain fire-and-forget.
  *
  * Tasks never reject: failures are logged by name only.
  */
+import { getWaitUntil } from './adapters/cloudflare/index.ts';
 import { outsideTx, withRequestScope } from './db.ts';
 
 type WaitUntil = (promise: Promise<unknown>) => void;
 const pending = new Set<Promise<void>>();
 
 function platformWaitUntil(): WaitUntil | null {
+  const cloudflare = getWaitUntil();
+  if (cloudflare) return cloudflare;
   const g = globalThis as Record<symbol, unknown>;
-  const cloudflare = g[Symbol.for('__cloudflare-context__')] as { ctx?: { waitUntil?: WaitUntil } } | undefined;
-  if (typeof cloudflare?.ctx?.waitUntil === 'function') return (p) => cloudflare.ctx!.waitUntil!(p);
   const next = g[Symbol.for('@next/request-context')] as { get?: () => { waitUntil?: WaitUntil } | undefined } | undefined;
   const waitUntil = next?.get?.()?.waitUntil;
   return typeof waitUntil === 'function' ? waitUntil : null;

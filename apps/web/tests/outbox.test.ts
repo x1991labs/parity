@@ -152,7 +152,7 @@ describe('enqueue', () => {
     await flushBackground();
     for (let i = 0; i < 3; i++) expect((await ingest(t.token.secret, report)).body.duplicate).toBe(true);
     // Even an explicit second enqueue for the same run is a no-op (UNIQUE idempotency key).
-    expect(await enqueueRunFailedEmails({ runId: first.body.run.id, projectId: t.project.id, orgId: t.org, origin: 'http://localhost:3000' })).toBe(0);
+    expect(await enqueueRunFailedEmails({ runId: first.body.run.id, projectId: t.project.id, orgId: t.org, origin: 'http://localhost:3000' })).toEqual([]);
     await flushBackground();
     for (let i = 0; i < 3; i++) await processOutbox();
     expect(await outbox()).toHaveLength(1);
@@ -286,8 +286,8 @@ describe('retry and backoff', () => {
     expect(row!.last_error).toContain('rate limited');
     expect(row!.next_attempt_at - before).toBeGreaterThanOrEqual(90_000);
     // Not due yet: nothing happens.
-    expect(await processOutbox()).toEqual({ claimed: 0, sent: 0, retried: 0, failed: 0 });
-    expect(await processOutbox({ now: row!.next_attempt_at + 1 })).toEqual({ claimed: 1, sent: 1, retried: 0, failed: 0 });
+    expect(await processOutbox()).toEqual({ claimed: 0, sent: 0, retried: 0, failed: 0, deferred: 0, retry_at: null });
+    expect(await processOutbox({ now: row!.next_attempt_at + 1 })).toEqual({ claimed: 1, sent: 1, retried: 0, failed: 0, deferred: 0, retry_at: null });
     expect(sent.map((m) => m.idempotencyKey)).toEqual([row!.idempotency_key, row!.idempotency_key]);
     expect((await outbox())[0]).toMatchObject({ status: 'sent', attempts: 2, provider_message_id: 'msg_ok', last_error: null });
   });
@@ -457,7 +457,7 @@ describe('cron endpoint', () => {
     const res = await cron('Bearer cron-secret-value');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      outbox: { claimed: 1, sent: 1, retried: 0, failed: 0 },
+      outbox: { claimed: 1, sent: 1, retried: 0, failed: 0, deferred: 0, retry_at: null },
       purge: { runs_deleted: 0, orgs_purged: 0, blobs_purged: 0, audit_deleted: 0 },
     });
     expect(sent).toHaveLength(1);

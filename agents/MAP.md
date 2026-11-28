@@ -10,6 +10,7 @@
 | `examples/shop-api/` | `server.mjs` (two behaviours, `CHANGES` lists the seeded differences), `parity.yaml`, `openapi.yaml`, `tests/parity/*.yaml`, `tests/requests.yaml`. |
 | `tests/e2e/parity.test.mjs` | End-to-end tests driving the real binary. |
 | `apps/web/` | The Next.js 16 app: site, docs, demo, workspace, API. |
+| `sites/labs/` | x1991labs.com corporate site: Astro, static, Cloudflare Workers assets. Standalone package. |
 | `packages/ui/` | Design tokens (`tokens.css`) and primitives. |
 | `packages/report/` | TypeScript mirror of `parity.report/v1` (the Rust side is the source of truth). |
 | `packages/email/` | React Email templates, Resend/local provider, webhook verification. |

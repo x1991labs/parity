@@ -30,6 +30,20 @@ function choice<T extends string>(name: string, allowed: readonly T[]): T | null
 
 export const PRODUCT = 'parity';
 
+/** `unlimited` / `none` → null; a non-negative integer → that number; anything else → the fallback. */
+function quota(name: string, fallback: number | null): number | null {
+  const raw = process.env[name]?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'unlimited' || raw === 'none') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+/** Hard ceiling of the ingest body limit, whatever the environment says. */
+export const INGEST_BODY_BYTES_CEILING = 20 * 1024 * 1024;
+/** Default ingest body limit: sized for the Workers isolate (128 MB, 30 s CPU); see docs/cloudflare.md. */
+export const INGEST_BODY_BYTES_DEFAULT = 8 * 1024 * 1024;
+
 export const config = {
   get isProduction(): boolean {
     return process.env.NODE_ENV === 'production';
@@ -37,6 +51,21 @@ export const config = {
   /** True inside the Cloudflare Workers runtime (workerd). */
   get isWorkers(): boolean {
     return typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+  },
+
+  /**
+   * Local Workers preview (`npm run cf:preview`): a production BUILD running in
+   * local workerd with development identities, local billing and plain-TCP
+   * Postgres. Only ever set in `.dev.vars`; the custom Worker entry refuses to
+   * serve any non-loopback hostname while it is on, so a deployment that sets
+   * it by mistake answers 503 instead of exposing development sign-in.
+   */
+  get localPreview(): boolean {
+    return process.env.PARITY_LOCAL_PREVIEW === '1';
+  },
+  /** Production rules apply (a production build that is not the local preview). */
+  get isStrictProduction(): boolean {
+    return this.isProduction && !this.localPreview;
   },
 
   // ---- database ----
@@ -73,7 +102,7 @@ export const config = {
   get authMode(): 'clerk' | 'local' {
     const raw = choice('PARITY_AUTH', ['clerk', 'local'] as const);
     const mode = raw ?? (str('CLERK_SECRET_KEY') ? 'clerk' : 'local');
-    if (mode === 'local' && this.isProduction) {
+    if (mode === 'local' && this.isStrictProduction) {
       throw new Error('Local development identities are refused in production: configure Clerk (CLERK_SECRET_KEY)');
     }
     if (mode === 'clerk' && this.isProduction && !str('CLERK_SECRET_KEY')) {
@@ -110,9 +139,13 @@ export const config = {
   },
 
   // ---- artifacts ----
+  /** The explicit BLOB_STORE choice, or null to let the blob adapter decide from what is configured. */
+  get blobStoreChoice(): 'r2' | 'postgres' | null {
+    return choice('BLOB_STORE', ['r2', 'postgres'] as const);
+  },
+  /** @deprecated use the blob adapter; kept for callers that only know about S3 credentials. */
   get blobStore(): 'r2' | 'postgres' {
-    const raw = choice('BLOB_STORE', ['r2', 'postgres'] as const);
-    return raw ?? (str('R2_BUCKET') && str('R2_ACCESS_KEY_ID') ? 'r2' : 'postgres');
+    return this.blobStoreChoice ?? (str('R2_BUCKET') && str('R2_ACCESS_KEY_ID') ? 'r2' : 'postgres');
   },
   r2: {
     get accountId(): string | null {
@@ -137,17 +170,20 @@ export const config = {
   },
 
   limits: {
+    /** Default 8 MiB; configurable up to 20 MiB (the ceiling the pipeline is tested for). */
     get ingestBodyBytes(): number {
-      return int('PARITY_INGEST_MAX_BODY_BYTES', 20 * 1024 * 1024);
+      return Math.min(int('PARITY_INGEST_MAX_BODY_BYTES', INGEST_BODY_BYTES_DEFAULT), INGEST_BODY_BYTES_CEILING);
     },
     get ingestScenarios(): number {
       return int('PARITY_INGEST_MAX_SCENARIOS', 10_000);
     },
+    /** At most 8 MiB: a chunk (target + one scenario) must decompress within the 32 MiB read bound. */
     get scenarioBytes(): number {
-      return int('PARITY_INGEST_MAX_SCENARIO_BYTES', 1024 * 1024);
+      return Math.min(int('PARITY_INGEST_MAX_SCENARIO_BYTES', 1024 * 1024), 8 * 1024 * 1024);
     },
+    /** 1 KiB – 8 MiB. */
     get chunkBytes(): number {
-      return Math.max(1024, int('PARITY_ARTIFACT_CHUNK_BYTES', 512 * 1024));
+      return Math.min(Math.max(1024, int('PARITY_ARTIFACT_CHUNK_BYTES', 512 * 1024)), 8 * 1024 * 1024);
     },
     get ingestPerMinute(): number {
       return int('PARITY_INGEST_RATE_PER_MIN', 60);
@@ -155,6 +191,30 @@ export const config = {
     get jsonBodyBytes(): number {
       return int('PARITY_JSON_MAX_BODY_BYTES', 256 * 1024);
     },
+    /** Analytics events one request may emit; the rest are dropped (best effort by design). */
+    get analyticsEventsPerRequest(): number {
+      return int('PARITY_ANALYTICS_MAX_EVENTS_PER_REQUEST', 5);
+    },
+  },
+
+  // ---- spending safeguards (whole deployment) ----
+  safeguards: {
+    /** PARITY_INGEST_DISABLED=1: every ingest answers 503. The kill switch. */
+    get ingestDisabled(): boolean {
+      return process.env.PARITY_INGEST_DISABLED === '1';
+    },
+    /** Runs accepted per UTC day across ALL organisations (null = no cap). */
+    get globalIngestPerDay(): number | null {
+      return quota('PARITY_GLOBAL_INGEST_PER_DAY', 5_000);
+    },
+    /** Emails handed to the provider per UTC day across ALL organisations (null = no cap). */
+    get globalEmailsPerDay(): number | null {
+      return quota('PARITY_GLOBAL_EMAILS_PER_DAY', 90);
+    },
+  },
+  /** Per-plan quota override: PARITY_QUOTA_<PLAN>_<NAME>, e.g. PARITY_QUOTA_FREE_RUNS_PER_DAY=100 or =unlimited. */
+  quotaOverride(plan: string, name: string, fallback: number | null): number | null {
+    return quota(`PARITY_QUOTA_${plan.toUpperCase()}_${name.toUpperCase()}`, fallback);
   },
 
   // ---- billing ----
@@ -165,8 +225,8 @@ export const config = {
    */
   get billingProvider(): 'stripe' | 'local' | 'none' {
     const raw = choice('BILLING_PROVIDER', ['stripe', 'local', 'none'] as const);
-    const provider = raw ?? (str('STRIPE_SECRET_KEY') ? 'stripe' : this.isProduction ? 'none' : 'local');
-    if (provider === 'local' && this.isProduction) return 'none';
+    const provider = raw ?? (str('STRIPE_SECRET_KEY') ? 'stripe' : this.isStrictProduction ? 'none' : 'local');
+    if (provider === 'local' && this.isStrictProduction) return 'none';
     return provider;
   },
   stripe: {

@@ -113,7 +113,7 @@ sample of an API's input space, not coverage of it, and an unchanged result is n
 two versions are equivalent. Matching responses do not prove matching state — which is why
 workflows read state back.
 
-## License
+## Licence
 
-The engine, CLI and GitHub Action are Apache-2.0. The licence for the hosted workspace
-(`apps/web`) has not been decided.
+Parity is proprietary software. © x1991 Labs. All rights reserved. No licence to use, copy,
+modify or distribute this code is granted except by written agreement with x1991 Labs.

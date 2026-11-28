@@ -157,13 +157,12 @@ invitations are Clerk's. Sends go through an outbox table with a unique idempote
 7. **Clerk Organizations is the organisation model.** Parity has no invitation flow of its own.
 8. **PostgreSQL through plain SQL migrations** in two schemas, with PGlite locally so the
    product and its tests run without any account.
-9. **Open core.** The engine, CLI and action are Apache-2.0 and complete on their own. The hosted
-   workspace adds history, review and collaboration.
+9. **Proprietary freemium.** All of Parity is proprietary. The CLI and basic CI use are free of
+   charge and complete on their own; the hosted workspace and managed cloud execution are the
+   paid product.
 
 ## Assumptions worth revisiting
 
-- **Licensing of the hosted workspace** has not been decided; only the engine, CLI and action are
-  declared Apache-2.0.
 - **Team pricing** ($19.99 per seat per month) is a proposal.
 - **Single-label host names** (`http://api:8080`) are treated as local for the mutation guard,
   because that is how CI service containers and Compose networks are addressed. On a network

@@ -3,6 +3,29 @@
 Last updated: 2026-11-28. Update this file whenever you finish, start or abandon work.
 A line here is a claim; the "check" column is how to verify it. Do not trust it blindly.
 
+## Deployed
+
+- **x1991labs.com (corporate site)** — source in `sites/labs/` (Astro 7 + TypeScript, static,
+  no client JS; standalone package, not an npm workspace; see its README). Content and product
+  availability come from `sites/labs/src/config/site.ts`.
+  **Live** since 2026-11-28 with the owner's approval: Worker `x1991labs-site`, custom domains
+  `x1991labs.com` + `www`, zone setting "Always Use HTTPS" on. Each further deploy needs the
+  owner's say-so. `wrangler` is not logged in on this machine and `cf deploy` ignores
+  `wrangler.jsonc`, so the deploy was done by copying `dist/` to a temp folder with an
+  equivalent `cloudflare.config.ts` and running `cf deploy` there. After `wrangler login`,
+  `npm run deploy` in `sites/labs` does the same thing.
+  `hello@x1991labs.com` has no MX records yet, so mail to it bounces.
+- `x1991labs.com` is now the active domain. Still to move off the temporary `zharnikov.dev`:
+  the Resend sending domain (`mail.x1991labs.com`) and `PARITY_EMAIL_FROM`.
+
+## Paused (owner, 2026-11-28)
+
+- Managed cloud execution: design only, no code written.
+- Cloudflare Workers hardening agent was stopped mid-run; its uncommitted work is in the tree
+  (`apps/web/cloudflare`, `apps/web/scripts/cf-*`, `wrangler.jsonc`) and is unreviewed.
+- Proprietary-licence copy change is partly done: `site-footer.tsx` and `pricing-data.ts`
+  still say the engine and CLI are open source.
+
 ## Working and verified
 
 | Area | Status | Check |
