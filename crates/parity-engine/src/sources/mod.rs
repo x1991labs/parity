@@ -93,14 +93,34 @@ pub fn workflow_roots(config: &Config) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// A base path written in the configuration: always a path.
 fn normalise_base_path(raw: &str) -> String {
     let path = if raw.starts_with('/') || raw.is_empty() {
         raw.to_string()
     } else {
-        match url::Url::parse(raw) {
-            Ok(parsed) => parsed.path().to_string(),
-            Err(_) => format!("/{raw}"),
-        }
+        format!("/{raw}")
+    };
+    path.trim_end_matches('/').to_string()
+}
+
+/// The path part of a `servers` URL. Descriptions write these as a path (`/api/v2`), as a full
+/// URL, as a URL without its scheme (`//api.example.com/v4`) and as a bare address with no
+/// scheme at all (`127.0.0.1:8055`, `api.example.com/v2`). Only the first is a path; in every
+/// other form the path is what follows the address, and may be nothing.
+fn server_path(raw: &str) -> String {
+    let raw = raw.trim();
+    let path = if raw.starts_with("//") {
+        url::Url::parse(&format!("http:{raw}"))
+            .map(|u| u.path().to_string())
+            .unwrap_or_default()
+    } else if raw.starts_with('/') || raw.is_empty() {
+        raw.to_string()
+    } else if raw.contains("://") {
+        url::Url::parse(raw).map(|u| u.path().to_string()).unwrap_or_default()
+    } else {
+        url::Url::parse(&format!("http://{raw}"))
+            .map(|u| u.path().to_string())
+            .unwrap_or_default()
     };
     path.trim_end_matches('/').to_string()
 }
@@ -125,7 +145,7 @@ pub fn declared_base_path(document: &Value) -> Option<String> {
     if url.contains('{') {
         return None;
     }
-    Some(normalise_base_path(&url)).filter(|b| !b.is_empty())
+    Some(server_path(&url)).filter(|b| !b.is_empty())
 }
 
 fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String, Vec<Scenario>, Vec<String>), ConfigError> {

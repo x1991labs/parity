@@ -1161,6 +1161,26 @@ fn a_descriptions_base_path_is_part_of_every_request() {
     let two = "swagger: '2.0'\ninfo: { title: t, version: '1' }\nbasePath: /api/v1\npaths:\n  /projects:\n    get: { responses: { '200': { description: ok } } }\n";
     assert_eq!(paths(&load(two, "http://baseline.test", "")), ["/api/v1/projects"]);
 
+    // Regression (EVALUATION.md §5.1, found on Directus): a server address written without a
+    // scheme is an address, not a path. `127.0.0.1:8055` was sent as `/127.0.0.1:8055/projects`.
+    for (server, expected) in [
+        ("127.0.0.1:8055", "/projects"),
+        ("localhost:8055", "/projects"),
+        ("api.example.com", "/projects"),
+        ("localhost:8055/api/v3", "/api/v3/projects"),
+        ("api.example.com/v2/", "/v2/projects"),
+        ("//api.example.com/v4", "/v4/projects"),
+        ("/", "/projects"),
+        ("", "/projects"),
+    ] {
+        let document = format!("openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\nservers: [{{ url: '{server}' }}]\n{operations}");
+        let sent = paths(&load(&document, "http://baseline.test", ""));
+        assert!(
+            !sent.is_empty() && sent.iter().all(|p| p.starts_with(expected)),
+            "servers url `{server}`: {sent:?}"
+        );
+    }
+
     // The source can say otherwise.
     assert!(paths(&load(&three, "http://baseline.test", "    base_path: \"\"\n"))
         .iter()
