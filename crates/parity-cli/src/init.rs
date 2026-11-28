@@ -49,10 +49,17 @@ fn detect_openapi(dir: &Path) -> Option<String> {
         .map(|s| format!("./{s}"))
 }
 
-fn config_text(baseline: &str, candidate: &str, openapi: Option<&str>) -> String {
+fn config_text(baseline: &str, candidate: &str, openapi: Option<&str>, workflows: bool) -> String {
     let openapi_source = match openapi {
         Some(path) => format!("  - openapi: {path}\n"),
-        None => "  # - openapi: ./openapi.yaml        # generate requests from an OpenAPI 3.x document\n".to_string(),
+        None => "  # - openapi: ./openapi.yaml                  # generate requests from an OpenAPI or Swagger document\n".to_string(),
+    };
+    // Only a directory that already holds workflows is a source: an example written for an
+    // API that does not exist would fail on the first run and teach nothing.
+    let workflow_source = if workflows {
+        "  - workflows: ./tests/parity/\n"
+    } else {
+        "  # - workflows: ./tests/parity/                 # multi-step scenarios (see tests/parity/example.yaml.txt)\n"
     };
     format!(
         r#"# Parity — behavioural regression testing for APIs.
@@ -71,9 +78,10 @@ environments:
   #   allow_mutations: true   # required for POST/PUT/PATCH/DELETE against non-local hosts
 
 sources:
-{openapi_source}  - workflows: ./tests/parity/
-  # - requests: ./tests/parity-requests.yaml
+{openapi_source}{workflow_source}  # - requests: ./tests/parity/requests.yaml   # single requests, written by hand or imported
   # - postman: ./collection.postman.json
+  # - har: ./session.har                        # requests recorded by a browser or proxy
+  # - curl: ./requests.sh                       # one cURL command per request
 
 comparison:
   status: exact          # exact | class | ignore
@@ -98,7 +106,10 @@ policy:
     )
 }
 
-const EXAMPLE_WORKFLOW: &str = r#"# A stateful workflow. Each environment keeps its own variables, so the ID
+const EXAMPLE_WORKFLOW: &str = r#"# A template, not a scenario: rename it to `.yaml`, point it at endpoints your API has,
+# and enable `workflows` in parity.yaml.
+#
+# A stateful workflow. Each environment keeps its own variables, so the ID
 # created in the baseline is never sent to the candidate (and vice versa).
 # Reference: https://parity.x1991labs.com/docs/workflows
 name: Example — create a resource and read it back
@@ -128,7 +139,14 @@ teardown:
 
 pub fn run(args: InitArgs, style: &Style) -> i32 {
     let config_path = args.dir.join("parity.yaml");
-    let workflow_path = args.dir.join("tests/parity/example.yaml");
+    let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
+    let has_workflows = std::fs::read_dir(args.dir.join("tests/parity"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| matches!(e.path().extension().and_then(|x| x.to_str()), Some("yaml") | Some("yml")))
+        })
+        .unwrap_or(false);
     if config_path.exists() && !args.force {
         style.error(
             &format!("{} already exists", config_path.display()),
@@ -146,7 +164,10 @@ pub fn run(args: InitArgs, style: &Style) -> i32 {
         created.push(path.display().to_string());
         Ok(())
     };
-    if let Err(e) = write(&config_path, &config_text(&args.baseline, &args.candidate, openapi.as_deref())) {
+    if let Err(e) = write(
+        &config_path,
+        &config_text(&args.baseline, &args.candidate, openapi.as_deref(), has_workflows),
+    ) {
         style.error(&e, None);
         return exit::CONFIG;
     }
@@ -188,11 +209,20 @@ mod tests {
 
     #[test]
     fn generated_files_are_valid() {
-        let text = config_text("http://localhost:8080", "http://localhost:8081", Some("./openapi.yaml"));
+        let text = config_text("http://localhost:8080", "http://localhost:8081", Some("./openapi.yaml"), true);
         let config = Config::parse(&text, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
         assert_eq!(config.sources.len(), 2);
         assert_eq!(config.generation.seed, 42);
-        let without = config_text("http://a.test", "http://b.test", None);
+        // Without workflows on disk the template is not a source: nothing fails on the first run.
+        let fresh = config_text("http://localhost:8080", "http://localhost:8081", Some("./openapi.yaml"), false);
+        assert_eq!(
+            Config::parse(&fresh, Path::new("parity.yaml"), PathBuf::from("."), &|_| None)
+                .unwrap()
+                .sources
+                .len(),
+            1
+        );
+        let without = config_text("http://a.test", "http://b.test", None, true);
         assert_eq!(
             Config::parse(&without, Path::new("parity.yaml"), PathBuf::from("."), &|_| None)
                 .unwrap()

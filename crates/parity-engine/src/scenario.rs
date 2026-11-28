@@ -104,6 +104,9 @@ pub struct Extract {
     /// Treat this value as "the same thing" in both environments when it
     /// shows up in later responses (generated IDs, tokens, …).
     pub correlate: bool,
+    /// When the value is absent the step carries on. Used for identifiers a generated request
+    /// may or may not produce (a rejected create returns none).
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -477,6 +480,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
             RawExtract::Path(p) => Extract {
                 from: ExtractFrom::Body(JsonPath::parse(&p).map_err(|e| ConfigError::new(format!("{ctx}: {e}")))?),
                 correlate: true,
+                optional: false,
             },
             RawExtract::Detailed {
                 path,
@@ -497,6 +501,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
                 Extract {
                     from,
                     correlate: correlate.unwrap_or(true),
+                    optional: false,
                 }
             }
         };

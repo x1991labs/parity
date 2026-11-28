@@ -53,6 +53,12 @@ pub struct Redactor {
     secrets: Vec<String>,
 }
 
+/// Whether a member name marks its value as a secret, by the built-in list alone.
+pub fn is_default_sensitive_field(name: &str) -> bool {
+    let n = normalise(name);
+    DEFAULT_FIELDS.iter().any(|f| n.ends_with(f))
+}
+
 fn normalise(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '-' && *c != '_')

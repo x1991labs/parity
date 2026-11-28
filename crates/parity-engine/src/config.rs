@@ -322,6 +322,32 @@ pub struct Comparison {
     pub numeric_tolerance: f64,
     #[serde(default)]
     pub tolerances: Vec<ToleranceRule>,
+    /// Differences that exist between any two environments by construction and are therefore
+    /// not reported. On by default; `normalize: []` reports everything.
+    #[serde(default = "default_normalize")]
+    pub normalize: Vec<Normalize>,
+    /// How far apart two timestamps may be and still count as "the moment the request was handled".
+    #[serde(default = "default_clock_skew_s")]
+    pub clock_skew_s: u64,
+}
+
+/// A default normalisation. Each one removes a class of difference that says nothing about the
+/// code: two servers never share a clock, and never issue the same secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Normalize {
+    /// Two RFC 3339 timestamps no further apart than `clock_skew_s` are equal.
+    Clock,
+    /// A member whose name marks it as a secret (`api_key`, `token`, `password`, …) is compared
+    /// by presence and type only. Its value is redacted from reports in any case.
+    Secrets,
+}
+
+fn default_normalize() -> Vec<Normalize> {
+    vec![Normalize::Clock, Normalize::Secrets]
+}
+fn default_clock_skew_s() -> u64 {
+    60
 }
 
 impl Default for Comparison {
@@ -336,6 +362,8 @@ impl Default for Comparison {
             null_vs_missing: NullMode::Distinct,
             numeric_tolerance: 0.0,
             tolerances: Vec::new(),
+            normalize: default_normalize(),
+            clock_skew_s: default_clock_skew_s(),
         }
     }
 }
@@ -452,6 +480,8 @@ impl Comparison {
             null_vs_missing: self.null_vs_missing,
             numeric_tolerance: self.numeric_tolerance,
             tolerances,
+            clock_skew: self.normalize.contains(&Normalize::Clock).then_some(self.clock_skew_s as f64),
+            secrets_by_presence: self.normalize.contains(&Normalize::Secrets),
         })
     }
 }
@@ -467,6 +497,10 @@ pub struct CompiledComparison {
     pub null_vs_missing: NullMode,
     pub numeric_tolerance: f64,
     pub tolerances: Vec<(JsonPath, f64, f64)>,
+    /// Seconds two timestamps may differ by and still be equal; `None` when clock normalisation is off.
+    pub clock_skew: Option<f64>,
+    /// Compare members named like secrets by presence and type only.
+    pub secrets_by_presence: bool,
 }
 
 impl CompiledComparison {
@@ -552,6 +586,13 @@ pub struct Generation {
     /// Restrict generation to these HTTP methods (default: all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
+    /// Create the resources a request refers to before sending it (see `docs/openapi.md`).
+    #[serde(default = "default_true")]
+    pub chain: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_seed() -> u64 {
@@ -583,6 +624,7 @@ impl Default for Generation {
             variations: default_variations(),
             random_valid: default_random_valid(),
             methods: None,
+            chain: true,
         }
     }
 }
@@ -703,8 +745,10 @@ impl StateConfig {
                 };
                 let read_only = request.as_ref().is_some_and(|r| crate::scenario::is_safe_method(&r.method));
                 if phase == "verify" && !read_only {
-                    return Err(ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
-                        .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"));
+                    return Err(
+                        ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
+                            .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"),
+                    );
                 }
             }
         }

@@ -481,6 +481,16 @@ impl Walker<'_> {
         if self.done() || self.rules.ignore.matches(path) {
             return;
         }
+        // Two environments never issue the same secret. When both have one of the same kind,
+        // its value says nothing about behaviour; its presence and type still do.
+        if self.rules.secrets_by_presence
+            && !b.is_null()
+            && !c.is_null()
+            && type_name(b) == type_name(c)
+            && matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key))
+        {
+            return;
+        }
         match (b, c) {
             (Value::Null, Value::Null) => {}
             (Value::Bool(x), Value::Bool(y)) => {
@@ -491,7 +501,7 @@ impl Walker<'_> {
             }
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
-                if !self.corr.strings_equal(x, y) {
+                if !self.corr.strings_equal(x, y) && !self.same_moment(x, y) {
                     let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
                     self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                 }
@@ -574,6 +584,17 @@ impl Walker<'_> {
             diff.delta = Some(delta);
         }
         self.out.push(diff);
+    }
+
+    /// Two servers handling the same request stamp it with their own clocks. Timestamps
+    /// that are both valid and no further apart than the configured skew are the same moment.
+    fn same_moment(&self, x: &str, y: &str) -> bool {
+        let Some(skew) = self.rules.clock_skew else { return false };
+        let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
+        match (parse(x), parse(y)) {
+            (Some(a), Some(b)) => (a - b).as_seconds_f64().abs() <= skew,
+            _ => false,
+        }
     }
 
     fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
@@ -922,7 +943,13 @@ pub fn message_from_values(kind: DifferenceKind, path: &str, baseline: Option<&V
         (DifferenceKind::ElementAdded, _, Some(c)) => format!("Element `{path}` was added ({}).", preview(c)),
         (DifferenceKind::ValueChanged, Some(b), Some(c)) => format!("`{path}` changed from {} to {}.", show(b), show(c)),
         (DifferenceKind::TypeChanged, Some(b), Some(c)) => {
-            format!("`{path}` changed type from {} to {} ({} → {}).", type_name(b), type_name(c), preview(b), preview(c))
+            format!(
+                "`{path}` changed type from {} to {} ({} → {}).",
+                type_name(b),
+                type_name(c),
+                preview(b),
+                preview(c)
+            )
         }
         _ => return None,
     })

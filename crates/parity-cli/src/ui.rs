@@ -387,7 +387,11 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
             style.amber("!"),
             style.bold(&format!(
                 "{} matched only on an error response — not exercised",
-                if unexercised.len() == 1 { "1 scenario".to_string() } else { format!("{} scenarios", unexercised.len()) }
+                if unexercised.len() == 1 {
+                    "1 scenario".to_string()
+                } else {
+                    format!("{} scenarios", unexercised.len())
+                }
             ))
         ));
         for scenario in unexercised.iter().take(if verbose { usize::MAX } else { 5 }) {
@@ -397,11 +401,18 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
             ));
         }
         if !verbose && unexercised.len() > 5 {
-            style.line(&format!("      {}", style.dim(&format!("… {} more (use --verbose)", unexercised.len() - 5))));
+            style.line(&format!(
+                "      {}",
+                style.dim(&format!("… {} more (use --verbose)", unexercised.len() - 5))
+            ));
         }
         style.line("");
     }
-    if let Some(state) = report.state.as_ref().filter(|s| !s.differences.is_empty() || s.steps.iter().any(|x| !x.ok)) {
+    if let Some(state) = report
+        .state
+        .as_ref()
+        .filter(|s| !s.differences.is_empty() || s.steps.iter().any(|x| !x.ok))
+    {
         style.line(&format!("  {} {}", style.red("✗"), style.bold("Starting state")));
         for step in state.steps.iter().filter(|x| !x.ok) {
             style.line(&format!(

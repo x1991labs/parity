@@ -147,7 +147,10 @@ pub async fn run<T: Transport>(
             ReasonCode::StateDiffers,
             "Not run: the two environments did not start from the same state, so a difference could not be attributed to the candidate.",
         )),
-        StateStatus::Failed => Some((ReasonCode::StatePreparationFailed, "Not run: the environments could not be prepared.")),
+        StateStatus::Failed => Some((
+            ReasonCode::StatePreparationFailed,
+            "Not run: the environments could not be prepared.",
+        )),
         _ => None,
     });
     on_event(Event::Started { total });
@@ -557,7 +560,11 @@ fn classify_match(scenario: &Scenario, steps: &[StepResult]) -> Matched {
             .filter_map(|e| e.response.as_ref().map(|r| r.status))
             .collect();
         let Some(worst) = statuses.iter().copied().max() else { continue };
-        let was_declared = declared.get(index).copied().flatten().is_some_and(|list| statuses.iter().all(|s| list.contains(s)));
+        let was_declared = declared
+            .get(index)
+            .copied()
+            .flatten()
+            .is_some_and(|list| statuses.iter().all(|s| list.contains(s)));
         if worst < 400 {
             successes += 1;
         } else if was_declared || (worst < 500 && scenario.expects != Expectation::Success) {
@@ -641,8 +648,11 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                     (EnvironmentName::Baseline, &environments.baseline, "baseline"),
                     (EnvironmentName::Candidate, &environments.candidate, "candidate"),
                 ] {
-                    if action.only.is_none_or(|only| only == side) && !env.mutations_allowed() {
-                        let name = action.name.clone().unwrap_or_else(|| format!("{} {}", request.method, request.path));
+                    if action.only.map_or(true, |only| only == side) && !env.mutations_allowed() {
+                        let name = action
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("{} {}", request.method, request.path));
                         report.steps.push(StateStep {
                             phase: phase.to_string(),
                             name: name.clone(),
@@ -672,8 +682,10 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                 match &request {
                     Some(r) if crate::scenario::is_safe_method(&r.method) => {}
                     _ => {
-                        return Err(ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
-                            .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"))
+                        return Err(
+                            ConfigError::new(format!("{context}: a verify step must be a read-only request (GET or HEAD)"))
+                                .hint("verify steps are compared between the environments; put writes under `reset` or `seed`"),
+                        )
                     }
                 }
             }
@@ -682,7 +694,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                 (None, Some(c)) => c.clone(),
                 _ => context.clone(),
             });
-            let wanted = |side: EnvironmentName| action.only.is_none_or(|only| only == side);
+            let wanted = |side: EnvironmentName| action.only.map_or(true, |only| only == side);
             let mut step = StateStep {
                 phase: phase.to_string(),
                 name: name.clone(),
@@ -774,7 +786,11 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                     step.candidate = Some(shown.clone());
                 }
                 if !ok {
-                    fail(&mut report, step, format!("`{name}` did not succeed on the {label} environment ({shown})"));
+                    fail(
+                        &mut report,
+                        step,
+                        format!("`{name}` did not succeed on the {label} environment ({shown})"),
+                    );
                     return Ok(Some(report));
                 }
                 observed[slot] = sent.ok().as_ref().map(observe);
@@ -814,7 +830,11 @@ async fn run_command(command: &str, environment: &str, url: &str, dir: &std::pat
         std::process::Command::new(shell)
             .arg(flag)
             .arg(&command)
-            .current_dir(if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir })
+            .current_dir(if dir.as_os_str().is_empty() {
+                std::path::PathBuf::from(".")
+            } else {
+                dir
+            })
             .env("PARITY_ENVIRONMENT", &environment)
             .env("PARITY_URL", &url)
             .stdin(std::process::Stdio::null())
@@ -830,8 +850,16 @@ async fn run_command(command: &str, environment: &str, url: &str, dir: &std::pat
     let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
     Err(format!(
         "exit {}{}",
-        output.status.code().map(|c| c.to_string()).unwrap_or_else(|| "by signal".to_string()),
-        if last.is_empty() { String::new() } else { format!(": {}", last.chars().take(200).collect::<String>()) }
+        output
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "by signal".to_string()),
+        if last.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", last.chars().take(200).collect::<String>())
+        }
     ))
 }
 
@@ -1399,6 +1427,7 @@ async fn execute_step<T: Transport>(
                         out.insert(name.clone(), shown);
                         vars.insert(name.clone(), v);
                     }
+                    None if spec.optional => {}
                     None => missing.push(format!("`{name}` ({}) from the {side} response", describe_extract(&spec.from))),
                 }
             }
@@ -1510,7 +1539,9 @@ fn bound_difference(difference: &mut Difference, limit: usize) {
         }
     }
     if shortened && !difference.message.contains("report.max_body_bytes") {
-        difference.message.push_str(" The values are larger than report.max_body_bytes and were left out of the report.");
+        difference
+            .message
+            .push_str(" The values are larger than report.max_body_bytes and were left out of the report.");
     }
 }
 

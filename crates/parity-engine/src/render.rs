@@ -248,7 +248,11 @@ pub fn markdown(report: &Report) -> String {
             unexercised.len()
         ));
         for scenario in unexercised.iter().take(MAX_SCENARIOS_PER_SECTION) {
-            out.push_str(&format!("- **{}** — {}\n", md_escape(&scenario.name), md_code(&matched_statuses(scenario))));
+            out.push_str(&format!(
+                "- **{}** — {}\n",
+                md_escape(&scenario.name),
+                md_code(&matched_statuses(scenario))
+            ));
         }
         if unexercised.len() > MAX_SCENARIOS_PER_SECTION {
             out.push_str(&format!("\n…and {} more.\n", unexercised.len() - MAX_SCENARIOS_PER_SECTION));

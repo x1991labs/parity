@@ -498,12 +498,15 @@ test('T1: a sensitive value in a removed member reaches no output format', async
 test('T6: matching error responses are counted apart and never called a pass', async () => {
   const b = await shop({ variant: 'baseline' });
   const c = await shop({ variant: 'baseline' });
+  // With chaining off, generated requests name resources that do not exist (the audit's case).
   const dir = workspace();
+  const file = path.join(dir, 'parity.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('generation:\n', 'generation:\n  chain: false\n'));
   const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
   const report = readReport(dir);
   const m = report.summary.matched;
   assert.equal(m.success + m.expected_error + m.unexpected_error, report.summary.unchanged);
-  assert.ok(m.unexpected_error > 0, 'the example has generated requests for resources that do not exist');
+  assert.ok(m.unexpected_error > 0, 'requests for resources that do not exist');
   assert.ok(m.expected_error > 0);
   assert.match(run.stdout, /matched only on an error response/);
   assert.match(run.stdout, /unchanged: \d+ on a successful response/);
@@ -582,4 +585,26 @@ test('T17: SIGTERM ends a run like Ctrl-C: the report is written and the exit co
   assert.equal(code, 130);
   assert.ok(existsSync(path.join(dir, '.parity/report.json')), 'the report is still written');
   assert.equal(readReport(dir).run.cancelled, true);
+});
+
+test('D3: generated requests create what they refer to, so the success path is reached without hand-written workflows', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'baseline' });
+  const dir = workspace();
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url, '--filter', 'openapi:*'], { cwd: dir });
+  const report = readReport(dir);
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(report.summary.matched.unexpected_error, 0, run.stdout);
+  for (const id of ['openapi:GET /orders/{id}#valid', 'openapi:POST /orders/{id}/discount#valid', 'openapi:GET /orders/{id}/invoice#valid', 'openapi:DELETE /orders/{id}#valid']) {
+    const scenario = byId(report, id);
+    assert.equal(scenario.matched, 'success', `${id}: ${scenario.reason ?? ''}`);
+    assert.ok(scenario.steps.some((step) => step.phase === 'setup'), `${id} has no setup`);
+  }
+  // The regression that only a read-back reveals is found without the hand-written workflow.
+  const flagged = await shop({ variant: 'baseline', flags: ['discount_not_persisted'] });
+  const again = await parity(['compare', '--baseline', b.url, '--candidate', flagged.url, '--filter', 'openapi:*'], { cwd: dir });
+  assert.equal(again.code, 1, again.stdout);
+  const discount = byId(readReport(dir), 'openapi:POST /orders/{id}/discount#valid');
+  assert.equal(discount.outcome, 'changed');
+  assert.ok(diffs(discount).some((d) => d.step === 'read-back' && d.path === '$.discount'), JSON.stringify(diffs(discount)));
 });

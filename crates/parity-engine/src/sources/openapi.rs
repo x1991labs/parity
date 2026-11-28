@@ -11,8 +11,9 @@
 //! behaviour that depends on earlier calls — that is what workflows are for.
 
 use crate::config::{ConfigError, Generation, Variation};
+use crate::jsonpath::JsonPath;
 use crate::rng::Rng;
-use crate::scenario::{Body, RequestSpec, Scenario, Source, SourceKind, Step};
+use crate::scenario::{Body, ExtractFrom, RequestSpec, Scenario, Source, SourceKind, Step};
 use indexmap::IndexMap;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
@@ -758,6 +759,10 @@ struct OperationPlan {
     operation: String,
     tags: Vec<String>,
     candidates: Vec<Candidate>,
+    /// The JSON schema of the operation's success response, when it declares one.
+    response: Option<Value>,
+    /// `x-parity-chain: false` on the operation: send it exactly as described.
+    unchained: bool,
 }
 
 fn param_text(value: &Value) -> String {
@@ -774,7 +779,10 @@ fn build_scenario(
     plan_tags: &[String],
     extra_tags: &[String],
     candidate: &Candidate,
+    chain: Option<&Chain>,
 ) -> Scenario {
+    // A request that deliberately breaks the very value a chain would supply keeps its own value.
+    let varies = |what: &str| candidate.category != Variation::Valid && candidate.label.contains(what);
     let mut path = path_template.to_string();
     let mut query = Vec::new();
     let mut headers = Vec::new();
@@ -782,8 +790,14 @@ fn build_scenario(
         let Some(value) = &param.value else { continue };
         match param.location.as_str() {
             "path" => {
-                let encoded = utf8_percent_encode(&param_text(value), PATH_VALUE).to_string();
-                path = path.replace(&format!("{{{name}}}"), &encoded);
+                let chained = chain
+                    .and_then(|c| c.path_var.as_ref())
+                    .filter(|(param, _)| param == name && !varies(&format!("path.{name}")));
+                let rendered = match chained {
+                    Some((_, var)) => format!("{{{{{var}}}}}"),
+                    None => utf8_percent_encode(&param_text(value), PATH_VALUE).to_string(),
+                };
+                path = path.replace(&format!("{{{name}}}"), &rendered);
             }
             "query" => query.push((name.clone(), value.clone())),
             "header" => headers.push((name.clone(), param_text(value))),
@@ -794,6 +808,103 @@ fn build_scenario(
     let mut tags: Vec<String> = plan_tags.to_vec();
     tags.extend(extra_tags.iter().cloned());
     tags.push(candidate.category.as_str().to_string());
+
+    // The body, with references to other resources pointed at the ones the setup creates.
+    let mut body = candidate.body.clone();
+    let mut setup: Vec<Step> = Vec::new();
+    let mut teardown: Vec<Step> = Vec::new();
+    let mut after: Vec<Step> = Vec::new();
+    let mut extract = IndexMap::new();
+    let mut used = false;
+    if let Some(chain) = chain {
+        for (member, var) in &chain.body_vars {
+            if varies(&format!("body.{member}")) {
+                continue;
+            }
+            if let Some(slot) = body.as_mut().and_then(|b| b.get_mut(member)) {
+                *slot = Value::String(format!("{{{{{var}}}}}"));
+                used = true;
+            }
+        }
+        used |= chain
+            .path_var
+            .as_ref()
+            .is_some_and(|(_, var)| path.contains(&format!("{{{{{var}}}}}")));
+        if used {
+            setup = chain.setup.clone();
+            tags.push("chained".to_string());
+        }
+        let valid = candidate.category == Variation::Valid && candidate.label == "valid";
+        if let (Some(_), true, Some(body)) = (&chain.creates, valid, body.as_mut()) {
+            make_unique(body);
+        }
+        if let (Some(created), true) = (&chain.creates, valid) {
+            // This request creates a resource: read it back, so what was stored is compared too.
+            extract.insert(
+                created.var.clone(),
+                crate::scenario::Extract {
+                    from: ExtractFrom::Body(created.pointer.clone()),
+                    correlate: true,
+                    optional: false,
+                },
+            );
+            after.push(plain_step("read-back", "GET", &created.read_path));
+            if let Some(path) = &created.delete_path {
+                teardown.push(Step {
+                    compare: false,
+                    ..plain_step("cleanup", "DELETE", path)
+                });
+            }
+            tags.push("chained".to_string());
+        } else if used && valid && !crate::scenario::is_safe_method(method) && method != "DELETE" {
+            // A write to an existing resource: read the resource back afterwards.
+            if let Some(read) = &chain.read_back {
+                after.push(plain_step("read-back", "GET", read));
+            }
+        }
+        if used && method != "DELETE" {
+            teardown.extend(chain.teardown.iter().cloned());
+        }
+    }
+
+    // A request that creates something returns an identifier that differs between the two
+    // environments by construction. Pair the two, when they are there, so the identifier is
+    // recognised wherever it reappears instead of being reported as a difference.
+    if extract.is_empty() && !crate::scenario::is_safe_method(method) && method != "DELETE" {
+        let pointer = match chain.and_then(|c| c.creates.as_ref()) {
+            Some(created) => created.pointer.clone(),
+            None => JsonPath::parse("$.id").expect("a valid path"),
+        };
+        extract.insert(
+            "created_id".to_string(),
+            crate::scenario::Extract {
+                from: ExtractFrom::Body(pointer),
+                correlate: true,
+                optional: true,
+            },
+        );
+    }
+
+    let mut steps = vec![Step {
+        id: "request".to_string(),
+        name: operation.clone(),
+        request: RequestSpec {
+            method: method.to_string(),
+            path,
+            query,
+            headers,
+            body: match body {
+                Some(v) => Body::Json(v),
+                None => Body::None,
+            },
+        },
+        extract,
+        compare: true,
+        comparison: None,
+        expect_status: None,
+        assertions: Vec::new(),
+    }];
+    steps.extend(after);
     Scenario {
         id: format!("openapi:{operation}#{}", candidate.label),
         name: format!("{operation} · {}", candidate.title),
@@ -806,31 +917,276 @@ fn build_scenario(
         },
         tags,
         variables: IndexMap::new(),
-        setup: Vec::new(),
-        steps: vec![Step {
-            id: "request".to_string(),
-            name: operation,
-            request: RequestSpec {
-                method: method.to_string(),
-                path,
-                query,
-                headers,
-                body: match &candidate.body {
-                    Some(v) => Body::Json(v.clone()),
-                    None => Body::None,
-                },
-            },
-            extract: IndexMap::new(),
-            compare: true,
-            comparison: None,
-            expect_status: None,
-            assertions: Vec::new(),
-        }],
-        teardown: Vec::new(),
+        setup,
+        steps,
+        teardown,
         comparison: None,
         serial: false,
         expects: expectation(candidate),
     }
+}
+
+// ───────────────────────────── chaining ─────────────────────────────
+
+/// What has to exist before a request can mean anything, inferred from the
+/// description: `GET /orders/{id}` needs an order, and `POST /orders` with a
+/// `customer_id` needs a customer.
+///
+/// The inference uses only the shape of the paths and the names of the members:
+/// a collection path with a `POST` is taken to create the resource whose item
+/// path is `<collection>/{param}`, and a body member named `<thing>_id` is taken
+/// to refer to the collection `/<thing>s`. Where the shape does not say, nothing
+/// is inferred and the request is sent as before. This is a way to reach the
+/// success path of more operations — not a claim that every dependency of an API
+/// has been understood.
+#[derive(Debug, Clone, Default)]
+struct Chain {
+    /// Requests that create the prerequisites, in order. Not compared.
+    setup: Vec<Step>,
+    /// The path parameter the first created resource fills, and the variable holding its identifier.
+    path_var: Option<(String, String)>,
+    /// Body members that refer to created resources.
+    body_vars: Vec<(String, String)>,
+    /// Where the resource this request acts on can be read back.
+    read_back: Option<String>,
+    /// For a request that itself creates a resource.
+    creates: Option<Created>,
+    /// Deletes what the setup created. Not compared.
+    teardown: Vec<Step>,
+}
+
+#[derive(Debug, Clone)]
+struct Created {
+    var: String,
+    pointer: JsonPath,
+    read_path: String,
+    delete_path: Option<String>,
+}
+
+fn plain_step(id: &str, method: &str, path: &str) -> Step {
+    Step {
+        id: id.to_string(),
+        name: format!("{method} {path}"),
+        request: RequestSpec {
+            method: method.to_string(),
+            path: path.to_string(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: Body::None,
+        },
+        extract: IndexMap::new(),
+        compare: true,
+        comparison: None,
+        expect_status: None,
+        assertions: Vec::new(),
+    }
+}
+
+/// `orders` → `order`, `companies` → `company`, `addresses` → `address`.
+fn singular(segment: &str) -> String {
+    let s = segment.to_ascii_lowercase().replace('-', "_");
+    if let Some(stem) = s.strip_suffix("ies") {
+        format!("{stem}y")
+    } else if s.ends_with("sses") || s.ends_with("xes") || s.ends_with("ches") || s.ends_with("shes") {
+        s[..s.len() - 2].to_string()
+    } else if let Some(stem) = s.strip_suffix('s').filter(|stem| !stem.ends_with('s')) {
+        stem.to_string()
+    } else {
+        s
+    }
+}
+
+/// The resource a member such as `customer_id` or `customerId` refers to.
+fn referenced(member: &str) -> Option<String> {
+    let lower = member
+        .strip_suffix("_id")
+        .or_else(|| member.strip_suffix("Id"))
+        .or_else(|| member.strip_suffix("ID"))?;
+    (!lower.is_empty()).then(|| singular(lower))
+}
+
+type Plans = [(String, String, OperationPlan)];
+
+fn plan_at<'p>(plans: &'p Plans, method: &str, path: &str) -> Option<&'p OperationPlan> {
+    plans.iter().find(|(m, p, _)| m == method && p == path).map(|(_, _, plan)| plan)
+}
+
+/// The collection that creates resources named `thing`, if the description has one: a path
+/// whose last segment is the plural of `thing`, with a `POST` and an item path below it.
+fn collection_for<'p>(plans: &'p Plans, thing: &str) -> Option<(&'p str, String)> {
+    plans.iter().find_map(|(method, path, _)| {
+        let last = path.rsplit('/').next()?;
+        if method != "POST" || last.starts_with('{') || singular(last) != thing {
+            return None;
+        }
+        let item = plans.iter().find_map(|(_, other, _)| {
+            let rest = other.strip_prefix(path.as_str())?.strip_prefix("/{")?;
+            let (param, tail) = rest.split_once('}')?;
+            tail.is_empty().then(|| param.to_string())
+        })?;
+        Some((path.as_str(), item))
+    })
+}
+
+/// Where the identifier of a created resource is in the creating response.
+fn id_pointer(response: Option<&Value>, param: &str, thing: &str) -> JsonPath {
+    let properties = response.and_then(|r| r.get("properties")).and_then(Value::as_object);
+    let wanted = [param.to_string(), "id".to_string(), format!("{thing}_id"), format!("{thing}Id")];
+    let name = properties
+        .and_then(|p| wanted.iter().find(|name| p.contains_key(name.as_str())))
+        .cloned()
+        .unwrap_or_else(|| "id".to_string());
+    JsonPath::parse(&format!("$.{name}")).unwrap_or_else(|_| JsonPath::parse("$.id").expect("a valid path"))
+}
+
+/// Many scenarios create the same kind of resource in one run, and most APIs refuse a second
+/// customer with the same e-mail address or user name. Members that are unique by convention
+/// get a value that is different for every scenario and the same in both environments.
+fn make_unique(body: &mut Value) {
+    let Some(members) = body.as_object_mut() else { return };
+    for (name, value) in members.iter_mut() {
+        let Some(text) = value.as_str() else { continue };
+        let key = name.to_ascii_lowercase().replace(['-', '_'], "");
+        if text.contains('@') || key.ends_with("email") {
+            *value = Value::String("parity-{{$unique}}@example.test".to_string());
+        } else if ["username", "login", "slug", "handle"].iter().any(|k| key.ends_with(k)) {
+            *value = Value::String("parity-{{$unique}}".to_string());
+        }
+    }
+}
+
+/// Adds the steps that create one `thing` (and, first, whatever its own body refers to).
+fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen: &mut Vec<String>) -> Option<String> {
+    let var = format!("{thing}_id");
+    if seen.contains(&var) {
+        return Some(var);
+    }
+    if depth > 3 {
+        return None;
+    }
+    let (collection, param) = collection_for(plans, thing)?;
+    let plan = plan_at(plans, "POST", collection)?;
+    let valid = plan.candidates.iter().find(|c| c.label == "valid")?;
+    seen.push(var.clone());
+    let mut body = valid.body.clone();
+    if let Some(body) = body.as_mut() {
+        make_unique(body);
+    }
+    if let Some(Value::Object(members)) = body.as_mut() {
+        let names: Vec<String> = members.keys().cloned().collect();
+        for member in names {
+            let Some(other) = referenced(&member).filter(|other| other != thing) else {
+                continue;
+            };
+            if let Some(dependency) = create_steps(plans, &other, out, depth + 1, seen) {
+                members.insert(member, Value::String(format!("{{{{{dependency}}}}}")));
+            }
+        }
+    }
+    let mut extract = IndexMap::new();
+    extract.insert(
+        var.clone(),
+        crate::scenario::Extract {
+            from: ExtractFrom::Body(id_pointer(plan.response.as_ref(), &param, thing)),
+            correlate: true,
+            optional: false,
+        },
+    );
+    out.setup.push(Step {
+        id: format!("create-{thing}"),
+        name: format!("POST {collection}"),
+        request: RequestSpec {
+            method: "POST".to_string(),
+            path: collection.to_string(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: body.map(Body::Json).unwrap_or(Body::None),
+        },
+        extract,
+        compare: false,
+        comparison: None,
+        expect_status: None,
+        assertions: Vec::new(),
+    });
+    if plan_at(plans, "DELETE", &format!("{collection}/{{{param}}}")).is_some() {
+        out.teardown.insert(
+            0,
+            Step {
+                compare: false,
+                ..plain_step(&format!("delete-{thing}"), "DELETE", &format!("{collection}/{{{{{var}}}}}"))
+            },
+        );
+    }
+    Some(var)
+}
+
+/// The chain for one operation, or `None` when nothing can be inferred for it.
+fn chain_for(plans: &Plans, method: &str, path: &str) -> Option<Chain> {
+    let mut chain = Chain::default();
+    let mut seen = Vec::new();
+
+    // `/orders/{id}` and anything below it acts on an order.
+    if let Some((collection, rest)) = path.split_once("/{") {
+        let last = collection.rsplit('/').next().unwrap_or_default();
+        let thing = singular(last);
+        if let Some((param, _)) = rest.split_once('}') {
+            let known = collection_for(plans, &thing).is_some_and(|(found, item)| found == collection && item == param);
+            if known {
+                if let Some(var) = create_steps(plans, &thing, &mut chain, 0, &mut seen) {
+                    let item = format!("{collection}/{{{param}}}");
+                    if plan_at(plans, "GET", &item).is_some() {
+                        chain.read_back = Some(format!("{collection}/{{{{{var}}}}}"));
+                    }
+                    chain.path_var = Some((param.to_string(), var));
+                }
+            }
+        }
+    }
+
+    // Body members that refer to other resources.
+    let own = plan_at(plans, method, path)?;
+    let creates_thing = (method == "POST" && !path.contains('{')).then(|| singular(path.rsplit('/').next().unwrap_or_default()));
+    if let Some(Value::Object(members)) = own.candidates.iter().find(|c| c.label == "valid").and_then(|c| c.body.as_ref()) {
+        for member in members.keys() {
+            let Some(other) = referenced(member) else { continue };
+            if creates_thing.as_deref() == Some(other.as_str()) {
+                continue;
+            }
+            if let Some(var) = create_steps(plans, &other, &mut chain, 0, &mut seen) {
+                chain.body_vars.push((member.clone(), var));
+            }
+        }
+    }
+
+    // A collection `POST` creates something that can be read back.
+    if let Some(thing) = creates_thing {
+        if let Some((collection, param)) = collection_for(plans, &thing).filter(|(found, _)| *found == path) {
+            let item = format!("{collection}/{{{param}}}");
+            if plan_at(plans, "GET", &item).is_some() {
+                let var = format!("created_{thing}_id");
+                chain.creates = Some(Created {
+                    pointer: id_pointer(own.response.as_ref(), &param, &thing),
+                    read_path: format!("{collection}/{{{{{var}}}}}"),
+                    delete_path: plan_at(plans, "DELETE", &item).map(|_| format!("{collection}/{{{{{var}}}}}")),
+                    var,
+                });
+            }
+        }
+    }
+
+    (chain.path_var.is_some() || !chain.body_vars.is_empty() || chain.creates.is_some()).then_some(chain)
+}
+
+/// The JSON schema of the first success response an operation declares.
+fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
+    let responses = operation.get("responses")?.as_object()?;
+    let chosen = ["201", "200", "202", "2XX", "default"]
+        .iter()
+        .find_map(|code| responses.get(*code))
+        .or_else(|| responses.iter().find(|(code, _)| code.starts_with('2')).map(|(_, r)| r))?;
+    let content = spec.deref(chosen).get("content")?.as_object()?;
+    let (_, media) = content.iter().find(|(media, _)| is_json_media(media))?;
+    media.get("schema").map(|schema| spec.schema(schema, 0))
 }
 
 /// Whether a generated request is meant to work. Only what the description itself
@@ -870,8 +1226,14 @@ const EXTERNAL_MOUNT: &str = "x-parity-external";
 /// a reference that cannot be resolved stops the run and names itself.
 pub fn bundle(mut root: Value, path: &std::path::Path) -> Result<Value, ConfigError> {
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let dir = if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir };
-    let boundary = dir.canonicalize().map_err(|e| ConfigError::new(format!("cannot resolve the document's directory: {e}")))?;
+    let dir = if dir.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+    } else {
+        dir
+    };
+    let boundary = dir
+        .canonicalize()
+        .map_err(|e| ConfigError::new(format!("cannot resolve the document's directory: {e}")))?;
     let mut loaded: Vec<(std::path::PathBuf, Value)> = Vec::new();
     // Files still to be rewritten: (index in `loaded`, or None for the root; directory its references are relative to).
     let mut pending: Vec<(Option<usize>, std::path::PathBuf)> = vec![(None, boundary.clone())];
@@ -911,17 +1273,23 @@ pub fn bundle(mut root: Value, path: &std::path::Path) -> Result<Value, ConfigEr
                 Some(at) => at,
                 None => {
                     if loaded.len() >= MAX_EXTERNAL_FILES {
-                        return Err(ConfigError::new(format!("the description references more than {MAX_EXTERNAL_FILES} files")));
+                        return Err(ConfigError::new(format!(
+                            "the description references more than {MAX_EXTERNAL_FILES} files"
+                        )));
                     }
                     let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
                     if size > MAX_EXTERNAL_FILE_BYTES {
                         return Err(refuse(&format!("is larger than {} MiB", MAX_EXTERNAL_FILE_BYTES / 1024 / 1024)));
                     }
-                    let raw = std::fs::read_to_string(&target).map_err(|e| ConfigError::new(format!("reference `{reference}` cannot be read: {e}")))?;
-                    let parsed: Value =
-                        serde_yaml_ng::from_str(&raw).map_err(|e| ConfigError::new(format!("reference `{reference}` is not valid YAML or JSON: {e}")))?;
+                    let raw = std::fs::read_to_string(&target)
+                        .map_err(|e| ConfigError::new(format!("reference `{reference}` cannot be read: {e}")))?;
+                    let parsed: Value = serde_yaml_ng::from_str(&raw)
+                        .map_err(|e| ConfigError::new(format!("reference `{reference}` is not valid YAML or JSON: {e}")))?;
                     loaded.push((target.clone(), parsed));
-                    pending.push((Some(loaded.len() - 1), target.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| boundary.clone())));
+                    pending.push((
+                        Some(loaded.len() - 1),
+                        target.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| boundary.clone()),
+                    ));
                     loaded.len() - 1
                 }
             };
@@ -973,7 +1341,9 @@ fn check_refs(value: &Value, root: &Value) -> Result<(), ConfigError> {
             if let Some(Value::String(reference)) = map.get("$ref") {
                 let resolves = reference.strip_prefix('#').is_some_and(|pointer| root.pointer(pointer).is_some());
                 if !resolves {
-                    return Err(ConfigError::new(format!("reference `{reference}` does not resolve to anything in the document")));
+                    return Err(ConfigError::new(format!(
+                        "reference `{reference}` does not resolve to anything in the document"
+                    )));
                 }
             }
             for (key, child) in map {
@@ -1271,6 +1641,8 @@ pub fn generate(
                     operation: operation_name,
                     tags,
                     candidates,
+                    response: success_schema(&spec, operation),
+                    unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
                 },
             ));
         }
@@ -1304,8 +1676,21 @@ pub fn generate(
         // `candidates` is in priority order; emit the kept prefix in a stable, readable order.
         let mut kept: Vec<&Candidate> = plan.candidates.iter().take(keep[i]).collect();
         kept.sort_by(|a, b| a.category.cmp(&b.category).then(a.label.cmp(&b.label)));
+        let chain = if generation.chain && !plan.unchained {
+            chain_for(&plans, method, path_template)
+        } else {
+            None
+        };
         for candidate in kept {
-            scenarios.push(build_scenario(label, method, path_template, &plan.tags, extra_tags, candidate));
+            scenarios.push(build_scenario(
+                label,
+                method,
+                path_template,
+                &plan.tags,
+                extra_tags,
+                candidate,
+                chain.as_ref(),
+            ));
         }
     }
     Ok(scenarios)
@@ -1444,6 +1829,8 @@ components:
         let scenarios = gen(
             &spec(),
             &Generation {
+                // Variations are about one request; chaining has its own test below.
+                chain: false,
                 max_per_operation: 500,
                 ..Default::default()
             },
@@ -1497,6 +1884,135 @@ components:
         assert_eq!(get_order.steps[0].request.path, "/orders/ord_1");
         let limited = scenarios.iter().find(|s| s.id.ends_with("query.limit=above_maximum")).unwrap();
         assert_eq!(limited.steps[0].request.query, vec![("limit".to_string(), json!(101))]);
+    }
+
+    const CHAINED: &str = r#"
+openapi: 3.0.3
+info: { title: Chained, version: "1" }
+paths:
+  /customers:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email]
+              properties:
+                name: { type: string, example: Ada }
+                email: { type: string, format: email }
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema: { type: object, properties: { id: { type: string } } }
+  /customers/{id}:
+    get: { parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: ok } } }
+    delete: { parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "204": { description: gone } } }
+  /orders:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id]
+              properties:
+                customer_id: { type: string, example: cus_demo }
+                note: { type: string, maxLength: 10 }
+      responses: { "201": { description: created } }
+  /orders/{orderId}:
+    parameters: [{ name: orderId, in: path, required: true, schema: { type: string }, example: ord_unknown }]
+    get: { responses: { "200": { description: ok } } }
+  /orders/{orderId}/discount:
+    parameters: [{ name: orderId, in: path, required: true, schema: { type: string } }]
+    post:
+      requestBody: { content: { application/json: { schema: { type: object, properties: { code: { type: string, example: TEN } } } } } }
+      responses: { "200": { description: ok } }
+  /products/{sku}:
+    get: { parameters: [{ name: sku, in: path, required: true, schema: { type: string }, example: BOOK-1 }], responses: { "200": { description: ok } } }
+  /reports/{name}:
+    get:
+      x-parity-chain: false
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: ok } }
+"#;
+
+    fn chained(id: &str) -> Scenario {
+        let spec: Value = serde_yaml_ng::from_str(CHAINED).unwrap();
+        gen(&spec, &Generation::default())
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    }
+
+    fn lines(steps: &[Step]) -> Vec<String> {
+        steps.iter().map(|s| format!("{} {}", s.request.method, s.request.path)).collect()
+    }
+
+    /// REMEDIATION.md D3: a request that acts on a resource creates that resource first.
+    #[test]
+    fn requests_act_on_resources_that_exist() {
+        // Reading an order needs an order, which needs a customer.
+        let read = chained("openapi:GET /orders/{orderId}#valid");
+        assert_eq!(lines(&read.setup), ["POST /customers", "POST /orders"]);
+        assert_eq!(lines(&read.steps), ["GET /orders/{{order_id}}"]);
+        assert!(
+            read.setup.iter().all(|s| !s.compare),
+            "prerequisites are not what is being compared"
+        );
+        match &read.setup[1].request.body {
+            Body::Json(body) => assert_eq!(body["customer_id"], json!("{{customer_id}}")),
+            other => panic!("{other:?}"),
+        }
+        // Customers are deleted afterwards because the description says how.
+        assert_eq!(lines(&read.teardown), ["DELETE /customers/{{customer_id}}"]);
+
+        // A write to an existing resource is followed by a read of that resource.
+        let discount = chained("openapi:POST /orders/{orderId}/discount#valid");
+        assert_eq!(
+            lines(&discount.steps),
+            ["POST /orders/{{order_id}}/discount", "GET /orders/{{order_id}}"]
+        );
+        assert_eq!(discount.state_verified(), Some(true));
+
+        // Creating a resource reads it back, and unique members do not collide between scenarios.
+        let create = chained("openapi:POST /customers#valid");
+        assert_eq!(lines(&create.steps), ["POST /customers", "GET /customers/{{created_customer_id}}"]);
+        match &create.steps[0].request.body {
+            Body::Json(body) => assert_eq!(body["email"], json!("parity-{{$unique}}@example.test")),
+            other => panic!("{other:?}"),
+        }
+
+        // A body member that names another resource points at one that exists.
+        let order = chained("openapi:POST /orders#valid");
+        assert_eq!(lines(&order.setup), ["POST /customers"]);
+        // …except in the request whose point is to break that very member.
+        let broken = chained("openapi:POST /orders#missing_required:body.customer_id");
+        assert!(broken.setup.is_empty(), "{:?}", lines(&broken.setup));
+    }
+
+    /// Nothing is inferred where the description does not say how a resource comes to exist.
+    #[test]
+    fn chaining_does_not_guess() {
+        let product = chained("openapi:GET /products/{sku}#valid");
+        assert!(product.setup.is_empty());
+        assert_eq!(lines(&product.steps), ["GET /products/BOOK-1"]);
+        let opted_out = chained("openapi:GET /reports/{name}#valid");
+        assert!(opted_out.setup.is_empty());
+
+        let spec: Value = serde_yaml_ng::from_str(CHAINED).unwrap();
+        let off = gen(
+            &spec,
+            &Generation {
+                chain: false,
+                ..Generation::default()
+            },
+        );
+        let read = off.iter().find(|s| s.id == "openapi:GET /orders/{orderId}#valid").unwrap();
+        assert!(read.setup.is_empty());
+        assert_eq!(lines(&read.steps), ["GET /orders/ord_unknown"]);
     }
 
     #[test]

@@ -34,7 +34,13 @@ impl Scripted {
         })
     }
     fn sent(&self, side: Side) -> Vec<PreparedRequest> {
-        self.log.lock().unwrap().iter().filter(|(s, _)| *s == side).map(|(_, r)| r.clone()).collect()
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, _)| *s == side)
+            .map(|(_, r)| r.clone())
+            .collect()
     }
     fn lines(&self, side: Side) -> Vec<String> {
         self.sent(side).iter().map(|r| format!("{} {}", r.method, r.url)).collect()
@@ -47,7 +53,7 @@ impl Transport for Scripted {
         let (status, body) = (self.handler)(side, request)?;
         let (content_type, bytes) = match &body {
             Value::Null => ("application/json", Vec::new()),
-            Value::String(s) if s.starts_with("text:") => ("text/plain", s[5..].as_bytes().to_vec()),
+            Value::String(s) if s.starts_with("text:") => ("text/plain", s.as_bytes()[5..].to_vec()),
             other => ("application/json", serde_json::to_vec(other).unwrap()),
         };
         Ok(RawResponse {
@@ -69,9 +75,16 @@ fn workflow(raw: &str) -> Vec<Scenario> {
 }
 
 async fn execute(config: &Config, scenarios: &[Scenario], transport: &Arc<Scripted>) -> Report {
-    run(config, scenarios, transport, &RunOptions::default(), &CancellationToken::new(), &|_| {})
-        .await
-        .unwrap()
+    run(
+        config,
+        scenarios,
+        transport,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap()
 }
 
 fn as_json(report: &Report) -> Value {
@@ -106,8 +119,13 @@ async fn redaction_covers_difference_messages_for_removed_added_and_changed_memb
         let (b, c) = (baseline.clone(), candidate.clone());
         let transport = Scripted::new(move |side, _| Ok((200, if side == Side::Baseline { b.clone() } else { c.clone() })));
         let scenarios = workflow("name: Profile\nsteps:\n  - request: GET /me\n");
-        let report = execute(&config(""), &scenarios, &transport).await;
+        // With default normalisation off, every one of these is a reported difference…
+        let report = execute(&config("comparison: { normalize: [] }\n"), &scenarios, &transport).await;
         assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{baseline} vs {candidate}");
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(!text.contains(SECRET), "secret leaked for {baseline} vs {candidate}:\n{text}");
+        // …and with the defaults on, whatever is reported still carries no secret.
+        let report = execute(&config(""), &scenarios, &transport).await;
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains(SECRET), "secret leaked for {baseline} vs {candidate}:\n{text}");
     }
@@ -153,7 +171,12 @@ async fn configured_credentials_win_over_generated_headers() {
     execute(&cfg, &scenarios, &transport).await;
     for (side, expected) in [(Side::Baseline, "real-key-000001"), (Side::Candidate, "real-key-000002")] {
         for request in transport.sent(side) {
-            let sent: Vec<&str> = request.headers.iter().filter(|(k, _)| k == "x-api-key").map(|(_, v)| v.as_str()).collect();
+            let sent: Vec<&str> = request
+                .headers
+                .iter()
+                .filter(|(k, _)| k == "x-api-key")
+                .map(|(_, v)| v.as_str())
+                .collect();
             assert_eq!(sent, vec![expected], "{} {}", request.method, request.url);
         }
     }
@@ -193,7 +216,8 @@ async fn matching_errors_are_not_reported_as_success() {
 #[tokio::test]
 async fn a_run_with_no_successful_match_is_not_a_pass() {
     let transport = Scripted::new(|_, _| Ok((404, json!({"error": "not found"}))));
-    let scenarios = workflow("workflows:\n  - name: A\n    steps:\n      - request: GET /a\n  - name: B\n    steps:\n      - request: GET /b\n");
+    let scenarios =
+        workflow("workflows:\n  - name: A\n    steps:\n      - request: GET /a\n  - name: B\n    steps:\n      - request: GET /b\n");
     let report = execute(&config(""), &scenarios, &transport).await;
     assert_ne!(report.policy.exit_code, 0, "{:?}", report.policy);
 }
@@ -219,7 +243,11 @@ async fn noise_in_a_list_does_not_hide_a_changed_member() {
     let scenarios = workflow("name: List\nsteps:\n  - request: GET /items\n");
     let report = execute(&config(""), &scenarios, &transport).await;
     assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{:?}", report.scenarios[0].reason);
-    let price = report.scenarios[0].steps[0].differences.iter().find(|d| d.path.ends_with(".price")).expect("price difference");
+    let price = report.scenarios[0].steps[0]
+        .differences
+        .iter()
+        .find(|d| d.path.ends_with(".price"))
+        .expect("price difference");
     assert!(!price.nondeterministic, "the price never varied in the baseline");
 }
 
@@ -248,7 +276,10 @@ async fn a_failed_replay_is_reported() {
         if counter.fetch_add(1, Ordering::SeqCst) == 0 {
             Ok((200, json!({"v": 1})))
         } else {
-            Err(TransportError::new(parity_engine::report::TransportErrorKind::Connect, "connection refused"))
+            Err(TransportError::new(
+                parity_engine::report::TransportErrorKind::Connect,
+                "connection refused",
+            ))
         }
     });
     let scenarios = workflow("name: Read\nsteps:\n  - request: GET /v\n");
@@ -289,7 +320,12 @@ async fn one_sided_auth_rejection_is_not_a_behaviour_change() {
     });
     let scenarios = workflow("name: Read\nsteps:\n  - request: GET /me\n");
     let report = execute(&config(""), &scenarios, &transport).await;
-    assert_eq!(report.scenarios[0].outcome, Outcome::Inconclusive, "{:?}", report.scenarios[0].reason);
+    assert_eq!(
+        report.scenarios[0].outcome,
+        Outcome::Inconclusive,
+        "{:?}",
+        report.scenarios[0].reason
+    );
     assert!(report.scenarios[0].reason.as_deref().unwrap_or_default().contains("candidate"));
 }
 
@@ -309,7 +345,9 @@ async fn reset_and_seed_run_before_scenarios_on_both_sides() {
         allow_mutations: true,
         ..RunOptions::default()
     };
-    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap();
     for side in [Side::Baseline, Side::Candidate] {
         let lines = transport.lines(side);
         assert!(lines[0].starts_with("POST ") && lines[0].ends_with("/__reset"), "{lines:?}");
@@ -339,12 +377,17 @@ async fn unequal_starting_state_is_reported_not_blamed_on_the_candidate() {
         allow_mutations: true,
         ..RunOptions::default()
     };
-    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    let report = run(&cfg, &scenarios, &transport, &options, &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap();
     let v = as_json(&report);
     assert_eq!(v["state"]["status"], "differs", "{}", v["state"]);
     assert_eq!(v["summary"]["changed"], 0, "no regression may be reported from unequal state");
     assert_eq!(report.policy.exit_code, 4);
-    assert!(transport.lines(Side::Baseline).iter().all(|l| !l.starts_with("POST ")), "scenarios must not run");
+    assert!(
+        transport.lines(Side::Baseline).iter().all(|l| !l.starts_with("POST ")),
+        "scenarios must not run"
+    );
 }
 
 /// T12 — without any state configuration, a run with mutating scenarios says equivalence was not established,
@@ -363,7 +406,9 @@ async fn unverified_state_and_one_sided_conflicts_are_called_out() {
         allow_mutations: true,
         ..RunOptions::default()
     };
-    let report = run(&config(""), &scenarios, &transport, &options, &CancellationToken::new(), &|_| {}).await.unwrap();
+    let report = run(&config(""), &scenarios, &transport, &options, &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap();
     let v = as_json(&report);
     assert_eq!(v["state"]["status"], "not_verified", "{}", v["state"]);
     let reason = v["scenarios"][0]["reason"].as_str().unwrap_or_default().to_string();
@@ -432,7 +477,11 @@ fn external_refs_that_cannot_be_followed_are_errors() {
         let root: Value = serde_yaml_ng::from_str(&document).unwrap();
         let error = openapi::bundle(root, &inner.join("openapi.yaml")).expect_err(reference);
         assert!(error.message.contains(expected), "{reference}: {}", error.message);
-        assert!(error.message.contains(reference), "the error must name the reference: {}", error.message);
+        assert!(
+            error.message.contains(reference),
+            "the error must name the reference: {}",
+            error.message
+        );
     }
 }
 
@@ -457,7 +506,11 @@ async fn mutating_scenarios_can_be_replayed_on_both_sides() {
     assert_eq!(v["scenarios"][0]["outcome"], "changed");
     let (b, c) = (transport.lines(Side::Baseline), transport.lines(Side::Candidate));
     let count = |lines: &[String], method: &str| lines.iter().filter(|l| l.starts_with(method)).count();
-    assert_eq!(count(&b, "POST"), count(&c, "POST"), "both environments must receive the same writes: {b:?} {c:?}");
+    assert_eq!(
+        count(&b, "POST"),
+        count(&c, "POST"),
+        "both environments must receive the same writes: {b:?} {c:?}"
+    );
     assert_eq!(count(&b, "DELETE"), count(&b, "POST"), "every replayed create is cleaned up: {b:?}");
     assert_eq!(count(&c, "DELETE"), count(&c, "POST"), "{c:?}");
 }
@@ -488,9 +541,7 @@ async fn a_failed_reset_stops_the_run_and_names_the_step() {
 async fn a_reset_command_runs_once_per_environment() {
     let dir = scratch("command");
     let transport = Scripted::new(|_, _| Ok((200, json!({"ok": true}))));
-    let raw = format!(
-        "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nstate:\n  reset:\n    - command: 'echo \"$PARITY_ENVIRONMENT $PARITY_URL\" >> ran.txt'\n"
-    );
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\" }\n  candidate: { url: \"http://candidate.test\" }\nstate:\n  reset:\n    - command: 'echo \"$PARITY_ENVIRONMENT $PARITY_URL\" >> ran.txt'\n".to_string();
     let cfg = Config::parse(&raw, &dir.join("parity.yaml"), dir.clone(), &|_| None).unwrap();
     let scenarios = workflow("name: Read\nsteps:\n  - request: GET /x\n");
     let report = execute(&cfg, &scenarios, &transport).await;
@@ -505,8 +556,71 @@ async fn verify_steps_must_be_read_only() {
     let transport = Scripted::new(|_, _| Ok((200, json!({}))));
     let cfg = config("state:\n  verify:\n    - request: POST /stats\n");
     let scenarios = workflow("name: Read\nsteps:\n  - request: GET /x\n");
-    let error = run(&cfg, &scenarios, &transport, &RunOptions::default(), &CancellationToken::new(), &|_| {})
-        .await
-        .unwrap_err();
+    let error = run(
+        &cfg,
+        &scenarios,
+        &transport,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap_err();
     assert!(error.message.contains("read-only"), "{}", error.message);
+}
+
+// ───────────────────────────── phase 2: normalisation defaults ─────────────────────────────
+
+/// Two servers never share a clock and never issue the same secret. Those differences are not
+/// reported by default; anything beyond them is, and the defaults can be switched off.
+#[tokio::test]
+async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
+    let reply = |side: Side, created: &str, updated: &str| {
+        let _ = side;
+        json!({"api_key": if side == Side::Baseline { "sk_aaaaaaaaaaaa" } else { "sk_bbbbbbbbbbbb" }, "created_at": created, "updated_at": updated, "total": 10})
+    };
+    let cases = [
+        // (candidate created_at, candidate updated_at, expected differences with defaults)
+        ("2026-11-28T10:00:00.250Z", "2026-11-28T10:00:01Z", 0), // same moment, different clocks
+        ("2026-11-28T10:05:00Z", "2026-11-28T10:00:01Z", 1),     // five minutes apart is a real difference
+        ("28 Nov 2026", "2026-11-28T10:00:01Z", 1),              // not a timestamp any more
+    ];
+    for (created, updated, expected) in cases {
+        let transport = Scripted::new(move |side, _| {
+            Ok((
+                200,
+                if side == Side::Baseline {
+                    reply(side, "2026-11-28T10:00:00.100Z", "2026-11-28T10:00:01Z")
+                } else {
+                    reply(side, created, updated)
+                },
+            ))
+        });
+        let scenarios = workflow("name: Read\nsteps:\n  - request: GET /me\n");
+        let report = execute(&config(""), &scenarios, &transport).await;
+        assert_eq!(
+            report.scenarios[0].steps[0].differences.len(),
+            expected,
+            "{created}: {:?}",
+            report.scenarios[0].steps[0].differences
+        );
+        // Off: the key and the clock are both reported.
+        let strict = execute(&config("comparison: { normalize: [] }\n"), &scenarios, &transport).await;
+        assert!(strict.scenarios[0].steps[0].differences.len() >= 2, "{created}");
+    }
+    // A secret that disappears, or stops being a string, is still a difference.
+    let transport = Scripted::new(|side, _| {
+        Ok((
+            200,
+            if side == Side::Baseline {
+                json!({"api_key": "sk_aaaaaaaaaaaa"})
+            } else {
+                json!({"api_key": null})
+            },
+        ))
+    });
+    let report = execute(&config(""), &workflow("name: Read\nsteps:\n  - request: GET /me\n"), &transport).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
+    // What was applied is recorded in the report.
+    assert_eq!(as_json(&report)["comparison"]["normalize"], json!(["clock", "secrets"]));
 }
