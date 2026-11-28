@@ -282,12 +282,20 @@ export async function evaluate({ set, targets, names, network }) {
   if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it, or set PARITY_BIN`);
   const version = execFileSync(PARITY, ['--version'], { encoding: 'utf8' }).trim();
   const built = new Date(statSync(PARITY).mtimeMs).toISOString();
-  console.error(`binary: ${PARITY} (${version}, built ${built})`);
+  // Which engine this is: the commit the working tree is at, and whether the engine's sources
+  // differ from it. A result without this cannot be compared with any other.
+  const git = (...argv) => { try { return execFileSync('git', argv, { cwd: ROOT, encoding: 'utf8' }).trim(); } catch { return ''; } };
+  const revision = git('rev-parse', '--short', 'HEAD');
+  const dirty = git('status', '--porcelain', '--', 'crates').length > 0;
+  const committed = git('log', '-1', '--format=%cI', '--', 'crates');
+  const engine = `${revision}${dirty ? ' + uncommitted engine changes' : ''}`;
+  if (committed && Date.parse(committed) > statSync(PARITY).mtimeMs + 1000) throw new Error(`${PARITY} was built before the last engine commit (${committed}): rebuild it`);
+  console.error(`binary: ${PARITY} (${version}, built ${built}); engine revision ${engine}`);
 
   const results = [];
   for (const target of targets.filter((t) => ONLY.length === 0 || ONLY.includes(t.name))) {
     console.error(`\n${target.name}: starting…`);
-    const row = { name: target.name, what: target.what, binary_built: built };
+    const row = { name: target.name, what: target.what, engine_revision: engine, binary_built: built };
     try {
       const [upstreamA, upstreamB] = await target.start();
       const env = { ...(target.env ?? {}), ...((await target.credentials?.(upstreamA, upstreamB)) ?? {}) };
@@ -393,7 +401,8 @@ export async function evaluate({ set, targets, names, network }) {
         await parity(['compare', '--quiet'], dir, env);
         const r = report(dir);
         const requestPath = fault.route.split(' ')[1];
-        const made = (s) => s.steps.some((step) => new URL(step.baseline?.request?.url ?? 'http://x/').pathname === requestPath);
+        // The fault is on the candidate's route; an item read asks each side for its own identifier.
+        const made = (s) => s.steps.some((step) => [step.candidate, step.baseline].some((side) => new URL(side?.request?.url ?? 'http://x/').pathname === requestPath));
         // Detected: some scenario that is not already unreliable is reported as changed and
         // made the faulted request.
         const hits = (r?.scenarios ?? []).filter((s) => s.outcome === 'changed' && !noisy.has(s.name) && made(s));
