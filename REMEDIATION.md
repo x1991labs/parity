@@ -106,13 +106,25 @@ Phase 2 evidence: see "Phase 2 measurements" at the end of this file.
 
 ## Phase 3 — distribution
 
-| ID | Item | Acceptance criteria | Status |
-|---|---|---|---|
-| R1 | Binaries for macOS, Linux, Windows with checksums and signing | Built by CI from a tag; checksum and signature verify | Open |
-| R2 | Install path | One command on a clean machine with no repository access | Needs owner (where binaries are hosted) |
-| R3 | Public action wrapper | Separate public repository containing only the wrapper; downloads and verifies the binary | Needs owner (publication) |
-| R4 | Marketplace materials | Listing text, icon, examples prepared; not published | Open |
-| R5 | Clean-environment test | Scripted install and comparison in a container without credentials | Open |
+Prepared and tested locally. **Nothing is published**: no public repository, no release, no
+download, no formula, no Marketplace listing.
+
+| ID | Item | Acceptance criteria | Evidence | Status |
+|---|---|---|---|---|
+| R1 | Binaries for macOS, Linux and Windows with signed checksums | Built by CI from a tag for five targets; `SHA256SUMS` signed (ECDSA P-256); the workflow verifies its own signature and installs the result on Linux, macOS and Windows runners before any release exists | `.github/workflows/release.yml`; rehearsal run recorded below | In progress (see rehearsal) |
+| R2 | Install path | One command on a clean machine with no repository access; the installer verifies the signature, then the checksum, and installs nothing if either fails; no option to skip | `scripts/release/test-install.sh`: 24 of 24 on macOS (system LibreSSL, empty environment), Alpine, Debian, PowerShell 7 | Done locally; **Needs owner** to publish |
+| R3 | Public action wrapper | `x1991labs/parity-action` tree assembled by `scripts/release/stage.mjs` with a scan that refuses private paths, links to the private repository, unfilled placeholders and private keys; the action runs the exact version it was released with and refuses `latest` | Same test: action install step, refusal of `latest`, refusal of a tampered release | Done locally; **Needs owner** to create the repository and publish |
+| R4 | Homebrew | Formula generated from the signed checksums | `distribution/homebrew/parity.rb.tmpl`; not installed with `brew` (needs published assets) | Prepared, untested end to end |
+| R5 | Clean-environment first comparison | In a fresh container: install, unpack the public Shop API example, compare; identical versions exit 0, seeded regressions exit 1 | `test-install.sh` "A first comparison in a fresh container" | Verified locally |
+| R6 | Operating-system warnings documented accurately | The public README says the binaries are not notarised and not code-signed, what macOS and Windows do as a result, and that the release signature replaces neither | `distribution/public/README.md` | Written; statements about Gatekeeper, SmartScreen and Smart App Control are from documentation, **not observed on those systems** |
+| R7 | Marketplace materials | Listing text, icon, examples | — | Open |
+
+Needs owner before anything is published
+
+1. **The release key.** Who creates and holds it (`distribution/README.md` has the command; the private half goes straight into a repository secret). Until `distribution/release.pub.pem` exists, only test-key trees can be staged and they are marked not publishable.
+2. **The licence text** for the public repository. `distribution/public/LICENSE.md` is a draft I wrote; it needs your approval, and ideally a lawyer's. Staging refuses to mark a tree publishable while it says DRAFT.
+3. **Creating `x1991labs/parity-action` and `x1991labs/homebrew-tap`**, and publishing to them.
+4. **`security@x1991labs.com`** is named as the vulnerability contact; confirm the mailbox exists.
 
 ## Phase 4 — production workspace
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Resolves the `parity` binary: an explicit path, or a verified release download.
+# Resolves the `parity` binary: an explicit path, or a verified download of a pinned release.
 set -euo pipefail
 
 if [[ -n "${PARITY_INPUT_PATH:-}" ]]; then
@@ -13,50 +13,29 @@ if [[ -n "${PARITY_INPUT_PATH:-}" ]]; then
   exit 0
 fi
 
-version="${PARITY_INPUT_VERSION:-latest}"
-if [[ ! "$version" =~ ^(latest|v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?)$ ]]; then
-  echo "::error title=Parity::version must be 'latest' or look like v1.2.3 (got '$version')."
+# The version is pinned by the action itself: `uses: …@v1.2.3` runs the binary that release was
+# tested with, not whatever is newest today. `version` overrides it with another exact version.
+here="${PARITY_ACTION_PATH:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+version="${PARITY_INPUT_VERSION:-}"
+if [[ -z "$version" || "$version" == "pinned" ]]; then
+  if [[ ! -f "$here/VERSION" ]]; then
+    echo "::error title=Parity::This copy of the action is not a release (no VERSION file). Pass parity-path."
+    exit 3
+  fi
+  version="$(tr -d '[:space:]' < "$here/VERSION")"
+fi
+version="${version#v}"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+  echo "::error title=Parity::version must be an exact version such as 1.2.3 (got '$version'). 'latest' is not accepted: a check that changes its own tool between runs is not reproducible."
   exit 3
 fi
 
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)  target="x86_64-unknown-linux-gnu" ;;
-  Linux-aarch64) target="aarch64-unknown-linux-gnu" ;;
-  Darwin-arm64)  target="aarch64-apple-darwin" ;;
-  Darwin-x86_64) target="x86_64-apple-darwin" ;;
-  *) echo "::error title=Parity::No prebuilt binary for $(uname -s)-$(uname -m). Build from source and pass parity-path."; exit 3 ;;
-esac
-
-repo="x1991labs/parity"
-if [[ "$version" == "latest" ]]; then
-  base="https://github.com/$repo/releases/latest/download"
-else
-  base="https://github.com/$repo/releases/download/$version"
-fi
-archive="parity-$target.tar.gz"
 dest="${RUNNER_TEMP:-/tmp}/parity-bin"
-mkdir -p "$dest"
-
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 -o "$dest/$archive" "$base/$archive"
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 -o "$dest/checksums.txt" "$base/checksums.txt"
-
-# Refuse to run a binary whose checksum is missing or wrong.
-expected="$(grep " $archive\$" "$dest/checksums.txt" | awk '{print $1}' || true)"
-if [[ -z "$expected" ]]; then
-  echo "::error title=Parity::No checksum published for $archive."
+# The installer verifies the signed checksums and the archive, and installs nothing if either fails.
+if ! PARITY_VERSION="$version" PARITY_INSTALL_DIR="$dest" sh "$here/scripts/install.sh"; then
+  echo "::error title=Parity::Parity $version could not be installed and verified. Nothing was run."
   exit 3
 fi
-if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "$dest/$archive" | awk '{print $1}')"
-else
-  actual="$(shasum -a 256 "$dest/$archive" | awk '{print $1}')"
-fi
-if [[ "$expected" != "$actual" ]]; then
-  echo "::error title=Parity::Checksum mismatch for $archive."
-  exit 3
-fi
-
-tar -xzf "$dest/$archive" -C "$dest"
-chmod +x "$dest/parity"
-echo "bin=$dest/parity" >> "$GITHUB_OUTPUT"
-"$dest/parity" --version
+bin="$dest/parity"
+[[ -f "$dest/parity.exe" ]] && bin="$dest/parity.exe"
+echo "bin=$bin" >> "$GITHUB_OUTPUT"

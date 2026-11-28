@@ -31,9 +31,11 @@ inputs:
     required: false
     default: ""
   version:
-    description: Parity release to install, e.g. `v0.1.0`. Ignored when `parity-path` is set.
+    description: >-
+      Exact Parity version to install, e.g. `0.1.0`. Defaults to the version this release of the
+      action was published with. Ignored when `parity-path` is set.
     required: false
-    default: latest
+    default: pinned
   parity-path:
     description: Path to an existing `parity` binary. Skips the download.
     required: false

@@ -1,15 +1,28 @@
 name: Release
 
-# Builds the CLI for each platform and attaches the archives plus checksums to a
-# GitHub release. The GitHub Action (action/install.sh) downloads from these
-# releases and refuses to run a binary whose checksum does not match.
-# This workflow does not publish to the GitHub Marketplace, crates.io or npm.
+# Builds the CLI for every supported platform, writes the signed list of checksums, installs
+# the result on real Linux, macOS and Windows machines with the published installers, and
+# then, for a tag only, creates a DRAFT release in this private repository.
+#
+# It publishes nothing: not to the public distribution repository, not to the website, not
+# to the GitHub Marketplace, Homebrew, crates.io or npm. Those are manual steps taken after
+# the owner approves a release (distribution/README.md).
+#
+# Run it by hand ("Run workflow") to rehearse a release without a tag. A rehearsal with no
+# signing key configured signs with a throwaway key and says so.
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+  # aws-lc (the TLS library's cryptography) ships pre-assembled objects for Windows.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
   build:
@@ -19,36 +32,229 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, musl: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
           - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-13 }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, windows: true }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: musl toolchain
+        if: matrix.musl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Version
+        id: version
+        shell: bash
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - name: The tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: test "$TAG" = "v$VERSION"
       - run: cargo build --release --locked --target ${{ matrix.target }} -p parity-cli
       - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          tar -czf "parity-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" parity
+          mkdir -p out
+          if [[ "$TARGET" == *windows* ]]; then
+            (cd "target/$TARGET/release" && 7z a -tzip "$GITHUB_WORKSPACE/out/parity-$VERSION-$TARGET.zip" parity.exe >/dev/null)
+          else
+            tar -czf "out/parity-$VERSION-$TARGET.tar.gz" -C "target/$TARGET/release" parity
+          fi
+      - name: The binary runs where it was built
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: test "$("target/$TARGET/release/parity" --version)" = "parity $VERSION"
+      - name: Linux binaries are static
+        if: matrix.musl
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          file "target/$TARGET/release/parity"
+          file "target/$TARGET/release/parity" | grep -Eq "statically linked|static-pie linked"
       - uses: actions/upload-artifact@v4
         with:
-          name: parity-${{ matrix.target }}
-          path: parity-${{ matrix.target }}.tar.gz
+          name: build-${{ matrix.target }}
+          path: out/*
+          retention-days: 7
 
-  release:
-    name: Publish GitHub release
+  sign:
+    name: Checksums and signature
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      rehearsal: ${{ steps.key.outputs.rehearsal }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-*
+          path: assets
+          merge-multiple: true
+      - name: Version
+        id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      # The release key is a repository secret. Without it a tag cannot be released; a rehearsal
+      # signs with a key made on the spot, and everything downstream is marked as a test.
+      - name: Signing key
+        id: key
+        env:
+          PARITY_RELEASE_SIGNING_KEY: ${{ secrets.PARITY_RELEASE_SIGNING_KEY }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          mkdir -p keys
+          if [[ -n "$PARITY_RELEASE_SIGNING_KEY" && -f distribution/release.pub.pem ]]; then
+            cp distribution/release.pub.pem keys/public.pem
+            echo "rehearsal=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$IS_TAG" == "true" ]]; then
+            echo "::error::A tagged release needs the PARITY_RELEASE_SIGNING_KEY secret and distribution/release.pub.pem."
+            exit 1
+          else
+            openssl ecparam -name prime256v1 -genkey -noout -out keys/rehearsal.key
+            openssl ec -in keys/rehearsal.key -pubout -out keys/public.pem
+            echo "rehearsal=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Rehearsal: signed with a throwaway key. These files must not be published."
+          fi
+      - name: Write and sign SHA256SUMS
+        env:
+          PARITY_RELEASE_SIGNING_KEY: ${{ secrets.PARITY_RELEASE_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REHEARSAL: ${{ steps.key.outputs.rehearsal }}
+        run: |
+          if [[ "$REHEARSAL" == "true" ]]; then
+            node scripts/release/checksums.mjs assets --version "$VERSION" --key keys/rehearsal.key
+          else
+            node scripts/release/checksums.mjs assets --version "$VERSION"
+          fi
+          rm -f keys/rehearsal.key
+      - name: The signature verifies against the public key
+        run: node scripts/release/checksums.mjs verify assets --key keys/public.pem
+      - name: Stage the public repository, downloads and formula
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REHEARSAL: ${{ steps.key.outputs.rehearsal }}
+        run: |
+          if [[ "$REHEARSAL" == "true" ]]; then
+            node scripts/release/stage.mjs --version "$VERSION" --assets assets --out staged --test-key keys/public.pem
+          else
+            node scripts/release/stage.mjs --version "$VERSION" --assets assets --out staged
+          fi
+          cat staged/v*/NOT-PUBLISHABLE.txt 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-release
+          path: staged
+          retention-days: 7
+
+  install:
+    name: Install on ${{ matrix.os }}
+    needs: sign
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    env:
+      VERSION: ${{ needs.sign.outputs.version }}
+      PARITY_DOWNLOAD_BASE: http://127.0.0.1:18473/assets
+    steps:
+      # No checkout: the installers must work with nothing but what a release publishes.
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-release
+          path: staged
+      - name: Serve the release locally
+        shell: bash
+        run: |
+          cd staged/v"$VERSION"
+          python3 -m http.server 18473 --bind 127.0.0.1 >/dev/null 2>&1 &
+          for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18473/downloads/install.sh >/dev/null 2>&1 && break; sleep 0.2; done
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL http://127.0.0.1:18473/downloads/install.sh | PARITY_INSTALL_DIR="$RUNNER_TEMP/sh" sh
+          test "$("$RUNNER_TEMP/sh/parity" --version)" = "parity $VERSION"
+      - name: install.sh refuses a modified archive
+        if: runner.os != 'Windows'
+        run: |
+          cp -R staged/v"$VERSION"/assets staged/v"$VERSION"/tampered
+          for f in staged/v"$VERSION"/tampered/parity-*.tar.gz; do printf x >> "$f"; done
+          if curl -fsSL http://127.0.0.1:18473/downloads/install.sh | PARITY_DOWNLOAD_BASE=http://127.0.0.1:18473/tampered PARITY_INSTALL_DIR="$RUNNER_TEMP/bad" sh; then
+            echo "::error::a modified archive was installed"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/bad/parity"
+      - name: install.ps1 (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:PARITY_INSTALL_DIR = "$env:RUNNER_TEMP\ps5"
+          $env:PARITY_NO_PATH = '1'
+          Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18473/downloads/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1"
+          if ((& "$env:RUNNER_TEMP\ps5\parity.exe" --version) -ne "parity $env:VERSION") { throw 'wrong version' }
+      - name: install.ps1 (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PARITY_INSTALL_DIR = "$env:RUNNER_TEMP\ps7"
+          $env:PARITY_NO_PATH = '1'
+          & "$env:RUNNER_TEMP\install.ps1"
+          if ((& "$env:RUNNER_TEMP\ps7\parity.exe" --version) -ne "parity $env:VERSION") { throw 'wrong version' }
+      - name: install.ps1 refuses a modified archive and a modified checksum list
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $root = "staged\v$env:VERSION"
+          Copy-Item -Recurse "$root\assets" "$root\tampered"
+          Get-ChildItem "$root\tampered\parity-*.zip" | ForEach-Object { Add-Content -Path $_.FullName -Value 'x' }
+          Copy-Item -Recurse "$root\assets" "$root\resigned"
+          Add-Content -Path "$root\resigned\SHA256SUMS" -Value ''
+          $env:PARITY_NO_PATH = '1'
+          foreach ($case in 'tampered', 'resigned') {
+            $env:PARITY_DOWNLOAD_BASE = "http://127.0.0.1:18473/$case"
+            $env:PARITY_INSTALL_DIR = "$env:RUNNER_TEMP\$case"
+            $refused = $false
+            try { & "$env:RUNNER_TEMP\install.ps1" } catch { $refused = $true; Write-Host "refused: $_" }
+            if (-not $refused) { throw "$case was installed" }
+            if (Test-Path "$env:RUNNER_TEMP\$case\parity.exe") { throw "$case left a binary behind" }
+          }
+      - name: The GitHub Action installs its pinned version (Git Bash on Windows)
+        shell: bash
+        env:
+          PARITY_INPUT_VERSION: pinned
+        run: |
+          PARITY_ACTION_PATH="$PWD/staged/v$VERSION/public-repo" bash "staged/v$VERSION/public-repo/install.sh"
+          grep -q '^bin=' "$GITHUB_OUTPUT"
+
+  release:
+    name: Draft release (private repository)
+    if: startsWith(github.ref, 'refs/tags/v') && needs.sign.outputs.rehearsal == 'false'
+    needs: [sign, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
-      - name: Checksums
-        run: sha256sum parity-*.tar.gz > checksums.txt
-      - name: Create release
+          name: staged-release
+          path: staged
+      - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" parity-*.tar.gz checksums.txt --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft
+        run: gh release create "$TAG" staged/"$TAG"/assets/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --draft

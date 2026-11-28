@@ -44,7 +44,7 @@ The action does not start your API. Earlier steps in the job start the two versi
 | `baseline-revision` | pull request base SHA, or the previous commit on push | Revision recorded for the baseline. |
 | `candidate-revision` | pull request head SHA, or the pushed commit | Revision recorded for the candidate. |
 | `args` | empty | Extra arguments for `parity compare`, e.g. `--filter "workflow:*" --policy inconclusive=fail`. |
-| `version` | `latest` | Release to install, e.g. `v0.1.0`. Ignored when `parity-path` is set. |
+| `version` | the version the action was released with | An exact version to install instead, e.g. `0.1.0`. `latest` is not accepted. Ignored when `parity-path` is set. |
 | `parity-path` | — | Path to an existing `parity` binary. Skips the download. |
 | `upload-artifact` | `true` | Upload the JSON, HTML and JUnit reports as a workflow artifact. |
 | `artifact-name` | `parity-report` | Name of the artifact. |
@@ -205,4 +205,4 @@ Pin third-party actions to a full commit SHA rather than a branch or a moving ta
     path: parity
 ```
 
-When release binaries exist, also pin `version` (for example `v0.1.0`) instead of `latest`, so a new release cannot change the result of an unrelated pull request.
+A release of the action installs the exact version of Parity it was published with, after verifying the release's signed checksums, so a new release cannot change the result of an unrelated pull request. There is no `latest`.
