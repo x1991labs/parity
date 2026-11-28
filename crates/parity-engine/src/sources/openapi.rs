@@ -835,8 +835,12 @@ fn build_scenario(
             tags.push("chained".to_string());
         }
         let valid = candidate.category == Variation::Valid && candidate.label == "valid";
-        if let (Some(_), true, Some(body)) = (&chain.creates, valid, body.as_mut()) {
-            make_unique(body);
+        // Every variation of a creating request, not only the valid one: two variations that
+        // send the same e-mail address race each other under concurrency, and the two
+        // environments need not settle the race the same way. The member a variation is
+        // about keeps the value that variation gave it.
+        if let (Some(_), Some(body)) = (&chain.creates, body.as_mut()) {
+            make_unique(body, &|member| varies(&format!("body.{member}")));
         }
         if let (Some(created), true) = (&chain.creates, valid) {
             // This request creates a resource: read it back, so what was stored is compared too.
@@ -1042,9 +1046,12 @@ fn id_pointer(response: Option<&Value>, param: &str, thing: &str) -> JsonPath {
 /// Many scenarios create the same kind of resource in one run, and most APIs refuse a second
 /// customer with the same e-mail address or user name. Members that are unique by convention
 /// get a value that is different for every scenario and the same in both environments.
-fn make_unique(body: &mut Value) {
+fn make_unique(body: &mut Value, keep: &dyn Fn(&str) -> bool) {
     let Some(members) = body.as_object_mut() else { return };
     for (name, value) in members.iter_mut() {
+        if keep(name) {
+            continue;
+        }
         let Some(text) = value.as_str() else { continue };
         let key = name.to_ascii_lowercase().replace(['-', '_'], "");
         if text.contains('@') || key.ends_with("email") {
@@ -1070,7 +1077,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
     seen.push(var.clone());
     let mut body = valid.body.clone();
     if let Some(body) = body.as_mut() {
-        make_unique(body);
+        make_unique(body, &|_| false);
     }
     if let Some(Value::Object(members)) = body.as_mut() {
         let names: Vec<String> = members.keys().cloned().collect();
@@ -1991,6 +1998,31 @@ paths:
         // …except in the request whose point is to break that very member.
         let broken = chained("openapi:POST /orders#missing_required:body.customer_id");
         assert!(broken.setup.is_empty(), "{:?}", lines(&broken.setup));
+    }
+
+    /// Found by CI on 9002d25: two identical environments were reported as different because
+    /// two variations of `POST /customers` sent the same e-mail address and the environments
+    /// settled the race in a different order. No two generated requests may share a value the
+    /// API is likely to require to be unique, unless that value is what the variation is about.
+    #[test]
+    fn variations_of_a_creating_request_do_not_collide() {
+        let spec: Value = serde_yaml_ng::from_str(CHAINED).unwrap();
+        let scenarios = gen(&spec, &Generation::default());
+        let mut seen = 0;
+        for scenario in scenarios.iter().filter(|s| s.id.starts_with("openapi:POST /customers#")) {
+            let Body::Json(body) = &scenario.steps[0].request.body else {
+                continue;
+            };
+            let Some(email) = body.get("email").and_then(Value::as_str) else {
+                continue;
+            };
+            if scenario.id.contains("body.email") {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(email, "parity-{{$unique}}@example.test", "{}", scenario.id);
+        }
+        assert!(seen > 3, "expected several variations, saw {seen}");
     }
 
     /// Nothing is inferred where the description does not say how a resource comes to exist.

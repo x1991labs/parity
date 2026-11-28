@@ -32,6 +32,7 @@ import { createInventory, CHANGES as INVENTORY_CHANGES, ROUTES as INVENTORY_ROUT
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = process.env.PARITY_BIN || path.join(ROOT, 'target/release/parity');
+const REPEATS = Number(process.env.PARITY_MEASURE_REPEATS || 10);
 const jsonOut = process.argv.includes('--json') ? process.argv[process.argv.indexOf('--json') + 1] : null;
 
 async function listen(server) {
@@ -190,6 +191,13 @@ for (const api of APIS) {
     const same = await run([]);
     if (!same.report) continue;
     const hit = reached(same.report, api.routes);
+    // One clean run proves little: a race between scenarios only shows up sometimes. The
+    // identical pair is compared repeatedly and every run that reports a change is counted.
+    let flaky = same.report.summary.changed > 0 ? 1 : 0;
+    for (let i = 1; i < REPEATS; i += 1) {
+      const again = await run([]);
+      if (!again.report || again.report.summary.changed > 0) flaky += 1;
+    }
     const noise = await run([api.noise]);
     const found = [];
     for (const flag of api.regressions) {
@@ -212,6 +220,7 @@ for (const api of APIS) {
       matched: s.matched,
       inconclusive: s.inconclusive,
       false_positives_identical: s.changed,
+      identical_runs_reporting_a_change: `${flaky} of ${REPEATS}`,
       false_positives_ids_only: noise.report?.summary.changed ?? null,
       regressions: api.regressions.length,
       regressions_found: found.length,
@@ -221,11 +230,11 @@ for (const api of APIS) {
   }
 }
 
-console.log('| API | Scenarios from | Commands · lines by hand | First result | Scenarios | Operations reached | Matched: success / expected error / not exercised | False positives: identical / ids only | Regressions found |');
-console.log('|---|---|---|---:|---:|---:|---:|---:|---:|');
+console.log('| API | Scenarios from | Commands · lines by hand | First result | Scenarios | Operations reached | Matched: success / expected error / not exercised | False positives: identical / ids only | Identical runs reporting a change | Regressions found |');
+console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---:|');
 for (const row of rows) {
   console.log(
-    `| ${row.api} (${row.shape}) | ${row.variant} | ${row.commands.length} · ${row.manual_lines} | ${row.seconds_to_first_result} s | ${row.scenarios} | ${row.operations_reached} of ${row.operations} | ${row.matched.success} / ${row.matched.expected_error} / ${row.matched.unexpected_error} | ${row.false_positives_identical} / ${row.false_positives_ids_only} | ${row.regressions_found} of ${row.regressions} |`,
+    `| ${row.api} (${row.shape}) | ${row.variant} | ${row.commands.length} · ${row.manual_lines} | ${row.seconds_to_first_result} s | ${row.scenarios} | ${row.operations_reached} of ${row.operations} | ${row.matched.success} / ${row.matched.expected_error} / ${row.matched.unexpected_error} | ${row.false_positives_identical} / ${row.false_positives_ids_only} | ${row.identical_runs_reporting_a_change} | ${row.regressions_found} of ${row.regressions} |`,
   );
 }
 for (const row of rows) {

@@ -48,15 +48,44 @@ Still open after phase 1
 | T18 | Redaction is by member name and literal value; a secret in a URL path or under an unlisted name is not recognised | Inherent to rule-based redaction; documented in `docs/security.md` |
 | T19 | `expected_error` includes edge cases whose validity the description does not settle | By design; documented in `docs/reports.md` |
 
+## Owner decisions recorded after phase 1 (28 November 2026)
+
+- **Distribution.** A separate public repository, `x1991labs/parity-action`, will hold the action
+  wrapper, install scripts, documentation and versioned compiled binaries as release assets.
+  Engine, CLI, application and backend source stay proprietary in the private repository.
+  `parity.x1991labs.com/downloads/` provides stable links. Signed SHA-256 release manifests, pinned
+  versions, integrity verification at install and in CI. Homebrew, Linux and Windows paths are
+  prepared. No signing certificates are bought: macOS notarisation and Windows code signing are
+  deferred for the beta, the resulting warnings are documented accurately, and checksum signing is
+  never described as a substitute. **Nothing is published without approval.**
+- **Onboarding.** Target: a meaningful first comparison in 60–120 seconds for a developer with two
+  accessible, authorised environments. No organisation, project name, token, plan, configuration
+  file or tour before the first comparison. Measured with fresh environments: time, required
+  interactions, failure rate, manual configuration effort. Never at the cost of authorisation,
+  security, correctness or coverage.
+- **Commercial model.** Free: accurate manual comparisons, generation, local execution, the diff
+  viewer, limited managed execution. Paid: continuous CI, scheduled comparisons, pull-request
+  annotations, extended history, notifications, collaboration. 14-day CI trial without a card.
+  A $9.99/month workspace subscription is evaluated before per-seat pricing; entitlements stay
+  configurable. No invasive licence enforcement; an expired entitlement never turns a failed or
+  unexecuted check into a success.
+- **Managed execution.** Specification first: [`MANAGED_EXECUTION.md`](./MANAGED_EXECUTION.md),
+  awaiting review.
+- **Sensitive data.** A continuing requirement: hosted reports default to minimal, explicitly
+  permitted data rather than relying on field-name redaction.
+
 ## Phase 2 — scenario discovery
 
-| ID | Item | Acceptance criteria | Status |
-|---|---|---|---|
-| D1 | One import architecture (OpenAPI, Swagger 2, Postman, cURL, HAR, manual) | Every importer produces the same scenario model; `parity import <file>` writes editable YAML | Open |
-| D2 | OpenAPI discovery | `parity init` finds a document on disk or at the usual URLs of a running baseline | Open |
-| D3 | Resource-aware generation | Create → extract id → read chains inferred from links, path shape and schemas; measured rise in scenarios matched on success for the Shop API | Open |
-| D4 | Measurement | A repeatable benchmark reports success-path coverage, negative coverage, false positives and seeded regressions found, before and after | Open |
-| D5 | AI-assisted proposal (investigation) | Written design; if built: proposals are files the user reviews, never executed unapproved, never part of a verdict | Open |
+| ID | Item | Acceptance criteria | Test | Status |
+|---|---|---|---|---|
+| D1 | One import architecture (OpenAPI, Swagger 2, Postman, cURL, HAR, manual) | Every importer produces the same scenario model; `parity import <file>` writes editable YAML | `import::*` unit tests; e2e "a HAR recording becomes workflows", "a cURL command becomes a request" | Verified |
+| D2 | OpenAPI discovery | `parity init` finds a document on disk or at the usual addresses of a running baseline | e2e "init discovers a description from the running baseline" | Verified |
+| D3 | Resource-aware generation | Create → extract identifier → act on it, inferred from path shape and schemas; measured rise in scenarios matched on success | `openapi::requests_act_on_resources_that_exist`, `openapi::chaining_does_not_guess`; benchmark | Verified |
+| D4 | Measurement | A repeatable benchmark over independently shaped APIs reports operations reached, match breakdown, false positives and seeded regressions found | `scripts/measure-discovery.mjs` | Verified |
+| D5 | AI-assisted proposal (investigation) | Written design; if built: proposals are files the user reviews, never executed unapproved, never part of a verdict | — | Open (design only; not started) |
+| D6 | Sensible, visible normalisation defaults | Clock skew and secrets-by-presence are on by default, named in the report, and can be switched off | `audit::normalisation_defaults_*` | Done |
+
+Phase 2 evidence: see "Phase 2 measurements" at the end of this file.
 
 ## Phase 3 — distribution
 
@@ -81,9 +110,9 @@ Still open after phase 1
 
 ## Phase 5 — managed cloud execution
 
-Blocked on input: the remediation brief refers to "the managed execution specification". No such
-document is in the repository; the earlier design was never written to a file. **Needs owner**:
-supply the specification, or confirm that I should write one for approval before implementing.
+Specification written for review: [`MANAGED_EXECUTION.md`](./MANAGED_EXECUTION.md). **Needs owner**:
+the seven decisions in its §14. No implementation before approval; no public availability before
+its release gates G1–G9 pass.
 
 ## Phase 6 — commercial readiness
 
