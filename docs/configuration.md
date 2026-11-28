@@ -199,7 +199,7 @@ Controls scenario generation from OpenAPI sources.
 | `timeout_ms` | integer > 0 | `10000` | Per-request timeout. |
 | `retries` | integer | `0` | Retries for requests that never reached the server (connection and DNS failures only). A request that was answered is never retried. |
 | `max_response_bytes` | integer | `10485760` (10 MiB) | Larger responses make the scenario inconclusive. |
-| `nondeterminism_check` | `auto` \| `off` | `auto` | Re-run the baseline for changed, read-only scenarios to find fields that vary on their own. |
+| `nondeterminism_check` | `auto` \| `differences` \| `off` | `auto` | `auto` asks the baseline again for every read-only scenario: where the environments differed, to find differences that are the baseline's own variation, and where they matched, to find matches that were luck. `differences` asks again only where they differed. See [nondeterminism](./comparison-rules.md#nondeterminism). |
 | `infrastructure_statuses` | list of integers | `[502, 503, 504]` | Statuses treated as environment errors rather than behaviour. |
 | `max_duration_s` | integer | none | Cancel the run after this many seconds. |
 | `replay_mutating` | boolean | `false` | Also check scenarios that make mutating requests for nondeterminism. They are run a second time against **both** environments, so their state stays in step; it doubles the writes those scenarios make. |

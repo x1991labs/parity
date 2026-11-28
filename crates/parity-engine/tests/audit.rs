@@ -220,6 +220,18 @@ async fn an_environments_own_address_is_not_a_difference() {
         "the report says the rule was on"
     );
 
+    // What the rule decided is counted, not hidden.
+    assert_eq!(
+        as_json(&report)["summary"]["normalized"]["address"],
+        3,
+        "{}",
+        as_json(&report)["summary"]
+    );
+    assert_eq!(
+        parity_engine::render::normalized_line(&report).unwrap(),
+        "3 values that differ only by each environment's own address"
+    );
+
     // The same holds for a body that is not JSON (found on go-httpbin's line-delimited stream).
     let text = Scripted::new(|side, _| {
         let own = if side == Side::Baseline {
@@ -250,6 +262,154 @@ async fn an_environments_own_address_is_not_a_difference() {
     )
     .await;
     assert_eq!(paths(&strict), ["$.url", "$.clone", "$.docs", "$.avatar", "$.elsewhere"]);
+}
+
+/// Found on Gitea (`GET /user/gpg_key_token`): an endpoint that returns a per-instance token
+/// as plain text. There is no member name to mark it, so the path's last segment does. It is
+/// compared by presence, like a member named `token`, and its value reaches no output.
+#[tokio::test]
+async fn a_plain_text_secret_endpoint_is_compared_by_presence_and_withheld() {
+    let transport = Scripted::new(|side, request| {
+        let token = if side == Side::Baseline {
+            "ee24acaaddad10f3cc50bfd9068cbe6e"
+        } else {
+            "3f5aa5256c062eb4c3dd3105b43c85ce"
+        };
+        Ok(if request.url.ends_with("/user/gpg_key_token") {
+            (200, json!(format!("text:{token}")))
+        } else if request.url.ends_with("/empty/api_token") {
+            (
+                200,
+                json!(if side == Side::Baseline {
+                    format!("text:{token}")
+                } else {
+                    "text: ".to_string()
+                }),
+            )
+        } else {
+            (200, json!(format!("text:motd for {token}")))
+        })
+    });
+    let scenarios = workflow(
+        "workflows:\n  - name: Token\n    steps:\n      - request: GET /user/gpg_key_token\n  - name: Missing\n    steps:\n      - request: GET /empty/api_token\n  - name: Plain\n    steps:\n      - request: GET /motd\n",
+    );
+    let report = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &transport).await;
+    assert_eq!(
+        report.scenarios[0].outcome,
+        Outcome::Unchanged,
+        "{:?}",
+        report.scenarios[0].steps[0].differences
+    );
+    // Present on one side and blank on the other is still a difference; an ordinary text endpoint is compared as before.
+    assert_eq!(report.scenarios[1].outcome, Outcome::Changed);
+    assert_eq!(report.scenarios[2].outcome, Outcome::Changed);
+    let text = as_json(&report).to_string();
+    // The ordinary endpoint shows its text twice (the body and the difference); the secret
+    // endpoints show theirs nowhere.
+    assert_eq!(text.matches("ee24acaaddad10f3").count(), 2, "{text}");
+    assert!(text.contains("motd for ee24acaaddad10f3"));
+    let missing = &report.scenarios[1].steps[0];
+    assert_eq!(
+        missing.baseline.as_ref().unwrap().response.as_ref().unwrap().body_text.as_deref(),
+        Some("[REDACTED]")
+    );
+    assert!(missing.differences[0].redacted);
+}
+
+/// Address normalisation must not hide a wrong link. Three cases it has to keep apart:
+/// a link that differs beyond the address (reported), a candidate that links to the *baseline*
+/// (identical strings, so not a difference — but warned about by name), and a redirect whose
+/// target differs (compared even though no header was asked for).
+#[tokio::test]
+async fn address_normalisation_does_not_conceal_wrong_links_or_redirects() {
+    let transport = Scripted::new(|side, request| {
+        let own = if side == Side::Baseline {
+            "http://baseline.test"
+        } else {
+            "http://candidate.test"
+        };
+        Ok(if request.url.ends_with("/profile") {
+            (
+                200,
+                json!({
+                    "self": format!("{own}/users/1"),
+                    // The candidate was deployed with the baseline's base URL.
+                    "avatar": "http://baseline.test/avatars/1.png",
+                    // Mentions a host that merely contains the baseline's name: not a link to it.
+                    "note": "see http://baseline.test.example.org/help",
+                    // Wrong path on the right host.
+                    "orders": if side == Side::Baseline { format!("{own}/users/1/orders") } else { format!("{own}/users/1/order") },
+                }),
+            )
+        } else {
+            (200, json!({"ok": true}))
+        })
+    });
+    let scenarios = workflow("name: Profile\nsteps:\n  - request: GET /profile\n");
+    let report = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &transport).await;
+    let step = &report.scenarios[0].steps[0];
+    let paths: Vec<&str> = step.differences.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["$.orders"], "the wrong path is a difference; the address alone is not");
+    let normalized = step.normalized.as_ref().expect("counts");
+    assert_eq!(normalized.address, 1, "only `self`");
+    assert_eq!(
+        normalized.points_at_baseline,
+        ["$.avatar"],
+        "`note` names another host and is left alone"
+    );
+    let warnings = as_json(&report)["policy"]["warnings"].to_string();
+    assert!(
+        warnings.contains("contain the baseline's address in 1 place") && warnings.contains("$.avatar"),
+        "{warnings}"
+    );
+}
+
+/// A redirect is compared by where it leads. Same place on each environment's own host: equal.
+/// Somewhere else: a difference, without `location` having been asked for.
+#[tokio::test]
+async fn a_redirect_is_compared_by_its_target() {
+    struct Redirects;
+    impl Transport for Redirects {
+        async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+            let own = if side == Side::Baseline {
+                "http://baseline.test"
+            } else {
+                "http://candidate.test"
+            };
+            let target = if request.url.ends_with("/old") {
+                format!("{own}/new")
+            } else if side == Side::Baseline {
+                format!("{own}/login")
+            } else {
+                "https://elsewhere.example/login".to_string()
+            };
+            Ok(RawResponse {
+                status: 302,
+                headers: vec![("location".into(), target)],
+                body: Vec::new(),
+                duration: Duration::from_millis(1),
+            })
+        }
+    }
+    let scenarios = workflow("workflows:\n  - name: Moved\n    steps:\n      - request: GET /old\n  - name: Hijacked\n    steps:\n      - request: GET /account\n");
+    let report = run(
+        &config("execution: { nondeterminism_check: off }\n"),
+        &scenarios,
+        &Arc::new(Redirects),
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report.scenarios[0].outcome,
+        Outcome::Unchanged,
+        "{:?}",
+        report.scenarios[0].steps[0].differences
+    );
+    assert_eq!(report.scenarios[1].outcome, Outcome::Changed);
+    assert!(report.scenarios[1].steps[0].differences[0].message.contains("elsewhere.example"));
 }
 
 // ───────────────────────────── scheduling: scenarios must not see each other ─────────────────────────────
@@ -509,6 +669,55 @@ async fn an_endpoint_that_is_random_on_both_sides_is_not_blamed_on_the_candidate
         "bounded: {} baseline requests",
         b.load(Ordering::SeqCst)
     );
+}
+
+/// A random answer that happens to agree is not a match. The two environments return the same
+/// value on the first request; the baseline returns another on the second. One agreeing sample
+/// of a response that varies proves nothing, and the result says so instead of "unchanged".
+#[tokio::test]
+async fn a_lucky_match_on_a_varying_response_is_inconclusive() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let transport = Scripted::new(move |side, request| {
+        if request.url.ends_with("/steady") {
+            return Ok((200, json!({"n": 1})));
+        }
+        let n = if side == Side::Baseline {
+            counter.fetch_add(1, Ordering::SeqCst)
+        } else {
+            0
+        };
+        Ok((200, json!({"pick": if n == 0 { "a" } else { "b" }, "fixed": true})))
+    });
+    let scenarios = workflow(
+        "workflows:\n  - name: Pick\n    steps:\n      - request: GET /pick\n  - name: Steady\n    steps:\n      - request: GET /steady\n",
+    );
+    let report = execute(&config(""), &scenarios, &transport).await;
+    let pick = &report.scenarios[0];
+    assert_eq!(pick.outcome, Outcome::Inconclusive, "{:?}", pick.reason);
+    let reason = pick.reason.clone().unwrap();
+    assert!(
+        reason.contains("$.pick") && !reason.contains("$.fixed") && reason.contains("not evidence"),
+        "{reason}"
+    );
+    assert_eq!(as_json(&report)["scenarios"][0]["noise_check"], "checked");
+    // A steady response is still a match, and the check costs it one extra baseline request.
+    assert_eq!(report.scenarios[1].outcome, Outcome::Unchanged);
+    assert_eq!(transport.lines(Side::Baseline).iter().filter(|l| l.ends_with("/steady")).count(), 2);
+    assert_eq!(
+        transport.lines(Side::Candidate).iter().filter(|l| l.ends_with("/steady")).count(),
+        1
+    );
+
+    // The old behaviour is still available, by name.
+    calls.store(0, Ordering::SeqCst);
+    let lenient = execute(
+        &config("execution: { nondeterminism_check: differences }\n"),
+        &scenarios,
+        &transport,
+    )
+    .await;
+    assert_eq!(lenient.scenarios[0].outcome, Outcome::Unchanged);
 }
 
 /// T9 — a changed scenario that was not checked for noise says so.

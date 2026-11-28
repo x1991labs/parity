@@ -116,6 +116,25 @@ pub fn matched_breakdown(report: &Report) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// One line on what the normalisation rules treated as equal. `None` when they decided nothing.
+pub fn normalized_line(report: &Report) -> Option<String> {
+    let n = &report.summary.normalized;
+    let mut parts = Vec::new();
+    if n.address > 0 {
+        parts.push(format!(
+            "{} that differ only by each environment's own address",
+            plural(n.address, "value", "values")
+        ));
+    }
+    if n.clock > 0 {
+        parts.push(format!("{} within the clock skew", plural(n.clock, "timestamp", "timestamps")));
+    }
+    if n.secrets > 0 {
+        parts.push(format!("{} named as secrets", plural(n.secrets, "value", "values")));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// One line on whether the environments started from the same state. `None` when there is nothing to say.
 pub fn state_line(report: &Report) -> Option<String> {
     let state = report.state.as_ref()?;

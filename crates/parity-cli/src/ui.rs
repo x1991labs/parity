@@ -436,6 +436,9 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     if let Some(breakdown) = render::matched_breakdown(report) {
         style.line(&format!("  {}", style.dim(&format!("unchanged: {breakdown}"))));
     }
+    if let Some(normalized) = render::normalized_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("treated as equal: {normalized}"))));
+    }
     if let Some(state) = render::state_line(report) {
         style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
     }

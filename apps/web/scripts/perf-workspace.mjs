@@ -292,11 +292,19 @@ async function measureRunPage(browser, url) {
     const all = [...document.querySelectorAll('[role="tablist"][aria-label="Outcome"] [role="tab"]')].find((tab) => tab.textContent.trim().startsWith('All'));
     all?.click();
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const listed = await page.evaluate(() => {
-    const all = [...document.querySelectorAll('[role="tablist"][aria-label="Outcome"] [role="tab"]')].find((tab) => tab.textContent.trim().startsWith('All'));
-    return Number((all?.textContent.match(/[\d,]+/) ?? ['0'])[0].replace(/,/g, ''));
-  });
+  // The list arrives in pages. Wait for the count to reach the whole run instead of reading it
+  // after a fixed pause: a pause that was long enough on one sample was too short on the next.
+  const readListed = () =>
+    page.evaluate(() => {
+      const all = [...document.querySelectorAll('[role="tablist"][aria-label="Outcome"] [role="tab"]')].find((tab) => tab.textContent.trim().startsWith('All'));
+      return Number((all?.textContent.match(/[\d,]+/) ?? ['0'])[0].replace(/,/g, ''));
+    });
+  let listed = 0;
+  for (let waited = 0; waited < 15000; waited += 250) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    listed = await readListed();
+    if (listed >= SCENARIOS) break;
+  }
   const initial = await counts();
 
   // Keyboard navigation: move down the list 30 times.

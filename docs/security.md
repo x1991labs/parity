@@ -46,7 +46,7 @@ There are four layers.
 
 `password`, `passwd`, `secret`, `token`, `apikey`, `accesskey`, `privatekey`, `authorization`, `cardnumber`, `cvv`, `cvc`, `ssn`
 
-So `api_key`, `clientSecret` and `refresh-token` are all covered. Query parameters with such names (and `key`, `signature`, `sig`) are redacted in recorded URLs, and credentials embedded in a URL are removed.
+So `api_key`, `clientSecret` and `refresh-token` are all covered. The plain-text answer of an endpoint whose path ends in such a name (`/user/gpg_key_token`) is withheld in the same way. Query parameters with such names (and `key`, `signature`, `sig`) are redacted in recorded URLs, and credentials embedded in a URL are removed.
 
 **3. Literal secret values.** Every value Parity knows to be a secret is scrubbed from every string in the report, wherever it turns up — in a body, a header, a URL or an error message. That covers every value substituted from `${ENV}` in `parity.yaml`, every credential in an `auth` block or URL, and `PARITY_TOKEN`. Values shorter than six characters are not scrubbed, because replacing them would corrupt unrelated text.
 

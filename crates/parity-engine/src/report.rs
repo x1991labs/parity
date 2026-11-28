@@ -176,6 +176,9 @@ pub struct StepResult {
     pub differences: Vec<Difference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extracted: Option<Extracted>,
+    /// What the normalisation rules treated as equal in this step. Absent when nothing was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized: Option<crate::diff::Normalized>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -308,6 +311,9 @@ pub struct Summary {
     /// How the unchanged scenarios break down. `unchanged` is their sum.
     #[serde(default)]
     pub matched: MatchedCounts,
+    /// Across the run: values that differed and were treated as equal by a normalisation rule.
+    #[serde(default, skip_serializing_if = "crate::diff::Normalized::is_empty")]
+    pub normalized: crate::diff::Normalized,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -385,6 +391,11 @@ impl Summary {
                 Outcome::Skipped => s.skipped += 1,
             }
             s.differences += scenario.difference_count();
+            for step in &scenario.steps {
+                if let Some(normalized) = &step.normalized {
+                    s.normalized.add(normalized);
+                }
+            }
         }
         s
     }
@@ -541,6 +552,14 @@ impl PolicyResult {
                 warnings.push(format!("{} skipped", plural(summary.skipped, "scenario was", "scenarios were")));
             }
         }
+        if !summary.normalized.points_at_baseline.is_empty() {
+            let places = &summary.normalized.points_at_baseline;
+            warnings.push(format!(
+                "the candidate's answers contain the baseline's address in {} (first: {}); the two answers are identical there, so nothing was reported as changed. If the candidate should refer to itself, that is a defect",
+                plural(places.len(), "place", "places"),
+                places[0]
+            ));
+        }
         if cancelled {
             violations.push("the run was cancelled before it finished".to_string());
             exit_code = exit::CANCELLED;
@@ -601,6 +620,7 @@ mod tests {
                 success: unchanged,
                 ..Default::default()
             },
+            normalized: Default::default(),
         }
     }
 

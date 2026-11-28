@@ -253,6 +253,72 @@ impl Correlation {
     }
 }
 
+// ───────────────────────────── what the rules equalised ─────────────────────────────
+
+/// Values that differed and were treated as equal because a normalisation rule says two
+/// environments differ there by construction. Counted so that a report shows how much the
+/// rules decided, instead of leaving it to be guessed from what is absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Normalized {
+    /// Timestamps within the configured clock skew of each other.
+    #[serde(default)]
+    pub clock: usize,
+    /// Values under a name that marks them as secrets.
+    #[serde(default)]
+    pub secrets: usize,
+    /// Strings that differ only by each environment's own address.
+    #[serde(default)]
+    pub address: usize,
+    /// Places where the two answers are *identical* and contain the baseline's address: the
+    /// candidate is pointing at the baseline. Equal strings are not a difference, so this is
+    /// reported as a warning rather than concealed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points_at_baseline: Vec<String>,
+}
+
+impl Normalized {
+    pub fn is_empty(&self) -> bool {
+        self.clock == 0 && self.secrets == 0 && self.address == 0 && self.points_at_baseline.is_empty()
+    }
+    pub fn add(&mut self, other: &Normalized) {
+        self.clock += other.clock;
+        self.secrets += other.secrets;
+        self.address += other.address;
+        for path in &other.points_at_baseline {
+            if self.points_at_baseline.len() < 20 && !self.points_at_baseline.contains(path) {
+                self.points_at_baseline.push(path.clone());
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The tally of the comparison in progress on this thread. A comparison is one synchronous
+    /// call, so nothing else can run on the thread while it is set.
+    static TALLY: std::cell::RefCell<Option<Normalized>> = const { std::cell::RefCell::new(None) };
+}
+
+fn tally(update: impl FnOnce(&mut Normalized)) {
+    TALLY.with(|cell| {
+        if let Some(counts) = cell.borrow_mut().as_mut() {
+            update(counts);
+        }
+    });
+}
+
+/// [`compare`], also saying what the normalisation rules equalised.
+pub fn compare_tallied(
+    baseline: &Observed,
+    candidate: &Observed,
+    rules: &CompiledComparison,
+    corr: &Correlation,
+) -> (Vec<Difference>, Normalized) {
+    TALLY.with(|cell| *cell.borrow_mut() = Some(Normalized::default()));
+    let differences = compare(baseline, candidate, rules, corr);
+    let counts = TALLY.with(|cell| cell.borrow_mut().take()).unwrap_or_default();
+    (differences, counts)
+}
+
 // ───────────────────────────── entry points ─────────────────────────────
 
 /// Compares two observed responses under `rules`.
@@ -306,9 +372,23 @@ fn compare_status(baseline: u16, candidate: u16, mode: StatusMode, out: &mut Vec
 }
 
 fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation, out: &mut Vec<Difference>) {
-    for name in &rules.headers {
+    // Where a redirect leads is the behaviour of a redirect. `Location` is compared whenever
+    // both sides redirect, whether or not it was asked for.
+    let redirect = |status: u16| (300..400).contains(&status);
+    let location = "location".to_string();
+    let mut names: Vec<&String> = rules.headers.iter().collect();
+    if redirect(baseline.status) && redirect(candidate.status) && !rules.headers.contains(&location) {
+        names.push(&location);
+    }
+    for name in names {
         match (baseline.header(name), candidate.header(name)) {
-            (Some(b), Some(c)) if !corr.strings_equal(b, c) && !rules.same_but_for_address(b, c) => out.push(Difference::new(
+            (Some(b), Some(c)) if b == c => {
+                if rules.points_at_baseline(b) {
+                    tally(|t| t.points_at_baseline.push(format!("header {name}")));
+                }
+            }
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) => tally(|t| t.address += 1),
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
                 DifferenceKind::HeaderChanged,
                 Location::Header,
                 name.clone(),
@@ -375,7 +455,9 @@ fn compare_bodies(
             }
         }
         (Text(b), Text(c)) => {
-            if !corr.strings_equal(b, c) && !rules.same_but_for_address(b, c) {
+            if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) {
+                tally(|t| t.address += 1);
+            } else if !corr.strings_equal(b, c) {
                 let at = first_difference(b, c);
                 out.push(Difference::new(
                     DifferenceKind::BodyChanged,
@@ -494,6 +576,9 @@ impl Walker<'_> {
             && type_name(b) == type_name(c)
             && matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key))
         {
+            if b != c && !self.probe {
+                tally(|t| t.secrets += 1);
+            }
             return;
         }
         match (b, c) {
@@ -506,7 +591,19 @@ impl Walker<'_> {
             }
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
-                if !self.corr.strings_equal(x, y) && !self.same_moment(x, y) && !self.rules.same_but_for_address(x, y) {
+                if self.corr.strings_equal(x, y) {
+                    if x == y && !self.probe && self.rules.points_at_baseline(x) {
+                        tally(|t| t.points_at_baseline.push(render(path)));
+                    }
+                } else if self.same_moment(x, y) {
+                    if !self.probe {
+                        tally(|t| t.clock += 1);
+                    }
+                } else if self.rules.same_but_for_address(x, y) {
+                    if !self.probe {
+                        tally(|t| t.address += 1);
+                    }
+                } else {
                     let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
                     self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                 }

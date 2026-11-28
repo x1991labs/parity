@@ -206,7 +206,7 @@ Two kinds of difference exist between any two servers, whatever their code, and 
 | Rule | What it treats as equal | What is still reported |
 |---|---|---|
 | `clock` | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart: each server stamped the same request with its own clock | Timestamps further apart; a value that stopped being a timestamp; a timestamp that appeared or disappeared |
-| `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own | A secret that is present on one side and missing or `null` on the other, or that changed type |
+| `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own. Also the plain-text body of an endpoint whose path ends in such a name (`/user/gpg_key_token`) | A secret that is present on one side and missing or `null` on the other, or that changed type |
 | `address` | Two strings that differ only by each environment's own address: `https://staging.example/orders/1` against `https://preview.example/orders/1`, in a JSON value, a compared header or a text body. An API that links to itself gives a different answer on every host it runs on | Anything else in the same string, and a link to a third place |
 
 Both are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, or changes the content of a secret without changing its type, is not detected while the rule is on. Turn either off:
@@ -229,7 +229,8 @@ Scenarios that make mutating requests are not replayed by default, because that 
 - If **every** difference in the scenario is nondeterministic, the scenario is **inconclusive** with reason `nondeterministic`, and the message lists the paths to ignore.
 - If some differences remain, the scenario is **changed**; the nondeterministic ones stay in the report, marked.
 - If differences remain, the **candidate** is then asked once more. A location where the candidate disagrees with its own earlier answer, and the baseline did not, is marked `candidate_varies`. It is still a change — the candidate became unstable there — but the two values shown are one sample of it, and the next run will show others. A read-only scenario costs one extra candidate request for this; a mutating one is checked only when `execution.replay_mutating` is set.
-- What this cannot see: a candidate that varies but happened to agree with the baseline on this run. An unchanged scenario is not replayed.
+- **A match is checked too.** A read-only scenario whose two answers agreed is asked of the baseline once more. If the baseline's second answer differs from its first, the scenario is **inconclusive**, not unchanged: one agreeing sample of a response that varies is not evidence that behaviour is the same. This costs one extra baseline request per read-only step; `execution.nondeterminism_check: differences` turns it off.
+- What this still cannot see: a response that varies slowly (a counter that moves once a minute), or a candidate that varies where the baseline does not and happened to agree this once. Two samples seconds apart show only what changes within seconds.
 - When the candidate is seen to vary, the baseline is asked up to four more times before the candidate is held responsible, because an endpoint that answers at random on both sides will have agreed with itself a few times by luck. This lowers the chance of a wrong attribution; it cannot remove it. An endpoint that flips a coin (measured: a 50% failure endpoint was still reported as changed in about 7% of runs) needs an `ignore` rule or an `exclude`.
 
 ```text
@@ -239,6 +240,20 @@ Scenarios that make mutating requests are not replayed by default, because that 
 ```
 
 Scenarios that mutate are never replayed, because replaying would change state. For those, add ignore rules yourself. Disable the check with `execution.nondeterminism_check: off`.
+
+## What the rules decided is counted
+
+Normalisation is a rule making a decision on your behalf, so every run says how often it did:
+
+```text
+  treated as equal: 1,109 values that differ only by each environment's own address · 14 timestamps within the clock skew · 2 values named as secrets
+```
+
+The same counts are in the report (`summary.normalized`, and `normalized` on each step). Three things address normalisation deliberately does **not** do:
+
+- **It does not equate links that differ beyond the address.** `https://staging.example/users/1/orders` against `https://preview.example/users/1/order` is a difference.
+- **It does not hide a candidate that points at the baseline.** If both answers contain the *baseline's* address, they are identical strings and so not a difference, but that is exactly what a candidate deployed with the wrong base URL looks like. The run carries a warning naming the first place it happens (`summary.normalized.points_at_baseline` lists them).
+- **It does not ignore redirects.** When both sides answer with a redirect, `Location` is compared whether or not you listed it under `headers`: the same path on each environment's own host is equal, anywhere else is a difference.
 
 ## "Excluded by rules"
 

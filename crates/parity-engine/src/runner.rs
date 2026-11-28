@@ -333,6 +333,7 @@ fn skipped_step(phase: Phase, step: &Step, reason: Option<String>) -> StepResult
         candidate: None,
         differences: Vec::new(),
         extracted: None,
+        normalized: None,
     }
 }
 
@@ -458,7 +459,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     // check ran is part of the result: a difference that was never checked is not the same claim.
     let mut noise_check = None;
     if difference_count > 0 && !cancelled_midway && abort.as_ref().map(|a| a.outcome != Outcome::Error).unwrap_or(true) {
-        noise_check = Some(if ctx.config.execution.nondeterminism_check != NondeterminismCheck::Auto {
+        noise_check = Some(if ctx.config.execution.nondeterminism_check == NondeterminismCheck::Off {
             NoiseCheck::Off
         } else if scenario.is_mutating() && !ctx.config.execution.replay_mutating {
             NoiseCheck::NotRunMutating
@@ -467,6 +468,25 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         } else {
             NoiseCheck::Failed
         });
+    }
+    // A match on a response that varies is not evidence that the behaviour is the same: the two
+    // answers agreed this once. So a read-only scenario that matched is asked again too.
+    let mut unstable_match: Vec<String> = Vec::new();
+    if difference_count == 0
+        && abort.is_none()
+        && !cancelled_midway
+        && !kept.is_empty()
+        && !scenario.is_mutating()
+        && ctx.config.execution.nondeterminism_check == NondeterminismCheck::Auto
+        && !ctx.options.dry_run
+    {
+        match baseline_stability(ctx, scenario, &scenario_rules, &kept).await {
+            Some(varied) => {
+                noise_check = Some(NoiseCheck::Checked);
+                unstable_match = varied;
+            }
+            None => noise_check = Some(NoiseCheck::Failed),
+        }
     }
     let deterministic = steps.iter().flat_map(|s| &s.differences).filter(|d| !d.nondeterministic).count();
     let noisy: Vec<String> = {
@@ -538,6 +558,15 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             Some(format!(
                 "Every difference also appears between two runs of the baseline, so it cannot be attributed to the candidate. Add ignore rules for: {}.",
                 noisy.join(", ")
+            )),
+        )
+    } else if !unstable_match.is_empty() {
+        (
+            Outcome::Inconclusive,
+            Some(ReasonCode::Nondeterministic),
+            Some(format!(
+                "Both environments gave the same answer, but the baseline answers this request differently from one moment to the next (at {}). One matching sample of a response that varies is not evidence that the behaviour is the same. Add ignore rules for those locations, or exclude the request.",
+                unstable_match.join(", ")
             )),
         )
     } else if let Some(a) = abort {
@@ -1110,6 +1139,19 @@ fn observe(raw: &RawResponse) -> Observed {
     }
 }
 
+/// Whether a request path ends in a name that marks its answer as a secret.
+fn secret_endpoint(path: &str) -> bool {
+    let last = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    !last.is_empty() && !last.contains('{') && crate::redact::is_default_sensitive_field(last)
+}
+
 fn response_record<T: Transport>(ctx: &Ctx<'_, T>, raw: &RawResponse, observed: &Observed) -> ResponseRecord {
     let limit = ctx.config.report.max_body_bytes;
     let truncated = raw.body.len() > limit;
@@ -1265,6 +1307,7 @@ async fn execute_step<T: Transport>(
         candidate: None,
         differences: Vec::new(),
         extracted: None,
+        normalized: None,
     };
     let done = |result: StepResult, abort: Option<Abort>| Executed {
         result,
@@ -1337,6 +1380,16 @@ async fn execute_step<T: Transport>(
     };
     result.baseline = Some(exchange(built_b.record, &raw_b, &observed_b));
     result.candidate = Some(exchange(built_c.record, &raw_c, &observed_c));
+    // An endpoint named like a secret that answers in plain text (`/user/gpg_key_token`) returns
+    // the secret itself, with no member name to mark it. It is withheld like one.
+    let secret_text = secret_endpoint(&step.request.path);
+    if secret_text {
+        for side in [&mut result.baseline, &mut result.candidate] {
+            if let Some(text) = side.as_mut().and_then(|e| e.response.as_mut()).and_then(|r| r.body_text.as_mut()) {
+                *text = crate::redact::REDACTED.to_string();
+            }
+        }
+    }
 
     let (observed_b, observed_c) = match (observed_b, observed_c) {
         (Some(b), Some(c)) => (b, c),
@@ -1488,7 +1541,26 @@ async fn execute_step<T: Transport>(
 
     // 5. Compare.
     if step.compare {
-        let mut differences = diff::compare(&observed_b, &observed_c, rules, corr);
+        let (mut differences, normalized) = diff::compare_tallied(&observed_b, &observed_c, rules, corr);
+        if !normalized.is_empty() {
+            result.normalized = Some(normalized);
+        }
+        if secret_text {
+            let both_present = matches!((&observed_b.body, &observed_c.body), (ObservedBody::Text(b), ObservedBody::Text(c)) if !b.trim().is_empty() && !c.trim().is_empty());
+            // Each environment issues its own: compared by presence, as a member named like a
+            // secret is. Whatever is still reported carries no value.
+            differences.retain(|d| {
+                !(rules.secrets_by_presence && both_present && d.location == diff::Location::Body && d.kind == DifferenceKind::BodyChanged)
+            });
+            for difference in differences.iter_mut().filter(|d| d.location == diff::Location::Body) {
+                for value in [&mut difference.baseline, &mut difference.candidate].into_iter().flatten() {
+                    if value.is_string() {
+                        *value = Value::String(crate::redact::REDACTED.to_string());
+                    }
+                }
+                difference.redacted = true;
+            }
+        }
         if let Some(list) = &step.expect_status {
             let (ok_b, ok_c) = (list.contains(&observed_b.status), list.contains(&observed_c.status));
             let wanted = list.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" or ");
@@ -1723,6 +1795,56 @@ async fn baseline_noise<T: Transport>(
         }
     }
     true
+}
+
+/// Asks the baseline once more for a read-only scenario and says where its answers differ from
+/// the first time. Empty: steady, as far as two samples show. `None`: the replay could not be made.
+async fn baseline_stability<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    rules: &CompiledComparison,
+    kept: &[Kept],
+) -> Option<Vec<String>> {
+    let env = &ctx.config.environments.baseline;
+    let mut vars = initial_vars(ctx, scenario, env);
+    let mut varied: Vec<String> = Vec::new();
+    for (step_index, (phase, step)) in phases(scenario).enumerate() {
+        if phase == Phase::Teardown || ctx.cancel.is_cancelled() {
+            break;
+        }
+        let built = build_request(ctx, scenario, step, env, &vars).ok()?;
+        let raw = send(ctx, Side::Baseline, &built.prepared, false).await.ok()?;
+        let replayed = observe(&raw);
+        for (name, spec) in &step.extract {
+            if let Some(value) = extract_value(&spec.from, &replayed) {
+                vars.insert(name.clone(), value);
+            }
+        }
+        let Some(original) = kept.iter().find(|k| k.step_index == step_index) else {
+            continue;
+        };
+        let step_rules = match &step.comparison {
+            Some(over) => {
+                let base = match &scenario.comparison {
+                    Some(s) => ctx.config.comparison.with(s),
+                    None => ctx.config.comparison.clone(),
+                };
+                base.with(over).compile().unwrap_or_else(|_| rules.clone())
+            }
+            None => rules.clone(),
+        };
+        for difference in diff::compare(&original.baseline, &replayed, &step_rules, &Correlation::default()) {
+            let place = match difference.location {
+                diff::Location::Status => "status".to_string(),
+                diff::Location::Header => format!("header {}", difference.path),
+                _ => generalise(&difference.path),
+            };
+            if !varied.contains(&place) && varied.len() < 12 {
+                varied.push(place);
+            }
+        }
+    }
+    Some(varied)
 }
 
 const CANDIDATE_VARIES: &str = " The candidate answered differently here when asked twice; the values are one sample.";

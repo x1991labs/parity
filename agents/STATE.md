@@ -8,16 +8,21 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 **`REMEDIATION.md` is the source of truth** for what is done, with the test that proves each
 row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting anything.
 
-- Phase 1 (correctness and trust): accepted by the owner.
-- Phase 2 (scenario discovery): done; measurements at the end of `REMEDIATION.md`. Awaiting the
-  owner's acceptance.
-- Phase 3 (distribution): **prepared, nothing published.** `distribution/`, `scripts/release/`,
-  `.github/workflows/release.yml`. Blocked on the owner for the release key, the licence text
-  and creating the public repository `x1991labs/parity-action`.
-- Phase 5 (managed execution): **specification only**, `MANAGED_EXECUTION.md`, awaiting the
-  owner's review of the decisions in its §14. No code. Do not implement before approval.
-- Phases 4 and 6: not started. Commercial model, onboarding targets and distribution
-  architecture as decided by the owner are recorded in `REMEDIATION.md`.
+- Phases 1 and 2: accepted by the owner.
+- Phase 3 (distribution): prepared and rehearsed on real Linux, macOS (arm64 and Intel) and
+  Windows runners. `x1991labs/parity-action` and `x1991labs/homebrew-tap` exist, **private**,
+  placeholder only. Nothing is published. Waiting on the founder for the signing key
+  (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
+- Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
+  drill). Nothing provisioned.
+- Phase 5 (managed execution): **specification revision 2 only.** The owner ruled that read-only
+  execution is not enough and nothing customer-controlled is reachable until the outbound path
+  is verified. Recommended path is an executor outside Cloudflare, which needs approval. No code.
+- Assisted proposals (`parity propose`): built, with an offline rule-based provider and a model
+  provider tested against a local stand-in. Never measured with a real model (no credentials).
+- Third-party benchmark: `scripts/bench-external.sh` (Gitea, go-httpbin, json-server in local
+  containers). It found defects the internal fixtures could not; see `REMEDIATION.md`.
+- Phase 6: not started. Pricing direction: Free, Pro $9.99/month for one user, Team per seat.
 
 Things learned the hard way in this programme
 
@@ -32,6 +37,11 @@ Things learned the hard way in this programme
   (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
   with the Docker VM; mount paths under the home directory.
 - Migration `20261128190000_parity_run_coverage` is in the repository and **applied nowhere**.
+- amd64-only container images do not run on this machine (no emulation). Use multi-arch images.
+- The hosted suite runs on real Postgres with `PARITY_TEST_DATABASE_URL=… npx vitest run
+  --no-file-parallelism`. Without that flag it fails wholesale and means nothing. Port 55439 on
+  this machine is another project's Postgres; use a different port.
+- Pushing to `main` cancels the Performance run in progress (same concurrency group).
 - The design is frozen. Text added to the workspace in this programme (run facts rows, the
   "bodies were not uploaded" message) uses existing components and styles only.
 

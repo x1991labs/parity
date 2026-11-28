@@ -550,6 +550,22 @@ fn address_forms(baseline: &str, candidate: &str) -> Option<Vec<(String, String)
 }
 
 impl CompiledComparison {
+    /// Whether a string names the baseline's address and not the candidate's. Only whole
+    /// addresses count (the base URL or the origin, followed by the end of the string or a
+    /// delimiter), so a host name that merely appears inside another word does not.
+    pub fn points_at_baseline(&self, text: &str) -> bool {
+        let Some(forms) = &self.addresses else { return false };
+        forms.iter().filter(|(b, _)| b.contains("://")).any(|(b, c)| {
+            !text.contains(c.as_str())
+                && text.match_indices(b.as_str()).any(|(at, _)| {
+                    text[at + b.len()..]
+                        .chars()
+                        .next()
+                        .map_or(true, |next| matches!(next, '/' | '?' | '#' | '"' | '\'' | ' ' | '>' | ')' | ','))
+                })
+        })
+    }
+
     /// Whether two strings differ only by each environment's own address.
     pub fn same_but_for_address(&self, baseline: &str, candidate: &str) -> bool {
         let Some(forms) = &self.addresses else { return false };
@@ -690,9 +706,15 @@ impl Default for Generation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NondeterminismCheck {
-    /// Re-run the baseline for changed, read-only scenarios to find fields that vary on their own.
+    /// Ask the baseline again for every read-only scenario: where the two environments differed,
+    /// to find differences that are the baseline's own variation; and where they matched, to
+    /// find matches that were luck. A response that varies from one moment to the next is not
+    /// evidence either way.
     #[default]
     Auto,
+    /// Ask again only where the two environments differed. A response that varies and happened
+    /// to match is then reported as unchanged.
+    Differences,
     Off,
 }
 
