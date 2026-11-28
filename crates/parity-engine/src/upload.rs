@@ -64,6 +64,11 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
             conflict.explanation = "two pieces of evidence disagree about one identifier; it is paired with neither".to_string();
         }
     }
+    if level == Disclosure::Outline {
+        for suggestion in &mut out.suggestions {
+            suggestion.example = None;
+        }
+    }
     // Longest first, so a label that contains another is replaced whole.
     labels.sort_by_key(|(label, _)| std::cmp::Reverse(label.len()));
     for scenario in &mut out.scenarios {

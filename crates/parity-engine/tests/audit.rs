@@ -1302,3 +1302,25 @@ async fn a_web_page_in_place_of_json_is_not_a_match() {
         report.policy.warnings
     );
 }
+
+/// A proposed rule shows one pair of values it would treat as equivalent. At the `outline`
+/// level of upload no value leaves the machine, so that pair does not either.
+#[tokio::test]
+async fn a_proposals_example_values_follow_the_upload_level() {
+    let transport = Scripted::new(|side, _| {
+        Ok((
+            200,
+            json!({"started_at": if side == Side::Baseline { "2026-11-28T10:00:00Z" } else { "2026-11-28T10:00:07Z" }}),
+        ))
+    });
+    let report = execute(&config(""), &workflow("name: Read\nsteps:\n  - request: GET /me\n"), &transport).await;
+    assert!(report.suggestions[0].example.is_some());
+    let differences = parity_engine::upload::disclose(&report, parity_engine::report::Disclosure::Differences);
+    assert!(
+        differences.suggestions[0].example.is_some(),
+        "a differing value is what this level uploads"
+    );
+    let outline = parity_engine::upload::disclose(&report, parity_engine::report::Disclosure::Outline);
+    assert!(outline.suggestions[0].example.is_none());
+    assert!(!serde_json::to_string(&outline).unwrap().contains("10:00:07"));
+}
