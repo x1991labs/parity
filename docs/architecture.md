@@ -1,4 +1,5 @@
 ---
+internal: true
 title: Architecture and decisions
 description: How Parity is put together, the decisions behind it, and the assumptions that were made along the way.
 order: 90

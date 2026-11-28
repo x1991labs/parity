@@ -20,7 +20,7 @@ export default function DemoProjectPage() {
         <h1 className="text-[18px] font-semibold tracking-[-0.015em] text-fg">{DEMO_PROJECT.name}</h1>
         <p className="mt-1 font-mono text-[12px] text-fg-3">github.com/{DEMO_PROJECT.repository}</p>
       </header>
-      <h2 className="mb-2 text-[12px] font-medium text-fg-2">Runs</h2>
+      <h2 className="sr-only">Runs</h2>
       {error ? (
         <EmptyState title="The demo data could not be loaded">{error}</EmptyState>
       ) : runs === null ? (
@@ -36,9 +36,6 @@ export default function DemoProjectPage() {
       ) : (
         <RunsTable runs={runs} hrefFor={(run) => `/demo/runs/${run.id}`} />
       )}
-      <p className="mt-4 max-w-2xl text-[12.5px] leading-relaxed text-fg-3">
-        Start with the most recent run: a release candidate with seven seeded regressions and one intentional change. Then look at the run where the candidate was unreachable — an environment error, not a behavioural result.
-      </p>
     </div>
   );
 }

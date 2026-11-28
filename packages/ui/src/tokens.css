@@ -25,6 +25,17 @@
   --x-fg-3: #67635b;
   --x-fg-inverse: #fbfaf7;
 
+  /*
+   * Brand. Violet is the candidate: the second bar of the mark, the candidate side
+   * of a comparison, and whatever is currently selected or focused. It never
+   * says changed / unchanged / failed; those keep the colours under Meaning.
+   */
+  --x-accent: #5746d8;
+  --x-selected: rgb(87 70 216 / 0.1);
+  /* The two sides of a difference. Neither tint says better or worse. */
+  --x-side-baseline: rgb(26 25 23 / 0.075);
+  --x-side-candidate: rgb(87 70 216 / 0.13);
+
   /* Meaning */
   --x-ok: #2a7046;
   --x-ok-soft: rgb(42 112 70 / 0.1);
@@ -36,8 +47,8 @@
   /* Interaction */
   --x-hover: rgb(26 25 23 / 0.045);
   --x-active: rgb(26 25 23 / 0.08);
-  --x-focus: rgb(26 25 23 / 0.55);
-  --x-selection: rgb(26 25 23 / 0.12);
+  --x-focus: var(--x-accent);
+  --x-selection: rgb(87 70 216 / 0.18);
 
   /* Shape and rhythm */
   --x-radius-sm: 4px;
@@ -67,6 +78,11 @@
   --x-fg-3: #93938e;
   --x-fg-inverse: #0a0a0b;
 
+  --x-accent: #a094ff;
+  --x-selected: rgb(160 148 255 / 0.16);
+  --x-side-baseline: rgb(255 255 255 / 0.09);
+  --x-side-candidate: rgb(160 148 255 / 0.2);
+
   --x-ok: #4cc38a;
   --x-ok-soft: rgb(76 195 138 / 0.12);
   --x-bad: #f2675f;
@@ -76,8 +92,8 @@
 
   --x-hover: rgb(255 255 255 / 0.05);
   --x-active: rgb(255 255 255 / 0.09);
-  --x-focus: rgb(255 255 255 / 0.6);
-  --x-selection: rgb(255 255 255 / 0.16);
+  --x-focus: var(--x-accent);
+  --x-selection: rgb(160 148 255 / 0.3);
 
   --x-shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.07), 0 12px 32px -8px rgb(0 0 0 / 0.7);
 }

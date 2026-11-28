@@ -1,6 +1,6 @@
 ---
 title: Security and data handling
-description: Where Parity runs, what leaves your machine, how reports are redacted, how mutating requests are guarded, and what the optional hosted workspace stores.
+description: Where Parity runs today and what is planned, what leaves your machine, how reports are redacted, how mutating requests are guarded, and what the hosted workspace stores.
 section: Reference
 order: 1
 ---
@@ -9,15 +9,26 @@ order: 1
 
 The short version:
 
-- The CLI runs on your machine or your CI runner and talks to your APIs directly. No account, no agent, no inbound access.
+- Today every comparison runs on your machine or your CI runner, and the CLI talks to your APIs directly. No account, no agent, no inbound access.
+- Managed cloud execution, where Parity runs the comparison for you, is planned and does not exist yet.
 - Nothing is sent to x1991 Labs unless you upload a report, and a report is redacted before it is written.
 - Mutating requests are only sent to local addresses unless you authorise them.
 
-## Customer-hosted execution
+## Where comparisons run
+
+| Mode | Status | Who sends the requests |
+|---|---|---|
+| Local | Available | The CLI on your machine |
+| CI | Available (the GitHub Action is pre-release) | The CLI on your CI runner |
+| Managed cloud execution | Planned, not available | The Parity service |
+
+The rest of this page describes local and CI execution, which is everything that exists today. Managed cloud execution will need the service to reach your environments and to hold credentials for them; its security model will be documented here before it is offered, and it will remain optional.
+
+### Local and CI execution
 
 `parity compare` makes HTTP requests from the process you started to the two URLs you configured. It makes no other network request: no telemetry, no update check, no licence check.
 
-The hosted workspace is a separate, optional service. It never receives credentials for your APIs and never connects to them. The only thing it can receive is a report file that your CLI chose to send, with `--upload` or `parity upload`, authenticated by a project token you created.
+The hosted workspace is a separate, optional service. Today it never receives credentials for your APIs and never connects to them. The only thing it can receive is a report file that your CLI chose to send, with `--upload` or `parity upload`, authenticated by a project token you created.
 
 Everything described in the rest of the documentation — comparing, generating scenarios, every report format, the GitHub Action — works without it.
 
@@ -162,4 +173,4 @@ Stated plainly, so that you can decide what to rely on:
 - Parity sends requests to whatever URLs the configuration names. Treat a `parity.yaml` from an untrusted source like any other script.
 - The hosted workspace is operated by x1991 Labs on third-party infrastructure; self-hosting it is not offered yet. If your results must not leave your network, do not upload them — the CLI and its HTML report do not need the hosted service.
 
-To report a vulnerability, use private vulnerability reporting on the [GitHub repository](https://github.com/x1991labs/parity/security) rather than a public issue.
+To report a vulnerability, write to `security@x1991labs.com`.

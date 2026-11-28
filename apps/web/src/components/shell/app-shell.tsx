@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Wordmark } from '@/components/site/wordmark';
 import { cn, CommandPalette, Dialog, Kbd, ToastProvider, useHotkeys, useTheme, type Command } from '@x1991/ui';
 
 export interface NavItem {
@@ -16,6 +17,9 @@ export interface NavItem {
 
 export interface NavGroup {
   title?: string;
+  /** Makes the title a link (and a palette command) of its own. */
+  href?: string;
+  shortcut?: string[];
   items: NavItem[];
 }
 
@@ -59,6 +63,7 @@ const SHORTCUTS: Array<{ group: string; items: Array<[string[], string]> }> = [
       [['G', 'P'], 'Go to projects'],
       [['G', 'D'], 'Go to documentation'],
       [['T'], 'Switch theme'],
+      [['S'], 'Show or hide the sidebar'],
       [['?'], 'This list'],
     ],
   },
@@ -79,18 +84,6 @@ const SHORTCUTS: Array<{ group: string; items: Array<[string[], string]> }> = [
     ],
   },
 ];
-
-function Wordmark() {
-  return (
-    <span className="flex items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-fg">
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden className="shrink-0">
-        <rect x="1.5" y="3" width="13" height="3.5" rx="1" fill="currentColor" />
-        <rect x="1.5" y="9.5" width="13" height="3.5" rx="1" fill="currentColor" opacity="0.38" />
-      </svg>
-      Parity
-    </span>
-  );
-}
 
 export interface AppShellProps {
   children: ReactNode;
@@ -116,6 +109,26 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
   const [menu, setMenu] = useState(false);
   const [registered, setRegistered] = useState<Record<string, Command[]>>({});
   const [crumbs, setCrumbs] = useState<Crumb[]>([]);
+  // The sidebar can be put away to give the comparison the whole window. The
+  // choice is remembered; it is read after mount so the static shell still matches.
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    try {
+      setCollapsed(window.localStorage.getItem('parity:sidebar') === 'collapsed');
+    } catch {
+      /* storage unavailable: keep the default */
+    }
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    setCollapsed((current) => {
+      try {
+        window.localStorage.setItem('parity:sidebar', current ? 'open' : 'collapsed');
+      } catch {
+        /* not persisted */
+      }
+      return !current;
+    });
+  }, []);
 
   const register = useCallback((id: string, list: Command[]) => setRegistered((current) => ({ ...current, [id]: list })), []);
   const unregister = useCallback((id: string) => setRegistered((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id))), []);
@@ -124,23 +137,28 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
   useEffect(() => setMenu(false), [pathname]);
 
   const allCommands = useMemo<Command[]>(() => {
-    const navigation: Command[] = nav.flatMap((group) => group.items.map((item) => ({ id: `nav:${item.href}`, title: item.label, group: group.title ?? 'Navigate', shortcut: item.shortcut, run: () => router.push(item.href) })));
+    const navigation: Command[] = nav.flatMap((group) => [
+      ...(group.title && group.href ? [{ id: `nav:${group.href}`, title: group.title, group: 'Navigate', shortcut: group.shortcut, run: () => router.push(group.href!) }] : []),
+      ...group.items.map((item) => ({ id: `nav:${item.href}`, title: item.label, group: group.title ?? 'Navigate', shortcut: item.shortcut, run: () => router.push(item.href) })),
+    ]);
     return [
       ...Object.values(registered).flat(),
       ...commands,
       ...navigation,
       { id: 'docs', title: 'Documentation', group: 'Help', shortcut: ['G', 'D'], run: () => router.push('/docs') },
       { id: 'shortcuts', title: 'Keyboard shortcuts', group: 'Help', shortcut: ['?'], run: () => setHelp(true) },
+      { id: 'sidebar', title: collapsed ? 'Show sidebar' : 'Hide sidebar', group: 'Appearance', shortcut: ['S'], run: toggleSidebar },
       { id: 'theme:light', title: 'Use light theme', group: 'Appearance', keywords: 'theme mode', run: () => theme.setChoice('light') },
       { id: 'theme:dark', title: 'Use dark theme', group: 'Appearance', keywords: 'theme mode', run: () => theme.setChoice('dark') },
       { id: 'theme:system', title: 'Match system theme', group: 'Appearance', keywords: 'theme mode auto', run: () => theme.setChoice('system') },
     ];
-  }, [nav, registered, commands, router, theme]);
+  }, [nav, registered, commands, router, theme, collapsed, toggleSidebar]);
 
   useHotkeys([
     { keys: 'mod+k', inInputs: true, handler: () => setPalette((v) => !v) },
     { keys: '?', handler: () => setHelp(true) },
     { keys: 't', handler: () => theme.cycle() },
+    { keys: 's', handler: toggleSidebar },
     { keys: 'g d', handler: () => router.push('/docs') },
     ...(projectsHref ? [{ keys: 'g p', handler: () => router.push(projectsHref) }] : []),
   ]);
@@ -151,20 +169,26 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
     <>
       <div className="flex h-11 items-center px-3.5">
         <Link href={home} className="rounded-[4px]">
-          <Wordmark />
+          <Wordmark size="app" />
         </Link>
       </div>
-      {workspace ? <div className="border-b border-line px-2.5 pb-2.5">{workspace}</div> : null}
+      {workspace ? <div className="px-2.5 pb-1">{workspace}</div> : null}
       <nav className="min-h-0 flex-1 overflow-auto px-2 py-2" aria-label="Workspace">
         {nav.map((group, index) => (
           <div key={group.title ?? index} className={index > 0 ? 'mt-4' : undefined}>
-            {group.title ? <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-[0.06em] text-fg-3">{group.title}</div> : null}
+            {group.title && group.href ? (
+              <Link href={group.href} aria-current={pathname === group.href ? 'page' : undefined} className={cn('flex h-7 items-center rounded-[5px] px-2 text-[13px]', pathname === group.href ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
+                {group.title}
+              </Link>
+            ) : group.title ? (
+              <div className="px-2 pb-1 text-[12px] text-fg-3">{group.title}</div>
+            ) : null}
             {group.items.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
                 aria-current={isActive(item) ? 'page' : undefined}
-                className={cn('flex h-7 items-center justify-between gap-2 rounded-[5px] px-2 text-[13px]', isActive(item) ? 'bg-active font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
+                className={cn('flex h-7 items-center justify-between gap-2 rounded-[5px] px-2 text-[13px]', group.title && group.href && 'pl-5', isActive(item) ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
               >
                 <span className="truncate">{item.label}</span>
                 {item.hint ? <span className="shrink-0 text-[11px] text-fg-2">{item.hint}</span> : null}
@@ -173,7 +197,7 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
           </div>
         ))}
       </nav>
-      <div className="border-t border-line p-2">
+      <div className="p-2">
         <Link href="/docs" className="flex h-7 items-center rounded-[5px] px-2 text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
           Documentation
         </Link>
@@ -183,7 +207,7 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
             {theme.choice}
           </span>
         </button>
-        {account ? <div className="mt-1 border-t border-line px-1 pt-2">{account}</div> : null}
+        {account ? <div className="mt-1 px-1 pt-1">{account}</div> : null}
       </div>
     </>
   );
@@ -191,8 +215,8 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
   return (
     <ShellContext.Provider value={context}>
       <ToastProvider>
-        <div className="grid h-dvh grid-cols-1 bg-bg md:grid-cols-[216px_minmax(0,1fr)]">
-          <aside className="hidden min-h-0 flex-col border-r border-line bg-surface md:flex">{sidebar}</aside>
+        <div className={cn('grid h-dvh grid-cols-1 bg-bg', !collapsed && 'md:grid-cols-[200px_minmax(0,1fr)]')}>
+          {collapsed ? null : <aside className="hidden min-h-0 flex-col border-r border-line bg-surface md:flex">{sidebar}</aside>}
           {menu ? (
             <div className="fixed inset-0 z-40 md:hidden">
               <button type="button" aria-label="Close menu" className="absolute inset-0 bg-[var(--x-overlay)]" onClick={() => setMenu(false)} />
@@ -204,6 +228,12 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
               <button type="button" aria-label="Open menu" onClick={() => setMenu(true)} className="-ml-1 flex h-7 w-7 items-center justify-center rounded-[5px] text-fg-2 hover:bg-hover md:hidden">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden>
                   <path d="M2 4h10M2 7h10M2 10h10" />
+                </svg>
+              </button>
+              <button type="button" onClick={toggleSidebar} aria-pressed={!collapsed} aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'} title={collapsed ? 'Show sidebar (S)' : 'Hide sidebar (S)'} className="-ml-2 hidden h-7 w-7 items-center justify-center rounded-[5px] text-fg-3 hover:bg-hover hover:text-fg md:flex">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden>
+                  <rect x="2" y="3" width="12" height="10" rx="2" />
+                  <path d="M6 3v10" />
                 </svg>
               </button>
               <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px]">
@@ -220,16 +250,15 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
                   </span>
                 ))}
               </nav>
-              <button type="button" onClick={() => setPalette(true)} className="ml-auto flex h-7 items-center gap-2 rounded-[var(--x-radius)] border border-line bg-raised pl-2.5 pr-1.5 text-[12.5px] text-fg-3 hover:border-line-strong hover:text-fg-2">
-                <span className="hidden sm:inline">Search or run a command</span>
-                <span className="sm:hidden">Search</span>
+              <button type="button" onClick={() => setPalette(true)} className="ml-auto flex h-7 items-center gap-2 rounded-[var(--x-radius)] pl-2.5 pr-1.5 text-[12.5px] text-fg-3 hover:bg-hover hover:text-fg-2">
+                <span>Search</span>
                 <span className="flex gap-0.5">
                   <Kbd>⌘</Kbd>
                   <Kbd>K</Kbd>
                 </span>
               </button>
             </div>
-            {banner ? <div className="shrink-0 border-b border-line bg-surface px-3 py-1.5 text-[12px] text-fg-2 md:px-5">{banner}</div> : null}
+            {banner ? <div className="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-fg-3 md:px-5">{banner}</div> : null}
             <main className="min-h-0 flex-1 overflow-auto">{children}</main>
           </div>
         </div>

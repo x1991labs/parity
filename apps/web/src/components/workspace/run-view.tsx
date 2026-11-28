@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Badge, cn, Kbd, StatusDot, useHotkeys, useToast } from '@x1991/ui';
+import { Badge, cn, StatusDot, useHotkeys, useToast } from '@x1991/ui';
 import { ScenarioDetailView } from './scenario-detail';
 import { filterScenarios, ScenarioList, type ScenarioFilter, type ScenarioListHandle } from './scenario-list';
 import {
@@ -39,90 +39,37 @@ function Revision({ repository, revision }: { repository?: string; revision?: st
   );
 }
 
-function Count({ value, label, tone }: { value: number; label: string; tone?: 'bad' | 'warn' | 'ok' }) {
-  const color = value === 0 || !tone ? 'text-fg-2' : tone === 'bad' ? 'text-bad' : tone === 'warn' ? 'text-warn' : 'text-ok';
-  return (
-    <span className="inline-flex items-baseline gap-1.5">
-      <span className={cn('tabular text-[13px] font-medium', color)}>{value.toLocaleString('en')}</span>
-      <span className="text-[12px] text-fg-3">{label}</span>
-    </span>
-  );
-}
-
-/** The facts of a run, in one dense block: verdict, what was compared, how it went. */
+/** One line: the verdict, what was compared and when. Everything else is under Details. */
 export function RunHeader({ run, aside, embedded }: { run: RunMeta; aside?: ReactNode; embedded?: boolean }) {
   const Heading = embedded ? 'h2' : 'h1';
   const pr = pullRequestUrl(run.repository, run.pullRequest);
-  const compare = compareUrl(run.repository, run.baseline.revision, run.candidate.revision);
   const s = run.summary;
   return (
-    <header className="border-b border-line px-5 py-3">
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <StatusDot tone={run.verdict === 'pass' ? 'ok' : s.changed > 0 ? 'bad' : 'warn'} label={run.verdict === 'pass' ? 'Passed' : 'Failed'} />
-            <Heading className="truncate text-[14px] font-semibold tracking-[-0.005em] text-fg">{runHeadline(s, run.cancelled)}</Heading>
-          </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fg-2">
-            {run.pullRequest ? (
-              pr ? (
-                <a href={pr} target="_blank" rel="noreferrer noopener" className="x-link text-fg">
-                  Pull request #{run.pullRequest}
-                </a>
-              ) : (
-                <span className="text-fg">Pull request #{run.pullRequest}</span>
-              )
-            ) : null}
-            {run.ref && !run.ref.startsWith('refs/pull/') ? <span className="font-mono text-[11.5px] text-fg-2">{run.ref.replace(/^refs\/heads\//, '')}</span> : null}
-            <span className="inline-flex items-center gap-1.5">
-              <Revision repository={run.repository} revision={run.baseline.revision} />
-              <span className="text-fg-3">→</span>
-              <Revision repository={run.repository} revision={run.candidate.revision} />
-            </span>
-            {compare ? (
-              <a href={compare} target="_blank" rel="noreferrer noopener" className="x-link text-fg-3 hover:text-fg-2">
-                compare
-              </a>
-            ) : null}
-            <span className="text-fg-3">·</span>
-            <time dateTime={run.startedAt} title={absoluteTime(run.startedAt)} suppressHydrationWarning>
-              {relativeTime(run.startedAt)}
-            </time>
-            <span className="text-fg-3">·</span>
-            <span className="tabular">{formatDuration(run.durationMs)}</span>
-            {run.workflowRunUrl && /^https:\/\/github\.com\//.test(run.workflowRunUrl) ? (
-              <>
-                <span className="text-fg-3">·</span>
-                <a href={run.workflowRunUrl} target="_blank" rel="noreferrer noopener" className="x-link text-fg-3 hover:text-fg-2">
-                  workflow run
-                </a>
-              </>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-          <Count value={s.changed} label="changed" tone="bad" />
-          <Count value={s.errors} label={s.errors === 1 ? 'error' : 'errors'} tone="warn" />
-          <Count value={s.inconclusive} label="inconclusive" tone="warn" />
-          <Count value={s.unchanged} label="unchanged" />
-          {s.skipped > 0 ? <Count value={s.skipped} label="skipped" /> : null}
-          {aside}
-        </div>
+    <header className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2">
+      <div className="flex min-w-0 items-center gap-2">
+        <StatusDot tone={run.verdict === 'pass' ? 'ok' : s.changed > 0 ? 'bad' : 'warn'} label={run.verdict === 'pass' ? 'Passed' : 'Failed'} />
+        <Heading className="truncate text-[13.5px] font-medium text-fg">{runHeadline(s, run.cancelled)}</Heading>
       </div>
-      {run.violations.length > 0 || run.warnings.length > 0 ? (
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
-          {run.violations.map((v) => (
-            <span key={v} className="text-fg-2">
-              <span className="text-bad">Policy</span> · {v}
-            </span>
-          ))}
-          {run.warnings.map((w) => (
-            <span key={w} className="text-fg-3">
-              Note · {w}
-            </span>
-          ))}
-        </div>
-      ) : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-[12px] text-fg-2">
+        {run.pullRequest ? (
+          pr ? (
+            <a href={pr} target="_blank" rel="noreferrer noopener" className="x-link">
+              #{run.pullRequest}
+            </a>
+          ) : (
+            <span>#{run.pullRequest}</span>
+          )
+        ) : null}
+        <span className="inline-flex items-center gap-1.5">
+          <Revision repository={run.repository} revision={run.baseline.revision} />
+          <span className="text-fg-3">→</span>
+          <Revision repository={run.repository} revision={run.candidate.revision} />
+        </span>
+        <time className="text-fg-3" dateTime={run.startedAt} title={absoluteTime(run.startedAt)} suppressHydrationWarning>
+          {relativeTime(run.startedAt)}
+        </time>
+      </div>
+      <div className="ml-auto flex items-center gap-3">{aside}</div>
     </header>
   );
 }
@@ -135,6 +82,12 @@ function RunFacts({ run }: { run: RunMeta }) {
     ['Configuration', <span key="f" className="break-all font-mono text-[11.5px]" title={run.configFingerprint}>{run.configFingerprint.slice(0, 19)}</span>],
     ['Engine', <span key="v" className="font-mono text-[11.5px]">parity {run.toolVersion}</span>],
     ['Run', <span key="r" className="break-all font-mono text-[11.5px]">{run.runId}</span>],
+    ['Duration', <span key="d" className="tabular">{formatDuration(run.durationMs)}</span>],
+    ...(run.ref ? [['Ref', <span key="ref" className="break-all font-mono text-[11.5px]">{run.ref.replace(/^refs\/heads\//, '')}</span>] as [string, ReactNode]] : []),
+    ...(compareUrl(run.repository, run.baseline.revision, run.candidate.revision) ? [['Compare', <a key="cmp" href={compareUrl(run.repository, run.baseline.revision, run.candidate.revision)} target="_blank" rel="noreferrer noopener" className="x-link">Open on GitHub</a>] as [string, ReactNode]] : []),
+    ...(run.workflowRunUrl && /^https:\/\/github\.com\//.test(run.workflowRunUrl) ? [['Workflow run', <a key="wf" href={run.workflowRunUrl} target="_blank" rel="noreferrer noopener" className="x-link">Open on GitHub</a>] as [string, ReactNode]] : []),
+    ...(run.violations.length > 0 ? [['Policy', <span key="p">{run.violations.join('; ')}</span>] as [string, ReactNode]] : []),
+    ...(run.warnings.length > 0 ? [['Warnings', <span key="w">{run.warnings.join('; ')}</span>] as [string, ReactNode]] : []),
   ];
   return (
     <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px]">
@@ -318,23 +271,23 @@ export function RunView({ source, initialScenarioId, onScenarioChange, headerAsi
                 <span className={cn('tabular font-medium', reviewTotals.unreviewed > 0 ? 'text-fg' : 'text-ok')}>{reviewTotals.total - reviewTotals.unreviewed}</span>/{reviewTotals.total} reviewed
               </span>
             ) : null}
-            <button type="button" onClick={() => setShowFacts((v) => !v)} aria-expanded={showFacts} className="flex h-6 items-center gap-1.5 rounded-[5px] px-1.5 text-[12px] text-fg-2 hover:bg-hover hover:text-fg">
-              Details <Kbd>i</Kbd>
+            <button type="button" onClick={() => setShowFacts((v) => !v)} aria-expanded={showFacts} title="Run details (I)" className="flex h-6 items-center rounded-[5px] px-1.5 text-[12px] text-fg-2 hover:bg-hover hover:text-fg">
+              Details
             </button>
             {headerAside}
           </span>
         }
       />
       {showFacts ? (
-        <div className="border-b border-line bg-surface px-5 py-3">
+        <div className="border-b border-line px-5 py-3">
           <RunFacts run={source.run} />
         </div>
       ) : null}
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(260px,340px)_minmax(0,1fr)]">
-        <aside className={cn('min-h-0 border-line md:border-r', mobilePane === 'detail' ? 'hidden md:block' : 'block')}>
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(260px,320px)_minmax(0,1fr)]">
+        <aside className={cn('min-h-0 border-line bg-surface md:border-r', mobilePane === 'detail' ? 'hidden md:block' : 'block')}>
           <ScenarioList ref={list} rows={rows} visible={visible} filter={filter} onFilter={setFilter} selectedId={selectedId} onSelect={(id) => select(id)} />
         </aside>
-        <div ref={detailPane} className={cn('min-h-0 overflow-auto', mobilePane === 'list' ? 'hidden md:block' : 'block')}>
+        <div ref={detailPane} className={cn('@container min-h-0 overflow-auto', mobilePane === 'list' ? 'hidden md:block' : 'block')}>
           <button type="button" onClick={() => setMobilePane('list')} className="m-3 flex h-7 items-center rounded-[var(--x-radius)] border border-line px-2.5 text-[12.5px] text-fg-2 md:hidden">
             ← Scenarios
           </button>

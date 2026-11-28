@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Button, Dialog, EmptyState, Field, Input, Skeleton, StatusDot, Textarea, useToast } from '@x1991/ui';
+import { Button, buttonClass, Dialog, EmptyState, Field, Input, Skeleton, StatusDot, Textarea, useToast } from '@x1991/ui';
 import { useCommands, useCrumbs } from '@/components/shell/app-shell';
 import { relativeTime, runHeadline, shortRevision } from '@/components/workspace/model';
 import { api, paths } from '@/lib/api-client';
@@ -38,7 +38,6 @@ function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => voi
       open={open}
       onClose={onClose}
       title="New project"
-      description="A project is one API. Its runs come from the CLI or from CI."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -60,7 +59,7 @@ function NewProjectDialog({ open, onClose }: { open: boolean; onClose: () => voi
         <Field label="Name" htmlFor="np-name">
           <Input id="np-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="shop-api" autoFocus maxLength={80} />
         </Field>
-        <Field label="Repository" htmlFor="np-repo" hint="Optional. Used to link revisions and pull requests.">
+        <Field label="Repository" htmlFor="np-repo">
           <Input id="np-repo" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="https://github.com/acme/shop-api" inputMode="url" />
         </Field>
         <Field label="Description" htmlFor="np-desc">
@@ -79,7 +78,7 @@ function ProjectRow({ project }: { project: ProjectListItem }) {
     <Link href={`/app/projects/${project.slug}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-1 border-b border-line px-3.5 py-3 last:border-b-0 hover:bg-hover md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.6fr)_110px]">
       <span className="min-w-0">
         <span className="block truncate text-[13.5px] font-medium text-fg">{project.name}</span>
-        <span className="block truncate font-mono text-[11.5px] text-fg-3">{project.repository_url?.replace(/^https?:\/\//, '') ?? 'no repository linked'}</span>
+        {project.repository_url ? <span className="block truncate font-mono text-[11.5px] text-fg-3">{project.repository_url.replace(/^https?:\/\//, '')}</span> : null}
       </span>
       <span className="hidden min-w-0 items-center gap-2 md:flex">
         <StatusDot tone={tone} shape={run ? 'filled' : 'dash'} />
@@ -138,21 +137,18 @@ export default function ProjectsPage() {
         <EmptyState
           title="No projects yet"
           action={
-            canCreate ? (
-              <Button variant="primary" onClick={() => setCreating(true)}>
-                New project
-              </Button>
-            ) : undefined
+            <>
+              {canCreate ? (
+                <Button variant="primary" onClick={() => setCreating(true)}>
+                  New project
+                </Button>
+              ) : null}
+              <Link href="/docs/hosted-workspace" className={buttonClass('ghost')}>
+                How uploads work
+              </Link>
+            </>
           }
-        >
-          <p>A project collects the comparison runs of one API. Create one, add a project token to your CI, and each pull request&rsquo;s behavioural diff will appear here.</p>
-          <p className="mt-2">
-            Parity itself runs on your machine or CI runner; this workspace only receives the redacted result.{' '}
-            <Link href="/docs/hosted-workspace" className="x-link text-fg">
-              How uploads work
-            </Link>
-          </p>
-        </EmptyState>
+        />
       ) : (
         <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
           {data.projects.map((project) => (

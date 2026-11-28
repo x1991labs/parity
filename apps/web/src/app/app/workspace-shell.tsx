@@ -23,7 +23,7 @@ function DevSignIn({ onDone }: { onDone: () => void }) {
       <div className="w-full max-w-sm">
         <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-fg">Development sign-in</h1>
         <p className="mt-1.5 text-[13px] leading-relaxed text-fg-2">
-          This instance uses local identities (<code className="font-mono text-[12px]">PARITY_AUTH=local</code>). There are no passwords; choose who to be. Run <code className="font-mono text-[12px]">npm run seed</code> first to create the demo workspace.
+          Local identities (<code className="font-mono text-[12px]">PARITY_AUTH=local</code>). Run <code className="font-mono text-[12px]">npm run seed</code> first.
         </p>
         <div className="mt-4 overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
           {error ? <p className="p-3 text-[13px] text-bad">{describeError(error)}</p> : null}
@@ -66,8 +66,7 @@ function NeedsOrganization({ me }: { me: MeResponse }) {
   return (
     <Centered>
       <div className="w-full max-w-md">
-        <h1 className="text-[16px] font-semibold tracking-[-0.01em] text-fg">Choose a workspace</h1>
-        <p className="mb-5 mt-1.5 text-[13px] leading-relaxed text-fg-2">A Parity workspace is an organisation. Projects, run history and reviews belong to it, and the people in it are managed in one place for every x1991 Labs product.</p>
+        <h1 className="mb-5 text-[16px] font-semibold tracking-[-0.01em] text-fg">Choose a workspace</h1>
         {me.auth_mode === 'clerk' ? (
           <OrganizationList hidePersonal afterSelectOrganizationUrl="/app" afterCreateOrganizationUrl="/app" />
         ) : (
@@ -89,21 +88,18 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
   const nav = useMemo<NavGroup[]>(
     () => [
-      { items: [{ label: 'Projects', href: '/app', shortcut: ['G', 'P'] }] },
-      ...(projects?.projects.length
-        ? [
-            {
-              title: 'Projects',
-              items: projects.projects.map((project) => ({
-                label: project.name,
-                href: `/app/projects/${project.slug}`,
-                prefix: true,
-                hint: project.unreviewed_changes > 0 ? String(project.unreviewed_changes) : undefined,
-              })),
-            },
-          ]
-        : []),
-      { title: 'Workspace', items: [{ label: 'Settings', href: '/app/settings', prefix: true }] },
+      {
+        title: 'Projects',
+        href: '/app',
+        shortcut: ['G', 'P'],
+        items: (projects?.projects ?? []).map((project) => ({
+          label: project.name,
+          href: `/app/projects/${project.slug}`,
+          prefix: true,
+          hint: project.unreviewed_changes > 0 ? String(project.unreviewed_changes) : undefined,
+        })),
+      },
+      { items: [{ label: 'Settings', href: '/app/settings', prefix: true }] },
     ],
     [projects],
   );
@@ -176,9 +172,9 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         banner={
           org.plan === 'free' ? (
             <span>
-              Free plan: one project, seven days of history, read-only review.{' '}
+              Free plan: read-only review, 7 days of history.{' '}
               <Link href="/app/settings?tab=billing" className="x-link text-fg">
-                See plans
+                Upgrade
               </Link>
             </span>
           ) : undefined

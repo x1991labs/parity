@@ -1,6 +1,6 @@
 # Parity
 
-**Your code changed. Did its behaviour?**
+**Behavioural testing for modern software teams**
 
 Parity compares how two versions of an API actually behave and reports the differences before
 they reach production. Think of a Git diff, for behaviour instead of source.

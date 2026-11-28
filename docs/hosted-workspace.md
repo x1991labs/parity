@@ -11,7 +11,7 @@ The CLI does the comparing and needs no account. The hosted workspace is an opti
 
 You can try it on demonstration data, without an account, at [parity.x1991labs.com/demo](https://parity.x1991labs.com/demo).
 
-Parity is pre-release. Billing is not live (test mode only) and plans may change; see [pricing](https://parity.x1991labs.com/pricing).
+Parity is pre-release: **the hosted workspace is not open for sign-up yet**, and uploads are not accepted by the public service. Billing is not live (test mode only) and plans may change; see [pricing](https://parity.x1991labs.com/pricing). This page describes the workspace as it is built.
 
 ## What it adds
 
@@ -51,7 +51,7 @@ The report is uploaded after the comparison finishes and its link is printed. Or
 parity upload .parity/report.json
 ```
 
-With the GitHub Action, pass the token as an input:
+With the GitHub Action (pre-release, see [GitHub Actions](./github-actions.md#status)), pass the token as an input:
 
 ```yaml
 - name: Check API behaviour
@@ -106,4 +106,3 @@ When an earlier classification exists for the same scenario under a different sc
 
 ## API
 
-The ingestion endpoint and the rest of the hosted API are described in the [hosted API reference](./reference/hosted-api.md).

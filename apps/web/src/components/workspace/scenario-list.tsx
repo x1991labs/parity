@@ -109,7 +109,7 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-line p-2">
+      <div className="p-2 pb-1.5">
         <div className="relative">
           <input
             ref={search}
@@ -124,7 +124,7 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
             placeholder="Filter scenarios"
             aria-label="Filter scenarios"
             spellCheck={false}
-            className="h-7 w-full rounded-[var(--x-radius)] border border-line bg-raised pl-2.5 pr-8 text-[12.5px] text-fg placeholder:text-fg-3 focus:border-fg-3 focus:outline-none"
+            className="h-7 w-full rounded-[var(--x-radius)] border border-transparent bg-hover pl-2.5 pr-8 text-[12.5px] text-fg placeholder:text-fg-3 focus:border-accent focus:bg-raised focus:outline-none"
           />
           <Kbd className="absolute right-1.5 top-1/2 -translate-y-1/2">/</Kbd>
         </div>
@@ -139,7 +139,7 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
                 role="tab"
                 aria-selected={active}
                 onClick={() => onFilter({ ...filter, outcome: tab })}
-                className={cn('flex h-6 items-center gap-1.5 rounded-[5px] px-1.5 text-[12px]', active ? 'bg-active text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
+                className={cn('flex h-6 items-center gap-1.5 rounded-[5px] px-1.5 text-[12px]', active ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
               >
                 {tab === 'all' ? 'All' : OUTCOME_LABEL[tab]}
                 <span className={cn('tabular text-[11px]', active ? 'text-fg-2' : 'text-fg-3')}>{counts[tab].toLocaleString('en')}</span>
@@ -147,22 +147,6 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
             );
           })}
         </div>
-        {reviewable ? (
-          <div className="mt-1.5 flex items-center gap-0.5 text-[11.5px] text-fg-3">
-            <span className="mr-1">Review</span>
-            {(['any', 'unreviewed', 'reviewed'] as ReviewFilter[]).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={filter.review === value}
-                onClick={() => onFilter({ ...filter, review: value })}
-                className={cn('h-5 rounded-[4px] px-1.5', filter.review === value ? 'bg-active text-fg' : 'hover:bg-hover hover:text-fg-2')}
-              >
-                {value === 'any' ? 'Any' : value === 'unreviewed' ? 'Needs review' : 'Reviewed'}
-              </button>
-            ))}
-          </div>
-        ) : null}
       </div>
 
       <div ref={parent} className="min-h-0 flex-1 overflow-auto" role="listbox" aria-label="Scenarios" tabIndex={-1}>
@@ -190,7 +174,7 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
                   onClick={() => onSelect(row.id)}
                   title={row.name}
                   style={{ position: 'absolute', top: 0, left: 0, right: 0, height: ROW_HEIGHT, transform: `translateY(${virtual.start}px)` }}
-                  className={cn('flex items-center gap-2 border-b border-line px-3 text-left text-[12.5px]', selected ? 'bg-active text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
+                  className={cn('flex items-center gap-2 px-3 text-left text-[12.5px]', selected ? 'bg-selected text-fg shadow-[inset_2px_0_0_var(--x-accent)]' : 'text-fg-2 hover:bg-hover hover:text-fg')}
                 >
                   <StatusDot tone={outcomeTone(row.outcome)} shape={outcomeShape(row.outcome)} label={OUTCOME_LABEL[row.outcome]} />
                   <span className={cn('min-w-0 flex-1 truncate', (row.outcome === 'changed' || selected) && 'text-fg')}>{row.name}</span>
@@ -207,14 +191,24 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
           </div>
         )}
       </div>
-      <div className="flex items-center justify-between border-t border-line px-3 py-1.5 text-[11.5px] text-fg-3">
+      <div className="flex h-8 items-center justify-between gap-3 px-3 text-[11.5px] text-fg-3">
         <span className="tabular">
           {visible.length.toLocaleString('en')} of {rows.length.toLocaleString('en')}
         </span>
-        <span className="flex items-center gap-1">
-          <Kbd>j</Kbd>
-          <Kbd>k</Kbd> move
-        </span>
+        {reviewable ? (
+          <select
+            aria-label="Review state"
+            title="Filter by review state (U toggles needs review)"
+            value={filter.review}
+            onChange={(event) => onFilter({ ...filter, review: event.target.value as ReviewFilter })}
+            className={cn('h-6 appearance-none rounded-[5px] bg-[length:9px] bg-[right_4px_center] bg-no-repeat pl-1.5 pr-4 text-right text-[11.5px] hover:bg-hover', filter.review === 'any' ? 'text-fg-3' : 'text-fg')}
+            style={{ backgroundImage: 'var(--x-chevron)' }}
+          >
+            <option value="any">Any review state</option>
+            <option value="unreviewed">Needs review</option>
+            <option value="reviewed">Reviewed</option>
+          </select>
+        ) : null}
       </div>
     </div>
   );

@@ -28,6 +28,64 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 - (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
   `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 
+## Awaiting owner's visual sign-off before deploy (2026-11-28)
+
+The redesign below is approved and committed. The owner will look at the exported homepage and
+run-view screenshots once more; deploy the pre-release site (`env.site`) only after that. After
+deployment the owner wants effort on: managed cloud execution, CLI binary distribution,
+production security and commercial readiness. **No further redesign** unless a concrete
+usability problem is identified.
+
+- Diff tints name the side (`--x-side-baseline` ink, `--x-side-candidate` violet), never
+  red/green: a candidate value is not correct because it is new.
+- `node scripts/package-shop-api-example.mjs` builds the standalone Shop API example
+  (`dist/`, MIT-licensed, allowlisted files, refuses to package anything that points into the
+  product tree). Nothing is published; the licence choice needs the owner's confirmation.
+
+
+- **Homepage redesign and workspace copy pass.** Uncommitted in the working tree; the live
+  `parity.x1991labs.com` still serves the previous page. The owner must approve before any deploy.
+  - Homepage (`apps/web/src/app/(site)/page.tsx`, `landing.css`,
+    `components/site/product-visuals.tsx`): left-aligned editorial layout after the owner's
+    brief — definition, one large product visual, philosophy, four feature sections each shown
+    through a static rendering of the real interface, changelog (`src/lib/changelog.ts`), closing
+    action. Headline and supporting copy are the owner's wording (`SITE.tagline`,
+    `SITE.description`); do not reword them. No eyebrows, pills, gradients, bento grids, centred
+    hero or two-tone headline. Every value in the visuals is copied from
+    `fixtures/reports/07-pr-128-release.json` and the demo index; keep it that way.
+  - The embedded interactive viewer was removed from the homepage (it lives at `/demo`).
+  - Public-site chrome (`components/site/site.css`, header, footer) uses px sizes and its own
+    `.p-*` classes: unlayered CSS outranks Tailwind utilities, so do not mix `md:hidden` with them.
+  - Workspace: explanatory paragraphs, redundant subtitles, badges and keyboard hints removed
+    (owner's "every visible element must earn its place" brief). Security and data-loss warnings
+    stayed. Policy text moved into run Details; sidebar "Projects" is now the group link.
+  - Changelog entries must describe things that are in the repository on the stated date; work
+    that lands together is one entry.
+  - Pricing and documentation use the same type scale and grid as the homepage (`.p-*`, `.pr-*`,
+    `.d-*` in `components/site/site.css`); the mark's candidate bar is `--x-accent` everywhere,
+    including the workspace and the demo.
+  - Before launch the header has no button: the hero's "Explore the demo" link is the one path to
+    the demo. Homepage copy must not describe Parity as local-only — managed cloud execution is
+    named as planned and must stay labelled that way until it exists.
+
+  - **Craft pass (third round).** Run view: one-line run header, workflow collapsed to the
+    selected step, diff first-class (red/green sides, unchanged lines folded to one line of
+    context), review actions appear inside the difference being reviewed, review rail beside the
+    diff when the pane is ≥1040px, scenario details behind a disclosure. Sidebar is 200px and
+    collapsible (`S`, remembered in `localStorage`). Selection and focus use `--x-accent` /
+    `--x-selected`; `.x-side` puts the mark's two bars beside every Baseline/Candidate label.
+  - Homepage visual is one regression (four matching statuses, then the two differing values),
+    not a dashboard. Pricing is one comparison (`PLAN_ROWS` in `pricing-data.ts`, which must
+    mirror `server/entitlements.ts`).
+  - **Commercial consistency.** Parity is proprietary freemium. Public docs no longer tell anyone
+    to clone or build the private repository; installation says the CLI is not distributed yet.
+    `docs/architecture.md` and `docs/reference/hosted-api.md` carry `internal: true` and are not
+    published. Links that leave `docs/` render as plain text. No public page links to GitHub.
+    Managed cloud execution is described as planned everywhere (homepage, pricing, security).
+    Vulnerability reports go to `security@x1991labs.com` (catch-all mail routing).
+  - Clerk's bot protection sets third-party cookies and costs Lighthouse best-practices points on
+    `/app`. The owner said not to disable it; see `apps/web/PERFORMANCE.md`.
+
 ## Working and verified
 
 - **Performance budgets** — see `apps/web/PERFORMANCE.md`. Public pages at Lighthouse

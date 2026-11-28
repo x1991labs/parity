@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { buttonClass, cn, useTheme, type ThemeChoice } from '@x1991/ui';
+import { cn, useTheme, type ThemeChoice } from '@x1991/ui';
 import { SITE } from '@/lib/site';
 import { Wordmark } from './wordmark';
 
@@ -15,7 +15,7 @@ const LINKS = [
 const THEME_LABEL: Record<ThemeChoice, string> = { system: 'System theme', light: 'Light theme', dark: 'Dark theme' };
 
 function ThemeIcon({ choice }: { choice: ThemeChoice }) {
-  const common = { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
+  const common = { width: 17, height: 17, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
   if (choice === 'light')
     return (
       <svg {...common}>
@@ -40,7 +40,7 @@ function ThemeIcon({ choice }: { choice: ThemeChoice }) {
 export function ThemeToggle({ className }: { className?: string }) {
   const { choice, cycle } = useTheme();
   return (
-    <button type="button" onClick={cycle} title={`${THEME_LABEL[choice]} — click to change`} aria-label={`${THEME_LABEL[choice]}. Change theme`} className={cn('inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-fg-2 hover:bg-hover hover:text-fg', className)}>
+    <button type="button" onClick={cycle} title={`${THEME_LABEL[choice]} — click to change`} aria-label={`${THEME_LABEL[choice]}. Change theme`} className={cn('p-icon-btn', className)}>
       <ThemeIcon choice={choice} />
     </button>
   );
@@ -60,56 +60,50 @@ export function SiteHeader() {
     return () => document.removeEventListener('keydown', onKey);
   }, [open]);
 
-  const linkClass = (active: boolean) => cn('rounded-[6px] px-2.5 py-1.5 text-[13px]', active ? 'text-fg' : 'text-fg-2 hover:text-fg');
-
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-bg">
-      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:rounded-[6px] focus:border focus:border-line-strong focus:bg-raised focus:px-3 focus:py-1.5 focus:text-[13px]">
+    <header className="p-header">
+      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:rounded-[6px] focus:border focus:border-line-strong focus:bg-raised focus:px-3 focus:py-1.5 focus:text-[14px]">
         Skip to content
       </a>
-      <div className={cn('mx-auto flex h-12 items-center gap-2 px-5', wide ? 'max-w-[1360px]' : 'max-w-[1120px]')}>
-        <Link href="/" aria-label="Parity home" className="mr-3 inline-flex rounded-[4px]">
+      <div className={cn('p-header-row p-wrap', wide && 'p-wrap-wide')}>
+        <Link href="/" aria-label="Parity home" className="mr-4 inline-flex rounded-[4px]">
           <Wordmark />
         </Link>
-        <nav aria-label="Primary" className="hidden items-center md:flex">
+        <nav aria-label="Primary" className="p-desktop items-center">
           {LINKS.map((link) => (
-            <Link key={link.href} href={link.href} aria-current={pathname.startsWith(link.match) ? 'page' : undefined} className={linkClass(pathname.startsWith(link.match))}>
+            <Link key={link.href} href={link.href} aria-current={pathname.startsWith(link.match) ? 'page' : undefined} className="p-nav-link">
               {link.label}
             </Link>
           ))}
-          <a href={SITE.repository} rel="noopener noreferrer" className={cn(linkClass(false), SITE.preLaunch && 'hidden')} hidden={SITE.preLaunch}>
-            GitHub
-          </a>
         </nav>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex items-center gap-1.5">
           <ThemeToggle />
           {SITE.preLaunch ? null : (
-            <Link href="/sign-in" prefetch={false} className={cn(buttonClass('ghost', 'md'), 'hidden md:inline-flex')}>
+            <Link href="/sign-in" prefetch={false} className="p-nav-link p-desktop">
               Sign in
             </Link>
           )}
-          <Link href="/docs/quickstart" className={buttonClass('primary', 'md')}>
-            Get started
-          </Link>
-          <button type="button" aria-expanded={open} aria-controls="site-menu" aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen((v) => !v)} className="-mr-2 inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-fg-2 hover:bg-hover hover:text-fg md:hidden">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden>
+          {SITE.preLaunch ? null : (
+            <Link href="/docs/quickstart" className="p-btn p-btn-primary">
+              Get started
+            </Link>
+          )}
+          <button type="button" aria-expanded={open} aria-controls="site-menu" aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen((v) => !v)} className="p-icon-btn p-mobile -mr-2">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden>
               {open ? <path d="m4 4 8 8M12 4l-8 8" /> : <path d="M2.5 5h11M2.5 11h11" />}
             </svg>
           </button>
         </div>
       </div>
       {open ? (
-        <nav id="site-menu" aria-label="Primary" className="border-t border-line bg-bg px-5 py-2 md:hidden">
+        <nav id="site-menu" aria-label="Primary" className="p-menu p-mobile border-t border-line bg-bg px-6 py-1">
           {[...LINKS, { label: 'Interactive demo', href: '/demo', match: '/demo' }].map((link) => (
-            <Link key={link.href} href={link.href} className="flex h-10 items-center border-b border-line text-[14px] text-fg">
+            <Link key={link.href} href={link.href}>
               {link.label}
             </Link>
           ))}
-          <a href={SITE.repository} rel="noopener noreferrer" hidden={SITE.preLaunch} className={cn('h-10 items-center border-b border-line text-[14px] text-fg', SITE.preLaunch ? 'hidden' : 'flex')}>
-            GitHub
-          </a>
           {SITE.preLaunch ? null : (
-            <Link href="/sign-in" prefetch={false} className="flex h-10 items-center text-[14px] text-fg">
+            <Link href="/sign-in" prefetch={false}>
               Sign in
             </Link>
           )}

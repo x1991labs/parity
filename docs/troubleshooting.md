@@ -225,4 +225,4 @@ See [exit codes](./ci.md#exit-codes) for how policies map to them.
 
 ## Still stuck
 
-Run with `--verbose` to print every scenario and every difference, and open the HTML report (`parity report --open`) to see the exact requests and responses for a step. If the behaviour looks wrong, open an issue on the [GitHub repository](https://github.com/x1991labs/parity/issues) with the redacted report or the relevant scenario.
+Run with `--verbose` to print every scenario and every difference, and open the HTML report (`parity report --open`) to see the exact requests and responses for a step. If the behaviour looks wrong, write to `hello@x1991labs.com` with the redacted report or the relevant scenario.

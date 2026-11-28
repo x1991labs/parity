@@ -2,7 +2,7 @@
 
 **Parity** is behavioural regression testing for APIs: it runs the same scenarios against two
 versions of an API (baseline and candidate) and reports where their behaviour differs.
-Tagline: *Your code changed. Did its behaviour?* It is the first of six products from
+Tagline: *Behavioural testing for modern software teams.* It is the first of six products from
 x1991 Labs. Pre-release, v0.1.0. Repository: `x1991labs/parity` (private).
 
 ## Read in this order

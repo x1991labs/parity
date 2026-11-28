@@ -31,15 +31,15 @@ export function DocsToc({ entries }: { entries: TocEntry[] }) {
 
   if (entries.length < 2) return null;
   return (
-    <nav aria-label="On this page" className="text-[12.5px]">
-      <h2 className="pb-2 text-[11px] font-medium uppercase tracking-[0.06em] text-fg-3">On this page</h2>
+    <nav aria-label="On this page" className="d-toc">
+      <h2>On this page</h2>
       <ul className="border-l border-line">
         {entries.map((entry) => (
           <li key={entry.id}>
             <a
               href={`#${entry.id}`}
               aria-current={active === entry.id ? 'location' : undefined}
-              className={cn('-ml-px block border-l py-1 leading-snug', entry.depth === 3 ? 'pl-6' : 'pl-3', active === entry.id ? 'border-fg text-fg' : 'border-transparent text-fg-3 hover:text-fg')}
+              className={cn('-ml-px block border-l py-[5px] leading-snug', entry.depth === 3 ? 'pl-6' : 'pl-3', active === entry.id ? 'border-fg text-fg' : 'border-transparent text-fg-2 hover:text-fg')}
             >
               {entry.text}
             </a>

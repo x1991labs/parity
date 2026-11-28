@@ -41,7 +41,7 @@ function Run() {
     return (
       <div className="px-6">
         <EmptyState title={error.status === 404 ? 'Run not found' : 'This run could not be loaded'} action={<Link href={`/app/projects/${slug}`} className={buttonClass('secondary')}>Back to runs</Link>}>
-          {error.status === 404 ? 'It may have passed its retention period, been deleted, or belong to another workspace.' : describeError(error)}
+          {error.status === 404 ? null : describeError(error)}
         </EmptyState>
       </div>
     );
@@ -71,7 +71,7 @@ function Run() {
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
         title="Delete this run?"
-        description="The run, its stored responses and its place in the history are removed. Classifications made for these revisions are kept in the audit log. This cannot be undone."
+        description="Removes the run and its stored responses. This cannot be undone."
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirmDelete(false)}>

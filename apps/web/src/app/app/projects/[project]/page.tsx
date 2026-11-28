@@ -30,11 +30,9 @@ function GettingStarted({ project }: { project: ProjectListItem }) {
         </>
       }
     >
-      <p>Runs are produced by the CLI on your machine or in CI, then uploaded here already redacted.</p>
-      <pre className="mt-3 overflow-x-auto rounded-[var(--x-radius)] border border-line bg-surface p-3 font-mono text-[12px] leading-relaxed text-fg">
+      <pre className="overflow-x-auto rounded-[var(--x-radius)] border border-line bg-surface p-3 font-mono text-[12px] leading-relaxed text-fg">
         {`export PARITY_TOKEN=pty_…        # from Settings → Tokens\nparity compare --upload`}
       </pre>
-      <p className="mt-3">In GitHub Actions, pass the token as the action&rsquo;s <code className="font-mono text-[12px]">token</code> input.</p>
     </EmptyState>
   );
 }
@@ -63,7 +61,7 @@ export default function ProjectPage() {
     return (
       <div className="px-6">
         <EmptyState title={projectError.status === 404 ? 'Project not found' : 'This project could not be loaded'} action={<Link href="/app" className={buttonClass('secondary')}>All projects</Link>}>
-          {projectError.status === 404 ? 'It may have been deleted, or it belongs to another workspace.' : describeError(projectError)}
+          {projectError.status === 404 ? null : describeError(projectError)}
         </EmptyState>
       </div>
     );
@@ -145,7 +143,7 @@ export default function ProjectPage() {
               </Button>
             </div>
           ) : null}
-          {project ? <p className="mt-3 text-[12px] text-fg-3">History is kept for {project.effective_retention_days} days on this plan.</p> : null}
+          {project ? <p className="mt-3 text-[12px] text-fg-3">Runs are kept for {project.effective_retention_days} days.</p> : null}
         </>
       )}
     </div>

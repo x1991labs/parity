@@ -106,7 +106,7 @@ export function DocsSearch({ compact }: { compact?: boolean }) {
     );
   }
   return (
-    <button type="button" onClick={open} className="flex h-8 w-full items-center gap-2 rounded-[6px] border border-line-strong bg-raised px-2.5 text-left text-[13px] text-fg-3 hover:text-fg-2">
+    <button type="button" onClick={open} className="flex h-[36px] w-full items-center gap-2 rounded-[8px] border border-line-strong bg-raised px-3 text-left text-[14.5px] text-fg-3 hover:text-fg-2">
       <SearchIcon />
       <span className="flex-1">Search docs</span>
       <Kbd>/</Kbd>
@@ -234,7 +234,7 @@ export function DocsSearchDialog() {
             aria-selected={position === selected}
             onMouseMove={() => setSelected(position)}
             onClick={() => go(hit)}
-            className={cn('rounded-[6px] px-2.5 py-2', position === selected && 'bg-active')}
+            className={cn('rounded-[6px] px-2.5 py-2', position === selected && 'bg-selected')}
           >
             <div className="flex items-baseline gap-1.5 text-[13px]">
               <span className={cn('truncate', hit.heading ? 'shrink-0 text-fg-3' : 'font-medium text-fg')}>

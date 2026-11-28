@@ -61,11 +61,11 @@ function General({ project, admin }: { project: ProjectListItem; admin: boolean 
   return (
     <div className="space-y-8">
       <section className="space-y-4">
-        <SectionTitle>Project</SectionTitle>
+        <SectionTitle>General</SectionTitle>
         <Field label="Name" htmlFor="ps-name">
           <Input id="ps-name" value={name} onChange={(e) => setName(e.target.value)} disabled={!admin} maxLength={80} />
         </Field>
-        <Field label="Repository" htmlFor="ps-repo" hint="Used to link revisions and pull requests to GitHub.">
+        <Field label="Repository" htmlFor="ps-repo">
           <Input id="ps-repo" value={repository} onChange={(e) => setRepository(e.target.value)} disabled={!admin} placeholder="https://github.com/acme/shop-api" />
         </Field>
         <Field label="Description" htmlFor="ps-desc">
@@ -74,7 +74,7 @@ function General({ project, admin }: { project: ProjectListItem; admin: boolean 
         <Field
           label="History retention (days)"
           htmlFor="ps-ret"
-          hint={configurable ? `Leave empty for the plan default (${limits.default_retention_days} days). Maximum ${limits.max_retention_days}. Currently enforced: ${project.effective_retention_days} days.` : `Fixed at ${project.effective_retention_days} days on this plan. Runs older than that, and their stored responses, are deleted.`}
+          hint={configurable ? `Older runs are deleted. Empty uses the plan default; the maximum is ${limits.max_retention_days}.` : `Fixed at ${project.effective_retention_days} days on this plan. Older runs are deleted.`}
         >
           <Input id="ps-ret" value={retention} onChange={(e) => setRetention(e.target.value.replace(/[^0-9]/g, ''))} disabled={!admin || !configurable} inputMode="numeric" className="max-w-[140px]" placeholder={String(limits.default_retention_days)} />
         </Field>
@@ -83,13 +83,13 @@ function General({ project, admin }: { project: ProjectListItem; admin: boolean 
             Save changes
           </Button>
         ) : (
-          <p className="text-[12.5px] text-fg-3">Only workspace admins can change project settings.</p>
+          <p className="text-[12.5px] text-fg-3">Only admins can change project settings.</p>
         )}
       </section>
       {admin ? (
         <section className="space-y-3">
           <SectionTitle>Delete project</SectionTitle>
-          <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Deletes the project, every run, the stored responses and its tokens. CI jobs using those tokens will fail to upload. This cannot be undone.</p>
+          <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Deletes every run, stored response and token. This cannot be undone.</p>
           <Button variant="danger" onClick={() => setDeleting(true)}>
             Delete project…
           </Button>
@@ -137,7 +137,7 @@ function Environments({ project, admin }: { project: ProjectListItem; admin: boo
   return (
     <section className="space-y-5">
       <SectionTitle>Environments</SectionTitle>
-      <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Notes for people reading runs. This is metadata only: the workspace never connects to these addresses. Requests are sent by the CLI on your machine or CI runner, using the URLs in <code className="font-mono text-[12px]">parity.yaml</code>.</p>
+      <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Labels for people reading runs. The workspace never connects to these addresses.</p>
       <div className="grid gap-6 md:grid-cols-2">
         {(['baseline', 'candidate'] as const).map((side) => (
           <fieldset key={side} className="space-y-3" disabled={!admin}>
@@ -168,19 +168,16 @@ function Policies({ project, admin }: { project: ProjectListItem; admin: boolean
   const [policy, setPolicy] = useState<PolicySettings>(project.policy);
   return (
     <section className="space-y-4">
-      <SectionTitle>Comparison policies</SectionTitle>
+      <SectionTitle>Policies</SectionTitle>
       <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">
-        What the team has agreed should fail a check. The policy that actually decides a CI result is the one in <code className="font-mono text-[12px]">parity.yaml</code>, evaluated by the CLI where it runs; each run records the policy it used. Keep the two in step.
+        A CI result is decided by the policy in <code className="font-mono text-[12px]">parity.yaml</code>. This records what the team agreed.
       </p>
       <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
         {(Object.keys(POLICY_COPY) as Array<keyof PolicySettings>).map((key) => (
           <div key={key} className="flex items-center justify-between gap-4 border-b border-line px-3.5 py-2.5 last:border-b-0">
-            <div className="min-w-0">
-              <label htmlFor={`pol-${key}`} className="block text-[13px] text-fg">
-                {POLICY_COPY[key].label}
-              </label>
-              <p className="text-[12px] text-fg-3">{POLICY_COPY[key].hint}</p>
-            </div>
+            <label htmlFor={`pol-${key}`} title={POLICY_COPY[key].hint} className="min-w-0 text-[13px] text-fg">
+              {POLICY_COPY[key].label}
+            </label>
             <Select id={`pol-${key}`} value={policy[key]} disabled={!admin} onChange={(e) => setPolicy({ ...policy, [key]: e.target.value as PolicyAction })} className="w-[110px] shrink-0">
               <option value="fail">Fail</option>
               <option value="warn">Warn</option>
@@ -205,14 +202,14 @@ function Tokens({ project, admin }: { project: ProjectListItem; admin: boolean }
   const [name, setName] = useState('');
   const [secret, setSecret] = useState<string>();
   const [busy, setBusy] = useState(false);
-  if (!admin) return <EmptyState title="Tokens are managed by admins">Project tokens let CI upload reports to this project. Ask a workspace admin to create one.</EmptyState>;
+  if (!admin) return <EmptyState title="Tokens are managed by admins" />;
   const active = data?.tokens.filter((t) => !t.revoked_at) ?? [];
   const revoked = data?.tokens.filter((t) => t.revoked_at) ?? [];
   return (
     <section className="space-y-4">
-      <SectionTitle>Project tokens</SectionTitle>
+      <SectionTitle>Tokens</SectionTitle>
       <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">
-        A token can do one thing: upload reports to this project. It cannot read runs, and it is not valid for any other project. Store it as a CI secret named <code className="font-mono text-[12px]">PARITY_TOKEN</code>.
+        Upload-only, and valid for this project alone. Store it as the CI secret <code className="font-mono text-[12px]">PARITY_TOKEN</code>.
       </p>
       <form
         className="flex max-w-md items-end gap-2"
@@ -240,7 +237,6 @@ function Tokens({ project, admin }: { project: ProjectListItem; admin: boolean }
       </form>
       {error ? <p className="text-[12.5px] text-bad">{describeError(error)}</p> : null}
       {!data && !error ? <Skeleton className="h-16 w-full" /> : null}
-      {data && data.tokens.length === 0 ? <p className="text-[12.5px] text-fg-3">No tokens yet.</p> : null}
       {active.length + revoked.length > 0 ? (
         <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
           {[...active, ...revoked].map((token) => (
@@ -318,7 +314,7 @@ function Notifications({ project }: { project: ProjectListItem }) {
           <div className="min-w-0">
             <p className="text-[13px] text-fg">Email me when a run fails</p>
             <p className="text-[12px] leading-relaxed text-fg-3">
-              {data.available ? `One message per failed run, to ${data.email}. Sign-in and invitation emails come from your identity provider, not from here.` : 'Run notification emails are part of the Team plan.'}
+              {data.available ? data.email : 'Part of the Team plan.'}
             </p>
           </div>
           <Button
@@ -347,7 +343,7 @@ function ProjectAudit({ project }: { project: ProjectListItem }) {
   const { data, error } = useApi<AuditResponse>(paths.projectAudit(org.id, project.slug, { limit: 100 }));
   return (
     <section className="space-y-4">
-      <SectionTitle aside="Most recent first">Audit log</SectionTitle>
+      <SectionTitle>Audit log</SectionTitle>
       <AuditTable data={data} error={error} />
     </section>
   );
@@ -389,7 +385,7 @@ function Settings() {
               setTab(id);
               router.replace(`/app/projects/${slug}/settings?tab=${id}`, { scroll: false });
             }}
-            className={`h-7 shrink-0 rounded-[5px] px-2 text-left text-[13px] ${tab === id ? 'bg-active font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg'}`}
+            className={`h-7 shrink-0 rounded-[5px] px-2 text-left text-[13px] ${tab === id ? 'bg-selected font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg'}`}
           >
             {TAB_LABEL[id]}
           </button>

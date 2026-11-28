@@ -94,6 +94,8 @@ function load(): Doc[] {
     const full = path.join(dir, relative);
     const raw = readFileSync(full, 'utf8');
     const { data, body } = parseFrontMatter(raw);
+    // Engineering notes that live beside the public documentation but are not part of it.
+    if (data.internal === 'true') continue;
     const slug = relative.replace(/\.md$/, '');
     const heading = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
     const order = Number(data.order);
@@ -163,9 +165,6 @@ export function rawHref(slug: string): string {
   return `/docs/raw/${slug}.md`;
 }
 
-export function editUrl(doc: Doc): string {
-  return `${SITE.repository}/edit/main/${doc.file}`;
-}
 
 /** The serialisable shape the sidebar needs. */
 export interface NavGroup {

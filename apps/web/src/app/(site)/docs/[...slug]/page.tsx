@@ -5,7 +5,7 @@ import { DocArticle } from '@/components/site/doc-article';
 import { DocsToc } from '@/components/site/docs-toc';
 import { JsonLd } from '@/components/site/json-ld';
 import { renderDoc } from '@/lib/docs/render';
-import { allDocs, docHref, editUrl, getDoc, neighbours, rawHref } from '@/lib/docs/source';
+import { allDocs, docHref, getDoc, neighbours, rawHref } from '@/lib/docs/source';
 import { SITE } from '@/lib/site';
 
 export const dynamicParams = false;
@@ -50,7 +50,7 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
   const url = `${SITE.url}${docHref(doc.slug)}`;
 
   return (
-    <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_208px] xl:gap-x-10">
+    <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_220px] xl:gap-x-[56px]">
       <JsonLd
         data={[
           {
@@ -78,8 +78,8 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
           },
         ]}
       />
-      <main className="min-w-0 max-w-[780px] py-8 lg:py-10">
-        <nav aria-label="Breadcrumb" className="mb-4 hidden items-center gap-1.5 text-[12.5px] text-fg-3 lg:flex">
+      <main className="d-main">
+        <nav aria-label="Breadcrumb" className="d-crumb hidden items-center gap-2 lg:flex">
           <Link href="/docs" className="hover:text-fg">
             Docs
           </Link>
@@ -87,47 +87,42 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
           <span>{doc.section}</span>
         </nav>
         <article>
-          <header className="mb-8 border-b border-line pb-6">
-            <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.02em] text-fg">{doc.title}</h1>
-            {doc.description ? <p className="mt-2.5 text-[15.5px] leading-relaxed text-fg-2">{doc.description}</p> : null}
+          <header className="d-head">
+            <h1 className="p-title">{doc.title}</h1>
+            {doc.description ? <p className="p-lede">{doc.description}</p> : null}
           </header>
           <DocArticle html={html} />
         </article>
 
-        <footer className="mt-14">
-          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line pt-4 text-[12.5px] text-fg-3">
+        <footer>
+          <div className="d-foot">
             <span>
               Last updated <time dateTime={doc.modified.toISOString()}>{doc.modified.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}</time>
             </span>
-            <span className="flex items-center gap-4">
-              <a href={rawHref(doc.slug)} className="hover:text-fg">
-                View as Markdown
-              </a>
-              <a href={editUrl(doc)} rel="noopener noreferrer" className="hover:text-fg">
-                Edit on GitHub
-              </a>
+            <span className="flex items-center gap-5">
+              <a href={rawHref(doc.slug)}>View as Markdown</a>
             </span>
           </div>
-          <nav aria-label="Previous and next pages" className="mt-6 grid gap-3 sm:grid-cols-2">
+          <nav aria-label="Previous and next pages" className="d-pager">
             {previous ? (
-              <Link href={docHref(previous.slug)} className="rounded-[8px] border border-line px-4 py-3 hover:border-line-strong hover:bg-surface">
-                <span className="block text-[12px] text-fg-3">Previous</span>
-                <span className="mt-0.5 block text-[14px] font-medium text-fg">{previous.title}</span>
+              <Link href={docHref(previous.slug)}>
+                <span>Previous</span>
+                <b>{previous.title}</b>
               </Link>
             ) : (
               <span className="hidden sm:block" />
             )}
             {next ? (
-              <Link href={docHref(next.slug)} className="rounded-[8px] border border-line px-4 py-3 text-right hover:border-line-strong hover:bg-surface">
-                <span className="block text-[12px] text-fg-3">Next</span>
-                <span className="mt-0.5 block text-[14px] font-medium text-fg">{next.title}</span>
+              <Link href={docHref(next.slug)}>
+                <span>Next</span>
+                <b>{next.title}</b>
               </Link>
             ) : null}
           </nav>
         </footer>
       </main>
       <aside className="hidden xl:block">
-        <div className="sticky top-12 max-h-[calc(100dvh-48px)] overflow-y-auto py-10">
+        <div className="sticky top-[61px] max-h-[calc(100dvh-61px)] overflow-y-auto pb-10 pt-[56px]">
           <DocsToc entries={toc} />
         </div>
       </aside>

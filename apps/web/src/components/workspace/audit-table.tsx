@@ -38,13 +38,13 @@ function summarise(metadata: Record<string, unknown>): string {
 export function AuditTable({ data, error }: { data?: AuditResponse; error?: ApiError }) {
   if (error) {
     return error.code === 'plan_required' ? (
-      <EmptyState title="The audit log is part of the Team plan">Every classification, token and settings change is recorded with who made it and when. Upgrade the workspace to read the history.</EmptyState>
+      <EmptyState title="The audit log is part of the Team plan" />
     ) : (
       <p className="text-[12.5px] text-bad">{describeError(error)}</p>
     );
   }
   if (!data) return <Skeleton className="h-40 w-full" />;
-  if (data.entries.length === 0) return <p className="text-[12.5px] text-fg-3">Nothing has been recorded yet.</p>;
+  if (data.entries.length === 0) return <p className="text-[12.5px] text-fg-3">No entries.</p>;
   return (
     <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
       {data.entries.map((entry) => (

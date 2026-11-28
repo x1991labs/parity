@@ -24,6 +24,8 @@
   --color-warn-soft: var(--x-warn-soft);
   --color-hover: var(--x-hover);
   --color-active: var(--x-active);
+  --color-selected: var(--x-selected);
+  --color-accent: var(--x-accent);
 
   --font-sans: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -97,6 +99,27 @@
 }
 
 @layer components {
+  /*
+   * The two bars of the mark, used wherever the two sides of a comparison are
+   * named: ink for the baseline, violet for the candidate.
+   */
+  .x-side {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6em;
+  }
+  .x-side::before {
+    content: '';
+    flex: none;
+    width: 0.95em;
+    height: 0.28em;
+    border-radius: 1px;
+    background: var(--x-fg);
+  }
+  .x-side[data-side='candidate']::before {
+    background: var(--x-accent);
+  }
+
   /* Dialog entrances: short and only on the way in. */
   .x-dialog[open] {
     animation: x-pop var(--x-base) var(--x-ease);

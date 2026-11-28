@@ -1,13 +1,13 @@
 ---
 title: The Shop API example
-description: The example service in the repository, every difference seeded into its candidate build, and the scenario that finds each one.
+description: The example service, every difference seeded into its candidate build, and the scenario that finds each one.
 section: Get started
 order: 3
 ---
 
 # The Shop API example
 
-[`examples/shop-api`](../examples/shop-api/) is a small, dependency-free Node.js service used throughout this documentation, by the end-to-end tests and by the [interactive demo](https://parity.x1991labs.com/demo). It is demonstration software: one file, state in memory, not something to deploy.
+`examples/shop-api` is a small, dependency-free Node.js service used throughout this documentation, by the end-to-end tests and by the [interactive demo](https://parity.x1991labs.com/demo). It is demonstration software: one file, state in memory, not something to deploy.
 
 One codebase starts in two behaviours:
 

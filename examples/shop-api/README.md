@@ -9,11 +9,10 @@ This is demonstration software with in-memory state. Do not deploy it.
 ## Run it
 
 ```bash
-# from the repository root
-node examples/shop-api/server.mjs --variant baseline  --port 8080 &
-node examples/shop-api/server.mjs --variant candidate --port 8081 &
+# in this directory; needs Node.js 22 or newer and nothing else
+node server.mjs --variant baseline  --port 8080 &
+node server.mjs --variant candidate --port 8081 &
 
-cd examples/shop-api
 parity validate     # 89 scenarios from three sources
 parity compare      # exits 1: behaviour changed
 parity report --open
@@ -50,4 +49,9 @@ shows that the candidate lost the write. Matching responses do not prove matchin
 - [`openapi.yaml`](./openapi.yaml) — the source for generated scenarios
 - [`tests/parity/`](./tests/parity) — stateful workflows
 - [`tests/requests.yaml`](./tests/requests.yaml) — manually defined requests
-- [`.github/workflows/parity.yml`](./.github/workflows/parity.yml) — the CI setup to copy
+- [`.github/workflows/parity.yml`](./.github/workflows/parity.yml) — the CI setup to copy (the action it uses is pre-release)
+
+## Licence
+
+The example is released under the MIT licence (see [`LICENSE`](./LICENSE)) so that it can be
+copied freely. Parity itself is proprietary software and is not part of this directory.

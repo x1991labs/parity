@@ -1,35 +1,20 @@
 ---
 title: Installation
-description: Build the Parity CLI from source, verify it, update it, and the environment variables it reads.
+description: How the Parity CLI is distributed, how to verify it, and the environment variables it reads.
 section: Get started
 order: 2
 ---
 
 # Installation
 
-Parity is pre-release (v0.1.0). **There are no published binaries or packages yet** — no Homebrew formula, no npm package, no install script. Today the CLI is installed by building it from source. Prebuilt binaries for Linux and macOS are planned.
+Parity is pre-release (v0.1.0) and proprietary. **The CLI is not distributed publicly yet**: there is no download, package or install script. The CLI will be free to use when it is released.
 
-## Build from source
+| | Status |
+|---|---|
+| Prebuilt binaries for Linux and macOS (x86-64 and arm64), with published SHA-256 checksums | Planned for the first public release |
+| Homebrew, npm or other package managers | Not planned yet |
 
-You need a [Rust toolchain](https://rustup.rs) (stable) and Git.
-
-```bash
-git clone https://github.com/x1991labs/parity && cd parity
-cargo install --path crates/parity-cli
-```
-
-`cargo install` compiles a release build and copies the `parity` binary to `~/.cargo/bin`. If your shell cannot find it, add that directory to your `PATH`:
-
-```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-```
-
-To try the CLI without installing it, build a debug binary and run it from the checkout:
-
-```bash
-cargo build
-./target/debug/parity --help
-```
+Until then, the [interactive demo](https://parity.x1991labs.com/demo) shows real reports without installing anything. The rest of this page describes the CLI as it works today.
 
 ## Verify
 
@@ -83,22 +68,9 @@ parity init
 | `--dir <DIR>` | `.` | Directory to initialise |
 | `--force` | off | Overwrite existing files |
 
-## Update
+## Update and uninstall
 
-Pull the repository and install again; `cargo install` replaces the existing binary.
-
-```bash
-git pull
-cargo install --path crates/parity-cli
-```
-
-Reports record the version of the tool that produced them in `run.tool.version`.
-
-## Uninstall
-
-```bash
-cargo uninstall parity-cli
-```
+The CLI is a single binary. Updating means replacing it; uninstalling means deleting it. Reports record the version of the tool that produced them in `run.tool.version`.
 
 Parity keeps no global state. The only files it writes are the ones you ask for: by default `.parity/report.json` next to your configuration.
 

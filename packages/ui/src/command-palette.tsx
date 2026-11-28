@@ -130,7 +130,7 @@ export function CommandPalette({ open, onClose, commands, placeholder = 'Type a 
                     data-active={index === active}
                     onMouseMove={() => setActive(index)}
                     onClick={() => run(command)}
-                    className={cn('flex h-8 w-full items-center gap-2 rounded-[5px] px-2.5 text-left text-[13px]', index === active ? 'bg-active text-fg' : 'text-fg-2')}
+                    className={cn('flex h-8 w-full items-center gap-2 rounded-[5px] px-2.5 text-left text-[13px]', index === active ? 'bg-selected text-fg' : 'text-fg-2')}
                   >
                     <span className="truncate">{command.title}</span>
                     {command.hint ? <span className="truncate text-fg-3">{command.hint}</span> : null}

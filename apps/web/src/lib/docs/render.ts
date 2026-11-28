@@ -59,7 +59,7 @@ function unescapeEntities(text: string): string {
 /**
  * Resolves a link written in a doc. Docs link to each other with relative
  * `.md` paths so they also work on GitHub; here those become site routes, and
- * relative links that leave `docs/` point at the repository.
+ * relative links that leave `docs/` lose their link (the source tree is private).
  * Returns undefined for anything that is not http(s), relative or an anchor.
  */
 export function resolveHref(href: string, docFile: string): { href: string; external: boolean } | undefined {
@@ -81,8 +81,8 @@ export function resolveHref(href: string, docFile: string): { href: string; exte
   const resolved = segments.join('/');
   const suffix = hash ? `#${hash}` : '';
   if (resolved.startsWith('docs/') && resolved.endsWith('.md')) return { href: `/docs/${resolved.slice(5, -3)}${suffix}`, external: false };
-  const kind = /\.[a-z0-9]+$/i.test(resolved) ? 'blob' : 'tree';
-  return { href: `${SITE.repository}/${kind}/main/${resolved}${suffix}`, external: true };
+  // Anything else points into the source tree, which is not public: render the text without a link.
+  return undefined;
 }
 
 interface HeadingWithId extends Tokens.Heading {

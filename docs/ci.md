@@ -7,7 +7,7 @@ order: 2
 
 # Other CI systems
 
-Parity is one binary with no runtime dependencies. Anything that can start two versions of your API and run a command can run it. This page covers the non-interactive interface; for GitHub there is a ready-made [action](./github-actions.md).
+Parity is one binary with no runtime dependencies. Anything that can start two versions of your API and run a command can run it. This page covers the non-interactive interface; for GitHub there is an [action](./github-actions.md), which is pre-release.
 
 ## The shape of a job
 

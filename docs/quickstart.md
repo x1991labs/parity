@@ -7,18 +7,13 @@ order: 1
 
 # Quickstart
 
-This walk-through uses the **Shop API** example that ships in the repository: one small Node.js service that can start as a `baseline` or as a `candidate` with deliberately seeded differences. You will run both, compare them, and read what Parity reports.
+This walk-through uses the **Shop API** example: one small Node.js service that can start as a `baseline` or as a `candidate` with deliberately seeded differences. You will run both, compare them, and read what Parity reports.
 
-You need a Rust toolchain (to build the CLI), Node.js 22 or newer (to run the example service), and three terminals.
+> **Pre-release.** Parity is proprietary software and is not distributed publicly yet. This page describes how it works today; the [interactive demo](https://parity.x1991labs.com/demo) shows the same run without installing anything.
 
-## 1. Build the CLI
+You need the `parity` CLI, Node.js 22 or newer (to run the example service), and three terminals.
 
-There are no prebuilt binaries yet, so build from source:
-
-```bash
-git clone https://github.com/x1991labs/parity && cd parity
-cargo install --path crates/parity-cli
-```
+## 1. Check the CLI
 
 Check that it is on your `PATH`:
 
@@ -30,11 +25,11 @@ parity --version
 parity 0.1.0
 ```
 
-See [Installation](./installation.md) if `parity` is not found.
+See [Installation](./installation.md) for how the CLI is distributed.
 
 ## 2. Start the two versions
 
-From the repository root, start the baseline in one terminal:
+From the directory that contains the example, start the baseline in one terminal:
 
 ```bash
 node examples/shop-api/server.mjs --variant baseline --port 8080

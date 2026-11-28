@@ -153,3 +153,642 @@ mark.doc-hit {
 .x-prose li {
   overflow-wrap: anywhere;
 }
+
+/* ───────────────────────────────────────────────────────────────────────────
+   Public-site identity.
+
+   The workspace is monochrome; the public site adds one brand colour, used for
+   the candidate bar of the mark (--x-accent, shared with the workspace). It
+   never carries meaning: changed / unchanged / needs attention keep their own colours.
+   ─────────────────────────────────────────────────────────────────────────── */
+:root {
+  --p-width: 1120px;
+  --p-gutter: 24px;
+}
+
+.p-wrap {
+  width: 100%;
+  max-width: calc(var(--p-width) + 2 * var(--p-gutter));
+  margin-inline: auto;
+  padding-inline: var(--p-gutter);
+}
+
+/* Buttons sized for reading distance, not for a dense tool. */
+.p-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--x-base), border-color var(--x-base), opacity var(--x-base);
+}
+.p-btn-lg {
+  height: 48px;
+  padding: 0 22px;
+  border-radius: 10px;
+  font-size: 16px;
+}
+.p-btn-primary {
+  background: var(--x-fg);
+  color: var(--x-fg-inverse);
+}
+.p-btn-primary:hover {
+  opacity: 0.86;
+}
+.p-btn-secondary {
+  border: 1px solid var(--x-line-strong);
+  background: var(--x-raised);
+  color: var(--x-fg);
+}
+.p-btn-secondary:hover {
+  background: var(--x-surface);
+}
+.p-btn svg {
+  transition: transform var(--x-base) var(--x-ease);
+}
+.p-btn:hover svg {
+  transform: translateX(2px);
+}
+
+.p-textlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--x-fg);
+  cursor: pointer;
+}
+.p-textlink svg {
+  color: var(--x-fg-3);
+  transition: transform var(--x-base) var(--x-ease), color var(--x-base);
+}
+.p-textlink:hover svg {
+  transform: translateX(3px);
+  color: var(--x-accent);
+}
+
+/* Header */
+.p-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  border-bottom: 1px solid var(--x-line);
+  background: color-mix(in srgb, var(--x-bg) 82%, transparent);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  backdrop-filter: saturate(160%) blur(14px);
+}
+.p-header-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 60px;
+}
+.p-nav-link {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--x-fg-2);
+  cursor: pointer;
+  transition: color var(--x-base);
+}
+.p-nav-link:hover,
+.p-nav-link[aria-current='page'] {
+  color: var(--x-fg);
+}
+.p-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--x-fg-2);
+}
+.p-icon-btn:hover {
+  background: var(--x-hover);
+  color: var(--x-fg);
+}
+.p-menu.p-mobile {
+  display: block;
+}
+@media (min-width: 768px) {
+  .p-menu.p-mobile {
+    display: none;
+  }
+}
+.p-menu a {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  border-bottom: 1px solid var(--x-line);
+  font-size: 16px;
+  color: var(--x-fg);
+}
+.p-menu a:last-child {
+  border-bottom: 0;
+}
+
+.p-notice {
+  border-bottom: 1px solid var(--x-line);
+  background: var(--x-surface);
+  padding: 7px var(--p-gutter);
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--x-fg-2);
+}
+.p-notice strong {
+  font-weight: 500;
+  color: var(--x-fg);
+}
+
+/* Footer */
+.p-footer {
+  border-top: 1px solid var(--x-line);
+}
+.p-footer-grid {
+  display: grid;
+  gap: 40px 32px;
+  padding-block: 64px 56px;
+}
+@media (min-width: 640px) {
+  .p-footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 900px) {
+  .p-footer-grid {
+    grid-template-columns: 1.7fr 1fr 1fr 1fr;
+  }
+}
+.p-footer-blurb {
+  margin-top: 14px;
+  max-width: 30ch;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--x-fg-2);
+}
+.p-footer h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--x-fg);
+}
+.p-footer ul {
+  margin-top: 12px;
+}
+.p-footer li a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  font-size: 14px;
+  color: var(--x-fg-2);
+  transition: color var(--x-base);
+}
+.p-footer li a:hover {
+  color: var(--x-fg);
+}
+.p-footer-base {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 24px;
+  border-top: 1px solid var(--x-line);
+  padding-block: 20px;
+  font-size: 13px;
+  color: var(--x-fg-3);
+}
+
+/* Unlayered rules above outrank Tailwind's utilities, so the header's
+   responsive visibility is stated here rather than with md:hidden. */
+.p-desktop {
+  display: none;
+}
+@media (min-width: 768px) {
+  .p-desktop {
+    display: flex;
+  }
+  .p-mobile {
+    display: none;
+  }
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+   One type scale for every public page (homepage, pricing, documentation).
+   Headings are medium weight, tightly tracked and left-aligned; body text is
+   17px in the secondary text colour. Sizes are px (see landing.css).
+   ─────────────────────────────────────────────────────────────────────────── */
+.p-wrap-wide {
+  --p-width: 1312px;
+}
+.p-page {
+  padding-block: 96px 136px;
+  color: var(--x-fg-2);
+  font-size: 17px;
+  line-height: 1.55;
+}
+.p-title {
+  color: var(--x-fg);
+  font-size: 56px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+.p-lede {
+  max-width: 30em;
+  margin-top: 24px;
+  font-size: 20px;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+}
+.p-h2 {
+  color: var(--x-fg);
+  font-size: 32px;
+  font-weight: 500;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+.p-rule {
+  margin-top: 112px;
+  padding-top: 40px;
+  border-top: 1px solid var(--x-line-strong);
+}
+.p-small {
+  font-size: 15px;
+  color: var(--x-fg-3);
+}
+.p-small a,
+.p-page a.x-link {
+  color: var(--x-fg);
+}
+
+/* Pricing */
+.pr-notice {
+  margin-top: 40px;
+  font-size: 16px;
+}
+.pr-notice strong {
+  font-weight: 500;
+  color: var(--x-fg);
+}
+.pr-table-wrap {
+  margin-top: 72px;
+}
+.pr-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  font-size: 16px;
+}
+.pr-table th,
+.pr-table td {
+  padding: 14px 24px 14px 0;
+  border-top: 1px solid var(--x-line);
+  font-weight: 400;
+  vertical-align: top;
+}
+.pr-table thead th,
+.pr-table thead td {
+  width: 22%;
+  padding: 0 24px 36px 0;
+  border-top: 0;
+}
+.pr-table thead td {
+  width: 34%;
+}
+.pr-table tbody tr:first-child > * {
+  border-top-color: var(--x-line-strong);
+}
+.pr-table tbody th,
+.pr-table tbody td {
+  color: var(--x-fg);
+}
+.pr-table td.is-none {
+  color: var(--x-fg-3);
+}
+.pr-name {
+  display: block;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--x-fg);
+}
+.pr-name small,
+.pr-price small {
+  margin-left: 8px;
+  font-size: 14.5px;
+  font-weight: 400;
+  color: var(--x-fg-3);
+}
+.pr-price {
+  display: block;
+  margin-top: 20px;
+}
+.pr-price b {
+  color: var(--x-fg);
+  font-size: 40px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.pr-price small {
+  display: block;
+  margin: 8px 0 0;
+}
+.pr-summary {
+  display: block;
+  margin-top: 14px;
+  font-size: 16px;
+  color: var(--x-fg-2);
+}
+.pr-stack {
+  display: none;
+}
+.pr-planned {
+  max-width: 34em;
+  margin-top: 40px;
+  font-size: 16px;
+}
+.pr-faq {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 32px 48px;
+}
+.pr-faq dl > div {
+  padding-block: 24px;
+  border-top: 1px solid var(--x-line);
+}
+.pr-faq dl > div:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.pr-faq dt {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--x-fg);
+}
+.pr-faq dd {
+  margin-top: 8px;
+}
+
+/* Documentation */
+.d-layout {
+  display: block;
+}
+.d-main {
+  min-width: 0;
+  max-width: 760px;
+  padding-block: 56px 112px;
+  color: var(--x-fg-2);
+  font-size: 17px;
+  line-height: 1.6;
+}
+.d-main .p-title {
+  font-size: 44px;
+  letter-spacing: -0.035em;
+}
+.d-main .p-lede {
+  margin-top: 16px;
+  font-size: 19px;
+}
+.d-crumb {
+  margin-bottom: 20px;
+  font-size: 14.5px;
+  color: var(--x-fg-3);
+}
+.d-head {
+  margin-bottom: 40px;
+  padding-bottom: 32px;
+  border-bottom: 1px solid var(--x-line-strong);
+}
+.d-nav a {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 14.5px;
+  line-height: 1.35;
+  color: var(--x-fg-2);
+}
+.d-nav a:hover {
+  color: var(--x-fg);
+}
+.d-nav a[aria-current='page'] {
+  background: var(--x-selected);
+  font-weight: 500;
+  color: var(--x-fg);
+}
+.d-nav h2 {
+  margin-top: 24px;
+  padding: 0 10px 6px;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--x-fg-3);
+}
+.d-toc {
+  font-size: 14px;
+}
+.d-toc h2 {
+  padding-bottom: 10px;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--x-fg-3);
+}
+.d-group {
+  margin-top: 64px;
+}
+.d-group h2 {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--x-line-strong);
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: var(--x-fg);
+}
+.d-group li a {
+  display: grid;
+  gap: 2px 32px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--x-line);
+}
+.d-group li a span:first-child {
+  font-weight: 500;
+  color: var(--x-fg);
+}
+.d-group li a:hover span:first-child {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.d-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-top: 72px;
+  padding-top: 20px;
+  border-top: 1px solid var(--x-line);
+  font-size: 14.5px;
+  color: var(--x-fg-3);
+}
+.d-foot a:hover {
+  color: var(--x-fg);
+}
+.d-pager {
+  display: grid;
+  gap: 16px;
+  margin-top: 32px;
+}
+.d-pager a {
+  padding-top: 16px;
+  border-top: 1px solid var(--x-line-strong);
+}
+.d-pager a span {
+  display: block;
+  font-size: 14.5px;
+  color: var(--x-fg-3);
+}
+.d-pager a b {
+  display: block;
+  margin-top: 2px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--x-fg);
+}
+@media (min-width: 640px) {
+  .d-group li a {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .d-pager {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .d-pager a:last-child:not(:first-child) {
+    text-align: right;
+  }
+}
+@media (min-width: 1024px) {
+  .d-layout {
+    display: grid;
+    grid-template-columns: 248px minmax(0, 1fr);
+    gap: 0 56px;
+  }
+}
+
+/* Documentation prose, on the same scale. */
+.d-main .x-prose {
+  font-size: 17px;
+  line-height: 1.65;
+}
+.d-main .x-prose h1 {
+  font-size: 36px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.d-main .x-prose h2 {
+  margin-top: 2.4em;
+  padding-top: 0;
+  border-top: 0;
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  scroll-margin-top: 88px;
+}
+.d-main .x-prose h2:first-child {
+  margin-top: 0;
+}
+.d-main .x-prose h3 {
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  scroll-margin-top: 88px;
+}
+.d-main .x-prose strong {
+  font-weight: 500;
+}
+.d-main .x-prose pre,
+.d-main .doc-code pre {
+  padding: 18px 20px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.d-main .x-prose table {
+  font-size: 15.5px;
+}
+.d-main .x-prose th {
+  padding: 10px 16px 10px 0;
+}
+.d-main .x-prose td {
+  padding: 11px 16px 11px 0;
+}
+
+@media (max-width: 767px) {
+  .p-page {
+    padding-block: 56px 96px;
+  }
+  .p-title {
+    font-size: clamp(38px, 10.6vw, 52px);
+    letter-spacing: -0.035em;
+  }
+  .p-lede {
+    font-size: 19px;
+  }
+  .p-h2 {
+    font-size: 28px;
+  }
+  .p-rule {
+    margin-top: 80px;
+  }
+  .pr-table-wrap {
+    display: none;
+  }
+  .pr-stack {
+    display: grid;
+    gap: 48px;
+    margin-top: 56px;
+  }
+  .pr-stack section {
+    padding-top: 20px;
+    border-top: 1px solid var(--x-line-strong);
+  }
+  .pr-stack dl {
+    margin-top: 20px;
+    font-size: 16px;
+  }
+  .pr-stack dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    padding-block: 10px;
+    border-top: 1px solid var(--x-line);
+  }
+  .pr-stack dd {
+    flex: none;
+    max-width: 50%;
+    text-align: right;
+    color: var(--x-fg);
+  }
+  .pr-faq {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .d-main {
+    padding-block: 32px 80px;
+  }
+  .d-main .p-title {
+    font-size: 36px;
+  }
+  .d-main .x-prose h2 {
+    font-size: 23px;
+  }
+}

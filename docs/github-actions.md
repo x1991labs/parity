@@ -11,10 +11,12 @@ The Parity action runs `parity compare` in a workflow job, writes the result to 
 
 ## Status
 
-Parity is pre-release, and that affects how you use the action today:
+The action is pre-release and **cannot be used in a public workflow yet**:
 
-- The action lives in the [`action/` directory of the Parity repository](../action/). It is **not published to the GitHub Marketplace**, and the short name `x1991labs/parity-action@v1` used below is the intended interface, not something you can reference yet.
-- By default the action downloads a release binary and verifies its checksum. **No release has been published yet**, so for now you build the CLI in the job and pass it with `parity-path`. [A workflow you can run today](#a-workflow-you-can-run-today) shows how.
+- It is not published to the GitHub Marketplace. The name `x1991labs/parity-action@v1` used below is the intended interface.
+- It installs the CLI by downloading a release binary and verifying its checksum, and no release has been published yet.
+
+This page describes the action as it is built, so that you can see what adopting it will involve.
 
 ## The step
 
@@ -61,9 +63,9 @@ The action does not start your API. Earlier steps in the job start the two versi
 | `inconclusive` | Number of inconclusive scenarios. |
 | `report` | Path to the JSON report on the runner. |
 
-## A workflow you can run today
+## A complete workflow
 
-This job checks out the pull request's base and head, starts both, builds Parity from source and compares them. Adapt the two "start" steps to however your service starts.
+This job checks out the pull request's base and head, starts both and compares them. Adapt the two "start" steps to however your service starts.
 
 ```yaml
 name: API behaviour
@@ -89,16 +91,6 @@ jobs:
         with:
           path: head
 
-      - name: Check out Parity
-        uses: actions/checkout@v4
-        with:
-          repository: x1991labs/parity
-          ref: main # pin to a commit SHA
-          path: parity
-
-      - name: Build the Parity CLI
-        run: cargo build --release --manifest-path parity/Cargo.toml -p parity-cli
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -122,20 +114,18 @@ jobs:
           done
 
       - name: Check API behaviour
-        uses: ./parity/action
+        uses: x1991labs/parity-action@v1
         with:
           working-directory: head
           baseline: http://localhost:8080
           candidate: http://localhost:8081
           config: parity.yaml
-          parity-path: ${{ github.workspace }}/parity/target/release/parity
 ```
 
 Notes:
 
 - The configuration and the scenarios are taken from the pull request (`head`), so a pull request can add scenarios for the behaviour it changes. If scenarios must not be editable by the pull request, set `working-directory: base`.
 - `localhost` is a local address, so mutating scenarios are allowed without further configuration. See [the mutation guard](./security.md#the-mutation-guard).
-- Once releases exist, the three Parity steps collapse into the single step shown at the top.
 
 ## What the action does
 

@@ -6,7 +6,7 @@ import type { Difference, Json } from '@x1991/parity-report';
 import { cn } from '@x1991/ui';
 import { buildRows, countMarks, foldRows, type Cell, type Mark, type Row } from './json-diff';
 
-const ROW_HEIGHT = 20;
+const ROW_HEIGHT = 22;
 
 const TOKEN: Record<Cell['type'], string> = {
   string: 'text-fg',
@@ -36,13 +36,16 @@ function CellView({ cell, tone }: { cell: Cell | null; tone: string }) {
   );
 }
 
-const LEFT_TONE: Record<Mark, string> = { same: '', changed: 'bg-warn-soft', removed: 'bg-bad-soft', added: '', excluded: '' };
-const RIGHT_TONE: Record<Mark, string> = { same: '', changed: 'bg-warn-soft', removed: '', added: 'bg-ok-soft', excluded: '' };
+// Tints name the side a value belongs to (ink for the baseline, violet for the candidate).
+// They deliberately do not use the red/green of a code diff: a candidate value is not
+// correct because it is new, and a baseline value is not wrong because it is gone.
+const LEFT_TONE: Record<Mark, string> = { same: '', changed: 'bg-[var(--x-side-baseline)]', removed: 'bg-[var(--x-side-baseline)]', added: '', excluded: '' };
+const RIGHT_TONE: Record<Mark, string> = { same: '', changed: 'bg-[var(--x-side-candidate)]', removed: '', added: 'bg-[var(--x-side-candidate)]', excluded: '' };
 const GUTTER: Record<Mark, { glyph: string; className: string; title?: string }> = {
   same: { glyph: '', className: '' },
-  changed: { glyph: '~', className: 'text-warn' },
-  removed: { glyph: '−', className: 'text-bad' },
-  added: { glyph: '+', className: 'text-ok' },
+  changed: { glyph: '~', className: 'text-fg-2' },
+  removed: { glyph: '−', className: 'text-fg-2' },
+  added: { glyph: '+', className: 'text-accent' },
   excluded: { glyph: '≈', className: 'text-fg-3', title: 'These values differ, but the comparison rules exclude this location (ignored path, correlated identifier or tolerance).' },
 };
 
@@ -70,11 +73,11 @@ export interface JsonDiffViewProps {
  * aligned, long unchanged runs fold away, and rendering is virtualised so a
  * response with tens of thousands of lines scrolls as easily as a small one.
  */
-export function JsonDiffView({ baseline, candidate, differences, activeDifferenceId, onSelectDifference, maxHeight = 520 }: JsonDiffViewProps) {
+export function JsonDiffView({ baseline, candidate, differences, activeDifferenceId, onSelectDifference, maxHeight = 640 }: JsonDiffViewProps) {
   const rows = useMemo(() => buildRows(baseline, candidate, differences), [baseline, candidate, differences]);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [showAll, setShowAll] = useState(false);
-  const items = useMemo(() => (showAll ? rows.map((row, index) => ({ kind: 'row' as const, row, index })) : foldRows(rows, expanded)), [rows, expanded, showAll]);
+  const items = useMemo(() => (showAll ? rows.map((row, index) => ({ kind: 'row' as const, row, index })) : foldRows(rows, expanded, 1, 3)), [rows, expanded, showAll]);
   const marks = useMemo(() => countMarks(rows), [rows]);
   const parent = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({ count: items.length, getScrollElement: () => parent.current, estimateSize: () => ROW_HEIGHT, overscan: 24 });
@@ -87,21 +90,25 @@ export function JsonDiffView({ baseline, candidate, differences, activeDifferenc
   const hasFolds = !showAll && items.some((item) => item.kind === 'fold');
 
   return (
-    <div className="font-mono text-[12px] leading-[20px]">
-      <div className="grid grid-cols-[22px_minmax(0,1fr)_22px_minmax(0,1fr)] border-b border-line bg-surface font-sans text-[11px] font-medium uppercase tracking-[0.06em] text-fg-3">
+    <div className="font-mono text-[12.5px] leading-[22px]">
+      <div className="grid grid-cols-[22px_minmax(0,1fr)_22px_minmax(0,1fr)] font-sans text-[12px] text-fg-2">
         <span />
-        <span className="py-1.5 pl-3">Baseline</span>
+        <span className="py-2 pl-3">
+          <span className="x-side">Baseline</span>
+        </span>
         <span className="border-l border-line" />
-        <span className="flex items-center justify-between py-1.5 pl-3 pr-2">
-          Candidate
-          <span className="flex items-center gap-2.5 normal-case tracking-normal">
+        <span className="flex items-center justify-between py-2 pl-3 pr-2">
+          <span className="x-side" data-side="candidate">
+            Candidate
+          </span>
+          <span className="flex items-center gap-2.5 text-[11.5px]">
             {marks.excluded > 0 ? (
-              <span title={GUTTER.excluded.title} className="text-fg-3">
-                ≈ {marks.excluded} excluded by rules
+              <span title={GUTTER.excluded.title} className="hidden whitespace-nowrap text-fg-3 @[560px]:inline">
+                ≈ {marks.excluded} excluded
               </span>
             ) : null}
             {hasFolds || showAll ? (
-              <button type="button" className="rounded-[4px] px-1 text-fg-2 hover:bg-hover hover:text-fg" onClick={() => setShowAll((v) => !v)}>
+              <button type="button" className="whitespace-nowrap rounded-[4px] px-1 text-fg-2 hover:bg-hover hover:text-fg" onClick={() => setShowAll((v) => !v)}>
                 {showAll ? 'Fold unchanged' : 'Show all'}
               </button>
             ) : null}
@@ -120,10 +127,10 @@ export function JsonDiffView({ baseline, candidate, differences, activeDifferenc
                     <button
                       type="button"
                       onClick={() => setExpanded((current) => new Set(current).add(item.id))}
-                      className="flex min-w-0 flex-1 items-center gap-2 border-y border-line bg-surface px-3 text-left font-sans text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg-2"
+                      className="flex min-w-0 flex-1 items-center gap-2 pl-[34px] text-left font-sans text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg-2"
                     >
                       <span aria-hidden>⋯</span>
-                      {item.count} unchanged lines
+                      {item.count} unchanged {item.count === 1 ? 'line' : 'lines'}
                     </button>
                   </div>
                 </div>
@@ -147,7 +154,7 @@ function RowView({ row, style, active, onSelect }: { row: Row; style: React.CSSP
       style={style}
       data-mark={row.mark}
       onClick={clickable ? () => onSelect!(row.differenceId!) : undefined}
-      className={cn('grid grid-cols-[22px_minmax(0,1fr)_22px_minmax(0,1fr)]', clickable && 'hover:brightness-[0.97] dark:hover:brightness-125', active && 'shadow-[inset_2px_0_0_var(--x-fg)]')}
+      className={cn('grid grid-cols-[22px_minmax(0,1fr)_22px_minmax(0,1fr)]', clickable && 'hover:brightness-[0.97] dark:hover:brightness-125', active && 'shadow-[inset_2px_0_0_var(--x-accent)]')}
     >
       <span className={cn('select-none text-center', row.left ? LEFT_TONE[row.mark] : '', gutter.className)} title={gutter.title} aria-hidden>
         {row.left ? gutter.glyph : ''}
@@ -167,7 +174,7 @@ export function JsonView({ value, maxHeight = 320 }: { value: Json; maxHeight?: 
   const parent = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => parent.current, estimateSize: () => ROW_HEIGHT, overscan: 24 });
   return (
-    <div ref={parent} className="overflow-auto font-mono text-[12px] leading-[20px]" style={{ height: Math.min(maxHeight, rows.length * ROW_HEIGHT + 2) }}>
+    <div ref={parent} className="overflow-auto font-mono text-[12.5px] leading-[22px]" style={{ height: Math.min(maxHeight, rows.length * ROW_HEIGHT + 2) }}>
       <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
         {virtualizer.getVirtualItems().map((virtual) => (
           <div key={virtual.index} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: ROW_HEIGHT, transform: `translateY(${virtual.start}px)` }}>

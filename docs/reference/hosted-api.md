@@ -1,4 +1,5 @@
 ---
+internal: true
 title: Hosted API
 description: Endpoints, authentication, adapters and their environment variables, limits, errors, migrations, scheduled work and webhooks of the Parity hosted backend.
 section: Reference

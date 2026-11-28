@@ -107,3 +107,31 @@ must show all 10,000 scenarios.
   Subsetting to Latin would roughly halve that. Scores are already 100, so it is not done yet.
 - Measured on one developer machine and in local workerd, not on deployed infrastructure or
   real devices.
+
+## Clerk and the best-practices score
+
+With a Clerk key in the build, the first signed-in page (`/app`) scores below 100 on Lighthouse
+best practices: Clerk's hosted script loads its bot-protection probe from `protect.clerk.com`,
+which sets third-party cookies. That protection stays on. It is not disabled, deferred or hidden
+from the audit to raise a synthetic score, and the benchmark keeps reporting it. CI builds without
+a Clerk key (local identities), which is why the budget passes there.
+
+## Known limits of these measurements (2026-11-28)
+
+- **Run page layout shift.** Cumulative layout shift on the run page is 0.034 on desktop (it was
+  0.001 before the run view was reworked). The loading skeleton is not the same height as the
+  header, workflow line and difference list that replace it, so the diff moves once when the
+  selected scenario arrives. It is inside Lighthouse's "good" range (under 0.1) and the page
+  still scores 100, but it is a real shift. The fix is a skeleton that reserves the final
+  layout; it has not been done.
+- **Mobile profile on the run page.** Performance is 93–94 with LCP about 3.1 s under
+  Lighthouse's slow-4G, 4× CPU profile. The workspace target is the desktop profile; the mobile
+  number is reported, not budgeted.
+- **Lighthouse CI covers five public pages**, not every documentation page, and runs against a
+  local server. It does not measure the deployed site, the network path to it, or real devices.
+- **Workspace numbers come from the local Workers runtime** with a local Postgres. Latency to
+  the production database and to object storage is not in them.
+- **Simulated throttling.** Scores use Lighthouse's simulated network and CPU; they move by a
+  point or two between runs and machines. Budgets assert the median of three runs.
+- **Clerk.** See the section above: with a Clerk key the first signed-in page reports
+  third-party cookies from Clerk's bot protection, which stays enabled.

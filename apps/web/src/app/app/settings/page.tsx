@@ -26,10 +26,7 @@ function Members() {
   return (
     <div className="space-y-8">
       <section className="space-y-4">
-        <SectionTitle aside={data ? `${data.seats_used}${data.seats ? ` of ${data.seats} seats` : ' people'}` : undefined}>Roles in Parity</SectionTitle>
-        <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">
-          People join and leave the organisation through the shared identity system, once for every x1991 Labs product. What they may do <em>in Parity</em> is set here and affects nothing else. By default organisation admins are Parity admins and everyone else is a member.
-        </p>
+        <SectionTitle aside={data ? `${data.seats_used}${data.seats ? ` of ${data.seats} seats` : ' people'}` : undefined}>Members</SectionTitle>
         {error ? <p className="text-[12.5px] text-bad">{describeError(error)}</p> : null}
         {!data && !error ? <Skeleton className="h-24 w-full" /> : null}
         {data ? (
@@ -75,16 +72,15 @@ function Members() {
             ))}
           </div>
         ) : null}
-        <p className="text-[12px] leading-relaxed text-fg-3">Admins manage projects, tokens and billing. Members read runs and, on the Team plan, classify differences. Viewers read only. People appear here after their first visit.</p>
+        <p className="text-[12px] leading-relaxed text-fg-3">Admins manage projects, tokens and billing. Members read runs and, on Team, classify differences. Viewers read only.</p>
       </section>
       {me.auth_mode === 'clerk' ? (
         <section className="space-y-4">
           <SectionTitle>Organisation</SectionTitle>
-          <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Invitations, membership and organisation details.</p>
           <OrganizationProfile routing="hash" appearance={{ elements: { rootBox: 'w-full', cardBox: 'w-full max-w-full shadow-none border border-[var(--x-line)]' } }} />
         </section>
       ) : (
-        <p className="text-[12.5px] text-fg-3">This instance uses local development identities, so there is no organisation management here. With Clerk configured, invitations and membership are managed in this place.</p>
+        <p className="text-[12.5px] text-fg-3">Invitations and membership need Clerk; this instance uses local identities.</p>
       )}
     </div>
   );
@@ -146,11 +142,12 @@ function Billing() {
     <div className="space-y-6">
       <section className="space-y-4">
         <SectionTitle aside={data.subscription_status ?? undefined}>Plan</SectionTitle>
-        <p className="text-[13px] text-fg-2">
-          This workspace is on the <strong className="font-medium text-fg">{PLAN_NAME[data.plan]}</strong> plan
-          {data.seats ? ` with ${data.seats} seat${data.seats === 1 ? '' : 's'} (${data.seats_used} in use)` : ''}.
-          {data.current_period_end ? ` ${data.cancel_at_period_end ? 'Ends' : 'Renews'} ${new Date(data.current_period_end).toLocaleDateString('en', { dateStyle: 'medium' })}.` : ''}
-        </p>
+        {data.seats || data.current_period_end ? (
+          <p className="text-[13px] text-fg-2">
+            {data.seats ? `${data.seats} seat${data.seats === 1 ? '' : 's'}, ${data.seats_used} in use. ` : ''}
+            {data.current_period_end ? `${data.cancel_at_period_end ? 'Ends' : 'Renews'} ${new Date(data.current_period_end).toLocaleDateString('en', { dateStyle: 'medium' })}.` : ''}
+          </p>
+        ) : null}
         <div className="grid gap-3 md:grid-cols-3">
           {data.plans.map((plan) => {
             const current = plan.id === data.plan;
@@ -183,7 +180,7 @@ function Billing() {
         </div>
         {!admin ? <p className="text-[12.5px] text-fg-3">Only workspace admins can change the plan.</p> : null}
         {data.dev_plan_switch ? (
-          <p className="text-[12.5px] leading-relaxed text-fg-3">Local billing is active: plans switch instantly and no payment provider is contacted. This mode is never available in production.</p>
+          <p className="text-[12.5px] leading-relaxed text-fg-3">Local billing: plans switch instantly and no payment provider is contacted.</p>
         ) : !data.configured ? (
           <p className="text-[12.5px] leading-relaxed text-fg-3">
             {data.reason === 'live_keys_not_permitted' ? 'Billing is disabled: this build only accepts Stripe test-mode keys.' : 'Billing is not configured on this instance, so plans cannot be changed here yet.'}
@@ -224,10 +221,12 @@ function Meter({ label, meter, format = (n: number) => n.toLocaleString('en'), h
       <div className="mt-2 h-[3px] overflow-hidden rounded-full bg-hover" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={meter.limit ?? undefined} aria-valuenow={meter.used}>
         <div className={`h-full rounded-full ${tone}`} style={{ width: `${meter.limit === null ? 0 : Math.max(ratio * 100, meter.used > 0 ? 1.5 : 0)}%` }} />
       </div>
-      <p className="mt-1.5 text-[12px] text-fg-3">
-        {hint}
-        {meter.resets_at ? `${hint ? ' ' : ''}Resets ${new Date(meter.resets_at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC.` : ''}
-      </p>
+      {hint || meter.resets_at ? (
+        <p className="mt-1.5 text-[12px] text-fg-3">
+          {hint}
+          {meter.resets_at ? `${hint ? ' ' : ''}Resets ${new Date(meter.resets_at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC.` : ''}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -242,11 +241,10 @@ function Usage() {
       <section className="space-y-4">
         <SectionTitle aside={`${PLAN_NAME[data.plan]} plan`}>Usage</SectionTitle>
         {!data.ingest_enabled ? <p className="rounded-[var(--x-radius)] border border-line bg-warn-soft px-3 py-2 text-[13px] text-fg">Uploads are switched off for this deployment. Runs made by the CLI are unaffected; they cannot be uploaded until this is lifted.</p> : null}
-        <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Limits keep one workspace from exhausting the service. When one is reached the upload is refused with a clear message and nothing is dropped silently; comparisons themselves run on your machine and are never limited.</p>
         <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
           <Meter label="Runs uploaded today" meter={data.runs_per_day} />
           <Meter label="Runs uploaded this month" meter={data.runs_per_month} />
-          <Meter label="Stored responses" meter={data.storage_bytes} format={formatBytes} hint={`${data.runs_stored.toLocaleString('en')} runs kept. Freed as runs pass their retention period or are deleted.`} />
+          <Meter label="Stored responses" meter={data.storage_bytes} format={formatBytes} hint={`${data.runs_stored.toLocaleString('en')} runs kept.`} />
           <Meter label="Notification emails today" meter={data.emails_per_day} />
           <Meter label="Projects" meter={data.projects} />
         </div>
@@ -286,7 +284,7 @@ function DefaultPolicies() {
   const available = org.entitlements.capabilities.org_default_policy;
   const admin = org.role === 'admin';
   const [policy, setPolicy] = useState<PolicySettings>(org.default_policy ?? { unexpected_changes: 'fail', environment_errors: 'fail', inconclusive: 'warn' });
-  if (!available) return <EmptyState title="Organisation default policies are part of the Team plan">Set once what should fail a check, and every new project starts from it.</EmptyState>;
+  if (!available) return <EmptyState title="Default policies are part of the Team plan" />;
   const save = async (value: PolicySettings | null) => {
     try {
       await api.updateOrg(org.id, { default_policy: value });
@@ -299,7 +297,7 @@ function DefaultPolicies() {
   return (
     <section className="space-y-4">
       <SectionTitle aside={org.default_policy ? 'in effect' : 'not set'}>Default policies</SectionTitle>
-      <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">New projects in this workspace start with these policies. Existing projects keep their own.</p>
+      <p className="max-w-xl text-[13px] leading-relaxed text-fg-2">Applies to new projects. Existing projects keep their own.</p>
       <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
         {POLICY_KEYS.map(([key, label]) => (
           <div key={key} className="flex items-center justify-between gap-4 border-b border-line px-3.5 py-2.5 last:border-b-0">
@@ -331,7 +329,7 @@ function OrgAudit() {
   const { data, error } = useApi<AuditResponse>(paths.orgAudit(org.id, { limit: 100 }));
   return (
     <section className="space-y-4">
-      <SectionTitle aside="Most recent first">Audit log</SectionTitle>
+      <SectionTitle>Audit log</SectionTitle>
       <AuditTable data={data} error={error} />
     </section>
   );
@@ -359,7 +357,7 @@ function WorkspaceSettings() {
               setTab(id);
               router.replace(`/app/settings?tab=${id}`, { scroll: false });
             }}
-            className={`h-7 shrink-0 rounded-[5px] px-2 text-left text-[13px] ${tab === id ? 'bg-active font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg'}`}
+            className={`h-7 shrink-0 rounded-[5px] px-2 text-left text-[13px] ${tab === id ? 'bg-selected font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg'}`}
           >
             {TAB_LABEL[id]}
           </button>
