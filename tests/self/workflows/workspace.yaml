@@ -1,0 +1,226 @@
+name: Workspace lifecycle through the hosted API
+description: Sign in, create a project and a token, upload a report twice, read it back, classify a difference.
+serial: true
+
+variables:
+  run_id: "run_selftest{{$unique}}"
+
+steps:
+  - id: signed_out
+    name: Session is empty before sign-in
+    request: GET /api/auth/me
+    assert:
+      - { path: $.user, equals: null }
+
+  - id: sign_in
+    name: Sign in as the seeded admin
+    request:
+      method: POST
+      path: /api/dev/session
+      headers: { Origin: "{{origin}}" }
+      body: { user: admin }
+    extract:
+      cookie: { header: set-cookie, correlate: false }
+      org: $.org.id
+    expect: { status: 200 }
+
+  - id: me
+    name: Session after sign-in
+    request:
+      path: /api/auth/me
+      headers: { Cookie: "{{cookie}}" }
+    assert:
+      - { path: $.org.role, equals: admin }
+
+  - id: forged_origin
+    name: A cross-site write is rejected
+    request:
+      method: POST
+      path: /api/orgs/{{org}}/projects
+      headers: { Cookie: "{{cookie}}", Origin: "https://evil.example" }
+      body: { name: should-not-exist }
+    expect: { status: 403 }
+
+  - id: create_project
+    name: Create a project
+    request:
+      method: POST
+      path: /api/orgs/{{org}}/projects
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }
+      body: { name: "selftest {{$run}}", repository_url: "https://github.com/x1991labs/parity" }
+    extract:
+      project: $.project.id
+      slug: $.project.slug
+    expect: { status: 201 }
+
+  - id: create_token
+    name: Create a project token
+    request:
+      method: POST
+      path: /api/orgs/{{org}}/projects/{{project}}/tokens
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }
+      body: { name: self-test }
+    extract:
+      token: $.secret
+      token_id: $.token.id
+    expect: { status: 201 }
+    compare:
+      ignore: [$.token.prefix]
+
+  - id: ingest_without_token
+    name: Upload without a token is rejected
+    request:
+      method: POST
+      path: /api/v1/ingest
+      body: { schema: parity.report/v1 }
+    expect: { status: 401 }
+
+  - id: ingest
+    name: Upload a report
+    request:
+      method: POST
+      path: /api/v1/ingest
+      headers: { Authorization: "Bearer {{token}}" }
+      body: &report
+        schema: parity.report/v1
+        run:
+          id: "{{run_id}}"
+          started_at: "2026-11-28T12:00:00Z"
+          finished_at: "2026-11-28T12:00:02Z"
+          duration_ms: 2000
+          seed: 42
+          nonce: selftest
+          tool: { name: parity, version: 0.1.0 }
+          config_fingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          cancelled: false
+          dry_run: false
+          baseline: { name: baseline, url: "http://localhost:8080", revision: "1111111111111111111111111111111111111111" }
+          candidate: { name: candidate, url: "http://localhost:8081", revision: "2222222222222222222222222222222222222222" }
+        summary: { total: 2, unchanged: 1, changed: 1, errors: 0, inconclusive: 0, skipped: 0, differences: 1, requests: 4 }
+        policy: { unexpected_changes: fail, environment_errors: fail, inconclusive: warn, verdict: fail, exit_code: 1, violations: ["1 scenario with behavioural changes"] }
+        comparison: { status: exact, body: semantic, headers: [], ignore: [], arrays: ordered, null_vs_missing: distinct, numeric_tolerance: 0 }
+        scenarios:
+          - id: "request:total"
+            name: Order total
+            source: { kind: request }
+            tags: []
+            outcome: changed
+            duration_ms: 3
+            mutating: false
+            steps:
+              - id: request
+                name: GET /orders/1
+                phase: step
+                compared: true
+                outcome: changed
+                baseline:
+                  request: { method: GET, url: "http://localhost:8080/orders/1", headers: { authorization: "Bearer should-be-redacted-by-the-server" } }
+                  response: { status: 200, headers: { content-type: application/json }, body: { total: 10 }, body_bytes: 12, duration_ms: 1 }
+                candidate:
+                  request: { method: GET, url: "http://localhost:8081/orders/1", headers: {} }
+                  response: { status: 200, headers: { content-type: application/json }, body: { total: 11 }, body_bytes: 12, duration_ms: 1 }
+                differences:
+                  - { id: d_selftest0000000000000001, kind: value_changed, location: body, path: $.total, baseline: 10, candidate: 11, message: "`$.total` changed from 10 to 11 (Δ +1).", delta: 1 }
+          - id: "request:health"
+            name: Health
+            source: { kind: request }
+            tags: []
+            outcome: unchanged
+            duration_ms: 1
+            mutating: false
+            steps: []
+    extract:
+      run: $.run.id
+    assert:
+      - { path: $.duplicate, equals: false }
+
+  - id: ingest_again
+    name: Uploading the same report again is idempotent
+    request:
+      method: POST
+      path: /api/v1/ingest
+      headers: { Authorization: "Bearer {{token}}" }
+      body: *report
+    assert:
+      - { path: $.duplicate, equals: true }
+
+  - id: list_runs
+    name: The run appears once in the history
+    request:
+      path: /api/orgs/{{org}}/projects/{{project}}/runs
+      headers: { Cookie: "{{cookie}}" }
+    assert:
+      - { path: $.runs, length: 1 }
+
+  - id: read_run
+    name: Read the run with its scenarios
+    request:
+      path: /api/orgs/{{org}}/runs/{{run}}
+      headers: { Cookie: "{{cookie}}" }
+    extract:
+      scenario: $.scenarios[0].id
+    assert:
+      - { path: $.scenarios, length: 2 }
+    compare:
+      # Row ids are random per instance; rows are matched by the report's scenario id.
+      ignore: ["$.scenarios[*].id"]
+      array_rules:
+        - { path: $.scenarios, order: unordered, key: scenario_id }
+
+  - id: read_scenario
+    name: Read one scenario back from artifact storage
+    request:
+      path: /api/orgs/{{org}}/runs/{{run}}/scenarios/{{scenario}}
+      headers: { Cookie: "{{cookie}}" }
+    assert:
+      - { path: "$.result.steps[0].baseline.request.headers.authorization", equals: "[REDACTED]" }
+
+  - id: classify_on_free
+    name: The Free plan cannot classify
+    request:
+      method: PUT
+      path: /api/orgs/{{org}}/runs/{{run}}/reviews
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }
+      body: { scenario_id: "request:total", difference_id: d_selftest0000000000000001, classification: regression }
+    expect: { status: 402 }
+    assert:
+      - { path: $.error.code, equals: plan_required }
+
+  - id: upgrade
+    name: Switch the workspace to Team (local billing)
+    request:
+      method: POST
+      path: /api/orgs/{{org}}/billing/dev-plan
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }
+      body: { plan: team }
+    expect: { status: 200 }
+
+  - id: classify
+    name: Classify the difference as a regression
+    request:
+      method: PUT
+      path: /api/orgs/{{org}}/runs/{{run}}/reviews
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }
+      body: { scenario_id: "request:total", difference_id: d_selftest0000000000000001, classification: regression }
+    expect: { status: 200 }
+
+  - id: reviews
+    name: The classification is stored
+    request:
+      path: /api/orgs/{{org}}/runs/{{run}}/reviews
+      headers: { Cookie: "{{cookie}}" }
+    assert:
+      - { path: $.rollup.regression, equals: 1 }
+
+  - id: unknown_run
+    name: A run that does not exist is a 404
+    request:
+      path: /api/orgs/{{org}}/runs/run_does_not_exist
+      headers: { Cookie: "{{cookie}}" }
+    expect: { status: 404 }
+
+teardown:
+  - request:
+      method: DELETE
+      path: /api/orgs/{{org}}/projects/{{project}}
+      headers: { Cookie: "{{cookie}}", Origin: "{{origin}}" }

@@ -7,7 +7,8 @@
     "dev": "npm run dev -w @x1991/parity-web",
     "build": "npm run build -w @x1991/parity-web",
     "test:web": "npm test -w @x1991/parity-web",
-    "test:e2e": "node --test tests/e2e/",
+    "test:e2e": "node --test tests/e2e/*.test.mjs",
+    "test:self": "node tests/self/run.mjs",
     "demo:baseline": "node examples/shop-api/server.mjs --variant baseline --port 8080",
     "demo:candidate": "node examples/shop-api/server.mjs --variant candidate --port 8081"
   },

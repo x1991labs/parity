@@ -280,7 +280,7 @@ fn print_brief(style: &Style, scenario: &ScenarioResult) {
 
 pub fn summary_line(style: &Style, report: &Report) -> String {
     let s = &report.summary;
-    let mut parts = vec![format!("{} scenarios", s.total)];
+    let mut parts = vec![format!("{} {}", s.total, if s.total == 1 { "scenario" } else { "scenarios" })];
     let mut push = |n: usize, label: &str, paint: &dyn Fn(&str) -> String| {
         if n > 0 {
             parts.push(paint(&format!("{n} {label}")));

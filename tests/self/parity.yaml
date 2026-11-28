@@ -1,0 +1,43 @@
+# Parity compared against itself: two instances of the hosted API built from the
+# same revision, each with its own in-process database. They must behave
+# identically; any difference is nondeterminism in the backend or a bug in Parity.
+version: 1
+
+environments:
+  baseline:
+    url: http://127.0.0.1:3401
+    variables:
+      origin: http://127.0.0.1:3401
+  candidate:
+    url: http://127.0.0.1:3402
+    variables:
+      origin: http://127.0.0.1:3402
+
+sources:
+  - workflows: ./workflows/
+
+comparison:
+  status: exact
+  body: semantic
+  headers: [content-type, cache-control]
+  ignore:
+    # Wall-clock values and anything derived from them.
+    - $..created_at
+    - $..updated_at
+    - $..first_seen_at
+    - $..last_used_at
+    - $..reviewed_at
+    - $..current_period_end
+    # Each instance reports its own address.
+    - $.run.url
+
+execution:
+  concurrency: 1
+  timeout_ms: 30000
+  # The API is stateful and every scenario here mutates it.
+  nondeterminism_check: "off"
+
+policy:
+  unexpected_changes: fail
+  environment_errors: fail
+  inconclusive: fail

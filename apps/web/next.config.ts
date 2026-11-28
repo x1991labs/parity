@@ -9,6 +9,8 @@ const securityHeaders = [
 ];
 
 const config: NextConfig = {
+  // Lets a second dev server or build run beside the default one (each agent or task gets its own).
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
   poweredByHeader: false,
   transpilePackages: ['@x1991/ui', '@x1991/parity-report', '@x1991/email'],

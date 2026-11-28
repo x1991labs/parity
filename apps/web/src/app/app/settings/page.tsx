@@ -157,9 +157,12 @@ function Billing() {
               <div key={plan.id} className={`flex flex-col rounded-[var(--x-radius-lg)] border p-4 ${current ? 'border-fg-3' : 'border-line'}`}>
                 <div className="flex items-center justify-between">
                   <h3 className="text-[13.5px] font-medium text-fg">{plan.name}</h3>
-                  {current ? <Badge outline>current</Badge> : plan.price.proposed ? <Badge outline>proposed price</Badge> : null}
+                  {current ? <Badge outline>current</Badge> : null}
                 </div>
-                <p className="tabular mt-1 text-[13px] text-fg-2">{price(plan)}</p>
+                <p className="tabular mt-1 text-[13px] text-fg-2">
+                  {price(plan)}
+                  {plan.price.proposed ? <span className="text-fg-3"> · proposed</span> : null}
+                </p>
                 <ul className="mt-3 flex-1 space-y-1.5 text-[12.5px] leading-snug text-fg-2">
                   {PLAN_POINTS[plan.id].map((point) => (
                     <li key={point} className="flex gap-2">

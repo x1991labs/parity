@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: cargo build
-      - run: node --test tests/e2e/
+      - run: node --test tests/e2e/*.test.mjs
 
   web:
     name: Web (tests, typecheck, build)
@@ -117,10 +117,12 @@ jobs:
 
       - name: Identical versions must pass
         run: |
-          node examples/shop-api/server.mjs --variant baseline --port 8082 --quiet &
+          # Fresh instances: the pair above already holds state from the previous step.
+          node examples/shop-api/server.mjs --variant baseline --port 8083 --quiet &
+          node examples/shop-api/server.mjs --variant baseline --port 8084 --quiet &
           sleep 1
           cd examples/shop-api
-          ../../target/release/parity compare --ci --baseline http://localhost:8080 --candidate http://localhost:8082
+          ../../target/release/parity compare --ci --baseline http://localhost:8083 --candidate http://localhost:8084
 
   self-test:
     name: Parity against its own backend
@@ -142,7 +144,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: cargo build --release
-      - run: npm run build -w @x1991/parity-web
       # Two instances of the same revision, each with its own in-process database.
       # Any difference between them is a nondeterminism bug in the backend (or in Parity).
       - name: Compare two instances of the hosted API

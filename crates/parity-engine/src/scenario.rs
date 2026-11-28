@@ -313,7 +313,8 @@ enum RawStatusList {
 #[serde(deny_unknown_fields)]
 struct RawAssertion {
     path: String,
-    #[serde(default)]
+    // `equals: null` is a real assertion, not an absent one.
+    #[serde(default, deserialize_with = "crate::diff::present")]
     equals: Option<Value>,
     #[serde(default)]
     exists: Option<bool>,
@@ -732,6 +733,15 @@ teardown:
         assert!(!a("$.status", Check::Equals(json!("open"))).evaluate(Some(&body)));
         assert!(a("$.items", Check::Length(2)).evaluate(Some(&body)));
         assert!(a("$.nope", Check::Exists(false)).evaluate(Some(&body)));
+        // `equals: null` parses as an assertion against JSON null.
+        let parsed = &parse_workflows(
+            "name: w\nsteps:\n  - request: GET /a\n    assert:\n      - { path: $.user, equals: null }\n",
+            Path::new("w.yaml"),
+            "w.yaml",
+        )
+        .unwrap()[0];
+        assert!(parsed.steps[0].assertions[0].evaluate(Some(&json!({"user": null}))));
+        assert!(!parsed.steps[0].assertions[0].evaluate(Some(&json!({"user": {"id": 1}}))));
         assert!(!a("$.status", Check::Exists(true)).evaluate(None));
     }
 }
