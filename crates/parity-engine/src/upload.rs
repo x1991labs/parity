@@ -33,8 +33,55 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
             response.body_text = None;
         }
     };
+    // Which resource is which was worked out from the bodies. What it rests on (an email, a
+    // name) and the identifiers themselves are body content that is not a difference, so they
+    // stay behind: the copy says how many pairs there were, of what, and on what kind of evidence.
+    let mut labels: Vec<(String, String)> = Vec::new();
+    if let Some(identity) = &mut out.identity {
+        for mapping in &mut identity.mappings {
+            let reduced = match mapping.label.split_once('[') {
+                Some((resource, _)) => format!("{resource}[…]"),
+                None => mapping.label.clone(),
+            };
+            labels.push((std::mem::replace(&mut mapping.label, reduced.clone()), reduced));
+            mapping.baseline = Value::String(REDACTED.to_string());
+            mapping.candidate = Value::String(REDACTED.to_string());
+            mapping.basis = match mapping.evidence {
+                crate::identity::Evidence::Explicit => "stated in `identity.map`",
+                crate::identity::Evidence::Variable => "an environment variable with a value per environment",
+                crate::identity::Evidence::NaturalKey => "a declared natural key",
+                crate::identity::Evidence::SemanticKey => "a member that identifies by meaning, unique in its list",
+                crate::identity::Evidence::Content => "the whole content, unique in its list",
+            }
+            .to_string();
+        }
+        for ambiguity in &mut identity.ambiguous {
+            ambiguity.shared = "content that was not uploaded".to_string();
+        }
+        for conflict in &mut identity.conflicts {
+            conflict.value = Value::String(REDACTED.to_string());
+            conflict.claims = Vec::new();
+            conflict.explanation = "two pieces of evidence disagree about one identifier; it is paired with neither".to_string();
+        }
+    }
+    // Longest first, so a label that contains another is replaced whole.
+    labels.sort_by_key(|(label, _)| std::cmp::Reverse(label.len()));
     for scenario in &mut out.scenarios {
+        if let Some(reason) = &mut scenario.reason {
+            for (label, reduced) in &labels {
+                if reason.contains(label.as_str()) {
+                    *reason = reason.replace(label.as_str(), reduced);
+                }
+            }
+        }
         for step in &mut scenario.steps {
+            for difference in &mut step.differences {
+                for (label, reduced) in &labels {
+                    if difference.message.contains(label.as_str()) {
+                        difference.message = difference.message.replace(label.as_str(), reduced);
+                    }
+                }
+            }
             exchange(&mut step.baseline);
             exchange(&mut step.candidate);
             step.extracted = None;

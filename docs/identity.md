@@ -103,6 +103,13 @@ Two more differences exist by construction between resources that each environme
 
 The JSON report has an `identity` object: `environments` and the `basis` for it; every pair under `mappings`, with its `label`, both values, the `evidence`, the `basis` in words, the request it was `source`d from and how many compared values it was `applied` to; `ambiguous` groups that could not be told apart; `conflicts`; resources found `only_in_baseline` or `only_in_candidate`; and how many scenarios were left unresolved. The Markdown report lists the pairs that were applied in a table.
 
+## What leaves the machine
+
+Which resource is which was worked out from response bodies. The local report shows the evidence in full, because you need it to check the pairing: `users[email=ada@example.com]`.
+
+- A member listed under [`redaction.fields`](./configuration.md#redaction) is never shown as the reason for a pair. The label reads `users[email=[REDACTED]]` and the resource is still paired.
+- An [uploaded](./hosted-workspace.md) report, at the default `differences` level and at `outline`, carries how many resources were paired, of what kind and on what kind of evidence. The identifiers themselves, and the emails, names and slugs they were paired on, are not uploaded, and mapping labels inside difference messages are shortened to `users[…]`. Only `--upload-data full` sends them.
+
 ## What this does not do
 
 - It does not pair resources that exist only inside individual answers and never in a list or a single object with an identifier member. Declare them.

@@ -331,10 +331,9 @@ async fn discover_identity<T: Transport>(
     use crate::config::ConfigError;
     let settings = &ctx.config.identity;
     let environments = &ctx.config.environments;
-    let mut builder = crate::identity::Builder::new(settings, &environments.baseline.url, &environments.candidate.url);
-    builder.variables(&environments.baseline.variables, &environments.candidate.variables, &|name| {
-        ctx.redactor.is_sensitive_field(name)
-    });
+    let sensitive = |name: &str| ctx.redactor.is_sensitive_field(name);
+    let mut builder = crate::identity::Builder::new(settings, &environments.baseline.url, &environments.candidate.url, &sensitive);
+    builder.variables(&environments.baseline.variables, &environments.candidate.variables);
     let holder = Scenario {
         id: "identity".to_string(),
         name: "identity".to_string(),

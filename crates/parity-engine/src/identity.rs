@@ -608,7 +608,10 @@ struct Collection {
 /// a name is content, and identifies only when the whole content is unique.
 const SEMANTIC_KEYS: [&str; 8] = ["email", "username", "login", "slug", "handle", "code", "sku", "key"];
 
-pub struct Builder {
+pub struct Builder<'a> {
+    /// Member names whose values are redacted from reports. They are not shown in a label
+    /// or used as the visible reason for a pair either.
+    sensitive: &'a (dyn Fn(&str) -> bool + Sync),
     config: Identity,
     map: IdentityMap,
     collections: Vec<Collection>,
@@ -616,9 +619,10 @@ pub struct Builder {
     addresses: (String, String),
 }
 
-impl Builder {
-    pub fn new(config: &Identity, baseline_url: &str, candidate_url: &str) -> Self {
+impl<'a> Builder<'a> {
+    pub fn new(config: &Identity, baseline_url: &str, candidate_url: &str, sensitive: &'a (dyn Fn(&str) -> bool + Sync)) -> Self {
         let mut builder = Builder {
+            sensitive,
             config: config.clone(),
             map: IdentityMap {
                 fields: config.fields.clone(),
@@ -646,13 +650,13 @@ impl Builder {
     }
 
     /// Environment variables of the same name: each environment's own value for the same thing.
-    pub fn variables(&mut self, baseline: &IndexMap<String, Value>, candidate: &IndexMap<String, Value>, sensitive: &dyn Fn(&str) -> bool) {
+    pub fn variables(&mut self, baseline: &IndexMap<String, Value>, candidate: &IndexMap<String, Value>) {
         if !self.config.variables {
             return;
         }
         for (name, b) in baseline {
             let Some(c) = candidate.get(name) else { continue };
-            if b == c || !scalar(b) || !scalar(c) || sensitive(name) {
+            if b == c || !scalar(b) || !scalar(c) || (self.sensitive)(name) {
                 continue;
             }
             self.pair(
@@ -935,7 +939,15 @@ impl Builder {
             let (by_b, by_c) = (index(&collection.baseline), index(&collection.candidate));
             for (k, at_b) in &by_b {
                 let Some(at_c) = by_c.get(k) else { continue };
-                let shown = k.replace('\u{1f}', ", ");
+                // A key made of members that are redacted identifies the resource without being shown.
+                let shown = if key
+                    .iter()
+                    .any(|member| (self.sensitive)(member.rsplit('.').next().unwrap_or(member)))
+                {
+                    crate::redact::REDACTED.to_string()
+                } else {
+                    k.replace('\u{1f}', ", ")
+                };
                 if at_b.len() > 1 || at_c.len() > 1 {
                     self.map.ambiguous.push(Ambiguity {
                         source: collection.source.clone(),
@@ -1060,8 +1072,8 @@ impl Builder {
     }
 
     #[allow(clippy::type_complexity)]
-    fn unpaired<'a>(&self, collection: &'a Collection) -> (Vec<&'a Map<String, Value>>, Vec<&'a Map<String, Value>>) {
-        let open = |items: &'a [Map<String, Value>], known: &HashMap<String, usize>, blocked: &HashSet<String>| {
+    fn unpaired<'c>(&self, collection: &'c Collection) -> (Vec<&'c Map<String, Value>>, Vec<&'c Map<String, Value>>) {
+        let open = |items: &'c [Map<String, Value>], known: &HashMap<String, usize>, blocked: &HashSet<String>| {
             items
                 .iter()
                 .filter(|item| {
@@ -1138,6 +1150,11 @@ impl Builder {
             }
         }
         for (x, y, value) in found {
+            let value = if (self.sensitive)(field) {
+                crate::redact::REDACTED.to_string()
+            } else {
+                value
+            };
             self.pair(
                 &x,
                 &y,
@@ -1290,7 +1307,7 @@ impl Builder {
                 out.push(']');
             }
             Value::String(text) => {
-                if crate::redact::is_default_sensitive_field(key) {
+                if crate::redact::is_default_sensitive_field(key) || (self.sensitive)(key) {
                     out.push_str("\u{27E8}secret\u{27E9}");
                 } else if let Some(pair) = known(value) {
                     out.push_str(&pair);
@@ -1416,7 +1433,7 @@ mod tests {
     use serde_json::json;
 
     fn built(config: &Identity, answers: &[(&str, Value, Value)]) -> IdentityMap {
-        let mut builder = Builder::new(config, "http://a.test", "http://b.test");
+        let mut builder = Builder::new(config, "http://a.test", "http://b.test", &|_| false);
         for (source, b, c) in answers {
             builder.note_request();
             builder.observe(source, b, c);
@@ -1589,7 +1606,7 @@ mod tests {
             id: None,
             key: vec!["email".into()],
         });
-        let mut builder = Builder::new(&config, "http://a.test", "http://b.test");
+        let mut builder = Builder::new(&config, "http://a.test", "http://b.test", &|_| false);
         builder
             .observe_rule(
                 &config.resources[0],

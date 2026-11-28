@@ -881,3 +881,70 @@ async fn an_item_read_asks_for_a_resource_that_exists_in_both_environments() {
     // Nothing but reads was sent to find her.
     assert!(report.identity.as_ref().unwrap().requests >= 1);
 }
+
+// ───────────────────────────── what identity says must not leak ─────────────────────────────
+
+/// A member the configuration redacts is not shown in a mapping's label or reason either,
+/// and still identifies the resource.
+#[tokio::test]
+async fn a_redacted_member_is_not_shown_as_the_reason_for_a_pair() {
+    let report = compare(&Installation::new(true, Fault::None), "redaction: { fields: [email] }\n").await;
+    assert_eq!(outcome(&report, "/users").outcome, Outcome::Unchanged, "{}", summary(&report));
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("ada@example.com"), "the email reached the report");
+    assert!(report
+        .identity
+        .as_ref()
+        .unwrap()
+        .mappings
+        .iter()
+        .any(|m| m.label.starts_with("users[email=[REDACTED]")));
+}
+
+/// The copy of a report that is uploaded says how many resources were paired and on what kind
+/// of evidence. The identifiers, and the emails and names they were paired on, came from
+/// bodies that are not uploaded, and are not uploaded this way either.
+#[tokio::test]
+async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
+    let installation = Installation::new(true, Fault::WrongRole);
+    let report = compare(&installation, "").await;
+    let local = serde_json::to_string(&report).unwrap();
+    assert!(local.contains("ada@example.com") && local.contains("roles[name=Administrator]"));
+    for level in [
+        parity_engine::report::Disclosure::Differences,
+        parity_engine::report::Disclosure::Outline,
+    ] {
+        let shared = parity_engine::upload::disclose(&report, level);
+        let text = serde_json::to_string(&shared).unwrap();
+        assert!(!text.contains("ada@example.com"), "{level:?}: an email used as a key was uploaded");
+        assert!(
+            !text.contains("name=Administrator"),
+            "{level:?}: a name used as evidence was uploaded"
+        );
+        let identity = shared.identity.as_ref().unwrap();
+        assert_eq!(identity.mappings_total, 10);
+        assert!(
+            identity
+                .mappings
+                .iter()
+                .all(|m| m.baseline == json!("[REDACTED]") && m.label.ends_with("[…]")),
+            "{:#?}",
+            identity.mappings[0]
+        );
+        // The finding itself is still there, naming the kind of resource.
+        let role = shared
+            .scenarios
+            .iter()
+            .flat_map(|s| &s.steps)
+            .flat_map(|s| &s.differences)
+            .find(|d| d.path == "$.data.role")
+            .unwrap();
+        if level == parity_engine::report::Disclosure::Differences {
+            assert!(
+                role.message.contains("refers to a different resource") && role.message.contains("roles[…]"),
+                "{}",
+                role.message
+            );
+        }
+    }
+}
