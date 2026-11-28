@@ -173,7 +173,7 @@ comparison:
     - path: $.metrics.latency_p50
       relative: 0.1
 ```
-| `normalize` | list of `clock`, `secrets`, `address`, `resource_times` | all four | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
+| `normalize` | list of `address`, `clock`, `secrets`, `resource_times` | `[address]` | Differences treated as equal in every operation. Only the environment's own address is on by default; the others are a broad decision that an [approved rule](./rules.md) makes narrowly. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
 | `clock_skew_s` | integer | `60` | How far apart two timestamps may be and still count as the same moment. |
 
 ## `identity`
@@ -218,6 +218,15 @@ Controls scenario generation from OpenAPI sources.
 | `infrastructure_statuses` | list of integers | `[502, 503, 504]` | Statuses treated as environment errors rather than behaviour. |
 | `max_duration_s` | integer | none | Cancel the run after this many seconds. |
 | `replay_mutating` | boolean | `false` | Also check scenarios that make mutating requests for nondeterminism. They are run a second time against **both** environments, so their state stays in step; it doubles the writes those scenarios make. |
+| `preflight` | boolean | `true` | Before any scenario runs, send up to three reads to both environments (six requests) and stop if an environment rejects the credentials: every probe of a protected operation answered 401 where protected operations are most of the run, or one environment refusing what the other accepts. A run is not stopped by 403 (signed in, not allowed) or when the protected operations are a minority of an otherwise open API. |
+
+## `rules`
+
+A top-level key: the path of the file holding [approved rules](./rules.md). Defaults to `parity.rules.yaml` beside the configuration. The file is written by `parity rules accept`; a project without it has no rules.
+
+```yaml
+rules: ./config/parity.rules.yaml
+```
 
 ## `state`
 
@@ -340,6 +349,6 @@ parity compare --baseline http://localhost:8080 --candidate http://localhost:808
 
 ## Configuration fingerprint
 
-`parity validate` and every report carry a fingerprint such as `sha256:ebc8d505a4c8…`. It is the SHA-256 of the configuration version together with everything that decides which scenarios exist and what counts as a difference: the `sources` (with their filters and scoped `compare` rules), `comparison`, `generation`, `state` and `execution.replay_mutating`. Environment URLs, credentials, other execution settings and policy are not part of it. Rules written inside a workflow file are part of that file, not of the fingerprint.
+`parity validate` and every report carry a fingerprint such as `sha256:ebc8d505a4c8…`. It is the SHA-256 of the configuration version together with everything that decides which scenarios exist and what counts as a difference: the `sources` (with their filters and scoped `compare` rules), `comparison`, `identity`, the approved rules, `generation`, `state` and `execution.replay_mutating`. Environment URLs, credentials, other execution settings and policy are not part of it. Rules written inside a workflow file are part of that file, not of the fingerprint.
 
 Two runs with the same fingerprint compared the same way. The [hosted workspace](./hosted-workspace.md) uses it to decide whether a review made on one run still applies to another.

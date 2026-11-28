@@ -159,6 +159,13 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
         let label = display(config, &path);
         let mut document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
         let declared = declared_base_path(&document);
+        // Swagger 2's `basePath` is folded into every path by the conversion below.
+        let folded = document
+            .get("swagger")
+            .and_then(|_| document.get("basePath"))
+            .and_then(Value::as_str)
+            .map(normalise_base_path)
+            .filter(|base| !base.is_empty());
         if document.get("swagger").is_some() {
             // Swagger 2 is read through the same generator, after conversion.
             document = import::swagger2_to_openapi3(document).map_err(|e| e.in_file(&path))?;
@@ -171,6 +178,35 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
                 e
             }
         })?;
+        // An environment URL that already ends with a Swagger 2 base path is not given it twice.
+        if let Some(base) = &folded {
+            let included = |url: &str| {
+                url::Url::parse(url)
+                    .map(|u| u.path().trim_end_matches('/').ends_with(base.as_str()))
+                    .unwrap_or(false)
+            };
+            if spec.base_path.is_none() && included(&config.environments.baseline.url) {
+                for scenario in &mut scenarios {
+                    for step in scenario
+                        .setup
+                        .iter_mut()
+                        .chain(scenario.steps.iter_mut())
+                        .chain(scenario.teardown.iter_mut())
+                    {
+                        if let Some(rest) = step.request.path.strip_prefix(base.as_str()) {
+                            step.request.path = rest.to_string();
+                        }
+                    }
+                    for binding in &mut scenario.bindings {
+                        if let Some((method, path)) = binding.collection.split_once(' ') {
+                            if let Some(rest) = path.strip_prefix(base.as_str()) {
+                                binding.collection = format!("{method} {rest}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // A description's paths are relative to the address it says the API is served at.
         // `/projects` under `servers: [{ url: /api/v2 }]` is `/api/v2/projects`.
         let base = match &spec.base_path {

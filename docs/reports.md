@@ -78,6 +78,9 @@ A TypeScript description of the whole document is in [`packages/report/src/index
 | `summary` | Counts. |
 | `policy` | The policies in force, the verdict and the exit code. |
 | `comparison` | The global comparison rules the run used. |
+| `rules` | The [approved rules](./rules.md) in force, each with how many compared values it decided in this run (`applied`). |
+| `suggestions` | Rules this run proposed and did not apply: the `rule` itself, its `semantics` (what would still be checked), its `caution` (what it could hide), and its effect on this run (`differences`, `scenarios`, `would_settle`). |
+| `preflight` | Present when the credential check stopped the run: which environments `rejected`, the `message`, and the `probes` with each side's status. |
 | `identity` | Present when resources were looked up. Which resources were established to be the same under a different identifier in each environment (`mappings`, each with its `evidence`, `basis`, `source` and how often it was `applied`), whether the environments are `independent` or `shared` and why, and what could not be established (`ambiguous`, `conflicts`, `unresolved_scenarios`). See [resource identity](./identity.md). |
 | `scenarios` | One entry per scenario, in source order. |
 
@@ -217,6 +220,8 @@ Response bodies of unchanged scenarios are left out unless `report.include_uncha
 | `nondeterministic` | `true` when the location also varies between two baseline runs. |
 | `candidate_varies` | `true` when the candidate answered differently at this location to the same request sent twice, and the baseline did not. |
 | `unresolved_identity` | `true` when the two values are identifiers and nothing establishes whether they name the same resource. Not counted as a change; see [resource identity](./identity.md). |
+| `unsettled` | Why the difference is not counted as a change: `identity`, `secret`, `clock` or `recorded_time`. See [proposed and approved rules](./rules.md). |
+| `proposal` | The identifier of the rule that would settle this difference, if accepted. |
 | `redacted` | `true` when the values were withheld; the location and kind are still reported. |
 
 ## `parity upload`

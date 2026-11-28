@@ -1198,6 +1198,11 @@ fn a_descriptions_base_path_is_part_of_every_request() {
         .all(|p| p.starts_with("/v1/projects")));
     let two = "swagger: '2.0'\ninfo: { title: t, version: '1' }\nbasePath: /api/v1\npaths:\n  /projects:\n    get: { responses: { '200': { description: ok } } }\n";
     assert_eq!(paths(&load(two, "http://baseline.test", "")), ["/api/v1/projects"]);
+    assert_eq!(
+        paths(&load(two, "http://baseline.test/api/v1", "")),
+        ["/projects"],
+        "nor is a Swagger 2 base path added twice"
+    );
 
     // Regression (EVALUATION.md §5.1, found on Directus): a server address written without a
     // scheme is an address, not a path. `127.0.0.1:8055` was sent as `/127.0.0.1:8055/projects`.

@@ -201,23 +201,20 @@ sources:
 
 ## What is normalised by default
 
-Some differences exist between any two servers, whatever their code, and are not reported unless you ask:
+One thing: **each environment's own configured address.** An API that links to itself answers differently on every host it runs on, and that difference can be checked exactly against the two URLs you configured. Two strings that differ only by the baseline's address against the candidate's are equal, in a JSON value, a compared header or a text body, and are counted as *verified correspondence*. Anything else in the same string, and a link to a third place, is still compared.
 
-| Rule | What it treats as equal | What is still reported |
+Nothing else is assumed. Clocks a moment apart, secrets each environment issued for itself, creation times, the order of a list and resources that merely look alike are all reported. Where the evidence suggests a difference is not behaviour, a [rule is proposed](./rules.md), scoped to one operation and one location, and applied only after you accept it.
+
+| `normalize` entry | Default | What it treats as equal, everywhere |
 |---|---|---|
-| `clock` | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart: each server stamped the same request with its own clock | Timestamps further apart; a value that stopped being a timestamp; a timestamp that appeared or disappeared |
-| `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own. Also the plain-text body of an endpoint whose path ends in such a name (`/user/gpg_key_token`) | A secret that is present on one side and missing or `null` on the other, or that changed type |
-| `address` | Two strings that differ only by each environment's own address: `https://staging.example/orders/1` against `https://preview.example/orders/1`, in a JSON value, a compared header or a text body. An API that links to itself gives a different answer on every host it runs on | Anything else in the same string, and a link to a third place |
-| `resource_times` | Two valid timestamps in the past inside a resource that each environment created for itself: one resource, established as such under [identity](./identity.md), with a different identifier in each | Timestamps in the future; timestamps on a resource with the same identifier in both; anything that is not a timestamp on both sides |
+| `address` | on | Strings that differ only by each environment's own address |
+| `clock` | off | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart |
+| `secrets` | off | Two values of the same type under a member named as a secret; also the plain-text body of an endpoint whose path ends in such a name |
+| `resource_times` | off | Two valid past timestamps inside a resource paired under [identity](./identity.md) with a different identifier in each environment |
 
-All are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, changes the content of a secret without changing its type, or changes a past timestamp on a separately created resource is not detected while the rule is on. Turn any of them off by listing only the ones you want:
+Switching one on applies it to every operation, which is a broad decision; an approved rule for the locations that need it is narrower. Either way it is recorded (`comparison.normalize`, `rules`) and every value it decides is counted.
 
-```yaml
-comparison:
-  normalize: []          # report every difference
-```
-
-Identifiers are not normalised by a rule. They are recognised: an identifier a request returns is paired with the one the other environment returned, in [workflows](./workflows.md#extract), in [generated scenarios](./openapi.md#reaching-the-success-path) and in [imported recordings](./importing.md#recorded-identifiers). Resources that existed before the run, under a different identifier in each environment, are paired on stated evidence or not at all: see [resource identity](./identity.md).
+Identifiers that the same request of a scenario returns to each environment are paired, in [workflows](./workflows.md#extract), in [generated scenarios](./openapi.md#reaching-the-success-path) and in [imported recordings](./importing.md#recorded-identifiers). Resources that existed before the run are paired only by a mapping you state or a key you declare: see [resource identity](./identity.md).
 
 ## Nondeterminism detection
 
@@ -242,15 +239,17 @@ Scenarios that make mutating requests are not replayed by default, because that 
 
 Scenarios that mutate are never replayed, because replaying would change state. For those, add ignore rules yourself. Disable the check with `execution.nondeterminism_check: off`.
 
-## What the rules decided is counted
+## What was decided is counted
 
-Normalisation is a rule making a decision on your behalf, so every run says how often it did:
+Whatever made two different values equivalent is counted and classed in every run:
 
 ```text
-  treated as equal: 1,109 values that differ only by each environment's own address · 14 timestamps within the clock skew · 2 values named as secrets
+  equivalence: 41 observed equal · 6 on verified correspondence · 3 under approved rules
+  verified correspondence: 1,109 values that differ only by each environment's own address · 14 identifiers issued to each environment by the same request of a scenario
+  approved rules: 9 values by 3 rules of the rules file
 ```
 
-The same counts are in the report (`summary.normalized`, and `normalized` on each step). Three things address normalisation deliberately does **not** do:
+The same counts are in the report (`summary.equivalence`, `summary.normalized`, `rules`, and `normalized` on each step). Three things address normalisation deliberately does **not** do:
 
 - **It does not equate links that differ beyond the address.** `https://staging.example/users/1/orders` against `https://preview.example/users/1/order` is a difference.
 - **It does not hide a candidate that points at the baseline.** If both answers contain the *baseline's* address, they are identical strings and so not a difference, but that is exactly what a candidate deployed with the wrong base URL looks like. The run carries a warning naming the first place it happens (`summary.normalized.points_at_baseline` lists them).
@@ -288,6 +287,8 @@ Scenarios that are not simply unchanged or changed carry a `reason` (text) and a
 | `auth_rejected` | inconclusive | **Both** environments answered 401 or 403 and the step did not `expect` it. |
 | `rate_limited` | inconclusive | Either environment answered 429 and the step did not `expect` it. |
 | `nondeterministic` | inconclusive | Every difference also appears between two runs of the baseline. |
+| `rule_needed` | inconclusive | The only differences are of a kind two environments have without any difference in their code (a secret, a clock, a recorded time), and no approved rule says how to compare them. A [rule is proposed](./rules.md) for each. |
+| `preflight_rejected` | skipped | An environment rejected the credentials in the [check made before any scenario runs](./configuration.md#execution). |
 | `not_the_operation` | inconclusive | Both environments answered with a web page (`text/html`, 2xx) where the description says the operation returns JSON. The address is wrong, usually the [base path](./openapi.md#where-the-requests-are-sent); the operation was not reached. |
 | `identity_unresolved` | inconclusive | The only differences are identifiers that differ between environments which generated their own, and nothing establishes whether they name the same resources. See [resource identity](./identity.md). |
 | `extraction_failed` | inconclusive | An `extract` found nothing (or `null`) in one of the responses; later steps depend on it. |
