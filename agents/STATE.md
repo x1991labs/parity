@@ -28,13 +28,21 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 - (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
   `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 
-## Awaiting owner's visual sign-off before deploy (2026-11-28)
+## Design frozen (owner, 2026-11-28)
 
-The redesign below is approved and committed. The owner will look at the exported homepage and
-run-view screenshots once more; deploy the pre-release site (`env.site`) only after that. After
-deployment the owner wants effort on: managed cloud execution, CLI binary distribution,
-production security and commercial readiness. **No further redesign** unless a concrete
-usability problem is identified.
+The redesign below is approved, committed and **deployed** to `parity.x1991labs.com`
+(Worker `parity-site`, version `047ba239`, commit `dcaefa5`). The design is frozen: no visual
+changes unless the owner names a concrete usability problem.
+
+Next, in this order: (1) the product readiness and usability audit the owner will send — an
+accurate account of what exists, what a real customer can do with it, and what separates it from
+a commercially usable release — **before any new functionality**; then (2) managed cloud
+execution, CLI binary distribution, production security and commercial readiness.
+
+Verified in production on 2026-11-28: all public routes, `/downloads/` archive and checksum,
+HSTS / nosniff / frame / referrer / permissions headers, Brotli on pages, JSON and JS, immutable
+caching of hashed assets, no horizontal overflow at 320–1440px, Lighthouse 100×4 on five pages.
+Not present: a Content-Security-Policy on the Parity site (the corporate site has one).
 
 - Diff tints name the side (`--x-side-baseline` ink, `--x-side-candidate` violet), never
   red/green: a candidate value is not correct because it is new.
