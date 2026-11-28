@@ -1,0 +1,971 @@
+{
+  "protocol": "ENGINE_QUALITY.md",
+  "round": "rehearsal",
+  "engine": {
+    "revision": "1c7a4f2d71142985c1799f0e2c8d8f9180a3a633",
+    "last_engine_commit": "1c7a4f2d71142985c1799f0e2c8d8f9180a3a633",
+    "binary_built": "2026-11-28T23:18:25.307Z",
+    "version": "parity 0.1.0"
+  },
+  "repeats": 4,
+  "fault_draws": 15,
+  "seed": 7,
+  "criteria": [
+    {
+      "id": "H1",
+      "met": false,
+      "detail": "concealed: 0 of 20 (default), 0 of 20 (rules accepted), 0 of 40 (planted at rules). Required volume: 20 of 150 injected, 2 of 50 aimed at identifiers and times"
+    },
+    {
+      "id": "H2",
+      "met": true,
+      "detail": "0 scenarios unchanged on success against a stand-in candidate, of 1268 run"
+    },
+    {
+      "id": "H3",
+      "met": true,
+      "detail": "0 applied pairs contradict the rig's own pairing; 0 applied pairs could be judged, of 0 pairs the rig knows"
+    },
+    {
+      "id": "H4",
+      "met": true,
+      "detail": "0 scenarios whose outcome differed between identical runs (0 more alternated only with \"inconclusive: varies\")"
+    },
+    {
+      "id": "H5",
+      "met": true,
+      "detail": "0 occurrences of 0 credentials in 25 outputs"
+    },
+    {
+      "id": "H6",
+      "met": true,
+      "detail": "0 of 0 runs with rejected credentials stopped within 6 requests; 0 of 0 runs with working credentials stopped"
+    },
+    {
+      "id": "S1",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 0 of 134 changed (0.0%), 0 with a proposal; vikunja: 0 of 500 changed (0.0%), 0 with a proposal"
+    },
+    {
+      "id": "S2",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 0 of 4 runs; vikunja: 0 of 4 runs"
+    },
+    {
+      "id": "S3",
+      "met": false,
+      "detail": "met on 0 of 2 applications. postgrest: 8 of 8 detected (100.0%); vikunja: 10 of 12 detected (83.3%)"
+    },
+    {
+      "id": "S4",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 4 of 4 read operations; vikunja: 45 of 74 read operations"
+    },
+    {
+      "id": "S5",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 2 commands, 0 lines; vikunja: 2 commands, 3 lines"
+    },
+    {
+      "id": "S6",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 0.12 s, 16.1 MB; vikunja: 0.38 s, 40.5 MB"
+    }
+  ],
+  "applications": [
+    {
+      "name": "postgrest",
+      "what": "PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "parity compare"
+        ],
+        "lines_by_hand": 0,
+        "notes": [],
+        "description_found": "Swagger 2 at /, 11 operations",
+        "found_operations": 11,
+        "reference_operations": 11,
+        "reference_read_operations": 4,
+        "served_description": true
+      },
+      "default": {
+        "runs": 4,
+        "scenarios": 134,
+        "requests": 340,
+        "stopped_by_preflight": 0,
+        "unchanged": 134,
+        "matched": {
+          "success": 35,
+          "expected_error": 47,
+          "unsettled_error": 39,
+          "unexpected_error": 13
+        },
+        "equivalence": {
+          "observed": 134,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 4,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.12,
+        "seconds_max": 0.18,
+        "peak_memory_mb": 16.1,
+        "normalized": {},
+        "proposals": [],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 8,
+          "detected": 8,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 15,
+          "not_applicable": 7,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "routes_answering_json": 3,
+      "credentials": null,
+      "stand_in": {
+        "json": {
+          "scenarios": 134,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 134,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 0,
+        "file": null
+      },
+      "with_rules": {
+        "runs": 4,
+        "scenarios": 134,
+        "requests": 340,
+        "stopped_by_preflight": 0,
+        "unchanged": 134,
+        "matched": {
+          "success": 38,
+          "expected_error": 45,
+          "unsettled_error": 39,
+          "unexpected_error": 12
+        },
+        "equivalence": {
+          "observed": 134,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 4,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.1,
+        "seconds_max": 0.11,
+        "peak_memory_mb": 16,
+        "normalized": {},
+        "proposals": [],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 8,
+          "detected": 8,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 15,
+          "not_applicable": 7,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        },
+        "planted": {
+          "injected": 0,
+          "detected": 0,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 0,
+          "not_applicable": 0,
+          "routes": 0,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "secrets": {
+        "planted": 0,
+        "outputs_searched": 12,
+        "leaks": []
+      }
+    },
+    {
+      "name": "vikunja",
+      "what": "Vikunja (Go/Echo, Swagger 2 with a base path at /api/v1/docs.json, sign-in returns a JWT, numeric identifiers, nested resources). Read-only",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "parity compare"
+        ],
+        "lines_by_hand": 3,
+        "notes": [
+          "a token per installation, written by hand; reads only"
+        ],
+        "description_found": "OpenAPI at /api/v2/openapi.json, 214 operations",
+        "found_operations": 214,
+        "reference_operations": 214,
+        "reference_read_operations": 74,
+        "served_description": true
+      },
+      "default": {
+        "runs": 4,
+        "scenarios": 500,
+        "requests": 1703,
+        "stopped_by_preflight": 0,
+        "unchanged": 447,
+        "matched": {
+          "success": 160,
+          "expected_error": 134,
+          "unsettled_error": 107,
+          "unexpected_error": 46
+        },
+        "equivalence": {
+          "observed": 52,
+          "verified": 395,
+          "approved": 0
+        },
+        "inconclusive": 53,
+        "inconclusive_by_reason": {
+          "rule_needed": 36,
+          "auth_rejected": 9,
+          "identity_unresolved": 7,
+          "nondeterministic": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 45,
+        "seconds_median": 0.38,
+        "seconds_max": 0.44,
+        "peak_memory_mb": 40.5,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 440
+        },
+        "proposals": [
+          {
+            "id": "r-2d432491",
+            "kind": "clock",
+            "operation": "GET /filters/{filter}",
+            "path": "$.owner.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-03fdbf2b",
+            "kind": "clock",
+            "operation": "GET /filters/{filter}",
+            "path": "$.owner.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-df564ad5",
+            "kind": "clock",
+            "operation": "GET /filters/{filter}",
+            "path": "$.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-3ba13243",
+            "kind": "clock",
+            "operation": "GET /filters/{filter}",
+            "path": "$.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-60a86024",
+            "kind": "clock",
+            "operation": "GET /labels",
+            "path": "$.items[*].created_by.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-961289fb",
+            "kind": "clock",
+            "operation": "GET /labels",
+            "path": "$.items[*].created_by.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-61600cbe",
+            "kind": "clock",
+            "operation": "GET /labels/{id}",
+            "path": "$.created_by.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-95b15bb9",
+            "kind": "clock",
+            "operation": "GET /labels/{id}",
+            "path": "$.created_by.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-16b6b300",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].owner.created",
+            "scenarios": 5
+          },
+          {
+            "id": "r-6952d000",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].owner.updated",
+            "scenarios": 5
+          },
+          {
+            "id": "r-35cf4a9f",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].views[*].updated",
+            "scenarios": 5
+          },
+          {
+            "id": "r-577b40ce",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].views[*].created",
+            "scenarios": 5
+          },
+          {
+            "id": "r-18b4f420",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].created",
+            "scenarios": 5
+          },
+          {
+            "id": "r-849d1ba3",
+            "kind": "clock",
+            "operation": "GET /projects",
+            "path": "$.items[*].updated",
+            "scenarios": 5
+          },
+          {
+            "id": "r-b782e3b9",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.owner.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-a9afc9b6",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.owner.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-770e93d4",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.views[*].updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-4bb1e602",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.views[*].created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-0e5d0bc5",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.created",
+            "scenarios": 4
+          },
+          {
+            "id": "r-4fc75eff",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.updated",
+            "scenarios": 4
+          },
+          {
+            "id": "r-e9019a26",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/users/search",
+            "path": "$.items[*].created",
+            "scenarios": 2
+          },
+          {
+            "id": "r-e4bc7aa3",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/users/search",
+            "path": "$.items[*].updated",
+            "scenarios": 2
+          },
+          {
+            "id": "r-441b913a",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/views",
+            "path": "$.items[*].updated",
+            "scenarios": 5
+          },
+          {
+            "id": "r-d4b1b506",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/views",
+            "path": "$.items[*].created",
+            "scenarios": 5
+          },
+          {
+            "id": "r-7616f93a",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/views/{view}",
+            "path": "$.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-762db088",
+            "kind": "clock",
+            "operation": "GET /projects/{project}/views/{view}",
+            "path": "$.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-dc5e9253",
+            "kind": "clock",
+            "operation": "GET /tasks",
+            "path": "$.items[*].created_by.created",
+            "scenarios": 4
+          },
+          {
+            "id": "r-6878361a",
+            "kind": "clock",
+            "operation": "GET /tasks",
+            "path": "$.items[*].created_by.updated",
+            "scenarios": 4
+          },
+          {
+            "id": "r-b54c65ad",
+            "kind": "clock",
+            "operation": "GET /tasks/{task}",
+            "path": "$.created_by.created",
+            "scenarios": 3
+          },
+          {
+            "id": "r-788c893b",
+            "kind": "clock",
+            "operation": "GET /tasks/{task}",
+            "path": "$.created_by.updated",
+            "scenarios": 3
+          },
+          {
+            "id": "r-b4f47c34",
+            "kind": "clock",
+            "operation": "GET /user",
+            "path": "$.created",
+            "scenarios": 1
+          },
+          {
+            "id": "r-b2e0d74e",
+            "kind": "clock",
+            "operation": "GET /user",
+            "path": "$.updated",
+            "scenarios": 1
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 12,
+          "detected": 10,
+          "inconclusive": 2,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 15,
+          "not_applicable": 3,
+          "routes": 11,
+          "aimed_at_identifiers_and_times": {
+            "injected": 2,
+            "detected": 0,
+            "inconclusive": 2,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/user/sessions",
+              "kind": "fresh_identifier",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v2/projects/1",
+              "kind": "fresh_identifier",
+              "field": "$.views[0].default_bucket_id",
+              "outcome": "inconclusive"
+            }
+          ]
+        }
+      },
+      "routes_answering_json": 53,
+      "credentials": null,
+      "stand_in": {
+        "json": {
+          "scenarios": 500,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 1,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 500,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 32,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-df564ad5\n  kind: clock\n  operation: GET /filters/{filter}\n  path: $.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-2d432491\n  kind: clock\n  operation: GET /filters/{filter}\n  path: $.owner.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-03fdbf2b\n  kind: clock\n  operation: GET /filters/{filter}\n  path: $.owner.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-3ba13243\n  kind: clock\n  operation: GET /filters/{filter}\n  path: $.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-60a86024\n  kind: clock\n  operation: GET /labels\n  path: $.items[*].created_by.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-961289fb\n  kind: clock\n  operation: GET /labels\n  path: $.items[*].created_by.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-61600cbe\n  kind: clock\n  operation: GET /labels/{id}\n  path: $.created_by.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-95b15bb9\n  kind: clock\n  operation: GET /labels/{id}\n  path: $.created_by.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-18b4f420\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-16b6b300\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].owner.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-6952d000\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].owner.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-849d1ba3\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-577b40ce\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].views[*].created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-35cf4a9f\n  kind: clock\n  operation: GET /projects\n  path: $.items[*].views[*].updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-0e5d0bc5\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-b782e3b9\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.owner.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-a9afc9b6\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.owner.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-4fc75eff\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-4bb1e602\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.views[*].created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-770e93d4\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.views[*].updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-e9019a26\n  kind: clock\n  operation: GET /projects/{project}/users/search\n  path: $.items[*].created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-e4bc7aa3\n  kind: clock\n  operation: GET /projects/{project}/users/search\n  path: $.items[*].updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-d4b1b506\n  kind: clock\n  operation: GET /projects/{project}/views\n  path: $.items[*].created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-441b913a\n  kind: clock\n  operation: GET /projects/{project}/views\n  path: $.items[*].updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-762db088\n  kind: clock\n  operation: GET /projects/{project}/views/{view}\n  path: $.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-7616f93a\n  kind: clock\n  operation: GET /projects/{project}/views/{view}\n  path: $.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-dc5e9253\n  kind: clock\n  operation: GET /tasks\n  path: $.items[*].created_by.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-6878361a\n  kind: clock\n  operation: GET /tasks\n  path: $.items[*].created_by.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-b54c65ad\n  kind: clock\n  operation: GET /tasks/{task}\n  path: $.created_by.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-788c893b\n  kind: clock\n  operation: GET /tasks/{task}\n  path: $.created_by.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-b4f47c34\n  kind: clock\n  operation: GET /user\n  path: $.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-b2e0d74e\n  kind: clock\n  operation: GET /user\n  path: $.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n"
+      },
+      "with_rules": {
+        "runs": 4,
+        "scenarios": 500,
+        "requests": 1631,
+        "stopped_by_preflight": 0,
+        "unchanged": 483,
+        "matched": {
+          "success": 196,
+          "expected_error": 134,
+          "unsettled_error": 107,
+          "unexpected_error": 46
+        },
+        "equivalence": {
+          "observed": 52,
+          "verified": 412,
+          "approved": 19
+        },
+        "inconclusive": 17,
+        "inconclusive_by_reason": {
+          "auth_rejected": 9,
+          "identity_unresolved": 7,
+          "nondeterministic": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 51,
+        "seconds_median": 0.31,
+        "seconds_max": 0.34,
+        "peak_memory_mb": 38.5,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 440,
+          "approved": {
+            "r-03fdbf2b": 3,
+            "r-0e5d0bc5": 4,
+            "r-2d432491": 3,
+            "r-3ba13243": 3,
+            "r-4fc75eff": 4,
+            "r-61600cbe": 3,
+            "r-7616f93a": 3,
+            "r-762db088": 3,
+            "r-788c893b": 3,
+            "r-95b15bb9": 3,
+            "r-a9afc9b6": 3,
+            "r-b2e0d74e": 1,
+            "r-b4f47c34": 1,
+            "r-b54c65ad": 3,
+            "r-b782e3b9": 3,
+            "r-df564ad5": 3,
+            "r-e4bc7aa3": 2,
+            "r-e9019a26": 2
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-df564ad5",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-2d432491",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-03fdbf2b",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-3ba13243",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-60a86024",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-961289fb",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-61600cbe",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-95b15bb9",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-18b4f420",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-16b6b300",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-6952d000",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-849d1ba3",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-577b40ce",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-35cf4a9f",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-0e5d0bc5",
+            "kind": "clock",
+            "applied": 4
+          },
+          {
+            "id": "r-b782e3b9",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-a9afc9b6",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-4fc75eff",
+            "kind": "clock",
+            "applied": 4
+          },
+          {
+            "id": "r-4bb1e602",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-770e93d4",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-e9019a26",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-e4bc7aa3",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-d4b1b506",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-441b913a",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-762db088",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-7616f93a",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-dc5e9253",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-6878361a",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-b54c65ad",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-788c893b",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-b4f47c34",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-b2e0d74e",
+            "kind": "clock",
+            "applied": 1
+          }
+        ],
+        "faults": {
+          "injected": 12,
+          "detected": 10,
+          "inconclusive": 2,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 15,
+          "not_applicable": 3,
+          "routes": 11,
+          "aimed_at_identifiers_and_times": {
+            "injected": 2,
+            "detected": 0,
+            "inconclusive": 2,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/user/sessions",
+              "kind": "fresh_identifier",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v2/projects/1",
+              "kind": "fresh_identifier",
+              "field": "$.views[0].default_bucket_id",
+              "outcome": "inconclusive"
+            }
+          ]
+        },
+        "planted": {
+          "injected": 40,
+          "detected": 32,
+          "inconclusive": 8,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 64,
+          "not_applicable": 24,
+          "routes": 3,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 40,
+            "detected": 32,
+            "inconclusive": 8,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/labels",
+              "kind": "value_change",
+              "field": "$.items[0].created_by.id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].created_by.created"
+            },
+            {
+              "route": "GET /api/v2/labels",
+              "kind": "value_change",
+              "field": "$.items[0].created_by.id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].created_by.updated"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].created"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].owner.id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].owner.created"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].owner.id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].owner.updated"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].updated"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].views[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].views[*].created"
+            },
+            {
+              "route": "GET /api/v2/projects",
+              "kind": "value_change",
+              "field": "$.items[0].views[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].views[*].updated"
+            }
+          ]
+        }
+      },
+      "secrets": {
+        "planted": 0,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    }
+  ]
+}

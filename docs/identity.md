@@ -54,12 +54,13 @@ Resources created *during* a scenario are a different matter and work as before:
 
 ## Independent or shared
 
-Whether an unpaired identifier is inconclusive or a change depends on whether the environments generated their own identifiers. Parity decides from what it found and says how it decided:
+Whether an unpaired identifier is inconclusive or a change depends on whether the environments generated their own identifiers. That is decided **list by list**, from what was read, and then for everything else:
 
-- **independent** when at least one declared or stated pair has a different identifier in each environment, or when the resources found have no identifier in common;
-- **shared** otherwise. Then an identifier that is the same in both is known to be the same resource, and a different identifier in its place is reported as a different resource.
+- **A list whose two sides have no identifier in common** holds identifiers each environment generated for itself (sessions, for instance, in an application whose other identifiers are the same everywhere). An unpaired identifier from such a list is unresolved, never a change.
+- **A numeric identifier that a list holds on both sides** is in use in both environments. Another number in its place, in a member named as an identifier, is a change.
+- For identifiers seen in no list, the environments as a whole are **independent** when at least one declared or stated pair has a different identifier in each environment, or when the resources found have no identifier in common, and **shared** otherwise. In shared environments an identifier that is the same string in both is known to be the same resource, and a different identifier in its place is reported as a different resource.
 
-Set it yourself when you know:
+Set the last one yourself when you know:
 
 ```yaml
 identity:
