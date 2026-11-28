@@ -156,10 +156,57 @@ Prepared, rehearsed and tested. **Nothing is published.** Both distribution repo
 | R7 | The founder controls the signing key | The key never reaches CI: the workflow writes `SHA256SUMS` and an unsigned draft; `scripts/release/sign-release.sh` signs that exact list offline and refuses a key stored in the repository. Procedure for generation, storage, backup, rotation and revocation: `distribution/KEYS.md`. Key commands checked with OpenSSL 4.1 and LibreSSL 3.3 | Done; **needs the founder** to generate the key |
 | R8 | Licences | `LICENSE` (MIT) for the wrapper, scripts and examples; `BINARY-LICENSE.md` drafted; twelve open questions in `distribution/LEGAL-QUESTIONS.md`. Third-party notices (about 155 crates, no copyleft) generated per target and shipped in every archive | Draft; **needs owner and a lawyer** |
 | R9 | Sigstore and provenance | `distribution/SUPPLY-CHAIN.md`. Provenance made in a private repository is not verifiable by customers; keyless signing from it would publish the repository's name and commit hashes. Recommended: attest the publication step from the public repository once it is public | Evaluated; decision **needs owner** |
-| R10 | `security@x1991labs.com` | A test message was accepted by the mail provider on 28 November 2026 (subject contains `routing-test-mx0vfxu9`). The sending key cannot read delivery status | **Needs owner** to confirm it arrived |
+| R10 | `security@x1991labs.com` | Test message sent 28 November 2026; **the owner confirmed it arrived** | Verified |
 | R11 | Marketplace materials | — | Open |
 
-Still needed from the owner before anything is published: the key (R7), the licence (R8), the Sigstore decision (R9), confirmation of the mailbox (R10), and approval to make the repositories public.
+Still needed from the owner before anything is published: the key (R7), the licence (R8), the Sigstore decision (R9), and approval to make the repositories public.
+
+## Verification beyond the internal fixtures
+
+Two sets of third-party applications, run locally in containers, kept apart on purpose.
+
+### Development set: `scripts/bench-external.sh`
+
+Gitea, go-httpbin and json-server. **The engine was changed because of what these showed**, so
+their numbers now flatter it and are not evidence of general accuracy.
+
+What they exposed, none of which the internal fixtures could:
+
+| Finding | Before | Fix | After |
+|---|---|---|---|
+| An API that links to itself: every answer carries the instance's own address | Gitea against itself: 424 of 500 scenarios "changed" | `normalize: address`: a string that differs only by each environment's own address is equal; counted and printed; a candidate that links to the *baseline* is warned about; redirect targets always compared | 0 from this cause |
+| Discovery missed the description | Gitea's `/swagger.v1.json` not found | More conventional locations; the link a documentation page gives is followed; redirects to another origin are not | Found, 406 operations |
+| A per-instance token returned as plain text | Reported in 20 of 20 runs | An endpoint whose path ends in a secret-like name is compared by presence and withheld | 0 |
+| A line-delimited stream containing the address | 1 scenario every run | Address normalisation applies to text bodies | 0 |
+| An endpoint that answers at random, baseline lucky | go-httpbin: 3 of 8 runs "changed" | The baseline is sampled up to four more times when the candidate varies; a match on a varying response is now inconclusive | 0–2 of 20 |
+
+Last run (20 identical comparisons each): Gitea 3 of 20 runs report a change (`/admin/cron`, whose
+scheduler state drifts with time), go-httpbin 0 of 20, json-server 0 of 20. Across real releases,
+Gitea 1.21 → 1.22 and json-server 0.17 → 1.0 beta both produce differences that match the
+releases' actual changes (new members on users, identifiers that became strings, removed nested
+routes).
+
+Not fixed, recorded as limits:
+
+- **Time-dependent state** (a scheduler's run counts, data created minutes apart in the two
+  environments) is reported as changed. Two samples seconds apart cannot show it varies. It needs
+  an `ignore` rule or equal seeding.
+- **A coin-flip endpoint** can still be reported as changed in a few percent of runs.
+- **Read-only coverage of a large API on an empty instance is poor**: 76 of 500 scenarios got a
+  successful answer on Gitea, because most paths need resources that do not exist and whose
+  creation the generator cannot infer (two-parameter paths such as `/repos/{owner}/{repo}`).
+- **An element inserted into a sorted list** is reported as a cascade of index-shifted
+  differences instead of one insertion.
+
+### Held-out set: `scripts/eval-heldout.mjs`
+
+Directus, PostgREST and Kong's httpbin. **Not used to develop the engine.** They are run and
+reported; the engine is not changed in response within the same piece of work, and an application
+that is later fixed against is retired from this set and replaced. Regression detection is
+measured by injecting generic faults (a dropped member, a changed type or value, a member set to
+null, a shortened list, a changed status) into the candidate's answers through a proxy, on
+endpoints and fields chosen by a seeded random draw. Results are in the next section once the run
+completes.
 
 ## Phase 4 — production workspace
 

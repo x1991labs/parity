@@ -132,9 +132,27 @@ function proxy(upstream, state) {
       const forward = http.request(
         { host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host, 'accept-encoding': 'identity' } },
         (origin) => {
+          // Only bodies the proxy may need to rewrite are held in memory, and only up to a
+          // limit: an endpoint that streams gigabytes of random bytes is passed straight through.
+          const kind = String(origin.headers['content-type'] ?? '');
+          if (!/json|text|xml|html/.test(kind) || origin.headers['content-encoding']) {
+            res.writeHead(origin.statusCode ?? 502, origin.headers);
+            origin.pipe(res);
+            return;
+          }
           const parts = [];
-          origin.on('data', (chunk) => parts.push(chunk));
+          let held = 0;
+          origin.on('data', (chunk) => {
+            held += chunk.length;
+            if (held > 8 * 1024 * 1024) {
+              origin.destroy();
+              if (!res.headersSent) res.writeHead(502).end();
+              return;
+            }
+            parts.push(chunk);
+          });
           origin.on('end', () => {
+            if (res.headersSent) return;
             let body = Buffer.concat(parts);
             let status = origin.statusCode ?? 502;
             const headers = { ...origin.headers };
@@ -150,7 +168,8 @@ function proxy(upstream, state) {
                 try {
                   const parsed = JSON.parse(text);
                   if (parsed !== null && typeof parsed === 'object') {
-                    state.seen?.set(route, { leaves: leaves(parsed).length, hasList: /\[/.test(JSON.stringify(parsed).slice(0, 1)) || JSON.stringify(parsed).includes('[{') });
+                    // The richest answer seen on a route decides whether a fault has something to act on.
+                    if (state.seen) state.seen.set(route, { leaves: Math.max(leaves(parsed).length, state.seen.get(route)?.leaves ?? 0) });
                     if (state.fault && state.fault.route === route) {
                       const altered = applyFault(state.fault, status, parsed);
                       if (altered) {
@@ -250,6 +269,26 @@ const TARGETS = [
       steps.commands.push('parity compare');
       return steps;
     },
+  },
+  {
+    name: 'directus-full',
+    what: 'Directus 11 again, with the full description fetched by hand using the token (what an informed user would do). Read-only',
+    env: { DIRECTUS_TOKEN: 'heldout-static-token-0123456789' },
+    async start() {
+      return TARGETS.find((t) => t.name === 'directus').start();
+    },
+    async onboard(dir, urls) {
+      const steps = { commands: ['parity init --no-discover', 'curl -H "Authorization: Bearer …" $BASELINE/server/specs/oas > openapi.json', 'parity compare'], lines: 4, notes: ['full description fetched with the token'] };
+      const file = path.join(dir, 'parity.yaml');
+      for (const url of [urls.baseline, urls.candidate]) insertAfter(file, `    url: ${url}\n`, '    auth: { bearer: "${DIRECTUS_TOKEN}" }\n');
+      const res = await fetch(`${urls.baseline}/server/specs/oas`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } });
+      writeFileSync(path.join(dir, 'openapi.json'), await res.text());
+      const text = readFileSync(file, 'utf8');
+      if (!/^\s*- openapi:/m.test(text)) insertAfter(file, 'sources:\n', '  - openapi: ./openapi.json\n');
+      insertAfter(file, 'generation:\n', '  methods: [GET]\n');
+      return steps;
+    },
+    initArgs: ['--no-discover'],
   },
   {
     name: 'postgrest',
@@ -353,7 +392,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
     mkdirSync(dir, { recursive: true });
 
     // 1. Onboarding.
-    const init = await parity(['init', '--baseline', urls.baseline, '--candidate', urls.candidate], dir, target.env);
+    const init = await parity(['init', ...(target.initArgs ?? []), '--baseline', urls.baseline, '--candidate', urls.candidate], dir, target.env);
     const steps = await target.onboard(dir, urls, init);
     const discovered = /Found the (.*?) description at (\S+) \((\d+) operations\)/.exec(init.out);
     row.discovered = discovered ? `${discovered[1]} at ${new URL(discovered[2]).pathname}, ${discovered[3]} operations` : 'not discovered';
@@ -418,6 +457,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       not_applicable: trials.length - applied.length,
       detected: applied.filter((t) => t.detected).length,
       missed: applied.filter((t) => !t.detected).map((t) => ({ route: t.route, kind: t.kind, field: t.field, inconclusive: t.inconclusive })),
+      distinct_routes: new Set(applied.map((t) => t.route)).size,
       by_kind: Object.fromEntries(FAULT_KINDS.map((kind) => [kind, `${applied.filter((t) => t.kind === kind && t.detected).length} of ${applied.filter((t) => t.kind === kind).length}`])),
     };
     row.routes_answering_json = routes.length;
@@ -427,6 +467,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
     row.error = String(error?.message ?? error).slice(0, 600);
   }
   results.push(row);
+  writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(results, null, 2));
   console.error(`${target.name}: ${row.error ? `FAILED: ${row.error}` : 'done'}`);
   cleanup();
 }
@@ -442,7 +483,7 @@ for (const r of results) {
   }
   const m = r.matched;
   console.log(
-    `| ${r.name} | ${r.discovered} | ${r.commands.length} · ${r.lines_by_hand} | ${r.scenarios} | ${r.operations_reached_on_success} of ${r.operations_with_scenarios} | ${m.success} / ${m.expected_error} / ${m.unsettled_error ?? 0} / ${m.unexpected_error} | ${r.inconclusive} | ${r.identical_runs_reporting_a_change} of ${r.identical_runs} | ${r.faults.detected} of ${r.faults.injected} | ${r.seconds_per_run_median} s |`,
+    `| ${r.name} | ${r.discovered} | ${r.commands.length} · ${r.lines_by_hand} | ${r.scenarios} | ${r.operations_reached_on_success} of ${r.operations_with_scenarios} | ${m.success} / ${m.expected_error} / ${m.unsettled_error ?? 0} / ${m.unexpected_error} | ${r.inconclusive} | ${r.identical_runs_reporting_a_change} of ${r.identical_runs} | ${r.faults.detected} of ${r.faults.injected} (on ${r.faults.distinct_routes} of ${r.routes_answering_json} routes) | ${r.seconds_per_run_median} s |`,
   );
 }
 for (const r of results.filter((r) => r.faults)) {

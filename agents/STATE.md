@@ -22,6 +22,13 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   provider tested against a local stand-in. Never measured with a real model (no credentials).
 - Third-party benchmark: `scripts/bench-external.sh` (Gitea, go-httpbin, json-server in local
   containers). It found defects the internal fixtures could not; see `REMEDIATION.md`.
+- Managed execution executor: the owner approved a dedicated Rust server **on Google Cloud**,
+  $10 a month to start. Plan: `infra/executor/DEPLOYMENT_PLAN.md`. **Do not provision** until the
+  owner approves the configuration (five questions at the end of the plan).
+- Two third-party sets, kept apart: `scripts/bench-external.sh` is the development set (the
+  engine was changed because of it); `scripts/eval-heldout.mjs` is held out. **Never change the
+  engine in response to the held-out set in the same piece of work.** If you fix something it
+  showed, retire that application from the set and add a new one.
 - Phase 6: not started. Pricing direction: Free, Pro $9.99/month for one user, Team per seat.
 
 Things learned the hard way in this programme
