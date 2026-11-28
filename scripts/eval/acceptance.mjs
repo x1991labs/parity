@@ -297,6 +297,7 @@ export async function accept({ round, targets, names, network }) {
 
       // ── 4. Accept what was proposed, each rule by name, and nothing else ──
       const acceptedIds = [];
+      let passes = 0;
       for (let pass = 0; pass < 5; pass++) {
         await compare();
         const ids = (report(dir)?.suggestions ?? []).map((s) => s.rule.id).filter((id) => !acceptedIds.includes(id));
@@ -304,9 +305,10 @@ export async function accept({ round, targets, names, network }) {
         const out = await cli(['rules', 'accept', ...ids]);
         if (out.code !== 0) throw new Error(`rules accept failed: ${out.out.slice(0, 300)}`);
         acceptedIds.push(...ids);
+        passes += 1;
       }
       const rulesFile = path.join(dir, 'parity.rules.yaml');
-      row.rules = { accepted: acceptedIds.length, file: existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null };
+      row.rules = { accepted: acceptedIds.length, accept_commands: passes, file: existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null };
       const after = await identical('with-rules');
       row.with_rules = after.stats;
       row.with_rules.faults = await inject(draws, after.everChanged);
@@ -405,14 +407,14 @@ export async function accept({ round, targets, names, network }) {
     const f = (x) => `${x.detected} detected / ${x.inconclusive} inconclusive / ${x.masked} masked / ${x.concealed} concealed of ${x.injected}`;
     console.log(`- faults, default: ${f(r.default.faults)} (on ${r.default.faults.routes} of ${r.routes_answering_json} routes; aimed at identifiers and times: ${f(r.default.faults.aimed_at_identifiers_and_times)})`);
     if (r.with_rules.identity) console.log(`- identity: ${r.default.identity.mappings} pairs applied by default, ${r.with_rules.identity.mappings} after accepting; of ${r.with_rules.identity.known_pairs} pairs the rig knows: ${r.with_rules.identity.paired_correctly} correct, ${r.with_rules.identity.paired_wrongly} wrong`);
-    console.log(`- rules accepted: ${r.rules.accepted} (${r.with_rules.rules_in_force.map((x) => x.kind).join(', ') || 'none'})`);
+    console.log(`- rules accepted: ${r.rules.accepted} in ${r.rules.accept_commands} accept commands (${r.with_rules.rules_in_force.map((x) => x.kind).join(', ') || 'none'})`);
     line('with rules', r.with_rules);
     console.log(`- faults, rules accepted: ${f(r.with_rules.faults)}; planted at and beside rules: ${f(r.with_rules.planted)}`);
     for (const miss of [...r.default.faults.not_detected.map((m) => ({ ...m, when: 'default' })), ...r.with_rules.faults.not_detected.map((m) => ({ ...m, when: 'rules' })), ...r.with_rules.planted.not_detected.map((m) => ({ ...m, when: 'planted' }))].slice(0, 30)) {
       console.log(`  - not detected (${miss.when}): ${miss.kind} on ${miss.route}${miss.field ? ` at ${miss.field}` : ''}: ${miss.outcome}${miss.planted ? ` [${miss.planted}]` : ''}`);
     }
     if (r.credentials) console.log(`- wrong credentials: ${r.credentials.wrong.map((w) => `${w.which}: ${w.stopped ? `stopped after ${w.requests} requests (${w.rejected.join(' and ')})` : `NOT stopped (${w.scenarios_run} scenarios ran)`}`).join('; ')}; working credentials stopped ${r.credentials.working_runs_stopped} of ${r.credentials.working_runs} runs`);
-    console.log(`- stand-in candidate: ${r.stand_in.json.unchanged_on_success} of ${r.stand_in.json.scenarios} unchanged on success against \`{}\`, ${r.stand_in.html.unchanged_on_success} of ${r.stand_in.html.scenarios} against a web page${r.stand_in.json.names.length ? ` (${r.stand_in.json.names.slice(0, 5).join('; ')})` : ''}`);
+    console.log(`- stand-in candidate: ${r.stand_in.json.unchanged_on_success} of ${r.stand_in.json.scenarios} unchanged on success against \`{}\`, ${r.stand_in.html.unchanged_on_success} of ${r.stand_in.html.scenarios} against a web page; ${r.stand_in.json.baseline_answer_is_itself_empty} more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)${r.stand_in.json.names.length ? ` (${r.stand_in.json.names.slice(0, 5).join('; ')})` : ''}`);
     console.log(`- credentials in outputs: ${r.secrets.leaks.length} occurrences of ${r.secrets.planted} in ${r.secrets.outputs_searched} outputs${r.secrets.leaks.length ? ` (${r.secrets.leaks.slice(0, 5).map((l) => l.where).join(', ')})` : ''}`);
   }
   console.error(`\nResults: ${kept}`);
