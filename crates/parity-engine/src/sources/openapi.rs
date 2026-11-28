@@ -763,6 +763,8 @@ struct OperationPlan {
     response: Option<Value>,
     /// `x-parity-chain: false` on the operation: send it exactly as described.
     unchained: bool,
+    /// The operation's own `security`, or the document's, asks for credentials.
+    secured: bool,
 }
 
 fn param_text(value: &Value) -> String {
@@ -943,6 +945,7 @@ fn build_scenario(
         serial: false,
         expects: expectation(candidate),
         bindings,
+        secured: false,
     }
 }
 
@@ -1686,6 +1689,15 @@ pub fn generate(
                     candidates,
                     response: success_schema(&spec, operation),
                     unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
+                    secured: {
+                        let asks = |v: Option<&Value>| {
+                            v.and_then(Value::as_array)
+                                .map(|list| list.iter().any(|entry| entry.as_object().is_some_and(|o| !o.is_empty())))
+                        };
+                        asks(operation.get("security"))
+                            .or_else(|| asks(root.get("security")))
+                            .unwrap_or(false)
+                    },
                 },
             ));
         }
@@ -1737,6 +1749,9 @@ pub fn generate(
                 existing.as_deref(),
                 plan.response.is_some(),
             ));
+            if let Some(last) = scenarios.last_mut() {
+                last.secured = plan.secured;
+            }
         }
     }
     Ok(scenarios)

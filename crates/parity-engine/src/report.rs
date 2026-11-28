@@ -61,6 +61,11 @@ pub enum ReasonCode {
     IdentityUnresolved,
     /// Both environments answered with a web page where the description says JSON.
     NotTheOperation,
+    /// The only differences are of a kind that exists between any two environments (a secret,
+    /// a clock, a recorded time), and no approved rule settles them.
+    RuleNeeded,
+    /// An environment rejected the credentials before any scenario ran.
+    PreflightRejected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +211,9 @@ pub struct ScenarioResult {
     /// For an unchanged scenario: what the two environments agreed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<Matched>,
+    /// For an unchanged scenario: on what the two answers were found equivalent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<Equivalence>,
     /// For a scenario with differences: whether they were checked against the baseline's own variation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise_check: Option<NoiseCheck>,
@@ -315,9 +323,35 @@ pub struct Summary {
     /// How the unchanged scenarios break down. `unchanged` is their sum.
     #[serde(default)]
     pub matched: MatchedCounts,
+    /// The unchanged scenarios again, by what their equivalence rests on.
+    #[serde(default)]
+    pub equivalence: EquivalenceCounts,
     /// Across the run: values that differed and were treated as equal by a normalisation rule.
     #[serde(default, skip_serializing_if = "crate::diff::Normalized::is_empty")]
     pub normalized: crate::diff::Normalized,
+}
+
+/// On what an unchanged scenario's two answers were found equivalent. The strongest claim is
+/// the first: each later one rests on something beyond what was observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Equivalence {
+    /// The answers are the same, value for value.
+    Observed,
+    /// Some values differ, and each difference is a correspondence that can be checked: the
+    /// environment's own address, an identifier the scenario itself created on each side, a
+    /// stated mapping, a declared natural key.
+    Verified,
+    /// Some values differ, and a rule a person approved says those differences are not
+    /// behaviour.
+    Approved,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EquivalenceCounts {
+    pub observed: usize,
+    pub verified: usize,
+    pub approved: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -382,6 +416,11 @@ impl Summary {
             match scenario.outcome {
                 Outcome::Unchanged => {
                     s.unchanged += 1;
+                    match scenario.equivalence {
+                        Some(Equivalence::Approved) => s.equivalence.approved += 1,
+                        Some(Equivalence::Verified) => s.equivalence.verified += 1,
+                        _ => s.equivalence.observed += 1,
+                    }
                     match scenario.matched {
                         Some(Matched::ExpectedError) => s.matched.expected_error += 1,
                         Some(Matched::UnsettledError) => s.matched.unsettled_error += 1,
@@ -592,10 +631,38 @@ pub struct Report {
     /// evidence, and what could not be established.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::identity::IdentityReport>,
+    /// The approved rules in force, and how often each decided something in this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::rules::AppliedRule>,
+    /// Rules proposed by this run. None of them was applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<crate::rules::Suggestion>,
+    /// The credential check made before any scenario ran, when it stopped the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<Preflight>,
     /// Whether both environments started from the same state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateReport>,
     pub scenarios: Vec<ScenarioResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Preflight {
+    /// The environments that rejected the credentials: `baseline`, `candidate`, or both.
+    pub rejected: Vec<String>,
+    pub message: String,
+    pub probes: Vec<PreflightProbe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreflightProbe {
+    pub request: String,
+    /// Whether the description says this operation needs credentials.
+    pub secured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u16>,
 }
 
 impl Report {
@@ -628,6 +695,7 @@ mod tests {
                 success: unchanged,
                 ..Default::default()
             },
+            equivalence: Default::default(),
             normalized: Default::default(),
         }
     }

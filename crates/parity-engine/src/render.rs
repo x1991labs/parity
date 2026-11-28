@@ -116,7 +116,8 @@ pub fn matched_breakdown(report: &Report) -> Option<String> {
     Some(parts.join(" · "))
 }
 
-/// One line on what the normalisation rules treated as equal. `None` when they decided nothing.
+/// One line on values that differed and were found equivalent on evidence that can be
+/// checked. `None` when there were none.
 pub fn normalized_line(report: &Report) -> Option<String> {
     let n = &report.summary.normalized;
     let mut parts = Vec::new();
@@ -126,31 +127,92 @@ pub fn normalized_line(report: &Report) -> Option<String> {
             plural(n.address, "value", "values")
         ));
     }
+    if n.created > 0 {
+        parts.push(format!(
+            "{} issued to each environment by the same request of a scenario",
+            plural(n.created, "identifier", "identifiers")
+        ));
+    }
     if n.identity > 0 {
         parts.push(format!(
-            "{} naming the same resource under each environment's own identifier",
+            "{} naming the same resource by a stated mapping or a declared key",
             plural(n.identity, "identifier", "identifiers")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// One line on values that differed and were settled by a rule a person approved: the rules
+/// file, or a normalisation switched on in the configuration.
+pub fn approved_line(report: &Report) -> Option<String> {
+    let n = &report.summary.normalized;
+    let mut parts = Vec::new();
+    let by_rule: usize = n.approved.values().sum();
+    if by_rule > 0 {
+        parts.push(format!(
+            "{} by {}",
+            plural(by_rule, "value", "values"),
+            plural(n.approved.len(), "rule of the rules file", "rules of the rules file")
+        ));
+    }
+    if n.clock > 0 {
+        parts.push(format!(
+            "{} within the clock skew (`normalize: [clock]`)",
+            plural(n.clock, "timestamp", "timestamps")
+        ));
+    }
+    if n.secrets > 0 {
+        parts.push(format!(
+            "{} named as secrets (`normalize: [secrets]`)",
+            plural(n.secrets, "value", "values")
         ));
     }
     if n.resource_times > 0 {
         parts.push(format!(
-            "{} recorded when each environment created its own copy of a resource",
+            "{} recorded by each environment (`normalize: [resource_times]`)",
             plural(n.resource_times, "timestamp", "timestamps")
         ));
     }
-    if n.identity_order > 0 {
-        parts.push(format!(
-            "{} in the order of values each environment generated for itself",
-            plural(n.identity_order, "list", "lists")
-        ));
-    }
-    if n.clock > 0 {
-        parts.push(format!("{} within the clock skew", plural(n.clock, "timestamp", "timestamps")));
-    }
-    if n.secrets > 0 {
-        parts.push(format!("{} named as secrets", plural(n.secrets, "value", "values")));
-    }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// How the unchanged scenarios divide by what their equivalence rests on. `None` when every
+/// one of them was observed equal, value for value.
+pub fn equivalence_line(report: &Report) -> Option<String> {
+    let e = &report.summary.equivalence;
+    (e.verified + e.approved > 0).then(|| {
+        format!(
+            "{} observed equal · {} on verified correspondence · {} under approved rules",
+            e.observed, e.verified, e.approved
+        )
+    })
+}
+
+/// The rules this run proposed, most useful first, as lines for a summary.
+pub fn proposal_lines(report: &Report, limit: usize) -> Vec<String> {
+    let mut proposals: Vec<&crate::rules::Suggestion> = report.suggestions.iter().collect();
+    proposals.sort_by_key(|s| std::cmp::Reverse((s.would_settle, s.scenarios.len(), s.differences)));
+    let mut lines: Vec<String> = proposals
+        .iter()
+        .take(limit)
+        .map(|s| {
+            format!(
+                "{}  {} at {} ({})",
+                s.rule.id,
+                s.rule.kind.as_str().replace('_', " "),
+                s.rule.scope(),
+                if s.rule.kind == crate::rules::RuleKind::NaturalKey {
+                    plural(s.scenarios.len(), "scenario unresolved", "scenarios unresolved")
+                } else {
+                    plural(s.scenarios.len(), "scenario", "scenarios")
+                }
+            )
+        })
+        .collect();
+    if proposals.len() > limit {
+        lines.push(format!("and {} more", proposals.len() - limit));
+    }
+    lines
 }
 
 /// What was established about which resource is which, in a few lines. Empty when identity
@@ -311,8 +373,27 @@ pub fn markdown(report: &Report) -> String {
     if let Some(breakdown) = matched_breakdown(report) {
         out.push_str(&format!("**Unchanged** {}\n\n", md_escape(&breakdown)));
     }
+    if let Some(line) = equivalence_line(report) {
+        out.push_str(&format!("**Equivalence** {}\n\n", md_escape(&line)));
+    }
     if let Some(normalized) = normalized_line(report) {
-        out.push_str(&format!("**Treated as equal** {}\n\n", md_escape(&normalized)));
+        out.push_str(&format!("**Verified correspondence** {}\n\n", md_escape(&normalized)));
+    }
+    if let Some(approved) = approved_line(report) {
+        out.push_str(&format!("**Approved rules** {}\n\n", md_escape(&approved)));
+    }
+    if !report.suggestions.is_empty() {
+        out.push_str(&format!(
+            "**Proposed rules, not applied** ({}; review with `parity rules`)\n\n",
+            report.suggestions.len()
+        ));
+        for line in proposal_lines(report, 10) {
+            out.push_str(&format!("- {}\n", md_escape(&line)));
+        }
+        out.push('\n');
+    }
+    if let Some(preflight) = &report.preflight {
+        out.push_str(&format!("**Not run** {}\n\n", md_escape(&preflight.message)));
     }
     for line in identity_lines(report) {
         out.push_str(&format!("**Identity** {}\n\n", md_escape(&line)));

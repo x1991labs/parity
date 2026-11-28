@@ -102,6 +102,29 @@ pub struct Difference {
     /// else in it changed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unresolved_identity: bool,
+    /// Why this difference cannot be called a change: the kind of difference that exists
+    /// between two environments without any difference in their code, with nothing on record
+    /// that settles it. Not counted as a change. See [`Unsettled`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<Unsettled>,
+    /// The rule that would settle this difference, if a person accepted it (`parity rules`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<String>,
+}
+
+/// A difference that is reported and not counted as a change, because what is known about it
+/// says it may well not be one, and nothing a person approved says that it is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsettled {
+    /// Two identifiers, with nothing establishing whether they name the same resource.
+    Identity,
+    /// Two secrets of the same type under a member named as a secret.
+    Secret,
+    /// Two valid timestamps no more than a minute apart.
+    Clock,
+    /// Two valid past timestamps on a resource that each environment holds its own copy of.
+    RecordedTime,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -137,6 +160,8 @@ impl Difference {
             candidate_varies: false,
             redacted: false,
             unresolved_identity: false,
+            unsettled: None,
+            proposal: None,
         }
     }
 }
@@ -286,6 +311,12 @@ pub struct Normalized {
     /// Timestamps in the past inside a resource that was created separately in each environment.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub resource_times: usize,
+    /// Identifiers issued by equivalent requests of the same scenario, one to each environment.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created: usize,
+    /// Values settled by a rule a person approved, by rule.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub approved: std::collections::BTreeMap<String, usize>,
     /// Places where the two answers are *identical* and contain the baseline's address: the
     /// candidate is pointing at the baseline. Equal strings are not a difference, so this is
     /// reported as a warning rather than concealed.
@@ -298,6 +329,17 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl Normalized {
+    /// Values equated because something checkable says they denote the same thing: the
+    /// environment's own address, an identifier the scenario itself created, a stated or
+    /// declared identity.
+    pub fn verified(&self) -> usize {
+        self.address + self.identity + self.created
+    }
+    /// Values equated because a person approved a rule: a rule of the rules file, or a
+    /// normalisation switched on in the configuration.
+    pub fn by_approval(&self) -> usize {
+        self.approved.values().sum::<usize>() + self.clock + self.secrets + self.resource_times + self.identity_order
+    }
     pub fn is_empty(&self) -> bool {
         self.clock == 0
             && self.secrets == 0
@@ -305,12 +347,18 @@ impl Normalized {
             && self.identity == 0
             && self.identity_order == 0
             && self.resource_times == 0
+            && self.created == 0
+            && self.approved.is_empty()
             && self.points_at_baseline.is_empty()
     }
     pub fn add(&mut self, other: &Normalized) {
         self.identity += other.identity;
         self.identity_order += other.identity_order;
         self.resource_times += other.resource_times;
+        self.created += other.created;
+        for (rule, count) in &other.approved {
+            *self.approved.entry(rule.clone()).or_default() += count;
+        }
         self.clock += other.clock;
         self.secrets += other.secrets;
         self.address += other.address;
@@ -605,14 +653,16 @@ impl Walker<'_> {
     }
 
     fn push(&mut self, kind: DifferenceKind, path: &[PathElem], baseline: Option<&Value>, candidate: Option<&Value>, message: String) {
-        self.out.push(Difference::new(
-            kind,
-            Location::Body,
-            render(path),
-            baseline.cloned(),
-            candidate.cloned(),
-            message,
-        ));
+        let mut difference = Difference::new(kind, Location::Body, render(path), baseline.cloned(), candidate.cloned(), message);
+        // Inside a resource whose identifiers differ and are not paired, nothing says the two
+        // sides are the same resource. A difference between two different resources is not a
+        // change, so whatever differs here is as unsettled as the resource is.
+        if self.unsettled > 0 {
+            difference.unsettled = Some(Unsettled::Identity);
+            difference.unresolved_identity = true;
+            difference.message.push_str(" This is inside a resource whose identifiers differ and could not be paired, so it may be a difference between two different resources.");
+        }
+        self.out.push(difference);
     }
 
     fn equal(&self, path: &mut Vec<PathElem>, b: &Value, c: &Value) -> bool {
@@ -633,17 +683,45 @@ impl Walker<'_> {
         if self.done() || self.rules.ignore.matches(path) {
             return;
         }
-        // Two environments never issue the same secret. When both have one of the same kind,
-        // its value says nothing about behaviour; its presence and type still do.
-        if self.rules.secrets_by_presence
-            && !b.is_null()
-            && !c.is_null()
-            && type_name(b) == type_name(c)
-            && matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key))
-        {
+        let secret_named = matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key));
+        let comparable = !b.is_null() && !c.is_null() && type_name(b) == type_name(c);
+        // A rule a person approved for this operation and this location.
+        if let Some((id, kind, seconds)) = self.rules.approved_at(path) {
+            use crate::rules::RuleKind;
+            let moment = |v: &Value| {
+                v.as_str()
+                    .and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
+            };
+            let settled = match kind {
+                RuleKind::Volatile | RuleKind::Secret => comparable,
+                RuleKind::Clock => matches!((moment(b), moment(c)), (Some(x), Some(y)) if (x - y).as_seconds_f64().abs() <= seconds as f64),
+                RuleKind::RecordedTime => moment(b).is_some() && moment(c).is_some(),
+                RuleKind::Unordered | RuleKind::NaturalKey => false,
+            };
+            if settled {
+                if b != c && !self.probe {
+                    let id = id.to_string();
+                    tally(|t| *t.approved.entry(id).or_default() += 1);
+                }
+                return;
+            }
+        }
+        // `normalize: [secrets]` in the configuration: compared by presence and type.
+        if self.rules.secrets_by_presence && comparable && secret_named {
             if b != c && !self.probe {
                 tally(|t| t.secrets += 1);
             }
+            return;
+        }
+        // Otherwise two different secrets are two different values. Each environment issues
+        // its own, so this is not called a change; and no rule says it is not one, so it is
+        // not called a match. Redaction, which happens whatever is compared, has no say in it.
+        if secret_named && comparable && b != c && matches!(b, Value::String(_) | Value::Number(_)) {
+            let message = format!(
+                "`{}` is named as a secret and has a different value in each environment. Each environment normally issues its own, which cannot be told from a change here.",
+                render(path)
+            );
+            self.unsettle(path, b, c, Unsettled::Secret, message);
             return;
         }
         match (b, c) {
@@ -659,8 +737,11 @@ impl Walker<'_> {
                 if self.corr.strings_equal(x, y) {
                     if x == y && !self.probe && self.rules.points_at_baseline(x) {
                         tally(|t| t.points_at_baseline.push(render(path)));
+                    } else if x != y && !self.probe {
+                        tally(|t| t.created += 1);
                     }
                 } else if self.same_moment(x, y) {
+                    // `normalize: [clock]` in the configuration.
                     if !self.probe {
                         tally(|t| t.clock += 1);
                     }
@@ -669,21 +750,26 @@ impl Walker<'_> {
                         tally(|t| t.address += 1);
                     }
                 } else if self.separate > 0 && self.rules.resource_times && both_past(x, y) {
+                    // `normalize: [resource_times]` in the configuration.
                     if !self.probe {
                         tally(|t| t.resource_times += 1);
                     }
-                } else if self.unsettled > 0 && self.rules.resource_times && both_past(x, y) {
-                    // Each environment's own record of when, on a resource that could not be
-                    // paired: as unsettled as the resource is.
-                    self.unresolved(path, b, c);
-                    if let Some(last) = self.out.last_mut() {
-                        last.message = format!(
-                            "`{}` is a past time that differs ({} / {}) on a resource whose identifiers differ and could not be paired, so it cannot be said whether it should match.",
-                            render(path),
-                            quote(x),
-                            quote(y)
-                        );
-                    }
+                } else if let Some(seconds) = apart(x, y).filter(|s| *s <= 60.0) {
+                    let message = format!(
+                        "`{}` holds two timestamps {seconds:.0} s apart ({} / {}). Two servers stamping the same request with their own clocks look like this, and so does a timestamp that is slightly wrong.",
+                        render(path),
+                        quote(x),
+                        quote(y)
+                    );
+                    self.unsettle(path, b, c, Unsettled::Clock, message);
+                } else if self.separate > 0 && both_past(x, y) {
+                    let message = format!(
+                        "`{}` holds a different past time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here.",
+                        render(path),
+                        quote(x),
+                        quote(y)
+                    );
+                    self.unsettle(path, b, c, Unsettled::RecordedTime, message);
                 } else {
                     match identity_judgement(self.rules, x, y, self.identifier_named(path), !self.probe) {
                         Judgement::Same => {
@@ -824,9 +910,15 @@ impl Walker<'_> {
             preview(b),
             preview(c)
         );
+        self.unsettle(path, b, c, Unsettled::Identity, message);
+    }
+
+    /// Reports a difference that is neither called a change nor treated as equal.
+    fn unsettle(&mut self, path: &[PathElem], b: &Value, c: &Value, why: Unsettled, message: String) {
         self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
         if let Some(last) = self.out.last_mut() {
-            last.unresolved_identity = true;
+            last.unsettled = Some(why);
+            last.unresolved_identity = why == Unsettled::Identity;
         }
     }
 
@@ -917,6 +1009,28 @@ impl Walker<'_> {
 
     fn array(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) {
         let (mode, key) = self.rules.array_semantics(path);
+        // A rule a person approved: this list is a set.
+        if let Some((id, crate::rules::RuleKind::Unordered, _)) = self.rules.approved_at(path) {
+            let before = self.out.len();
+            let mut ordered = Vec::new();
+            {
+                let mut probe = Walker {
+                    rules: self.rules,
+                    corr: self.corr,
+                    probe: true,
+                    separate: self.separate,
+                    unsettled: self.unsettled,
+                    out: &mut ordered,
+                };
+                probe.array_ordered(path, b, c);
+            }
+            self.array_unordered(path, b, c);
+            if !ordered.is_empty() && self.out.len() == before && !self.probe {
+                let id = id.to_string();
+                tally(|t| *t.approved.entry(id).or_default() += 1);
+            }
+            return;
+        }
         match (mode, key) {
             (_, Some(key)) => self.array_keyed(path, b, c, key),
             (ArrayMode::Unordered, None) => self.array_unordered(path, b, c),
@@ -955,6 +1069,20 @@ impl Walker<'_> {
         let ids = |items: &[Value]| -> Vec<Value> { items.iter().filter_map(|item| id_of(item, field)).collect() };
         let (ids_b, ids_c) = (ids(b), ids(c));
         if !ids_b.iter().any(|id| identity.counterpart(id).is_some()) {
+            // Resources in environments that generate their own identifiers, with nothing
+            // saying which is which: there is no telling which element to compare with which.
+            // Comparing them by position would report the differences between two different
+            // resources as changes.
+            let common = ids_b.iter().any(|id| ids_c.contains(id));
+            if identity.independent && !common && b.len() == c.len() && b.len() > 1 && ids_b.iter().chain(&ids_c).all(Value::is_string) {
+                let message = format!(
+                    "`{}` lists {} resources under identifiers that differ between the environments, and nothing establishes which is which, so they were not compared with each other.",
+                    render(path),
+                    b.len()
+                );
+                self.unsettle(path, &Value::Array(ids_b), &Value::Array(ids_c), Unsettled::Identity, message);
+                return true;
+            }
             return false;
         }
         let mut at_c: HashMap<String, usize> = HashMap::new();
@@ -977,47 +1105,31 @@ impl Walker<'_> {
             }
         }
         let left_c: Vec<usize> = (0..c.len()).filter(|j| !taken[*j]).collect();
+        // A resource that, by its declared key, exists on one side only is missing or new.
+        let (gone, left_b): (Vec<usize>, Vec<usize>) = left_b.into_iter().partition(|i| identity.only_here(&ids_b[*i], true));
+        let (new, left_c): (Vec<usize>, Vec<usize>) = left_c.into_iter().partition(|j| identity.only_here(&ids_c[*j], false));
+        for &i in &gone {
+            self.removed(path, i, &b[i]);
+        }
+        for &j in &new {
+            self.added(path, j, &c[j]);
+        }
         if left_b.is_empty() && left_c.is_empty() && matched.windows(2).any(|w| w[0].1 > w[1].1) {
-            // The same resources, in a different order.
-            match self.order_explained(b, c, &matched) {
-                Some(_) if b.len() >= 4 => {
-                    if !self.probe {
-                        tally(|t| t.identity_order += 1);
-                    }
-                }
-                Some(member) => {
-                    let message = format!(
-                        "`{}` lists the same {} resources in a different order. Each side is in the order of its own `{member}`, which each environment generated for itself; that would explain it, but {} elements are too few to tell it from a change of order. If order is not part of the contract, compare this array as unordered.",
-                        render(path),
-                        b.len(),
-                        b.len()
-                    );
-                    self.push(
-                        DifferenceKind::OrderChanged,
-                        path,
-                        Some(&Value::Array(b.to_vec())),
-                        Some(&Value::Array(c.to_vec())),
-                        message,
-                    );
-                    if let Some(last) = self.out.last_mut() {
-                        last.unresolved_identity = true;
-                    }
-                }
-                None => {
-                    let message = format!(
-                        "`{}` lists the same {} resources in a different order. If order is not part of the contract, compare this array as unordered.",
-                        render(path),
-                        b.len()
-                    );
-                    self.push(
-                        DifferenceKind::OrderChanged,
-                        path,
-                        Some(&Value::Array(b.to_vec())),
-                        Some(&Value::Array(c.to_vec())),
-                        message,
-                    );
-                }
-            }
+            // The same resources, in a different order. Each environment may well list them
+            // in the order of identifiers it generated for itself; that is for a person to
+            // say (`unordered`), not for the engine to assume.
+            let message = format!(
+                "`{}` lists the same {} resources in a different order. If order is not part of the contract, compare this array as unordered.",
+                render(path),
+                b.len()
+            );
+            self.push(
+                DifferenceKind::OrderChanged,
+                path,
+                Some(&Value::Array(b.to_vec())),
+                Some(&Value::Array(c.to_vec())),
+                message,
+            );
         }
         for (i, j) in matched {
             if self.done() {
@@ -1025,7 +1137,21 @@ impl Walker<'_> {
             }
             self.pair(path, i, &b[i], &c[j]);
         }
-        // What identity did not align is compared in the order it appears.
+        // What identity did not align is compared in the order it appears, when that is
+        // unambiguous. Several unpaired resources on each side are not compared with each other.
+        if identity.independent && left_b.len() == left_c.len() && left_b.len() > 1 {
+            let (shown_b, shown_c): (Vec<Value>, Vec<Value>) = (
+                left_b.iter().map(|i| ids_b[*i].clone()).collect(),
+                left_c.iter().map(|j| ids_c[*j].clone()).collect(),
+            );
+            let message = format!(
+                "`{}` holds {} resources whose identifiers differ between the environments and could not be paired, so they were not compared with each other.",
+                render(path),
+                left_b.len()
+            );
+            self.unsettle(path, &Value::Array(shown_b), &Value::Array(shown_c), Unsettled::Identity, message);
+            return true;
+        }
         let common = left_b.len().min(left_c.len());
         for k in 0..common {
             self.pair(path, left_b[k], &b[left_b[k]], &c[left_c[k]]);
@@ -1037,41 +1163,6 @@ impl Walker<'_> {
             self.added(path, j, &c[j]);
         }
         true
-    }
-
-    /// Whether two lists of the same resources are each in the order of a member that every
-    /// environment generates for itself: an identifier, or a time recorded when the resource
-    /// was made. Returns that member. Lists sorted by anything the two environments have in
-    /// common are not explained this way.
-    fn order_explained(&self, b: &[Value], c: &[Value], matched: &[(usize, usize)]) -> Option<String> {
-        let identity = self.rules.identity.as_ref()?;
-        let first = b.first()?.as_object()?;
-        let scalar = |item: &Value, member: &str| -> Option<String> {
-            match item.get(member)? {
-                Value::String(s) => Some(format!("s{s}")),
-                Value::Number(n) => n.as_f64().map(|f| format!("n{:024.6}", f + 1e15)),
-                _ => None,
-            }
-        };
-        first.keys().find_map(|member| {
-            let column = |items: &[Value]| -> Option<Vec<String>> { items.iter().map(|item| scalar(item, member)).collect() };
-            let (col_b, col_c) = (column(b)?, column(c)?);
-            let ascending = |v: &[String]| v.windows(2).all(|w| w[0] < w[1]);
-            let descending = |v: &[String]| v.windows(2).all(|w| w[0] > w[1]);
-            if !((ascending(&col_b) && ascending(&col_c)) || (descending(&col_b) && descending(&col_c))) {
-                return None;
-            }
-            // Generated per environment: an identity member, or a past timestamp, that differs
-            // between the two sides of at least one resource.
-            let generated = identity.fields().iter().any(|f| f == member)
-                || (self.rules.resource_times
-                    && matched.iter().all(|(i, j)| match (b[*i].get(member), c[*j].get(member)) {
-                        (Some(Value::String(x)), Some(Value::String(y))) => x == y || both_past(x, y),
-                        _ => false,
-                    }));
-            let differs = matched.iter().any(|(i, j)| b[*i].get(member) != c[*j].get(member));
-            (generated && differs).then(|| member.clone())
-        })
     }
 
     fn removed(&mut self, path: &mut Vec<PathElem>, index: usize, value: &Value) {
@@ -1253,7 +1344,14 @@ impl Walker<'_> {
                 path.pop();
             }
             match found {
-                Some(slot) => c_taken[slot] = true,
+                Some(slot) => {
+                    c_taken[slot] = true;
+                    // Equal under the rules, not value for value: walk the pair once more so
+                    // that whatever made them equal is counted.
+                    if !self.probe {
+                        self.pair(path, i, &b[i], &c[c_left[slot]]);
+                    }
+                }
                 None => unmatched_b.push(i),
             }
         }
@@ -1334,6 +1432,12 @@ impl Walker<'_> {
             self.added(path, j, &c[j]);
         }
     }
+}
+
+/// How many seconds apart two RFC 3339 timestamps are. `None` unless both are timestamps.
+fn apart(x: &str, y: &str) -> Option<f64> {
+    let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
+    Some((parse(x)? - parse(y)?).as_seconds_f64().abs())
 }
 
 /// Two valid timestamps, both before now.

@@ -571,6 +571,8 @@ mod tests {
             candidate_varies: false,
             redacted: false,
             unresolved_identity: false,
+            unsettled: None,
+            proposal: None,
         };
         r.difference(&mut d);
         assert!(d.redacted);
@@ -590,6 +592,8 @@ mod tests {
             candidate_varies: false,
             redacted: false,
             unresolved_identity: false,
+            unsettled: None,
+            proposal: None,
         };
         r.difference(&mut d);
         assert!(!d.redacted);
@@ -651,6 +655,8 @@ mod tests {
             candidate_varies: false,
             redacted: false,
             unresolved_identity: false,
+            unsettled: None,
+            proposal: None,
         };
         r.difference(&mut d);
         assert!(d.redacted);

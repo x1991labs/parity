@@ -3,14 +3,23 @@
 //! The model is two installations of the same small application, each of which generated its
 //! own identifiers at first start. Nothing in it is specific to any product.
 //!
-//! The first half shows that two identical installations compare as equal, and on what stated
-//! evidence. The second half is adversarial: every regression that touches an identifier, a
-//! relationship, a permission or the existence of a resource is introduced into the candidate
-//! on purpose, and must still be reported. A normalisation that made the first half pass by
-//! hiding the second would be worse than none.
+//! What these tests hold the engine to (owner, 28 November 2026):
+//!
+//! * Nothing is paired because it looks alike. Matching contents, a unique email, the same
+//!   position in a list: none of them establishes that two resources are the same resource.
+//!   They are *proposed* as keys and pair nothing until a person declares them.
+//! * What a person did declare (a natural key, a stated mapping) is applied, reported with
+//!   its evidence, and counted as verified correspondence.
+//! * Nothing about time or order is assumed. A recorded time that differs and a list in a
+//!   different order are reported, and settled only by an approved rule.
+//! * Whatever cannot be established is inconclusive: never a match.
+//! * No declared key and no approved rule may hide a regression. The second half injects one
+//!   regression at a time into installations that are fully configured, and each must still
+//!   be reported.
 
 use parity_engine::config::Config;
 use parity_engine::report::{Outcome, ReasonCode, Report};
+use parity_engine::rules::{Rule, RuleKind};
 use parity_engine::runner::{run, RunOptions};
 use parity_engine::scenario::{parse_workflows, Scenario};
 use parity_engine::transport::{PreparedRequest, RawResponse, Side, Transport, TransportError};
@@ -214,7 +223,10 @@ fn config(extra: &str) -> Config {
     let raw = format!(
         "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nexecution: {{ nondeterminism_check: off }}\n{extra}"
     );
-    Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
+    let mut config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    // The credential check has its own tests (`tests/rules.rs`) and would add requests here.
+    config.execution.preflight = false;
+    config
 }
 
 const PATHS: [&str; 6] = ["/users", "/users/me", "/roles", "/policies", "/teams", "/settings"];
@@ -234,8 +246,14 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 async fn compare(installation: &Arc<Installation>, extra: &str) -> Report {
+    compare_with(installation, extra, Vec::new()).await
+}
+
+async fn compare_with(installation: &Arc<Installation>, extra: &str, rules: Vec<Rule>) -> Report {
+    let mut config = config(extra);
+    config.approved = rules;
     run(
-        &config(extra),
+        &config,
         &scenarios(),
         &Wire(installation.clone()),
         &RunOptions::default(),
@@ -244,6 +262,19 @@ async fn compare(installation: &Arc<Installation>, extra: &str) -> Report {
     )
     .await
     .unwrap()
+}
+
+/// What a person who knows this application would declare: what identifies each resource.
+const KEYS: &str = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n    - { name: roles, request: GET /roles, key: [name] }\n    - { name: policies, request: GET /policies, key: [name, role] }\n    - { name: teams, request: GET /teams, key: [name] }\n";
+
+/// And the rules they would approve after looking at the first run: each user's creation time
+/// is that installation's own record, and the user list comes in the order of identifiers.
+fn approved() -> Vec<Rule> {
+    vec![
+        Rule::new(RuleKind::RecordedTime, "GET /users", "$.data[*].created_at"),
+        Rule::new(RuleKind::RecordedTime, "GET /users/me", "$.data.created_at"),
+        Rule::new(RuleKind::Unordered, "GET /users", "$.data"),
+    ]
 }
 
 fn outcome<'a>(report: &'a Report, path: &str) -> &'a parity_engine::report::ScenarioResult {
@@ -255,7 +286,7 @@ fn differences(report: &Report, path: &str) -> Vec<String> {
         .steps
         .iter()
         .flat_map(|s| &s.differences)
-        .filter(|d| !d.unresolved_identity)
+        .filter(|d| d.unsettled.is_none())
         .map(|d| d.path.clone())
         .collect()
 }
@@ -280,109 +311,197 @@ fn summary(report: &Report) -> String {
         .collect()
 }
 
-// ───────────────────────────── identical installations ─────────────────────────────
+// ───────────────────────────── nothing is assumed ─────────────────────────────
 
-/// The defect the held-out evaluation found: two identical installations, every identifier
-/// different, reported as changed on every run.
+/// Two identical installations, every identifier different, nothing declared. The engine does
+/// not know which resource is which and does not pretend to: every scenario is inconclusive,
+/// none is a match, none is a change, and nothing was paired.
 #[tokio::test]
-async fn two_identical_installations_with_their_own_identifiers_are_equal() {
-    let installation = Installation::new(true, Fault::None);
-    let report = compare(&installation, "").await;
+async fn with_nothing_declared_nothing_is_paired_and_nothing_is_called_equal() {
+    let report = compare(&Installation::new(true, Fault::None), "").await;
+    assert_eq!(report.summary.unchanged, 0, "{}", summary(&report));
+    assert_eq!(report.summary.changed, 0, "{}", summary(&report));
+    for path in PATHS {
+        assert_eq!(
+            outcome(&report, path).outcome,
+            Outcome::Inconclusive,
+            "{path}\n{}",
+            summary(&report)
+        );
+        assert_eq!(outcome(&report, path).reason_code, Some(ReasonCode::IdentityUnresolved), "{path}");
+    }
+    let identity = report.identity.as_ref().unwrap();
+    assert_eq!(identity.environments, "independent");
+    assert!(
+        identity.mappings.is_empty(),
+        "nothing is paired on resemblance: {:#?}",
+        identity.mappings
+    );
+    assert_eq!(report.summary.normalized.identity, 0);
+    assert_eq!(report.summary.normalized.by_approval(), 0);
+
+    // What would pair them is proposed, with the evidence, and applied to nothing.
+    let users = report
+        .suggestions
+        .iter()
+        .find(|s| s.rule.kind == RuleKind::NaturalKey && s.rule.operation == "GET /users")
+        .unwrap_or_else(|| panic!("no key proposed for users: {:#?}", report.suggestions));
+    assert_eq!(users.rule.key, ["email"]);
+    assert!(users.rule.evidence.contains("unique in both"), "{}", users.rule.evidence);
+    assert!(
+        users
+            .semantics
+            .contains("a reference to a different resource is still a difference"),
+        "{}",
+        users.semantics
+    );
+    assert!(report
+        .suggestions
+        .iter()
+        .any(|s| s.rule.operation == "GET /roles" && s.rule.key == ["name"]));
+    // The two policies called `Default` have no member that is unique: nothing is proposed for
+    // them, and the report says they could not be told apart.
+    assert!(!report.suggestions.iter().any(|s| s.rule.operation == "GET /policies"));
+    assert!(
+        identity.ambiguous.iter().any(|a| a.source == "GET /policies"),
+        "{:#?}",
+        identity.ambiguous
+    );
+}
+
+/// The same installations, with what identifies each resource declared. Identifiers and
+/// references are now compared through the declared correspondence. What remains is exactly
+/// what was not declared: each installation's own creation times, and a list in the order of
+/// identifiers. Neither is assumed away.
+#[tokio::test]
+async fn declared_keys_pair_resources_and_assume_nothing_else() {
+    let report = compare(&Installation::new(true, Fault::None), KEYS).await;
+    for path in ["/roles", "/policies", "/teams", "/settings"] {
+        assert_eq!(outcome(&report, path).outcome, Outcome::Unchanged, "{path}\n{}", summary(&report));
+        assert_eq!(
+            serde_json::to_value(outcome(&report, path).equivalence).unwrap(),
+            "verified",
+            "{path}: equal through a declared correspondence, and the report says so"
+        );
+    }
+    // A creation time recorded separately by each installation: not a change, not a match.
+    let me = outcome(&report, "/users/me");
+    assert_eq!(me.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(me.reason_code, Some(ReasonCode::RuleNeeded));
+    // The same users in a different order is reported as a change of order. Whether order
+    // matters is not the engine's to decide.
+    let users = outcome(&report, "/users");
+    assert_eq!(users.outcome, Outcome::Changed, "{}", summary(&report));
+    assert_eq!(users.steps[0].differences[0].kind.as_str(), "order_changed");
+
+    // Every pair is in the report with what it rests on.
+    let identity = report.identity.as_ref().unwrap();
+    let ada = identity
+        .mappings
+        .iter()
+        .find(|m| m.label == "users[email=ada@example.com]")
+        .unwrap();
+    assert_eq!(serde_json::to_value(ada.evidence).unwrap(), "natural_key");
+    assert!(ada.applied > 0 && ada.baseline != ada.candidate);
+    // Two policies share a name; the declared key includes the role, which tells them apart.
+    assert_eq!(
+        identity.mappings.iter().filter(|m| m.label.starts_with("policies[")).count(),
+        3,
+        "{:#?}",
+        identity.mappings
+    );
+    assert!(identity.conflicts.is_empty());
+
+    // A rule is proposed for each thing left open, scoped to one operation and one location.
+    let proposed: Vec<(String, String, String)> = report
+        .suggestions
+        .iter()
+        .map(|s| (s.rule.kind.as_str().to_string(), s.rule.operation.clone(), s.rule.path.clone()))
+        .collect();
+    for wanted in [
+        ("recorded_time", "GET /users/me", "$.data.created_at"),
+        ("recorded_time", "GET /users", "$.data[*].created_at"),
+        ("unordered", "GET /users", "$.data"),
+    ] {
+        assert!(
+            proposed.contains(&(wanted.0.to_string(), wanted.1.to_string(), wanted.2.to_string())),
+            "{wanted:?} not proposed: {proposed:#?}"
+        );
+    }
+    let time = report.suggestions.iter().find(|s| s.rule.operation == "GET /users/me").unwrap();
+    assert_eq!(
+        (time.differences, time.scenarios.len(), time.would_settle),
+        (1, 1, 1),
+        "what it would change is stated"
+    );
+}
+
+/// With the keys declared and the three rules approved, the two installations compare as
+/// equal, and the report says for each scenario on what: observed, verified, or approved.
+#[tokio::test]
+async fn approved_rules_settle_what_was_left_open_and_are_counted() {
+    let rules = approved();
+    let report = compare_with(&Installation::new(true, Fault::None), KEYS, rules.clone()).await;
     for path in PATHS {
         assert_eq!(outcome(&report, path).outcome, Outcome::Unchanged, "{path}\n{}", summary(&report));
     }
-    // Without the mechanism, this is what was reported.
-    let plain = compare(&installation, "identity: { mode: \"off\" }\n").await;
-    assert_eq!(plain.summary.changed, 6, "{}", summary(&plain));
-}
+    assert_eq!(serde_json::to_value(outcome(&report, "/users").equivalence).unwrap(), "approved");
+    assert_eq!(serde_json::to_value(outcome(&report, "/users/me").equivalence).unwrap(), "approved");
+    assert_eq!(serde_json::to_value(outcome(&report, "/roles").equivalence).unwrap(), "verified");
+    assert_eq!((report.summary.equivalence.approved, report.summary.equivalence.verified), (2, 4));
+    assert!(report.suggestions.is_empty(), "{:#?}", report.suggestions);
+    // Each rule reports how many values it decided.
+    for rule in &rules {
+        let applied = report.rules.iter().find(|r| r.id == rule.id).unwrap();
+        assert!(applied.applied > 0, "{applied:?}");
+    }
+    let line = parity_engine::render::approved_line(&report).unwrap();
+    assert!(line.contains("3 rules of the rules file"), "{line}");
 
-/// Every pair that was applied is in the report, with what it rests on.
-#[tokio::test]
-async fn every_mapping_is_reported_with_its_evidence() {
-    let report = compare(&Installation::new(true, Fault::None), "").await;
-    let identity = report.identity.as_ref().expect("the report has an identity section");
-    assert_eq!(identity.environments, "independent");
-    assert!(identity.basis.contains("different identifier"), "{}", identity.basis);
-    let find = |label: &str| {
-        identity
-            .mappings
-            .iter()
-            .find(|m| m.label == label)
-            .unwrap_or_else(|| panic!("no mapping `{label}` in {:#?}", identity.mappings))
-    };
-    let ada = find("users[email=ada@example.com]");
-    assert_eq!(serde_json::to_value(ada.evidence).unwrap(), "semantic_key");
-    assert!(ada.basis.contains("`email` = ada@example.com"));
-    assert_eq!(ada.source.as_deref(), Some("GET /users"));
-    assert!(ada.applied > 0, "it was used, and the report says how often");
-    assert_ne!(ada.baseline, ada.candidate);
-    let admin = find("roles[name=Administrator]");
-    assert_eq!(serde_json::to_value(admin.evidence).unwrap(), "content");
-    // Four users, two roles, three policies, one team.
-    assert_eq!(identity.mappings_total, 10, "{:#?}", identity.mappings);
-    assert!(identity.ambiguous.is_empty() && identity.conflicts.is_empty());
-    let normalized = &report.summary.normalized;
-    assert!(normalized.identity >= 20, "{normalized:?}");
-    assert_eq!(normalized.identity_order, 1, "the user list, in each side's own identifier order");
-    let line = parity_engine::render::normalized_line(&report).unwrap();
+    // A rule for an operation that does not occur decides nothing, and the run says so.
+    let mut stale = rules;
+    stale.push(Rule::new(RuleKind::Volatile, "GET /gone", "$.x"));
+    let report = compare_with(&Installation::new(true, Fault::None), KEYS, stale).await;
     assert!(
-        line.contains("naming the same resource under each environment's own identifier"),
-        "{line}"
+        report.policy.warnings.iter().any(|w| w.contains("decided nothing in this run")),
+        "{:?}",
+        report.policy.warnings
     );
 }
 
-/// Two policies share a name. Each is told apart by the role it belongs to, once the roles
-/// are paired.
+/// A key that two resources share identifies neither. The scenario is inconclusive, and the
+/// report says what could not be told apart. Stating the pairs outright resolves it.
 #[tokio::test]
-async fn resources_are_told_apart_by_what_they_refer_to() {
-    let report = compare(&Installation::new(true, Fault::None), "").await;
-    let identity = report.identity.as_ref().unwrap();
-    let defaults: Vec<_> = identity
-        .mappings
-        .iter()
-        .filter(|m| m.label.starts_with("policies[name=Default]"))
-        .collect();
-    assert_eq!(defaults.len(), 2, "{:#?}", identity.mappings);
-    assert_eq!(outcome(&report, "/policies").outcome, Outcome::Unchanged);
-}
-
-/// A name that two resources share identifies neither. The scenario is inconclusive, and the
-/// report says what could not be told apart.
-#[tokio::test]
-async fn a_name_alone_does_not_establish_identity_when_it_is_ambiguous() {
+async fn a_key_that_is_not_unique_pairs_nothing() {
     let mut installation = Installation::new(true, Fault::None);
     Arc::get_mut(&mut installation).unwrap().twins = true;
-    let report = compare(&installation, "").await;
+    let report = compare_with(&installation, KEYS, approved()).await;
     let teams = outcome(&report, "/teams");
     assert_eq!(teams.outcome, Outcome::Inconclusive, "{}", summary(&report));
     assert_eq!(teams.reason_code, Some(ReasonCode::IdentityUnresolved));
-    assert!(
-        teams.reason.as_deref().unwrap().contains("identity.resources"),
-        "the reason says what to do"
-    );
     let identity = report.identity.as_ref().unwrap();
-    assert_eq!(identity.ambiguous.len(), 1, "{:#?}", identity.ambiguous);
-    assert_eq!((identity.ambiguous[0].baseline, identity.ambiguous[0].candidate), (2, 2));
+    let twins = identity.ambiguous.iter().find(|a| a.source == "GET /teams").unwrap();
+    assert_eq!((twins.baseline, twins.candidate), (2, 2));
     assert_eq!(identity.unresolved_scenarios, 1);
-    // The team that is unique was still paired, and everything else still compares.
-    assert!(identity.mappings.iter().any(|m| m.label == "teams[name=Platform]"));
-    assert_eq!(outcome(&report, "/users").outcome, Outcome::Unchanged);
-    // It is counted and warned about; whether it fails the run is `policy.inconclusive`.
-    assert_eq!(report.summary.inconclusive, 1);
+    assert!(
+        identity.mappings.iter().any(|m| m.label == "teams[name=Platform]"),
+        "the unique one is still paired"
+    );
     assert!(
         report.policy.warnings.iter().any(|w| w.contains("inconclusive")),
         "{:?}",
         report.policy
     );
 
-    // Stated outright, the two pairs resolve it.
     let (b2, c2) = (installation.id(Side::Baseline, 4, 2), installation.id(Side::Candidate, 4, 2));
     let (b3, c3) = (installation.id(Side::Baseline, 4, 3), installation.id(Side::Candidate, 4, 3));
-    let stated = compare(
+    let stated = compare_with(
         &installation,
-        &format!(
-            "identity:\n  map:\n    - {{ name: core team, baseline: \"{b2}\", candidate: \"{c2}\" }}\n    - {{ name: other core team, baseline: \"{b3}\", candidate: \"{c3}\" }}\n"
+        &KEYS.replace(
+            "identity:\n",
+            &format!("identity:\n  map:\n    - {{ name: core team, baseline: \"{b2}\", candidate: \"{c2}\" }}\n    - {{ name: other core team, baseline: \"{b3}\", candidate: \"{c3}\" }}\n"),
         ),
+        approved(),
     )
     .await;
     assert_eq!(outcome(&stated, "/teams").outcome, Outcome::Unchanged, "{}", summary(&stated));
@@ -397,16 +516,19 @@ async fn a_name_alone_does_not_establish_identity_when_it_is_ambiguous() {
     assert_eq!(serde_json::to_value(explicit.evidence).unwrap(), "explicit");
 }
 
-/// A stated mapping that the data contradicts is not quietly preferred, and not quietly
+/// A stated mapping that a declared key contradicts is not quietly preferred and not quietly
 /// overridden: the identifier is paired with nothing and the report says why.
 #[tokio::test]
-async fn a_mapping_that_contradicts_the_evidence_is_a_conflict() {
+async fn a_mapping_that_contradicts_a_declared_key_is_a_conflict() {
     let installation = Installation::new(true, Fault::None);
-    // Ada in the baseline, stated to be Bob in the candidate.
     let (ada, bob) = (installation.id(Side::Baseline, 1, 1), installation.id(Side::Candidate, 1, 2));
-    let report = compare(
+    let report = compare_with(
         &installation,
-        &format!("identity:\n  map:\n    - {{ baseline: \"{ada}\", candidate: \"{bob}\" }}\n"),
+        &KEYS.replace(
+            "identity:\n",
+            &format!("identity:\n  map:\n    - {{ baseline: \"{ada}\", candidate: \"{bob}\" }}\n"),
+        ),
+        approved(),
     )
     .await;
     let identity = report.identity.as_ref().unwrap();
@@ -417,52 +539,69 @@ async fn a_mapping_that_contradicts_the_evidence_is_a_conflict() {
     assert_eq!(me.reason_code, Some(ReasonCode::IdentityUnresolved));
 }
 
-/// A member that is generated afresh on every request is still what it was: noise that the
-/// replay of the baseline identifies. Identity does not turn it into a match.
+/// A member that is new on every request is noise that replaying the baseline identifies. It
+/// is inconclusive, a `volatile` rule is proposed with that evidence, and nothing is settled
+/// until it is approved.
 #[tokio::test]
-async fn a_value_generated_per_request_is_not_mistaken_for_an_identity() {
+async fn a_value_generated_per_request_gets_a_proposal_not_a_pass() {
     let mut installation = Installation::new(true, Fault::None);
     Arc::get_mut(&mut installation).unwrap().request_id = true;
-    let report = run(
-        &{
-            let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\" }\n  candidate: { url: \"http://candidate.test\" }\n";
-            Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
-        },
-        &scenarios(),
-        &Wire(installation.clone()),
-        &RunOptions::default(),
-        &CancellationToken::new(),
-        &|_| {},
-    )
-    .await
-    .unwrap();
-    let users = outcome(&report, "/users");
-    assert_eq!(users.outcome, Outcome::Inconclusive, "{}", summary(&report));
-    assert_eq!(users.reason_code, Some(ReasonCode::Nondeterministic));
+    let run_with = |rules: Vec<Rule>| {
+        let installation = installation.clone();
+        async move {
+            let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nexecution: {{ preflight: false }}\n{KEYS}");
+            let mut config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+            config.approved = rules;
+            run(
+                &config,
+                &scenarios(),
+                &Wire(installation),
+                &RunOptions::default(),
+                &CancellationToken::new(),
+                &|_| {},
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let mut rules = approved();
+    let report = run_with(rules.clone()).await;
+    let me = outcome(&report, "/users/me");
+    assert_eq!(me.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(me.reason_code, Some(ReasonCode::Nondeterministic));
+    let proposal = report
+        .suggestions
+        .iter()
+        .find(|s| s.rule.kind == RuleKind::Volatile && s.rule.operation == "GET /users/me")
+        .unwrap();
+    assert_eq!(proposal.rule.path, "$.request_id");
+    assert!(proposal.rule.evidence.contains("two requests to the baseline"));
+
+    rules.push(proposal.rule.clone());
+    let settled = run_with(rules).await;
+    assert_eq!(outcome(&settled, "/users/me").outcome, Outcome::Unchanged, "{}", summary(&settled));
 }
 
 // ───────────────────────────── regressions must still be seen ─────────────────────────────
 
-async fn faulty(fault: Fault) -> Report {
-    compare(&Installation::new(true, fault), "").await
-}
-
-/// Each deliberate defect, in installations whose identifiers all differ, is reported as a
-/// change at the place it was made.
+/// Installations with every key declared and every proposed rule approved: the configuration
+/// in which the most is being set aside. Each deliberate defect is still reported as a change
+/// at the place it was made.
 #[tokio::test]
-async fn identity_does_not_conceal_regressions() {
+async fn declared_keys_and_approved_rules_do_not_conceal_regressions() {
     let cases: Vec<(Fault, &str, &str)> = vec![
         (Fault::WrongRole, "/users/me", "$.data.role"),
         (Fault::WrongOwner, "/settings", "$.data.owner"),
         (Fault::DanglingRole, "/users", "role"),
         (Fault::LostPolicy, "/roles", "policies"),
-        (Fault::WrongCurrentUser, "/users/me", "$.data.id"),
-        (Fault::Renamed, "/roles", "name"),
+        (Fault::WrongCurrentUser, "/users/me", "$.data"),
+        (Fault::Renamed, "/roles", "$.data"),
         (Fault::WrongLink, "/users/me", "$.data.avatar"),
         (Fault::IdentifierType, "/users/me", "$.data.id"),
+        (Fault::MissingUser, "/users", "$.data"),
     ];
     for (fault, path, at) in cases {
-        let report = faulty(fault).await;
+        let report = compare_with(&Installation::new(true, fault), KEYS, approved()).await;
         let scenario = outcome(&report, path);
         assert_eq!(
             scenario.outcome,
@@ -482,7 +621,7 @@ async fn identity_does_not_conceal_regressions() {
 /// A wrong relationship says which resource was expected and which was found.
 #[tokio::test]
 async fn a_wrong_relationship_is_explained_in_terms_of_resources() {
-    let report = faulty(Fault::WrongRole).await;
+    let report = compare_with(&Installation::new(true, Fault::WrongRole), KEYS, approved()).await;
     let message = outcome(&report, "/users/me")
         .steps
         .iter()
@@ -500,7 +639,7 @@ async fn a_wrong_relationship_is_explained_in_terms_of_resources() {
 /// A resource that is missing from the candidate is a removed element, and is counted.
 #[tokio::test]
 async fn a_missing_resource_is_reported() {
-    let report = faulty(Fault::MissingUser).await;
+    let report = compare_with(&Installation::new(true, Fault::MissingUser), KEYS, approved()).await;
     let users = outcome(&report, "/users");
     assert_eq!(users.outcome, Outcome::Changed, "{}", summary(&report));
     let kinds: Vec<String> = users.steps[0].differences.iter().map(|d| d.kind.as_str().to_string()).collect();
@@ -508,31 +647,31 @@ async fn a_missing_resource_is_reported() {
     assert_eq!(report.identity.as_ref().unwrap().only_in_baseline, 1);
 }
 
-/// A permission that changed is a status change, whatever the identifiers are.
+/// A permission that changed is never a match, whatever the identifiers are.
 #[tokio::test]
 async fn an_authorisation_change_is_not_absorbed() {
-    let report = compare(
-        &Installation::new(true, Fault::Forbidden),
-        "sources:\n  - requests:\n      - { name: me, request: GET /users/me, expect: { status: 200 } }\n",
-    )
-    .await;
-    // Undeclared, a one-sided 403 is inconclusive by an older rule (a credential may differ);
-    // it is never a match.
-    let me = outcome(&report, "/users/me");
-    assert_ne!(me.outcome, Outcome::Unchanged, "{}", summary(&report));
+    let report = compare_with(&Installation::new(true, Fault::Forbidden), KEYS, approved()).await;
+    assert_ne!(outcome(&report, "/users/me").outcome, Outcome::Unchanged, "{}", summary(&report));
 }
 
-/// A list sorted by something else is a change of order, not an artefact of identifiers.
+/// With `unordered` approved for the user list, its order is no longer compared, and the
+/// rule is counted. Without it, a list sorted by something else is a change of order.
 #[tokio::test]
-async fn a_real_change_of_order_is_still_a_change_of_order() {
-    let report = faulty(Fault::Resorted).await;
+async fn order_is_compared_until_a_person_says_it_does_not_matter() {
+    let without: Vec<Rule> = approved().into_iter().filter(|r| r.kind != RuleKind::Unordered).collect();
+    let report = compare_with(&Installation::new(true, Fault::Resorted), KEYS, without).await;
     let users = outcome(&report, "/users");
     assert_eq!(users.outcome, Outcome::Changed, "{}", summary(&report));
     assert_eq!(users.steps[0].differences[0].kind.as_str(), "order_changed");
+    // The rule covers the order, and only the order: a user who disappears is still reported.
+    let with = compare_with(&Installation::new(true, Fault::Resorted), KEYS, approved()).await;
+    assert_eq!(outcome(&with, "/users").outcome, Outcome::Unchanged, "{}", summary(&with));
+    let missing = compare_with(&Installation::new(true, Fault::MissingUser), KEYS, approved()).await;
+    assert_eq!(outcome(&missing, "/users").outcome, Outcome::Changed);
 }
 
 /// Where both environments hold the same data under the same identifiers, an identifier that
-/// differs is a change, exactly as before: nothing is downgraded to inconclusive.
+/// differs is a change: nothing is downgraded to inconclusive, and nothing needs declaring.
 #[tokio::test]
 async fn in_shared_environments_a_different_identifier_is_a_change() {
     for fault in [Fault::WrongRole, Fault::WrongOwner, Fault::DanglingRole, Fault::WrongCurrentUser] {
@@ -543,7 +682,10 @@ async fn in_shared_environments_a_different_identifier_is_a_change() {
     }
     let clean = compare(&Installation::new(false, Fault::None), "").await;
     assert_eq!(clean.summary.unchanged, 6, "{}", summary(&clean));
-    assert_eq!(clean.summary.normalized.identity, 0);
+    // Equal value for value, or by each environment's own address in a link: nothing was approved.
+    assert_eq!(clean.summary.equivalence.observed + clean.summary.equivalence.verified, 6);
+    assert_eq!(clean.summary.equivalence.approved, 0);
+    assert!(clean.suggestions.is_empty());
 }
 
 // ───────────────────────────── declared keys and variables ─────────────────────────────
@@ -719,84 +861,145 @@ async fn fixed(answer: fn(Side, &str) -> Value, paths: &[&str], extra: &str) -> 
     .unwrap()
 }
 
-/// Only each environment's own record of the past is set aside. A time in the future, a time
-/// that stopped being a time, and a time on a resource that is the same in both environments
-/// are all still compared.
+/// What each kind of approved rule still checks. A rule replaces equality by something weaker
+/// at one location; these are the things that weaker requirement must go on catching.
 #[tokio::test]
-async fn times_are_set_aside_only_where_each_environment_recorded_its_own() {
-    fn answer(side: Side, path: &str) -> Value {
-        let b = side == Side::Baseline;
-        let id = if b {
-            "0b0e7c1f-1111-4a6b-9c1d-000000000001"
-        } else {
-            "9f8e7d6c-2222-4a6b-9c1d-00000000000a"
+async fn every_kind_of_rule_still_reports_what_it_does_not_cover() {
+    // (rule kind, baseline value, candidate value that the rule settles, candidate values it must not settle)
+    let cases: Vec<(RuleKind, Value, Value, Vec<Value>)> = vec![
+        (
+            RuleKind::Volatile,
+            json!("req-1"),
+            json!("req-2"),
+            vec![json!(null), json!(7), json!({"id": "req-2"})],
+        ),
+        (
+            RuleKind::Secret,
+            json!("sk_aaaaaaaaaaaa"),
+            json!("sk_bbbbbbbbbbbb"),
+            vec![json!(null), json!(12), json!(["sk"])],
+        ),
+        (
+            RuleKind::Clock,
+            json!("2026-11-28T10:00:00Z"),
+            json!("2026-11-28T10:00:20Z"),
+            vec![json!("2026-11-28T10:05:00Z"), json!("28 Nov 2026"), json!(null), json!(1795860000)],
+        ),
+        (
+            RuleKind::RecordedTime,
+            json!("2026-01-01T10:00:00Z"),
+            json!("2026-03-09T16:20:00Z"),
+            vec![json!("1 Feb 2026"), json!(null), json!(""), json!(20260309)],
+        ),
+    ];
+    for (kind, baseline, settled, uncovered) in cases {
+        let member = if kind == RuleKind::Secret { "api_key" } else { "value" };
+        let answer = |candidate: Value| {
+            let baseline = baseline.clone();
+            move |side: Side| json!({"name": "thing", "nested": {member: if side == Side::Baseline { baseline.clone() } else { candidate.clone() }}, "count": 3})
         };
-        match path {
-            "/keys" => json!([{
-                "id": id,
-                "slug": "deploy",
-                "created_at": if b { "2026-01-01T10:00:00Z" } else { "2026-03-09T16:20:00Z" },
-                "expires_at": if b { "2999-01-01T00:00:00Z" } else { "2999-06-01T00:00:00Z" },
-                "rotated_at": if b { "2026-02-01T10:00:00Z" } else { "1 Feb 2026" },
-            }, {"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000002" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000b" }, "slug": "backup"}]),
-            // The same resource under the same identifier: nothing was created separately.
-            _ => json!({"id": "shared-settings", "updated_at": if b { "2026-01-01T10:00:00Z" } else { "2026-03-09T16:20:00Z" }}),
+        let compare = |candidate: Value, rules: Vec<Rule>| {
+            let answer = answer(candidate);
+            async move {
+                struct Once<F>(F);
+                impl<F: Fn(Side) -> Value + Send + Sync + 'static> Transport for Once<F> {
+                    async fn send(&self, side: Side, _: &PreparedRequest) -> Result<RawResponse, TransportError> {
+                        Ok(RawResponse {
+                            status: 200,
+                            headers: vec![("content-type".into(), "application/json".into())],
+                            body: serde_json::to_vec(&(self.0)(side)).unwrap(),
+                            duration: Duration::from_millis(1),
+                        })
+                    }
+                }
+                let mut config = config("");
+                config.approved = rules;
+                let scenarios = parse_workflows("name: thing\nsteps:\n  - request: GET /thing\n", Path::new("w.yaml"), "w.yaml").unwrap();
+                run(
+                    &config,
+                    &scenarios,
+                    &Once(answer),
+                    &RunOptions::default(),
+                    &CancellationToken::new(),
+                    &|_| {},
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let rule = Rule::new(kind, "GET /thing", &format!("$.nested.{member}"));
+        // Without the rule: not a match.
+        let before = compare(settled.clone(), Vec::new()).await;
+        assert_ne!(before.scenarios[0].outcome, Outcome::Unchanged, "{kind:?} without a rule");
+        // With it: settled, and counted.
+        let after = compare(settled.clone(), vec![rule.clone()]).await;
+        assert_eq!(
+            after.scenarios[0].outcome,
+            Outcome::Unchanged,
+            "{kind:?}: {:?}",
+            after.scenarios[0].steps[0].differences
+        );
+        assert_eq!(after.rules[0].applied, 1, "{kind:?}");
+        // What it does not cover is still a change.
+        for candidate in uncovered {
+            let report = compare(candidate.clone(), vec![rule.clone()]).await;
+            assert_eq!(
+                report.scenarios[0].outcome,
+                Outcome::Changed,
+                "{kind:?} must not settle {candidate}"
+            );
         }
+        // And it covers one location: the same difference elsewhere is untouched by it.
+        let elsewhere = Rule::new(kind, "GET /thing", "$.other");
+        assert_ne!(
+            compare(settled.clone(), vec![elsewhere]).await.scenarios[0].outcome,
+            Outcome::Unchanged,
+            "{kind:?} elsewhere"
+        );
+        let other_operation = Rule::new(kind, "GET /other", &format!("$.nested.{member}"));
+        assert_ne!(
+            compare(settled, vec![other_operation]).await.scenarios[0].outcome,
+            Outcome::Unchanged,
+            "{kind:?} for another operation"
+        );
     }
-    let report = fixed(answer, &["/keys", "/settings"], "").await;
-    assert_eq!(
-        differences(&report, "/keys"),
-        ["$[0].expires_at", "$[0].rotated_at"],
-        "{}",
-        summary(&report)
-    );
-    assert_eq!(differences(&report, "/settings"), ["$.updated_at"], "{}", summary(&report));
-    assert_eq!(report.summary.normalized.resource_times, 1);
-    let line = parity_engine::render::normalized_line(&report).unwrap();
-    assert!(
-        line.contains("1 timestamp recorded when each environment created its own copy"),
-        "{line}"
-    );
-
-    // Switched off, it is reported like any other value.
-    let strict = fixed(answer, &["/keys"], "comparison: { normalize: [clock, secrets, address] }\n").await;
-    assert!(
-        differences(&strict, "/keys").contains(&"$[0].created_at".to_string()),
-        "{}",
-        summary(&strict)
-    );
 }
 
-/// Lists in the order of generated values differ in order by construction. With four or more
-/// resources that explanation is accepted and counted; with fewer, the same order arises by
-/// chance too often, so the scenario is inconclusive instead of matched.
+/// Found by the second held-out set (Meilisearch): where the environments share identifiers,
+/// one object whose identifier changed in the candidate was taken for "the same resource under
+/// another identifier" because its other members matched, and reported as unchanged. Matching
+/// contents establish nothing now, in any number.
 #[tokio::test]
-async fn a_short_list_in_generated_order_is_inconclusive_not_matched() {
+async fn a_changed_identifier_is_not_explained_away_by_matching_contents() {
     fn answer(side: Side, path: &str) -> Value {
         let b = side == Side::Baseline;
-        let count = if path == "/short" { 2 } else { 5 };
-        let mut list: Vec<Value> = (0..count)
-            .map(|n: u32| {
-                // The candidate generated its identifiers in the opposite order.
-                let digit = if b { n } else { 9 - n };
-                json!({"id": format!("{digit:08x}-0000-4a6b-9c1d-{:012x}", if b { 1 } else { 2 }), "slug": format!("item-{n}")})
-            })
-            .collect();
-        list.sort_by(|x, y| x["id"].as_str().cmp(&y["id"].as_str()));
-        json!(list)
+        match path {
+            "/documents" => json!({"results": [{"id": 1, "title": "Solaris"}, {"id": 2, "title": "Stalker"}, {"id": 3, "title": "Ikiru"}]}),
+            "/documents/2" => json!({"id": if b { 2 } else { 1000005 }, "title": "Stalker", "year": 1979}),
+            "/stats" => json!({"indexes": {"movies": {"fieldDistribution": {"id": if b { 3 } else { 1000006 }, "title": 3}}}}),
+            // A whole list whose identifiers all changed and whose contents all match.
+            "/keys" => json!([
+                {"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000001" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000a" }, "name": "Search key"},
+                {"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000002" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000b" }, "name": "Admin key"},
+            ]),
+            _ => json!({}),
+        }
     }
-    let report = fixed(answer, &["/long", "/short"], "").await;
-    assert_eq!(outcome(&report, "/long").outcome, Outcome::Unchanged, "{}", summary(&report));
-    assert_eq!(report.summary.normalized.identity_order, 1);
-    let short = outcome(&report, "/short");
-    assert_eq!(short.outcome, Outcome::Inconclusive, "{}", summary(&report));
-    assert_eq!(short.reason_code, Some(ReasonCode::IdentityUnresolved));
-    assert!(short.steps[0].differences[0].message.contains("too few"));
+    let report = fixed(answer, &["/documents", "/documents/2", "/stats"], "").await;
+    assert_eq!(report.identity.as_ref().unwrap().environments, "shared", "{:?}", report.identity);
+    assert_eq!(outcome(&report, "/documents/2").outcome, Outcome::Changed, "{}", summary(&report));
+    assert_eq!(differences(&report, "/documents/2"), ["$.id"]);
+    assert_eq!(outcome(&report, "/stats").outcome, Outcome::Changed, "{}", summary(&report));
+
+    let keys = fixed(answer, &["/documents", "/keys"], "").await;
+    assert_ne!(outcome(&keys, "/keys").outcome, Outcome::Unchanged, "{}", summary(&keys));
+    assert!(keys.identity.as_ref().unwrap().mappings.is_empty());
+    assert_eq!(keys.summary.normalized.identity, 0);
 }
 
 // ───────────────────────────── reading an item that exists ─────────────────────────────
 
-/// A read of one item needs the identifier of an item. With nothing to create one, the
+/// A read of one item needs the identifier of an item. With the key of the list declared and nothing to create one, the
 /// request is made for a resource found in both environments, each under its own identifier,
 /// instead of for a made-up identifier that every version answers with 404.
 #[tokio::test]
@@ -840,7 +1043,7 @@ async fn an_item_read_asks_for_a_resource_that_exists_in_both_environments() {
         }
     }
     let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /users:\n    get: { responses: { '200': { description: ok } } }\n  /users/{id}:\n    get:\n      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]\n      responses: { '200': { description: ok } }\n";
-    let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+    let config = config("generation: { variations: [valid], random_valid: 0 }\nidentity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n");
     let root: Value = serde_yaml_ng::from_str(document).unwrap();
     let scenarios = parity_engine::sources::openapi::generate(
         &root,
@@ -888,7 +1091,12 @@ async fn an_item_read_asks_for_a_resource_that_exists_in_both_environments() {
 /// and still identifies the resource.
 #[tokio::test]
 async fn a_redacted_member_is_not_shown_as_the_reason_for_a_pair() {
-    let report = compare(&Installation::new(true, Fault::None), "redaction: { fields: [email] }\n").await;
+    let report = compare_with(
+        &Installation::new(true, Fault::None),
+        &format!("redaction: {{ fields: [email] }}\n{KEYS}"),
+        approved(),
+    )
+    .await;
     assert_eq!(outcome(&report, "/users").outcome, Outcome::Unchanged, "{}", summary(&report));
     let text = serde_json::to_string(&report).unwrap();
     assert!(!text.contains("ada@example.com"), "the email reached the report");
@@ -907,7 +1115,7 @@ async fn a_redacted_member_is_not_shown_as_the_reason_for_a_pair() {
 #[tokio::test]
 async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
     let installation = Installation::new(true, Fault::WrongRole);
-    let report = compare(&installation, "").await;
+    let report = compare_with(&installation, KEYS, approved()).await;
     let local = serde_json::to_string(&report).unwrap();
     assert!(local.contains("ada@example.com") && local.contains("roles[name=Administrator]"));
     for level in [
@@ -922,7 +1130,7 @@ async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
             "{level:?}: a name used as evidence was uploaded"
         );
         let identity = shared.identity.as_ref().unwrap();
-        assert_eq!(identity.mappings_total, 10);
+        assert_eq!(identity.mappings_total, 10, "{:#?}", identity.mappings);
         assert!(
             identity
                 .mappings
@@ -947,39 +1155,4 @@ async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
             );
         }
     }
-}
-
-/// Found by the second held-out set (Meilisearch): where the environments share identifiers,
-/// one object whose identifier changed in the candidate was taken for "the same resource under
-/// another identifier", because its other members matched, and the change was reported as
-/// unchanged. One object answering one request does not establish that; lists, declared keys
-/// and stated mappings do.
-#[tokio::test]
-async fn a_changed_identifier_on_a_single_object_is_not_explained_away() {
-    fn answer(side: Side, path: &str) -> Value {
-        let b = side == Side::Baseline;
-        match path {
-            // The same four documents under the same identifiers on both sides.
-            "/documents" => json!({"results": [{"id": 1, "title": "Solaris"}, {"id": 2, "title": "Stalker"}, {"id": 3, "title": "Ikiru"}]}),
-            "/documents/2" => json!({"id": if b { 2 } else { 1000005 }, "title": "Stalker", "year": 1979}),
-            "/stats" => json!({"indexes": {"movies": {"fieldDistribution": {"id": if b { 3 } else { 1000006 }, "title": 3}}}}),
-            _ => {
-                json!({"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000001" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000a" }, "name": "Default key"})
-            }
-        }
-    }
-    let report = fixed(answer, &["/documents", "/documents/2", "/stats"], "").await;
-    assert_eq!(report.identity.as_ref().unwrap().environments, "shared", "{:?}", report.identity);
-    assert_eq!(outcome(&report, "/documents/2").outcome, Outcome::Changed, "{}", summary(&report));
-    assert_eq!(differences(&report, "/documents/2"), ["$.id"]);
-    assert_eq!(outcome(&report, "/stats").outcome, Outcome::Changed, "{}", summary(&report));
-    assert_eq!(report.summary.normalized.identity, 0);
-
-    // With nothing in common at all, the same single object is unresolved, not matched.
-    let alone = fixed(answer, &["/key"], "").await;
-    assert_eq!(outcome(&alone, "/key").outcome, Outcome::Inconclusive, "{}", summary(&alone));
-    assert_eq!(outcome(&alone, "/key").reason_code, Some(ReasonCode::IdentityUnresolved));
-    // Said to be independent, it is the same key under each environment's identifier.
-    let declared = fixed(answer, &["/key"], "identity: { environments: independent }\n").await;
-    assert_eq!(outcome(&declared, "/key").outcome, Outcome::Unchanged, "{}", summary(&declared));
 }

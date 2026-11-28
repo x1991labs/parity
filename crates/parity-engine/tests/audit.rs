@@ -70,7 +70,10 @@ impl Transport for Scripted {
 /// scenarios run, so it is switched off here to keep every count what the test says it is.
 fn config(extra: &str) -> Config {
     let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nidentity: {{ discover: 0 }}\n{extra}");
-    Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
+    let mut config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    // The credential check sends reads of its own too (tested in `tests/rules.rs`).
+    config.execution.preflight = false;
+    config
 }
 
 fn workflow(raw: &str) -> Vec<Scenario> {
@@ -122,9 +125,10 @@ async fn redaction_covers_difference_messages_for_removed_added_and_changed_memb
         let (b, c) = (baseline.clone(), candidate.clone());
         let transport = Scripted::new(move |side, _| Ok((200, if side == Side::Baseline { b.clone() } else { c.clone() })));
         let scenarios = workflow("name: Profile\nsteps:\n  - request: GET /me\n");
-        // With default normalisation off, every one of these is a reported difference…
+        // Every one of these is reported: as a change, or (two different secrets of the same
+        // type, the last case) as a difference that needs a rule. None of them is a match…
         let report = execute(&config("comparison: { normalize: [] }\n"), &scenarios, &transport).await;
-        assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{baseline} vs {candidate}");
+        assert_ne!(report.scenarios[0].outcome, Outcome::Unchanged, "{baseline} vs {candidate}");
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains(SECRET), "secret leaked for {baseline} vs {candidate}:\n{text}");
         // …and with the defaults on, whatever is reported still carries no secret.
@@ -296,13 +300,28 @@ async fn a_plain_text_secret_endpoint_is_compared_by_presence_and_withheld() {
     let scenarios = workflow(
         "workflows:\n  - name: Token\n    steps:\n      - request: GET /user/gpg_key_token\n  - name: Missing\n    steps:\n      - request: GET /empty/api_token\n  - name: Plain\n    steps:\n      - request: GET /motd\n",
     );
-    let report = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &transport).await;
+    // By default two different secrets are neither a match nor a change, and are not shown.
+    let default = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &transport).await;
+    assert_eq!(default.scenarios[0].outcome, Outcome::Inconclusive);
+    assert_eq!(as_json(&default)["scenarios"][0]["reason_code"], "rule_needed");
+    assert!(
+        !as_json(&default)["scenarios"][0].to_string().contains("3f5aa5256c062eb4"),
+        "the secret is not shown"
+    );
+    // Compared by presence where a person said so.
+    let report = execute(
+        &config("execution: { nondeterminism_check: off }\ncomparison: { normalize: [address, secrets] }\n"),
+        &scenarios,
+        &transport,
+    )
+    .await;
     assert_eq!(
         report.scenarios[0].outcome,
         Outcome::Unchanged,
         "{:?}",
         report.scenarios[0].steps[0].differences
     );
+    assert_eq!(as_json(&report)["scenarios"][0]["equivalence"], "approved");
     // Present on one side and blank on the other is still a difference; an ordinary text endpoint is compared as before.
     assert_eq!(report.scenarios[1].outcome, Outcome::Changed);
     assert_eq!(report.scenarios[2].outcome, Outcome::Changed);
@@ -1043,44 +1062,66 @@ async fn verify_steps_must_be_read_only() {
 
 // ───────────────────────────── phase 2: normalisation defaults ─────────────────────────────
 
-/// Two servers never share a clock and never issue the same secret. Those differences are not
-/// reported by default; anything beyond them is, and the defaults can be switched off.
+/// Two servers never share a clock and never issue the same secret. Until 28 November 2026
+/// those differences were set aside by default. They no longer are: nothing but the
+/// environment's own address is assumed. A clock a moment apart and a pair of secrets are
+/// reported, counted as neither change nor match, and settled only by a rule a person approves
+/// (`tests/rules.rs`) or by switching the normalisation on in the configuration, as here.
 #[tokio::test]
-async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
-    let reply = |side: Side, created: &str, updated: &str| {
-        let _ = side;
-        json!({"api_key": if side == Side::Baseline { "sk_aaaaaaaaaaaa" } else { "sk_bbbbbbbbbbbb" }, "created_at": created, "updated_at": updated, "total": 10})
-    };
+async fn clocks_and_secrets_are_not_normalised_unless_a_person_says_so() {
+    let reply = |side: Side, created: &str, updated: &str| json!({"api_key": if side == Side::Baseline { "sk_aaaaaaaaaaaa" } else { "sk_bbbbbbbbbbbb" }, "created_at": created, "updated_at": updated, "total": 10});
     let cases = [
-        // (candidate created_at, candidate updated_at, expected differences with defaults)
-        ("2026-11-28T10:00:00.250Z", "2026-11-28T10:00:01Z", 0), // same moment, different clocks
-        ("2026-11-28T10:05:00Z", "2026-11-28T10:00:01Z", 1),     // five minutes apart is a real difference
-        ("28 Nov 2026", "2026-11-28T10:00:01Z", 1),              // not a timestamp any more
+        // (candidate created_at, differences by default, of which unsettled, differences when switched on)
+        ("2026-11-28T10:00:00.250Z", 2, 2, 0), // same moment, different clocks
+        ("2026-11-28T10:05:00Z", 2, 1, 1),     // five minutes apart is a real difference
+        ("28 Nov 2026", 2, 1, 1),              // not a timestamp any more
     ];
-    for (created, updated, expected) in cases {
+    for (created, by_default, unsettled, switched_on) in cases {
         let transport = Scripted::new(move |side, _| {
             Ok((
                 200,
                 if side == Side::Baseline {
                     reply(side, "2026-11-28T10:00:00.100Z", "2026-11-28T10:00:01Z")
                 } else {
-                    reply(side, created, updated)
+                    reply(side, created, "2026-11-28T10:00:01Z")
                 },
             ))
         });
         let scenarios = workflow("name: Read\nsteps:\n  - request: GET /me\n");
         let report = execute(&config(""), &scenarios, &transport).await;
+        let differences = &report.scenarios[0].steps[0].differences;
+        assert_eq!(differences.len(), by_default, "{created}: {differences:?}");
+        assert_eq!(differences.iter().filter(|d| d.unsettled.is_some()).count(), unsettled, "{created}");
+        // All unsettled: inconclusive, with a rule proposed for each. Otherwise a change.
+        let expected = if unsettled == by_default {
+            Outcome::Inconclusive
+        } else {
+            Outcome::Changed
+        };
+        assert_eq!(report.scenarios[0].outcome, expected, "{created}");
+        assert_eq!(report.suggestions.len(), unsettled, "{created}: {:?}", report.suggestions);
         assert_eq!(
-            report.scenarios[0].steps[0].differences.len(),
-            expected,
-            "{created}: {:?}",
-            report.scenarios[0].steps[0].differences
+            report.summary.normalized.clock + report.summary.normalized.secrets,
+            0,
+            "nothing was set aside"
         );
-        // Off: the key and the clock are both reported.
-        let strict = execute(&config("comparison: { normalize: [] }\n"), &scenarios, &transport).await;
-        assert!(strict.scenarios[0].steps[0].differences.len() >= 2, "{created}");
+
+        let on = execute(
+            &config("comparison: { normalize: [address, clock, secrets] }\n"),
+            &scenarios,
+            &transport,
+        )
+        .await;
+        assert_eq!(on.scenarios[0].steps[0].differences.len(), switched_on, "{created}");
+        if switched_on == 0 {
+            assert_eq!(
+                as_json(&on)["scenarios"][0]["equivalence"],
+                "approved",
+                "and the report says on what"
+            );
+        }
     }
-    // A secret that disappears, or stops being a string, is still a difference.
+    // A secret that disappears, or stops being a string, is a change in any configuration.
     let transport = Scripted::new(|side, _| {
         Ok((
             200,
@@ -1093,11 +1134,8 @@ async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
     });
     let report = execute(&config(""), &workflow("name: Read\nsteps:\n  - request: GET /me\n"), &transport).await;
     assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
-    // What was applied is recorded in the report.
-    assert_eq!(
-        as_json(&report)["comparison"]["normalize"],
-        json!(["clock", "secrets", "address", "resource_times"])
-    );
+    // What is in force is recorded in the report.
+    assert_eq!(as_json(&report)["comparison"]["normalize"], json!(["address"]));
 }
 
 // ───────────────────────────── found by the second held-out set (Vikunja) ─────────────────────────────

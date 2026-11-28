@@ -13,6 +13,7 @@ pub mod redact;
 pub mod render;
 pub mod report;
 pub mod rng;
+pub mod rules;
 pub mod runner;
 pub mod scenario;
 pub mod sources;

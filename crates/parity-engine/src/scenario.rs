@@ -62,6 +62,8 @@ pub struct Scenario {
     /// Variables to fill, once it is known what exists, with the identifier of a resource
     /// that is present in both environments.
     pub bindings: Vec<Binding>,
+    /// The description says this operation needs credentials.
+    pub secured: bool,
 }
 
 /// "Use a resource that already exists." A read of one item needs the identifier of an item,
@@ -584,6 +586,7 @@ fn build_workflow(raw: RawWorkflow, file_label: &str, file_stem: &str, single: b
         serial: raw.serial,
         expects: Expectation::Success,
         bindings: Vec::new(),
+        secured: false,
     };
     let mut seen = Vec::new();
     for step in scenario.all_steps() {
@@ -662,6 +665,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
         serial: false,
         expects: Expectation::Success,
         bindings: Vec::new(),
+        secured: false,
     })
 }
 

@@ -97,6 +97,15 @@ pub struct Config {
     /// How both environments are put into, and shown to be in, the same starting state.
     #[serde(default)]
     pub state: StateConfig,
+    /// Where the approved comparison rules are kept (default `parity.rules.yaml`, beside this file).
+    #[serde(default)]
+    pub rules: Option<String>,
+    /// The approved rules, and the identifiers of proposals that were refused. Read from the
+    /// rules file by whoever loads the configuration.
+    #[serde(skip)]
+    pub approved: Vec<crate::rules::Rule>,
+    #[serde(skip)]
+    pub refused: Vec<String>,
 
     /// Directory that relative paths resolve against (the config file's directory).
     #[serde(skip)]
@@ -120,6 +129,9 @@ impl Default for Config {
             redaction: Redaction::default(),
             report: ReportConfig::default(),
             state: StateConfig::default(),
+            rules: None,
+            approved: Vec::new(),
+            refused: Vec::new(),
             base_dir: PathBuf::from("."),
             secrets: Vec::new(),
         }
@@ -349,6 +361,10 @@ pub struct Comparison {
     /// before anything is compared. Not something a configuration file sets; see `identity`.
     #[serde(skip)]
     pub identity: Option<SharedIdentity>,
+    /// The approved rules that apply to the step being compared. Filled in by the runner from
+    /// the project's rules file; not something a configuration file sets.
+    #[serde(skip)]
+    pub approved: Vec<crate::rules::Rule>,
     /// How far apart two timestamps may be and still count as "the moment the request was handled".
     #[serde(default = "default_clock_skew_s")]
     pub clock_skew_s: u64,
@@ -377,8 +393,12 @@ pub enum Normalize {
     ResourceTimes,
 }
 
+/// Only what can be verified: the two environments' own configured addresses. Everything else
+/// that used to be assumed (clocks, secrets, creation times) is reported, proposed as a rule
+/// scoped to one operation and one location, and decided by a person. Listing one of them here
+/// switches it on everywhere, which is a decision too, and is counted as one.
 fn default_normalize() -> Vec<Normalize> {
-    vec![Normalize::Clock, Normalize::Secrets, Normalize::Address, Normalize::ResourceTimes]
+    vec![Normalize::Address]
 }
 fn default_clock_skew_s() -> u64 {
     60
@@ -399,6 +419,7 @@ impl Default for Comparison {
             normalize: default_normalize(),
             addresses: None,
             identity: None,
+            approved: Vec::new(),
             clock_skew_s: default_clock_skew_s(),
         }
     }
@@ -536,6 +557,16 @@ impl Comparison {
                 .then(|| self.addresses.as_ref().and_then(|(b, c)| address_forms(b, c)))
                 .flatten(),
             identity: self.identity.as_ref().map(|shared| shared.0.clone()),
+            approved: self
+                .approved
+                .iter()
+                .filter(|rule| rule.kind != crate::rules::RuleKind::NaturalKey)
+                .filter_map(|rule| {
+                    JsonPath::parse(&rule.path)
+                        .ok()
+                        .map(|path| (rule.id.clone(), rule.kind, path, rule.seconds.unwrap_or(60)))
+                })
+                .collect(),
         })
     }
 }
@@ -562,6 +593,8 @@ pub struct CompiledComparison {
     pub addresses: Option<Vec<(String, String)>>,
     /// Which identifier in the baseline is which in the candidate.
     pub identity: Option<std::sync::Arc<crate::identity::IdentityMap>>,
+    /// Approved rules for this step: identifier, kind, location, allowance in seconds.
+    pub approved: Vec<(String, crate::rules::RuleKind, JsonPath, u64)>,
 }
 
 /// The ways an environment's own address appears in what it returns. `None` when the two
@@ -622,6 +655,14 @@ impl CompiledComparison {
 }
 
 impl CompiledComparison {
+    /// The approved rule that applies at `path`, if any.
+    pub fn approved_at(&self, path: &[PathElem]) -> Option<(&str, crate::rules::RuleKind, u64)> {
+        self.approved
+            .iter()
+            .find(|(_, _, pattern, _)| pattern.matches(path))
+            .map(|(id, kind, _, seconds)| (id.as_str(), *kind, *seconds))
+    }
+
     pub fn array_semantics(&self, path: &[PathElem]) -> (ArrayMode, Option<&str>) {
         for (pattern, mode, key) in &self.array_rules {
             if pattern.matches(path) {
@@ -794,6 +835,10 @@ pub struct Execution {
     /// it doubles the writes those scenarios make.
     #[serde(default)]
     pub replay_mutating: bool,
+    /// Before any scenario runs, send up to three reads to both environments and stop if one
+    /// of them rejects the credentials. `false` skips the check.
+    #[serde(default = "yes")]
+    pub preflight: bool,
 }
 
 fn default_concurrency() -> usize {
@@ -824,8 +869,13 @@ impl Default for Execution {
             infrastructure_statuses: default_infra_statuses(),
             max_duration_s: None,
             replay_mutating: false,
+            preflight: true,
         }
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 // ───────────────────────────── policy / redaction / report ─────────────────────────────
@@ -1025,7 +1075,24 @@ impl Config {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_path_buf();
-        Self::parse(&raw, path, base_dir, &|name| std::env::var(name).ok())
+        let mut config = Self::parse(&raw, path, base_dir, &|name| std::env::var(name).ok())?;
+        config.load_rules()?;
+        Ok(config)
+    }
+
+    /// Where this project keeps its approved rules.
+    pub fn rules_path(&self) -> PathBuf {
+        crate::rules::rules_path(&self.base_dir, self.rules.as_deref())
+    }
+
+    /// Reads the approved rules (and the refused proposals) from the rules file. A project
+    /// without the file has none.
+    pub fn load_rules(&mut self) -> Result<(), ConfigError> {
+        let path = self.rules_path();
+        let file = crate::rules::RuleFile::load(&path).map_err(ConfigError::new)?;
+        self.approved = file.rules;
+        self.refused = file.rejected.into_iter().map(|rule| rule.id).collect();
+        Ok(())
     }
 
     /// Parses configuration text. `env` resolves `${NAME}` references.

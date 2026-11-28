@@ -3,6 +3,7 @@
 mod import;
 mod init;
 mod propose;
+mod rules;
 mod ui;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -64,6 +65,8 @@ enum Command {
     Upload(UploadArgs),
     /// Propose additional workflows for review (optional; nothing is run or enabled)
     Propose(propose::ProposeArgs),
+    /// Review the comparison rules a run proposed; accept, refuse or remove them by name
+    Rules(rules::RulesArgs),
 }
 
 #[derive(Args, Clone, Default)]
@@ -310,6 +313,7 @@ fn main() -> ExitCode {
         Command::Init(args) => runtime().block_on(init::run(args, &Style::detect(color, false, cli.quiet, false))),
         Command::Import(args) => import::run(args, &Style::detect(color, false, cli.quiet, false)),
         Command::Propose(args) => runtime().block_on(propose::run(args, &Style::detect(color, false, cli.quiet, false))),
+        Command::Rules(args) => rules::run(args, &Style::detect(color, false, cli.quiet, false)),
         Command::Validate(args) => validate(args, color, cli.quiet),
         Command::Report(args) => report(args, color, cli.quiet),
         Command::Compare(args) => runtime().block_on(compare(args, color, cli.quiet)),
@@ -339,8 +343,10 @@ fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
     let mut config = if path.exists() || explicit.is_some() {
         Config::load(&path)?
     } else if has_inline_sources {
-        // Config-less use: everything comes from flags.
-        Config::default()
+        // Config-less use: everything comes from flags. Rules approved in this directory apply.
+        let mut config = Config::default();
+        config.load_rules()?;
+        config
     } else {
         return Err(ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(
             "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml",

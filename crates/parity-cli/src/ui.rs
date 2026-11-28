@@ -436,8 +436,30 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     if let Some(breakdown) = render::matched_breakdown(report) {
         style.line(&format!("  {}", style.dim(&format!("unchanged: {breakdown}"))));
     }
+    if let Some(line) = render::equivalence_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("equivalence: {line}"))));
+    }
     if let Some(normalized) = render::normalized_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("treated as equal: {normalized}"))));
+        style.line(&format!("  {}", style.dim(&format!("verified correspondence: {normalized}"))));
+    }
+    if let Some(approved) = render::approved_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("approved rules: {approved}"))));
+    }
+    if !report.suggestions.is_empty() {
+        style.line(&format!(
+            "  {}",
+            style.bold(&format!(
+                "{} proposed, none applied. Review: parity rules",
+                if report.suggestions.len() == 1 {
+                    "1 rule".to_string()
+                } else {
+                    format!("{} rules", report.suggestions.len())
+                }
+            ))
+        ));
+        for line in render::proposal_lines(report, 5) {
+            style.line(&format!("    {}", style.dim(&line)));
+        }
     }
     for line in render::identity_lines(report) {
         style.line(&format!("  {}", style.dim(&format!("identity: {line}"))));

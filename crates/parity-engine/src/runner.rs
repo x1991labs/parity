@@ -97,6 +97,7 @@ pub fn config_fingerprint(config: &Config) -> String {
         "version": config.version,
         "comparison": config.comparison,
         "identity": config.identity,
+        "rules": config.approved,
         "generation": config.generation,
         "sources": format!("{:?}", config.sources),
         "state": config.state,
@@ -120,6 +121,23 @@ pub async fn run<T: Transport>(
     let config = &{
         let mut with_addresses = config.clone();
         with_addresses.comparison.addresses = Some((config.environments.baseline.url.clone(), config.environments.candidate.url.clone()));
+        // An approved natural key is a declared one.
+        for rule in config.approved.iter().filter(|r| r.kind == crate::rules::RuleKind::NaturalKey) {
+            if !with_addresses
+                .identity
+                .resources
+                .iter()
+                .any(|r| r.request == rule.operation && r.key == rule.key)
+            {
+                with_addresses.identity.resources.push(crate::identity::ResourceRule {
+                    name: rule.resource.clone().unwrap_or_else(|| rule.operation.clone()),
+                    request: rule.operation.clone(),
+                    items: None,
+                    id: None,
+                    key: rule.key.clone(),
+                });
+            }
+        }
         with_addresses
     };
     let nonce = options.nonce.clone().unwrap_or_else(|| random_hex(4));
@@ -152,6 +170,12 @@ pub async fn run<T: Transport>(
         prepare_state(&preparing, scenarios.iter().any(|s| s.is_mutating())).await?
     };
     let prepared = !matches!(state.as_ref().map(|s| s.status), Some(StateStatus::Differs | StateStatus::Failed));
+    let preflight = if options.dry_run || !prepared || !config.execution.preflight {
+        None
+    } else {
+        check_credentials(&preparing, scenarios).await
+    };
+    let prepared = prepared && preflight.is_none();
     let identity = if options.dry_run || !prepared || config.identity.mode == crate::identity::IdentityMode::Off {
         None
     } else {
@@ -173,17 +197,20 @@ pub async fn run<T: Transport>(
         now: started_at.clone(),
         requests: AtomicUsize::new(preparing.requests.load(Ordering::SeqCst)),
     };
-    let stopped = state.as_ref().and_then(|s| match s.status {
-        StateStatus::Differs => Some((
-            ReasonCode::StateDiffers,
-            "Not run: the two environments did not start from the same state, so a difference could not be attributed to the candidate.",
-        )),
-        StateStatus::Failed => Some((
-            ReasonCode::StatePreparationFailed,
-            "Not run: the environments could not be prepared.",
-        )),
-        _ => None,
-    });
+    let stopped: Option<(ReasonCode, String)> = state
+        .as_ref()
+        .and_then(|s| match s.status {
+            StateStatus::Differs => Some((
+                ReasonCode::StateDiffers,
+                "Not run: the two environments did not start from the same state, so a difference could not be attributed to the candidate.".to_string(),
+            )),
+            StateStatus::Failed => Some((
+                ReasonCode::StatePreparationFailed,
+                "Not run: the environments could not be prepared.".to_string(),
+            )),
+            _ => None,
+        })
+        .or_else(|| preflight.as_ref().map(|p| (ReasonCode::PreflightRejected, format!("Not run: {}", p.message))));
     on_event(Event::Started { total });
     let completed = AtomicUsize::new(0);
     let mut results: Vec<Option<ScenarioResult>> = (0..total).map(|_| None).collect();
@@ -200,9 +227,9 @@ pub async fn run<T: Transport>(
     };
 
     // Serial scenarios first, one at a time.
-    if let Some((code, reason)) = stopped {
+    if let Some((code, reason)) = &stopped {
         for (index, scenario) in scenarios.iter().enumerate() {
-            let result = skeleton(scenario, Outcome::Skipped, code, reason.to_string(), Vec::new());
+            let result = skeleton(scenario, Outcome::Skipped, *code, reason.to_string(), Vec::new());
             finish(index, &result);
             results[index] = Some(result);
         }
@@ -238,8 +265,9 @@ pub async fn run<T: Transport>(
         handle.abort();
     }
 
-    let scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
+    let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
+    let (suggestions, applied_rules) = propose_rules(config, &mut scenarios, identity.as_deref());
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
@@ -252,6 +280,33 @@ pub async fn run<T: Transport>(
             "{pages} of {} scenarios were answered with a web page where the description says JSON, by both environments: those operations were not reached. The API is probably served under a different path than the requests were sent to",
             scenarios.len()
         ));
+    }
+    for rule in applied_rules.iter().filter(|r| r.applied == 0) {
+        policy.warnings.push(format!(
+            "approved rule {} ({} at `{}`{}) decided nothing in this run; the operation or the location it names may no longer exist (`parity rules remove {}`)",
+            rule.id,
+            rule.kind.as_str(),
+            rule.operation,
+            if rule.path.is_empty() { String::new() } else { format!(" {}", rule.path) },
+            rule.id
+        ));
+    }
+    if !suggestions.is_empty() {
+        policy.warnings.push(format!(
+            "{} proposed for differences that may not be behaviour; none was applied (`parity rules`)",
+            if suggestions.len() == 1 {
+                "1 rule is".to_string()
+            } else {
+                format!("{} rules are", suggestions.len())
+            }
+        ));
+    }
+    if let Some(preflight) = &preflight {
+        policy.violations.push(preflight.message.clone());
+        if policy.exit_code == exit::PASS || policy.exit_code == exit::INCONCLUSIVE {
+            policy.exit_code = exit::ENVIRONMENT;
+        }
+        policy.verdict = crate::report::Verdict::Fail;
     }
     let report = Report {
         schema: REPORT_SCHEMA.to_string(),
@@ -301,6 +356,9 @@ pub async fn run<T: Transport>(
             }
             shown
         }),
+        rules: applied_rules,
+        suggestions,
+        preflight,
         state,
         scenarios,
     };
@@ -330,6 +388,276 @@ fn scrubbed(report: Report, redactor: &Redactor) -> Report {
     serde_json::from_value(value).unwrap_or(report)
 }
 
+// ───────────────────────────── credentials, before anything else ─────────────────────────────
+
+/// Sends up to three reads to both environments (six requests) and says whether an
+/// environment rejects the credentials. It stops a run only on evidence that nothing useful
+/// can follow:
+///
+/// * an environment answers **401 to every probe of an operation the description says needs
+///   credentials**, and such operations are most of what the run would read (or the
+///   description does not say which need credentials, and every probe is refused). Operations
+///   open to everyone answering normally does not excuse it; or
+/// * an environment answers 401 or 403 to every such probe while the other environment
+///   accepts every one of them.
+///
+/// It does not stop a run when some protected operation is accepted (the credentials work and
+/// lack a permission); when both environments answer 403 (signed in, not allowed: that may be
+/// the behaviour under test); or when the protected operations are a minority of an API that
+/// is otherwise open (most of the run is meaningful without credentials, and the scenarios
+/// that are refused say so themselves).
+async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Option<crate::report::Preflight> {
+    use crate::report::{Preflight, PreflightProbe};
+    let environments = &ctx.config.environments;
+    let mut seen = std::collections::HashSet::new();
+    let mut reads: Vec<(&Scenario, &Step, String)> = scenarios
+        .iter()
+        .filter(|s| !s.is_mutating() && s.expects == crate::scenario::Expectation::Success && s.setup.is_empty() && s.bindings.is_empty())
+        .filter_map(|s| {
+            let step = s.steps.first()?;
+            if !step.request.method.eq_ignore_ascii_case("GET") || step.expect_status.is_some() {
+                return None;
+            }
+            let vars = initial_vars(ctx, s, &environments.baseline);
+            let built = build_request(ctx, s, step, &environments.baseline, &vars).ok()?;
+            seen.insert(built.prepared.url.clone()).then_some((s, step, built.prepared.url))
+        })
+        .collect();
+    // Operations known to need credentials first; the shortest address among equals.
+    reads.sort_by(|a, b| b.0.secured.cmp(&a.0.secured).then(a.2.len().cmp(&b.2.len())).then(a.2.cmp(&b.2)));
+    // Whether most of what the run would read needs credentials. Where it is a minority (an
+    // API that is mostly open, used without credentials), their rejection leaves most of the
+    // run meaningful, and stopping it would reject a valid configuration.
+    let mostly_protected = reads.iter().filter(|r| r.0.secured).count() * 2 > reads.len();
+    reads.truncate(3);
+    if reads.is_empty() {
+        return None;
+    }
+    let mut probes = Vec::new();
+    for (scenario, step, _) in &reads {
+        let vars_b = initial_vars(ctx, scenario, &environments.baseline);
+        let vars_c = initial_vars(ctx, scenario, &environments.candidate);
+        let (Ok(built_b), Ok(built_c)) = (
+            build_request(ctx, scenario, step, &environments.baseline, &vars_b),
+            build_request(ctx, scenario, step, &environments.candidate, &vars_c),
+        ) else {
+            continue;
+        };
+        let (raw_b, raw_c) = tokio::join!(
+            send(ctx, Side::Baseline, &built_b.prepared, false),
+            send(ctx, Side::Candidate, &built_c.prepared, false)
+        );
+        probes.push(PreflightProbe {
+            request: format!("{} {}", step.request.method, step.request.path),
+            secured: scenario.secured,
+            baseline: raw_b.ok().map(|r| r.status),
+            candidate: raw_c.ok().map(|r| r.status),
+        });
+    }
+    let knows = probes.iter().any(|p| p.secured);
+    let verdict = |of: &dyn Fn(&PreflightProbe) -> Option<u16>, other: &dyn Fn(&PreflightProbe) -> Option<u16>| -> Option<u16> {
+        let relevant: Vec<&PreflightProbe> = probes.iter().filter(|p| !knows || p.secured).collect();
+        if relevant.is_empty() {
+            return None;
+        }
+        let mine: Vec<Option<u16>> = relevant.iter().map(|p| of(p)).collect();
+        // This environment refuses what the other accepts.
+        let one_sided = relevant
+            .iter()
+            .all(|p| matches!(of(p), Some(401 | 403)) && matches!(other(p), Some(status) if status < 400));
+        if one_sided {
+            return mine[0];
+        }
+        // It does not recognise the caller at all, on what most of the run depends on.
+        let unrecognised = mine.iter().all(|status| *status == Some(401));
+        (unrecognised && (mostly_protected || !knows)).then_some(401)
+    };
+    let baseline = verdict(&|p| p.baseline, &|p| p.candidate);
+    let candidate = verdict(&|p| p.candidate, &|p| p.baseline);
+    let rejected: Vec<String> = [("baseline", baseline), ("candidate", candidate)]
+        .into_iter()
+        .filter(|(_, status)| status.is_some())
+        .map(|(name, _)| name.to_string())
+        .collect();
+    if rejected.is_empty() {
+        return None;
+    }
+    let status = baseline.or(candidate).unwrap_or(401);
+    let who = match rejected.as_slice() {
+        [one] => format!("the {one} environment rejects"),
+        _ => "both environments reject".to_string(),
+    };
+    let asked: Vec<String> = probes.iter().map(|p| p.request.clone()).collect();
+    Some(Preflight {
+        message: format!(
+            "{who} the credentials ({status} to {}). No scenario was run. Check `auth` under `environments` for {}; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            asked.join(", "),
+            if rejected.len() == 1 { format!("the {}", rejected[0]) } else { "each environment".to_string() }
+        ),
+        rejected,
+        probes,
+    })
+}
+
+// ───────────────────────────── rules: what is in force, and what is proposed ─────────────────────────────
+
+/// Builds the proposals of a run from its differences, marks each difference with the rule
+/// that would settle it, and counts what the approved rules decided.
+fn propose_rules(
+    config: &Config,
+    scenarios: &mut [ScenarioResult],
+    identity: Option<&crate::identity::IdentityMap>,
+) -> (Vec<crate::rules::Suggestion>, Vec<crate::rules::AppliedRule>) {
+    use crate::diff::Unsettled;
+    use crate::rules::{rule_id, AppliedRule, Rule, RuleKind, Suggestion};
+    let operation_of = |scenario: &ScenarioResult, step: &StepResult| match &scenario.source.operation {
+        Some(operation) if step.id == "request" => operation.clone(),
+        _ => step.name.clone(),
+    };
+    let kind_of = |difference: &Difference| -> Option<RuleKind> {
+        if difference.location != diff::Location::Body {
+            return None;
+        }
+        if difference.nondeterministic {
+            return Some(RuleKind::Volatile);
+        }
+        match difference.unsettled {
+            Some(Unsettled::Secret) => Some(RuleKind::Secret),
+            Some(Unsettled::Clock) => Some(RuleKind::Clock),
+            Some(Unsettled::RecordedTime) => Some(RuleKind::RecordedTime),
+            Some(Unsettled::Identity) => None,
+            None => (difference.kind == DifferenceKind::OrderChanged).then_some(RuleKind::Unordered),
+        }
+    };
+    let mut found: IndexMap<String, Suggestion> = IndexMap::new();
+    for scenario in scenarios.iter_mut() {
+        let source = scenario.clone();
+        for step in &mut scenario.steps {
+            let operation = operation_of(&source, step);
+            for difference in &mut step.differences {
+                let Some(kind) = kind_of(difference) else { continue };
+                let path = generalise(&difference.path);
+                let id = rule_id(kind, &operation, &path, &[]);
+                if config.refused.contains(&id) {
+                    continue;
+                }
+                difference.proposal = Some(id.clone());
+                let entry = found.entry(id).or_insert_with(|| {
+                    let mut rule = Rule::new(kind, &operation, &path);
+                    if kind == RuleKind::Clock {
+                        rule.seconds = Some(60);
+                    }
+                    rule.evidence = match kind {
+                        RuleKind::Volatile => "The value also differs between two requests to the baseline alone.".to_string(),
+                        RuleKind::Secret => "The member is named as a secret and both environments hold a value of the same type.".to_string(),
+                        RuleKind::Clock => "Both values are valid timestamps, no more than a minute apart in this run.".to_string(),
+                        RuleKind::RecordedTime => {
+                            "Both values are valid timestamps in the past, on a resource that is established to be the same one under a different identifier in each environment.".to_string()
+                        }
+                        RuleKind::Unordered => "The list holds the same elements on both sides, in a different order.".to_string(),
+                        RuleKind::NaturalKey => String::new(),
+                    };
+                    Suggestion {
+                        semantics: kind.semantics(&rule),
+                        caution: kind.caution().to_string(),
+                        rule,
+                        differences: 0,
+                        scenarios: Vec::new(),
+                        would_settle: 0,
+                        example: match (&difference.baseline, &difference.candidate) {
+                            (Some(b), Some(c)) if kind != RuleKind::Unordered => Some((b.clone(), c.clone())),
+                            _ => None,
+                        },
+                    }
+                });
+                entry.differences += 1;
+                if !entry.scenarios.contains(&source.id) {
+                    entry.scenarios.push(source.id.clone());
+                }
+            }
+        }
+    }
+    // A scenario is settled by a rule when the rule covers every difference it has.
+    for scenario in scenarios.iter() {
+        let all: Vec<&Difference> = scenario.steps.iter().flat_map(|s| &s.differences).collect();
+        if let Some(first) = all.first().and_then(|d| d.proposal.clone()) {
+            if all.iter().all(|d| d.proposal.as_ref() == Some(&first)) {
+                if let Some(entry) = found.get_mut(&first) {
+                    entry.would_settle += 1;
+                }
+            }
+        }
+    }
+    // A key that would pair resources whose identifiers differ.
+    if let Some(identity) = identity {
+        let unresolved: Vec<String> = scenarios
+            .iter()
+            .filter(|s| s.steps.iter().flat_map(|x| &x.differences).any(|d| d.unresolved_identity))
+            .map(|s| s.id.clone())
+            .collect();
+        for proposal in &identity.report().proposals {
+            let mut rule = Rule::natural_key(&proposal.resource, &proposal.request, std::slice::from_ref(&proposal.key));
+            if config.refused.contains(&rule.id) {
+                continue;
+            }
+            rule.evidence = format!(
+                "`{}` is present on all {} resources listed in the baseline and all {} in the candidate, is unique in both, and has the same value for {} whose identifiers differ.",
+                proposal.key, proposal.baseline, proposal.candidate, proposal.pairs
+            );
+            found.insert(
+                rule.id.clone(),
+                Suggestion {
+                    semantics: format!(
+                        "{} It would pair {} of the resources. What that settles is known only by running again: {} currently unresolved for identity.",
+                        RuleKind::NaturalKey.semantics(&rule),
+                        proposal.pairs,
+                        if unresolved.len() == 1 { "1 scenario is".to_string() } else { format!("{} scenarios are", unresolved.len()) }
+                    ),
+                    caution: RuleKind::NaturalKey.caution().to_string(),
+                    rule,
+                    differences: 0,
+                    scenarios: unresolved.iter().take(50).cloned().collect(),
+                    would_settle: 0,
+                    example: None,
+                },
+            );
+        }
+    }
+    for suggestion in found.values_mut() {
+        suggestion.scenarios.truncate(50);
+    }
+    // What the approved rules decided.
+    let mut decided: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for step in scenarios.iter().flat_map(|s| &s.steps) {
+        if let Some(normalized) = &step.normalized {
+            for (id, count) in &normalized.approved {
+                *decided.entry(id.clone()).or_default() += count;
+            }
+        }
+    }
+    let mappings = identity.map(|i| i.report().mappings).unwrap_or_default();
+    let applied = config
+        .approved
+        .iter()
+        .map(|rule| AppliedRule {
+            id: rule.id.clone(),
+            kind: rule.kind,
+            operation: rule.operation.clone(),
+            path: rule.path.clone(),
+            applied: if rule.kind == RuleKind::NaturalKey {
+                mappings
+                    .iter()
+                    .filter(|m| m.evidence == crate::identity::Evidence::NaturalKey && m.source.as_deref() == Some(rule.operation.as_str()))
+                    .map(|m| m.applied.max(1))
+                    .sum()
+            } else {
+                decided.get(&rule.id).copied().unwrap_or(0)
+            },
+        })
+        .collect();
+    (found.into_values().collect(), applied)
+}
+
 // ───────────────────────────── identity ─────────────────────────────
 
 /// Looks, before anything is compared, for resources that exist in both environments, and
@@ -343,7 +671,7 @@ async fn discover_identity<T: Transport>(
     let settings = &ctx.config.identity;
     let environments = &ctx.config.environments;
     let sensitive = |name: &str| ctx.redactor.is_sensitive_field(name);
-    let mut builder = crate::identity::Builder::new(settings, &environments.baseline.url, &environments.candidate.url, &sensitive);
+    let mut builder = crate::identity::Builder::new(settings, &sensitive);
     builder.variables(&environments.baseline.variables, &environments.candidate.variables);
     let holder = Scenario {
         id: "identity".to_string(),
@@ -364,6 +692,7 @@ async fn discover_identity<T: Transport>(
         serial: true,
         expects: crate::scenario::Expectation::Success,
         bindings: Vec::new(),
+        secured: false,
     };
     let step_for = |request: crate::scenario::RequestSpec, index: usize| Step {
         id: format!("identity-{}", index + 1),
@@ -506,6 +835,7 @@ fn skeleton(scenario: &Scenario, outcome: Outcome, code: ReasonCode, reason: Str
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
         matched: None,
+        equivalence: None,
         noise_check: None,
         steps,
     }
@@ -534,6 +864,39 @@ fn skipped_step(phase: Phase, step: &Step, reason: Option<String>) -> StepResult
         extracted: None,
         normalized: None,
     }
+}
+
+/// The name a rule knows a step by: the operation the scenario was generated from, for its
+/// own request; otherwise the step's name.
+fn rule_operation(scenario: &Scenario, step_id: &str, step_name: &str) -> String {
+    match &scenario.source.operation {
+        Some(operation) if step_id == "request" => operation.clone(),
+        _ => step_name.to_string(),
+    }
+}
+
+/// The comparison rules for one step (or for a scenario as a whole), with the approved rules
+/// that name its operation.
+fn compiled_for<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: Option<&Step>) -> CompiledComparison {
+    let mut base = match &scenario.comparison {
+        Some(over) => ctx.config.comparison.with(over),
+        None => ctx.config.comparison.clone(),
+    };
+    if let Some(over) = step.and_then(|s| s.comparison.as_ref()) {
+        base = base.with(over);
+    }
+    let operation = match step {
+        Some(step) => Some(rule_operation(scenario, &step.id, &step.name)),
+        None => scenario.source.operation.clone(),
+    };
+    base.approved = ctx
+        .config
+        .approved
+        .iter()
+        .filter(|rule| Some(&rule.operation) == operation.as_ref())
+        .cloned()
+        .collect();
+    base.compile().unwrap_or_else(|_| ctx.rules.clone())
 }
 
 async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> ScenarioResult {
@@ -602,10 +965,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         }
     }
 
-    let scenario_rules = match &scenario.comparison {
-        Some(over) => ctx.config.comparison.with(over).compile().unwrap_or_else(|_| ctx.rules.clone()),
-        None => ctx.rules.clone(),
-    };
+    let scenario_rules = compiled_for(ctx, scenario, None);
 
     // Two contexts. They never touch.
     let mut vars_b: Vars = initial_vars(ctx, scenario, &environments.baseline);
@@ -622,16 +982,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             steps.push(skipped_step(phase, step, None));
             continue;
         }
-        let step_rules = match &step.comparison {
-            Some(over) => {
-                let base = match &scenario.comparison {
-                    Some(s) => ctx.config.comparison.with(s),
-                    None => ctx.config.comparison.clone(),
-                };
-                base.with(over).compile().unwrap_or_else(|_| scenario_rules.clone())
-            }
-            None => scenario_rules.clone(),
-        };
+        let step_rules = compiled_for(ctx, scenario, Some(step));
         let executed = execute_step(ctx, scenario, phase, step, &step_rules, &mut vars_b, &mut vars_c, &mut corr).await;
         if let Some(observed) = executed.baseline_observed {
             if step.compare {
@@ -699,10 +1050,22 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         paths.dedup();
         paths
     };
+    // Nor is a secret, a clock or a recorded time that differs with no rule on record for it.
+    let unsettled: Vec<String> = {
+        let mut paths: Vec<String> = steps
+            .iter()
+            .flat_map(|s| &s.differences)
+            .filter(|d| d.unsettled.is_some() && !d.unresolved_identity && !d.nondeterministic)
+            .map(|d| generalise(&d.path))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
     let deterministic = steps
         .iter()
         .flat_map(|s| &s.differences)
-        .filter(|d| !d.nondeterministic && !d.unresolved_identity)
+        .filter(|d| !d.nondeterministic && d.unsettled.is_none())
         .count();
     let noisy: Vec<String> = {
         let mut paths: Vec<String> = steps
@@ -749,6 +1112,12 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             paths.dedup();
             paths
         };
+        if !unsettled.is_empty() {
+            notes.push(format!(
+                "Also: the differences at {} are of a kind that needs a rule and are not counted as changes.",
+                unsettled.join(", ")
+            ));
+        }
         if !unresolved.is_empty() {
             notes.push(format!(
                 "Also: the identifiers at {} differ and could not be paired, so those are not counted as changes.",
@@ -781,6 +1150,15 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
                 unresolved.join(", ")
             )),
         )
+    } else if !unsettled.is_empty() {
+        (
+            Outcome::Inconclusive,
+            Some(ReasonCode::RuleNeeded),
+            Some(format!(
+                "The two answers differ at {}, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to compare those locations, so this is neither a match nor a change. A rule is proposed for each: `parity rules`.",
+                unsettled.join(", ")
+            )),
+        )
     } else if difference_count > 0 {
         (
             Outcome::Inconclusive,
@@ -808,6 +1186,21 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     };
 
     let matched = (outcome == Outcome::Unchanged).then(|| classify_match(scenario, &steps));
+    let equivalence = (outcome == Outcome::Unchanged).then(|| {
+        let mut all = diff::Normalized::default();
+        for step in &steps {
+            if let Some(normalized) = &step.normalized {
+                all.add(normalized);
+            }
+        }
+        if all.by_approval() > 0 {
+            crate::report::Equivalence::Approved
+        } else if all.verified() > 0 {
+            crate::report::Equivalence::Verified
+        } else {
+            crate::report::Equivalence::Observed
+        }
+    });
     if outcome == Outcome::Unchanged && !ctx.config.report.include_unchanged_bodies {
         for step in &mut steps {
             for exchange in [&mut step.baseline, &mut step.candidate].into_iter().flatten() {
@@ -832,6 +1225,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
         matched,
+        equivalence,
         noise_check,
         steps,
     }
@@ -926,6 +1320,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
         serial: true,
         expects: crate::scenario::Expectation::Success,
         bindings: Vec::new(),
+        secured: false,
     };
     let mut report = StateReport {
         status: StateStatus::Prepared,
@@ -1819,11 +2214,30 @@ async fn execute_step<T: Transport>(
         }
         if secret_text {
             let both_present = matches!((&observed_b.body, &observed_c.body), (ObservedBody::Text(b), ObservedBody::Text(c)) if !b.trim().is_empty() && !c.trim().is_empty());
-            // Each environment issues its own: compared by presence, as a member named like a
-            // secret is. Whatever is still reported carries no value.
-            differences.retain(|d| {
-                !(rules.secrets_by_presence && both_present && d.location == diff::Location::Body && d.kind == DifferenceKind::BodyChanged)
-            });
+            // Each environment issues its own. Compared by presence only where a person said
+            // so: `normalize: [secrets]`, or an approved `secret` rule for this operation.
+            // Otherwise two different secrets are reported, as unsettled and without their values.
+            let rule = rules
+                .approved_at(&[])
+                .filter(|(_, kind, _)| *kind == crate::rules::RuleKind::Secret)
+                .map(|(id, _, _)| id.to_string());
+            let differs = |d: &Difference| both_present && d.location == diff::Location::Body && d.kind == DifferenceKind::BodyChanged;
+            if rules.secrets_by_presence || rule.is_some() {
+                let before = differences.len();
+                differences.retain(|d| !differs(d));
+                if differences.len() < before {
+                    let counts = result.normalized.get_or_insert_with(Default::default);
+                    match rule {
+                        Some(id) => *counts.approved.entry(id).or_default() += 1,
+                        None => counts.secrets += 1,
+                    }
+                }
+            } else {
+                for difference in differences.iter_mut().filter(|d| differs(d)) {
+                    difference.unsettled = Some(diff::Unsettled::Secret);
+                    difference.message = "The answer is a secret (the address is named as one) and differs between the environments. Each environment normally issues its own, which cannot be told from a change here.".to_string();
+                }
+            }
             for difference in differences.iter_mut().filter(|d| d.location == diff::Location::Body) {
                 for value in [&mut difference.baseline, &mut difference.candidate].into_iter().flatten() {
                     if value.is_string() {
@@ -1950,6 +2364,8 @@ fn assertion_difference(description: &str, path: &str, baseline_ok: bool, candid
         ),
         delta: None,
         unresolved_identity: false,
+        unsettled: None,
+        proposal: None,
         nondeterministic: false,
         candidate_varies: false,
         redacted: false,
@@ -2075,7 +2491,7 @@ async fn baseline_noise<T: Transport>(
 async fn baseline_stability<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
-    rules: &CompiledComparison,
+    _rules: &CompiledComparison,
     kept: &[Kept],
 ) -> Option<Vec<String>> {
     let env = &ctx.config.environments.baseline;
@@ -2096,16 +2512,8 @@ async fn baseline_stability<T: Transport>(
         let Some(original) = kept.iter().find(|k| k.step_index == step_index) else {
             continue;
         };
-        let step_rules = match &step.comparison {
-            Some(over) => {
-                let base = match &scenario.comparison {
-                    Some(s) => ctx.config.comparison.with(s),
-                    None => ctx.config.comparison.clone(),
-                };
-                base.with(over).compile().unwrap_or_else(|_| rules.clone())
-            }
-            None => rules.clone(),
-        };
+        // The same rules the step was compared under, approved ones included.
+        let step_rules = compiled_for(ctx, scenario, Some(step));
         for difference in diff::compare(&original.baseline, &replayed, &step_rules, &Correlation::default()) {
             let place = match difference.location {
                 diff::Location::Status => "status".to_string(),
@@ -2199,7 +2607,7 @@ async fn replay<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
     side: Side,
-    rules: &CompiledComparison,
+    _rules: &CompiledComparison,
     kept: &[Kept],
     mut steps: Option<&mut [StepResult]>,
 ) -> Option<bool> {
@@ -2245,16 +2653,8 @@ async fn replay<T: Transport>(
         if steps[step_index].differences.is_empty() {
             continue;
         }
-        let step_rules = match &step.comparison {
-            Some(over) => {
-                let base = match &scenario.comparison {
-                    Some(s) => ctx.config.comparison.with(s),
-                    None => ctx.config.comparison.clone(),
-                };
-                base.with(over).compile().unwrap_or_else(|_| rules.clone())
-            }
-            None => rules.clone(),
-        };
+        // The same rules the step was compared under, approved ones included.
+        let step_rules = compiled_for(ctx, scenario, Some(step));
         if side == Side::Candidate {
             let Some(first) = &original.candidate else { continue };
             let self_diff = diff::compare(first, &replayed, &step_rules, &Correlation::default());

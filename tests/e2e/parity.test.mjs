@@ -251,7 +251,7 @@ test('timeouts are environment errors', async () => {
 });
 
 test('authentication failures: rejected by both or by one is inconclusive unless the rejection is declared', async () => {
-  const config = (b, c) => `version: 1
+  let config = (b, c) => `version: 1
 environments:
   baseline: { auth: { bearer: ${b} } }
   candidate: { auth: { bearer: ${c} } }
@@ -261,8 +261,27 @@ sources:
         path: /admin/stats
         compare: { body: ignore }
 `;
+  // Credentials that both environments reject stop the run before any scenario, after one
+  // request to each, and say which environment and what to check.
   let dir = scratch({ 'parity.yaml': config('wrong-token-000', 'wrong-token-000') });
   let run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  let stopped = readReport(dir);
+  assert.equal(run.code, 2, run.stdout);
+  assert.deepEqual(stopped.preflight.rejected, ['baseline', 'candidate']);
+  assert.match(stopped.preflight.message, /both environments reject the credentials \(401 to GET \/admin\/stats\)/);
+  assert.equal(stopped.summary.requests, 2, 'one probe, two requests');
+  assert.equal(stopped.scenarios[0].outcome, 'skipped');
+  assert.equal(stopped.scenarios[0].reason_code, 'preflight_rejected');
+  assert.match(run.stdout, /reject the credentials/);
+  dir = scratch({ 'parity.yaml': config('demo-admin-token', 'wrong-token-000') });
+  run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 2);
+  assert.deepEqual(readReport(dir).preflight.rejected, ['candidate'], 'one environment is named');
+
+  // With the check switched off, the run goes ahead and each scenario says what happened.
+  config = ((plain) => (b, c) => `${plain(b, c)}execution: { preflight: false }\n`)(config);
+  dir = scratch({ 'parity.yaml': config('wrong-token-000', 'wrong-token-000') });
+  run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
   let [scenario] = readReport(dir).scenarios;
   assert.equal(scenario.outcome, 'inconclusive');
   assert.equal(scenario.reason_code, 'auth_rejected');
@@ -666,7 +685,9 @@ test('D1: an API with no description is compared from a recording of it being us
   assert.equal(run.code, 1, run.stdout);
   const changed = report.scenarios.filter((s) => s.outcome === 'changed');
   assert.equal(changed.length, 1);
-  const paths = [...new Set(diffs(changed[0]).map((d) => d.path))];
+  // Differences counted as changes. A timestamp the two servers took a moment apart is listed
+  // too, as unsettled with a rule proposed for it, and is not one of them.
+  const paths = [...new Set(diffs(changed[0]).filter((d) => !d.unsettled).map((d) => d.path))];
   assert.ok(paths.length > 0 && paths.every((p) => p.endsWith('.pinned')), `only the regression is reported, not the identifiers that differ: ${paths}`);
 });
 
@@ -934,4 +955,96 @@ test('discovery: a server that asks for credentials is reported as such, not as 
   });
   assert.match(withHeader.stdout, /gives its description only to a caller with credentials \(5 operations\)/);
   assert.match(readFileSync(path.join(dir, 'parity.yaml'), 'utf8'), /header: \{ name: Authorization, value: "\$\{DISC_HEADER\}" \}/);
+});
+
+// ───────────────────────────── rules: proposed by a run, decided by a person ─────────────────────────────
+
+/** Two copies of a service whose answers differ in the ways two environments always do. */
+function noisy({ key, deployed, broken = false, started = 0 }) {
+  let requests = started;
+  return createServer((req, res) => {
+    requests += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ name: 'billing', version: broken ? '2.0.1' : '2.0.0', uptime_ms: 1000 + requests * 37, api_key: broken ? null : key, deployed_at: deployed }));
+  });
+}
+
+test('rules: differences that two environments always have are proposed, accepted by name, persisted, and counted', async () => {
+  const b = await serve(noisy({ key: 'sk_live_baseline_0123456789abcd', deployed: '2026-11-28T10:00:00Z' }));
+  const c = await serve(noisy({ key: 'sk_live_candidate_0123456789abc', deployed: '2026-11-28T10:00:20Z', started: 400 }));
+  const dir = scratch({ 'calls.sh': `curl ${b}/status\n` });
+  const run = (args, env) => parity(args, { cwd: dir, env });
+  const compare = () => run(['compare', '--baseline', b, '--candidate', c, '--curl', 'calls.sh']);
+
+  // Nothing is assumed: the first run is neither a pass nor a list of changes.
+  let first = await compare();
+  let report = readReport(dir);
+  assert.equal(report.summary.unchanged, 0, first.stdout);
+  assert.equal(report.summary.changed, 0, 'none of the three is called a change');
+  assert.equal(report.scenarios[0].outcome, 'inconclusive');
+  const kinds = Object.fromEntries(report.suggestions.map((s) => [s.rule.path, s.rule.kind]));
+  assert.deepEqual(kinds, { '$.uptime_ms': 'volatile', '$.api_key': 'secret', '$.deployed_at': 'clock' }, first.stdout);
+  assert.match(first.stdout, /3 rules proposed, none applied\. Review: parity rules/);
+  assert.ok(!(first.stdout + JSON.stringify(report)).includes('sk_live_baseline'), 'the secret is redacted whatever is compared');
+  const ids = Object.fromEntries(report.suggestions.map((s) => [s.rule.path, s.rule.id]));
+  const id = (path) => ids[path];
+
+  // Each rule says its scope, what it still compares, the evidence and what it would change.
+  const shown = await run(['rules', 'show', id('$.deployed_at')]);
+  assert.match(shown.stdout, /scope\s+`\$\.deployed_at` in the answer to `GET \/status`/);
+  assert.match(shown.stdout, /compares\s+Both sides must have a valid RFC 3339 timestamp here, no more than 60 seconds apart/);
+  assert.match(shown.stdout, /evidence\s+Both values are valid timestamps/);
+  assert.match(shown.stdout, /could hide\s+A timestamp that is wrong by less than the allowance/);
+  assert.match(shown.stdout, /changes\s+1 difference in 1 scenario/);
+
+  // There is no way to accept everything at once, and nothing is decided on a CI runner.
+  assert.notEqual((await run(['rules', 'accept'])).code, 0);
+  assert.notEqual((await run(['rules', 'accept', '--all'])).code, 0);
+  const ci = await run(['rules', 'accept', id('$.uptime_ms')], { CI: 'true' });
+  assert.equal(ci.code, 3);
+  assert.match(ci.stderr, /not accepted, refused or removed on a CI runner/);
+  assert.ok(!existsSync(path.join(dir, 'parity.rules.yaml')));
+  assert.equal((await run(['rules', 'accept', 'r-00000000'])).code, 3, 'only what was proposed can be accepted');
+
+  // Two accepted by name; the third is still open and still says so.
+  const accepted = await run(['rules', 'accept', id('$.uptime_ms'), id('$.api_key')]);
+  assert.equal(accepted.code, 0, accepted.stdout + accepted.stderr);
+  const rules = readFileSync(path.join(dir, 'parity.rules.yaml'), 'utf8');
+  assert.match(rules, /^# Comparison rules approved for this project/);
+  assert.match(rules, /kind: volatile[\s\S]*operation: GET \/status[\s\S]*path: \$\.uptime_ms/);
+  await compare();
+  report = readReport(dir);
+  assert.equal(report.scenarios[0].outcome, 'inconclusive');
+  assert.equal(report.scenarios[0].reason_code, 'rule_needed');
+  assert.deepEqual(report.suggestions.map((s) => s.rule.path), ['$.deployed_at']);
+
+  await run(['rules', 'accept', id('$.deployed_at')]);
+  const settled = await compare();
+  report = readReport(dir);
+  assert.equal(settled.code, 0, settled.stdout);
+  assert.equal(report.scenarios[0].outcome, 'unchanged');
+  assert.equal(report.scenarios[0].equivalence, 'approved', 'and it is not called observed equivalence');
+  assert.deepEqual(report.rules.map((r) => r.applied), [1, 1, 1]);
+  assert.match(settled.stdout, /approved rules: 3 values by 3 rules of the rules file/);
+  const listed = await run(['rules']);
+  assert.match(listed.stdout, /In force \(3\)/);
+  assert.match(listed.stdout, /decided 1 value in the last run/);
+
+  // The rules do not hide a regression at the very places they cover, or next to them.
+  const regressed = await serve(noisy({ key: 'sk_live_candidate_0123456789abc', deployed: '2026-11-28T10:00:20Z', broken: true, started: 400 }));
+  const bad = await run(['compare', '--baseline', b, '--candidate', regressed, '--curl', 'calls.sh']);
+  assert.equal(bad.code, 1, bad.stdout);
+  const paths = diffs(readReport(dir).scenarios[0]).map((d) => d.path).sort();
+  assert.deepEqual(paths, ['$.api_key', '$.version'], 'a secret that became null, and a changed neighbour');
+
+  // A refusal is remembered; a rule can be taken out of force again.
+  await run(['rules', 'remove', id('$.deployed_at')]);
+  await compare();
+  assert.equal(readReport(dir).suggestions.length, 1, 'proposed again once it is no longer in force');
+  await run(['rules', 'reject', id('$.deployed_at')]);
+  await compare();
+  report = readReport(dir);
+  assert.equal((report.suggestions ?? []).length, 0, 'a refused proposal is not made again');
+  assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
+  assert.match((await run(['rules'])).stdout, /Refused \(1\)/);
 });

@@ -199,10 +199,6 @@ pub fn identifier_named(name: &str, fields: &[String]) -> bool {
     name.ends_with("_id") || name.ends_with("_ids") || camel("Id") || camel("ID") || camel("Ids") || camel("IDs")
 }
 
-fn is_timestamp(text: &str) -> bool {
-    text.len() >= 19 && time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).is_ok()
-}
-
 fn scalar(value: &Value) -> bool {
     matches!(value, Value::String(_) | Value::Number(_))
 }
@@ -269,6 +265,22 @@ pub struct Conflict {
     pub explanation: String,
 }
 
+/// A natural key that would pair resources whose identifiers differ, for a person to declare.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyProposal {
+    pub resource: String,
+    /// The request that lists the resources.
+    pub request: String,
+    /// The member holding their identifier.
+    pub id: String,
+    /// The member that identifies them.
+    pub key: String,
+    /// How many resources it would pair, of how many in each environment.
+    pub pairs: usize,
+    pub baseline: usize,
+    pub candidate: usize,
+}
+
 /// What the report says about identity. Every mapping that was established is listed, with
 /// the evidence for it and how often it was applied.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -292,6 +304,9 @@ pub struct IdentityReport {
     pub ambiguous: Vec<Ambiguity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<Conflict>,
+    /// Keys that would pair resources, if declared. Nothing is paired on them until then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<KeyProposal>,
     /// Lookups that could not be made or used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
@@ -319,12 +334,16 @@ pub struct IdentityMap {
     /// Values in a conflict. They correspond to nothing.
     blocked_b: HashSet<String>,
     blocked_c: HashSet<String>,
+    /// Identifiers of resources that, by their declared key, exist in one environment only.
+    only_b: HashSet<String>,
+    only_c: HashSet<String>,
     shared: usize,
     pub independent: bool,
     pub basis: String,
     pub requests: usize,
     pub ambiguous: Vec<Ambiguity>,
     pub conflicts: Vec<Conflict>,
+    pub proposals: Vec<KeyProposal>,
     pub problems: Vec<String>,
     pub only_in_baseline: usize,
     pub only_in_candidate: usize,
@@ -381,6 +400,20 @@ impl IdentityMap {
             Value::String(s) => format!("`{s}`"),
             other => other.to_string(),
         };
+        if self.only_b.contains(&kb) || self.only_c.contains(&kc) {
+            let (which, value, other) = if self.only_b.contains(&kb) {
+                ("baseline", baseline, "candidate")
+            } else {
+                ("candidate", candidate, "baseline")
+            };
+            return (
+                Judgement::Different(format!(
+                    "the {which}'s {} is a resource that, by its declared key, has no counterpart in the {other}",
+                    show(value)
+                )),
+                None,
+            );
+        }
         if let Some(&index) = self.forward.get(&kb) {
             let expected = if index == SHARED {
                 baseline
@@ -528,6 +561,17 @@ impl IdentityMap {
         }
     }
 
+    /// Whether an identifier is known, by a declared key, to exist on its side only.
+    pub fn only_here(&self, value: &Value, baseline_side: bool) -> bool {
+        key_of(value).is_some_and(|k| {
+            if baseline_side {
+                self.only_b.contains(&k)
+            } else {
+                self.only_c.contains(&k)
+            }
+        })
+    }
+
     /// The candidate's form of a baseline identifier, for matching list elements by key.
     pub fn counterpart(&self, baseline: &Value) -> Option<&Value> {
         let index = *self.forward.get(&key_of(baseline)?)?;
@@ -557,6 +601,7 @@ impl IdentityMap {
             mappings_total: total,
             ambiguous: self.ambiguous.clone(),
             conflicts: self.conflicts.clone(),
+            proposals: self.proposals.clone(),
             problems: self.problems.clone(),
             only_in_baseline: self.only_in_baseline,
             only_in_candidate: self.only_in_candidate,
@@ -612,23 +657,16 @@ pub struct Builder<'a> {
     /// Member names whose values are redacted from reports. They are not shown in a label
     /// or used as the visible reason for a pair either.
     sensitive: &'a (dyn Fn(&str) -> bool + Sync),
-    /// Whether one object answering one request may establish a pair of *different*
-    /// identifiers. Not until something stronger has shown that the environments generate
-    /// their own: otherwise an identifier that simply changed in the candidate would be taken
-    /// for the same resource under another name, and the change would disappear.
-    singles: bool,
     config: Identity,
     map: IdentityMap,
     collections: Vec<Collection>,
     labels: HashSet<String>,
-    addresses: (String, String),
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(config: &Identity, baseline_url: &str, candidate_url: &str, sensitive: &'a (dyn Fn(&str) -> bool + Sync)) -> Self {
+    pub fn new(config: &Identity, sensitive: &'a (dyn Fn(&str) -> bool + Sync)) -> Self {
         let mut builder = Builder {
             sensitive,
-            singles: config.environments == IdentitySpaces::Independent,
             config: config.clone(),
             map: IdentityMap {
                 fields: config.fields.clone(),
@@ -636,10 +674,6 @@ impl<'a> Builder<'a> {
             },
             collections: Vec::new(),
             labels: HashSet::new(),
-            addresses: (
-                baseline_url.trim_end_matches('/').to_string(),
-                candidate_url.trim_end_matches('/').to_string(),
-            ),
         };
         for (index, entry) in config.map.iter().enumerate() {
             let label = entry.name.clone().unwrap_or_else(|| format!("mapping {}", index + 1));
@@ -915,100 +949,139 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Declared natural keys.
-        for collection in collections.iter().filter(|c| c.key.is_some()) {
-            let key = collection.key.clone().unwrap_or_default();
-            let name = collection.name.clone().unwrap_or_default();
-            let tuple = |item: &Map<String, Value>| -> Option<String> {
-                let parts: Option<Vec<String>> = key
-                    .iter()
-                    .map(|member| {
-                        lookup(&Value::Object(item.clone()), member)
-                            .filter(|v| !v.is_null())
-                            .map(|v| match v {
-                                Value::String(text) => text.clone(),
-                                other => other.to_string(),
+        // Declared natural keys. More than once, because a key may include a reference to
+        // another resource (`[name, role]`), which is the same on both sides only once that
+        // resource has been paired.
+        for _round in 0..4 {
+            let before = self.map.mappings.len() + self.map.shared;
+            for collection in collections.iter().filter(|c| c.key.is_some()) {
+                let key = collection.key.clone().unwrap_or_default();
+                let name = collection.name.clone().unwrap_or_default();
+                let forward = self.map.forward.clone();
+                let mappings: Vec<Value> = self.map.mappings.iter().map(|m| m.candidate.clone()).collect();
+                let tuple = |item: &Map<String, Value>, baseline_side: bool| -> Option<String> {
+                    let parts: Option<Vec<String>> = key
+                        .iter()
+                        .map(|member| {
+                            lookup(&Value::Object(item.clone()), member).filter(|v| !v.is_null()).map(|v| {
+                                // A baseline reference is read as its candidate counterpart.
+                                let v = baseline_side
+                                    .then(|| {
+                                        key_of(v)
+                                            .and_then(|k| forward.get(&k).copied())
+                                            .filter(|i| *i != SHARED)
+                                            .map(|i| &mappings[i])
+                                    })
+                                    .flatten()
+                                    .unwrap_or(v);
+                                match v {
+                                    Value::String(text) => text.clone(),
+                                    other => other.to_string(),
+                                }
                             })
-                    })
-                    .collect();
-                parts.map(|p| p.join("\u{1f}"))
-            };
-            let index = |items: &[Map<String, Value>]| {
-                let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-                for (i, item) in items.iter().enumerate() {
-                    if let Some(k) = tuple(item) {
-                        by_key.entry(k).or_default().push(i);
+                        })
+                        .collect();
+                    parts.map(|p| p.join("\u{1f}"))
+                };
+                let index = |items: &[Map<String, Value>], baseline_side: bool| {
+                    let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                    for (i, item) in items.iter().enumerate() {
+                        if let Some(k) = tuple(item, baseline_side) {
+                            by_key.entry(k).or_default().push(i);
+                        }
                     }
-                }
-                by_key
-            };
-            let (by_b, by_c) = (index(&collection.baseline), index(&collection.candidate));
-            for (k, at_b) in &by_b {
-                let Some(at_c) = by_c.get(k) else { continue };
-                // A key made of members that are redacted identifies the resource without being shown.
-                let shown = if key
-                    .iter()
-                    .any(|member| (self.sensitive)(member.rsplit('.').next().unwrap_or(member)))
-                {
-                    crate::redact::REDACTED.to_string()
-                } else {
-                    k.replace('\u{1f}', ", ")
+                    by_key
                 };
-                if at_b.len() > 1 || at_c.len() > 1 {
-                    self.map.ambiguous.push(Ambiguity {
-                        source: collection.source.clone(),
-                        path: collection.path.clone(),
-                        shared: format!("the natural key {} = {shown}", key.join(", ")),
-                        baseline: at_b.len(),
-                        candidate: at_c.len(),
-                    });
-                    continue;
+                let (by_b, by_c) = (index(&collection.baseline, true), index(&collection.candidate, false));
+                for (k, at_b) in &by_b {
+                    let Some(at_c) = by_c.get(k) else { continue };
+                    // A key made of members that are redacted identifies the resource without being shown.
+                    let shown = if key
+                        .iter()
+                        .any(|member| (self.sensitive)(member.rsplit('.').next().unwrap_or(member)))
+                    {
+                        crate::redact::REDACTED.to_string()
+                    } else {
+                        k.replace('\u{1f}', ", ")
+                    };
+                    if at_b.len() > 1 || at_c.len() > 1 {
+                        let already = self
+                            .map
+                            .ambiguous
+                            .iter()
+                            .any(|a| a.source == collection.source && a.shared.ends_with(&format!("= {shown}")));
+                        if already {
+                            continue;
+                        }
+                        self.map.ambiguous.push(Ambiguity {
+                            source: collection.source.clone(),
+                            path: collection.path.clone(),
+                            shared: format!("the natural key {} = {shown}", key.join(", ")),
+                            baseline: at_b.len(),
+                            candidate: at_c.len(),
+                        });
+                        continue;
+                    }
+                    let (Some(b), Some(c)) = (
+                        id(&collection.baseline[at_b[0]], &collection.id_field),
+                        id(&collection.candidate[at_c[0]], &collection.id_field),
+                    ) else {
+                        continue;
+                    };
+                    self.pair(
+                        &b,
+                        &c,
+                        format!("{name}[{}={shown}]", key.join(",")),
+                        Evidence::NaturalKey,
+                        format!("natural key {} = {shown}", key.join(", ")),
+                        Some(collection.source.clone()),
+                    );
                 }
-                let (Some(b), Some(c)) = (
-                    id(&collection.baseline[at_b[0]], &collection.id_field),
-                    id(&collection.candidate[at_c[0]], &collection.id_field),
-                ) else {
-                    continue;
-                };
-                self.pair(
-                    &b,
-                    &c,
-                    format!("{name}[{}={shown}]", key.join(",")),
-                    Evidence::NaturalKey,
-                    format!("natural key {} = {shown}", key.join(", ")),
-                    Some(collection.source.clone()),
-                );
+            }
+            if self.map.mappings.len() + self.map.shared == before {
+                break;
             }
         }
 
-        // Everything else, until a round establishes nothing new: what was paired in one round
-        // tells apart, in the next, the resources that refer to it.
-        let automatic: Vec<&Collection> = collections.iter().filter(|c| c.key.is_none()).collect();
-        for _phase in 0..2 {
-            for _round in 0..8 {
-                let before = self.map.mappings.len() + self.map.shared;
-                for collection in &automatic {
-                    self.pair_by_meaning(collection);
-                    self.pair_by_content(collection, false);
-                }
-                if self.map.mappings.len() + self.map.shared == before {
-                    break;
+        // A resource whose declared key has no partner on the other side exists on one side only.
+        for collection in collections.iter().filter(|c| c.key.is_some()) {
+            let key = collection.key.clone().unwrap_or_default();
+            let complete = |item: &Map<String, Value>| {
+                key.iter()
+                    .all(|member| lookup(&Value::Object(item.clone()), member).is_some_and(|v| !v.is_null()))
+            };
+            for (items, known, blocked, baseline_side) in [
+                (&collection.baseline, &self.map.forward, &self.map.blocked_b, true),
+                (&collection.candidate, &self.map.backward, &self.map.blocked_c, false),
+            ] {
+                let alone: Vec<String> = items
+                    .iter()
+                    .filter(|item| complete(item))
+                    .filter_map(|item| id(item, &collection.id_field).and_then(|v| key_of(&v)))
+                    .filter(|k| !known.contains_key(k) && !blocked.contains(k))
+                    .collect();
+                // Not when the key was ambiguous on this side: then nothing is known.
+                let ambiguous = self.map.ambiguous.iter().any(|a| a.source == collection.source);
+                if !ambiguous {
+                    if baseline_side {
+                        self.map.only_in_baseline += alone.len();
+                        self.map.only_b.extend(alone);
+                    } else {
+                        self.map.only_in_candidate += alone.len();
+                        self.map.only_c.extend(alone);
+                    }
                 }
             }
-            // Lists, declared keys and stated mappings have had their say. If they showed the
-            // environments to have their own identifiers, single objects may be paired too.
-            let shown = self
-                .map
-                .mappings
-                .iter()
-                .any(|m| m.evidence != Evidence::Variable && !m.basis.starts_with("withdrawn"));
-            if self.singles || !shown || self.config.environments == IdentitySpaces::Shared {
-                break;
-            }
-            self.singles = true;
         }
-        for collection in &automatic {
-            self.pair_by_content(collection, true);
+
+        // Everything else is not paired. Resources that look alike are not thereby the same
+        // resource. What would pair them, if a person declared it, is proposed.
+        let declared: HashSet<&str> = collections.iter().filter(|c| c.key.is_some()).map(|c| c.source.as_str()).collect();
+        for collection in collections
+            .iter()
+            .filter(|c| c.key.is_none() && !declared.contains(c.source.as_str()))
+        {
+            self.propose(collection);
         }
 
         // Independent or shared?
@@ -1131,10 +1204,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A member that identifies by meaning, present on every unpaired resource and unique in
-    /// the whole collection on both sides.
-    fn pair_by_meaning(&mut self, collection: &Collection) {
-        if collection.baseline.is_empty() || collection.candidate.is_empty() {
+    /// A member that would pair the unpaired resources of a list if a person declared it as
+    /// their natural key: present on every resource, unique in the list on both sides, and
+    /// equal for at least one resource on each side whose identifiers differ.
+    fn propose(&mut self, collection: &Collection) {
+        let (open_b, open_c) = self.unpaired(collection);
+        let common = open_b.len().min(open_c.len());
+        self.map.only_in_baseline += open_b.len() - common;
+        self.map.only_in_candidate += open_c.len() - common;
+        // One object is no basis for a key: anything is unique in a list of one.
+        if open_b.is_empty() || open_c.is_empty() || collection.baseline.len() < 2 || collection.candidate.len() < 2 {
             return;
         }
         let text = |item: &Map<String, Value>, field: &str| {
@@ -1147,238 +1226,38 @@ impl<'a> Builder<'a> {
             let mut seen = HashSet::new();
             items.iter().all(|item| text(item, field).is_some_and(|v| seen.insert(v)))
         };
-        let Some(field) = SEMANTIC_KEYS
-            .iter()
-            .copied()
-            .find(|field| unique(&collection.baseline, field) && unique(&collection.candidate, field))
-        else {
-            return;
-        };
         let name = Self::resource_name(collection);
-        // Every resource, not only the ones still unpaired: a pair established some other way
-        // that this evidence contradicts is a conflict, and has to be seen to be one.
-        let mut found = Vec::new();
-        for b in &collection.baseline {
-            let value = text(b, field);
-            if let Some(c) = collection.candidate.iter().find(|c| text(c, field) == value) {
-                if let (Some(x), Some(y), Some(value)) = (b.get(&collection.id_field), c.get(&collection.id_field), value) {
-                    let single = collection.baseline.len() == 1 && collection.candidate.len() == 1;
-                    if scalar(x) && scalar(y) && (x == y || self.singles || !single) {
-                        found.push((x.clone(), y.clone(), value));
-                    }
-                }
+        let found = SEMANTIC_KEYS.iter().chain(&["name", "title"]).copied().find_map(|field| {
+            if (self.sensitive)(field) || !unique(&collection.baseline, field) || !unique(&collection.candidate, field) {
+                return None;
             }
-        }
-        for (x, y, value) in found {
-            let value = if (self.sensitive)(field) {
-                crate::redact::REDACTED.to_string()
-            } else {
-                value
-            };
-            self.pair(
-                &x,
-                &y,
-                format!("{name}[{field}={value}]"),
-                Evidence::SemanticKey,
-                format!("`{field}` = {value}, which no other resource in the list has, in either environment"),
-                Some(collection.source.clone()),
-            );
-        }
-    }
-
-    /// The whole content, with generated values set aside and paired identifiers replaced by
-    /// their pair. Paired only when exactly one resource on each side has it. With `report`,
-    /// nothing is paired: what could not be told apart is written down.
-    fn pair_by_content(&mut self, collection: &Collection, report: bool) {
-        let (open_b, open_c) = self.unpaired(collection);
-        if report {
-            let (b_only, c_only) = (open_b.len(), open_c.len());
-            let common = b_only.min(c_only);
-            self.map.only_in_baseline += b_only - common;
-            self.map.only_in_candidate += c_only - common;
-        }
-        if open_b.is_empty() || open_c.is_empty() {
-            return;
-        }
-        let sign = |items: &[&Map<String, Value>], baseline_side: bool| {
-            let mut by_signature: BTreeMap<String, Vec<(Value, String, usize)>> = BTreeMap::new();
-            for item in items {
-                let mut out = String::new();
-                let mut literals = Vec::new();
-                self.signature(item, &collection.id_field, baseline_side, true, &mut out, &mut literals);
-                let Some(value) = item.get(&collection.id_field) else { continue };
-                let hint = literals.first().cloned().unwrap_or_default();
-                by_signature.entry(out).or_default().push((value.clone(), hint, literals.len()));
-            }
-            by_signature
-        };
-        let (by_b, by_c) = (sign(&open_b, true), sign(&open_c, false));
-        let name = Self::resource_name(collection);
-        let mut found = Vec::new();
-        for (signature, at_b) in &by_b {
-            let Some(at_c) = by_c.get(signature) else { continue };
-            let (_, hint, literals) = &at_b[0];
-            if at_b.len() > 1 || at_c.len() > 1 {
-                if report {
-                    self.map.ambiguous.push(Ambiguity {
-                        source: collection.source.clone(),
-                        path: collection.path.clone(),
-                        shared: if hint.is_empty() {
-                            "no content that tells them apart".to_string()
-                        } else {
-                            format!("the same content ({hint}, …)")
-                        },
-                        baseline: at_b.len(),
-                        candidate: at_c.len(),
-                    });
-                }
-                continue;
-            }
-            // Something has to have matched. Two resources that share nothing but the absence
-            // of content are not thereby the same resource.
-            if *literals == 0 {
-                if report {
-                    self.map.ambiguous.push(Ambiguity {
-                        source: collection.source.clone(),
-                        path: collection.path.clone(),
-                        shared: "nothing but generated values, so there is no content to match on".to_string(),
-                        baseline: 1,
-                        candidate: 1,
-                    });
-                }
-                continue;
-            }
-            let single = collection.baseline.len() == 1 && collection.candidate.len() == 1;
-            if single && !self.singles && at_b[0].0 != at_c[0].0 {
-                if report {
-                    self.map.ambiguous.push(Ambiguity {
-                        source: collection.source.clone(),
-                        path: collection.path.clone(),
-                        shared: "the same content under a different identifier, in a single object; with nothing else showing that the environments generate their own identifiers, that is a changed identifier as far as can be told".to_string(),
-                        baseline: 1,
-                        candidate: 1,
-                    });
-                }
-                continue;
-            }
-            found.push((at_b[0].0.clone(), at_c[0].0.clone(), hint.clone(), *literals));
-        }
-        if report {
-            return;
-        }
-        for (x, y, hint, literals) in found {
-            self.pair(
-                &x,
-                &y,
-                format!("{name}[{hint}]"),
-                Evidence::Content,
-                format!(
-                    "every other member is equal ({literals} with content, starting with {hint}), and no other resource in the list matches, in either environment"
-                ),
-                Some(collection.source.clone()),
-            );
-        }
-    }
-
-    /// A canonical rendering of a resource for matching. Its own identifier is left out;
-    /// identifiers already paired are written as their pair; values that are generated per
-    /// environment (unpaired identifiers, timestamps, secrets, the environment's own address)
-    /// are written as what they are, not as their value.
-    fn signature(
-        &self,
-        item: &Map<String, Value>,
-        id_field: &str,
-        baseline_side: bool,
-        top: bool,
-        out: &mut String,
-        literals: &mut Vec<String>,
-    ) {
-        let mut keys: Vec<&String> = item.keys().collect();
-        keys.sort();
-        out.push('{');
-        for key in keys {
-            if top && key == id_field {
-                continue;
-            }
-            out.push_str(key);
-            out.push(':');
-            self.signature_value(key, &item[key], baseline_side, out, literals);
-            out.push(',');
-        }
-        out.push('}');
-    }
-
-    fn signature_value(&self, key: &str, value: &Value, baseline_side: bool, out: &mut String, literals: &mut Vec<String>) {
-        let known = |v: &Value| -> Option<String> {
-            let k = key_of(v)?;
-            let table = if baseline_side { &self.map.forward } else { &self.map.backward };
-            let index = *table.get(&k)?;
-            Some(if index == SHARED {
-                format!("\u{27E8}={k}\u{27E9}")
-            } else {
-                format!("\u{27E8}{index}\u{27E9}")
+            let pairs = open_b
+                .iter()
+                .filter(|b| open_c.iter().any(|c| text(c, field) == text(b, field)))
+                .count();
+            (pairs > 0).then(|| KeyProposal {
+                resource: name.clone(),
+                request: collection.source.clone(),
+                id: collection.id_field.clone(),
+                key: field.to_string(),
+                pairs,
+                baseline: collection.baseline.len(),
+                candidate: collection.candidate.len(),
             })
-        };
-        match value {
-            Value::Object(inner) => self.signature(inner, "", baseline_side, false, out, literals),
-            Value::Array(items) => {
-                // References are a set as far as identity goes: the order of a list of generated
-                // identifiers is itself generated.
-                let mut parts: Vec<String> = items
-                    .iter()
-                    .map(|v| {
-                        let mut part = String::new();
-                        self.signature_value(key, v, baseline_side, &mut part, literals);
-                        part
-                    })
-                    .collect();
-                if items.iter().all(|v| v.as_str().is_some_and(|s| shape(s).is_some())) {
-                    parts.sort();
-                }
-                out.push('[');
-                out.push_str(&parts.join(","));
-                out.push(']');
-            }
-            Value::String(text) => {
-                if crate::redact::is_default_sensitive_field(key) || (self.sensitive)(key) {
-                    out.push_str("\u{27E8}secret\u{27E9}");
-                } else if let Some(pair) = known(value) {
-                    out.push_str(&pair);
-                } else if shape(text).is_some() {
-                    out.push_str("\u{27E8}id\u{27E9}");
-                } else if is_timestamp(text) {
-                    out.push_str("\u{27E8}time\u{27E9}");
-                } else {
-                    let own = if baseline_side { &self.addresses.0 } else { &self.addresses.1 };
-                    let shown = if !own.is_empty() && text.contains(own.as_str()) {
-                        text.replace(own.as_str(), "\u{27E8}self\u{27E9}")
-                    } else {
-                        text.clone()
-                    };
-                    // Pieces of the text that are paired identifiers (`/users/7c1f…`).
-                    let shown: String = pieces(&shown)
-                        .into_iter()
-                        .map(|piece| {
-                            known(&Value::String(piece.to_string()))
-                                .or_else(|| shape(piece).map(|_| "\u{27E8}id\u{27E9}".to_string()))
-                                .unwrap_or_else(|| piece.to_string())
-                        })
-                        .collect();
-                    if !text.is_empty() {
-                        literals.push(format!("{key}={}", shown.chars().take(60).collect::<String>()));
-                    }
-                    out.push_str(&Value::String(shown).to_string());
+        });
+        match found {
+            Some(proposal) => {
+                if !self.map.proposals.iter().any(|p| p.request == proposal.request && p.key == proposal.key) {
+                    self.map.proposals.push(proposal);
                 }
             }
-            Value::Number(number) => {
-                if identifier_named(key, &self.config.fields) {
-                    out.push_str(&known(value).unwrap_or_else(|| "\u{27E8}id\u{27E9}".to_string()));
-                } else {
-                    literals.push(format!("{key}={number}"));
-                    out.push_str(&number.to_string());
-                }
-            }
-            other => out.push_str(&other.to_string()),
+            None => self.map.ambiguous.push(Ambiguity {
+                source: collection.source.clone(),
+                path: collection.path.clone(),
+                shared: "no member that is present on every resource and unique in the list on both sides; state the pairs under `identity.map`, or declare a key of several members".to_string(),
+                baseline: open_b.len(),
+                candidate: open_c.len(),
+            }),
         }
     }
 }
@@ -1466,12 +1345,30 @@ mod tests {
     use serde_json::json;
 
     fn built(config: &Identity, answers: &[(&str, Value, Value)]) -> IdentityMap {
-        let mut builder = Builder::new(config, "http://a.test", "http://b.test", &|_| false);
+        let mut builder = Builder::new(config, &|_| false);
         for (source, b, c) in answers {
             builder.note_request();
-            builder.observe(source, b, c);
+            // A request named by a declared resource is read as that resource.
+            match config.resources.iter().find(|r| r.request == *source) {
+                Some(rule) => builder.observe_rule(rule, b, c).unwrap(),
+                None => builder.observe(source, b, c),
+            }
         }
         builder.finish()
+    }
+
+    fn keyed(resources: &[(&str, &str, &[&str])]) -> Identity {
+        let mut config = Identity::default();
+        for (name, request, key) in resources {
+            config.resources.push(ResourceRule {
+                name: name.to_string(),
+                request: request.to_string(),
+                items: None,
+                id: None,
+                key: key.iter().map(|k| k.to_string()).collect(),
+            });
+        }
+        config
     }
 
     const A1: &str = "0b0e7c1f-1111-4a6b-9c1d-000000000001";
@@ -1509,15 +1406,24 @@ mod tests {
     }
 
     #[test]
-    fn a_unique_email_pairs_two_users() {
-        let map = built(
-            &Identity::default(),
-            &[(
-                "GET /users",
-                json!({"data": [{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]}),
-                json!({"data": [{"id": B2, "email": "bob@example.com"}, {"id": B1, "email": "ada@example.com"}]}),
-            )],
+    fn a_unique_email_is_proposed_as_a_key_and_pairs_nothing_until_declared() {
+        let answers = [(
+            "GET /users",
+            json!({"data": [{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]}),
+            json!({"data": [{"id": B2, "email": "bob@example.com"}, {"id": B1, "email": "ada@example.com"}]}),
+        )];
+        let map = built(&Identity::default(), &answers);
+        assert!(map.report().mappings.is_empty(), "resemblance pairs nothing");
+        assert_eq!(map.judge(&json!(A1), &json!(B1), false, false), Judgement::Unresolved);
+        let proposals = map.report().proposals;
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(
+            (proposals[0].key.as_str(), proposals[0].request.as_str(), proposals[0].pairs),
+            ("email", "GET /users", 2)
         );
+
+        // Declared, it pairs them, and a reference to the other user is a different resource.
+        let map = built(&keyed(&[("users", "GET /users", &["email"])]), &answers);
         assert!(map.independent);
         assert_eq!(map.judge(&json!(A1), &json!(B1), false, false), Judgement::Same);
         assert!(matches!(map.judge(&json!(A1), &json!(B2), false, false), Judgement::Different(_)));
@@ -1539,22 +1445,22 @@ mod tests {
     }
 
     #[test]
-    fn what_a_resource_refers_to_tells_it_apart() {
+    fn a_key_may_include_what_a_resource_refers_to() {
         // Two policies with the same name, told apart only by the role each belongs to.
         let map = built(
-            &Identity::default(),
+            &keyed(&[("policies", "GET /policies", &["name", "role"]), ("roles", "GET /roles", &["name"])]),
             &[
-                (
-                    "GET /roles",
-                    json!([{"id": A1, "name": "Admin"}, {"id": A2, "name": "Guest"}]),
-                    json!([{"id": B1, "name": "Admin"}, {"id": B2, "name": "Guest"}]),
-                ),
                 (
                     "GET /policies",
                     json!([{"id": "0b0e7c1f-1111-4a6b-9c1d-0000000000f1", "name": "Default", "role": A1},
                            {"id": "0b0e7c1f-1111-4a6b-9c1d-0000000000f2", "name": "Default", "role": A2}]),
                     json!([{"id": "9f8e7d6c-2222-4a6b-9c1d-0000000000e2", "name": "Default", "role": B2},
                            {"id": "9f8e7d6c-2222-4a6b-9c1d-0000000000e1", "name": "Default", "role": B1}]),
+                ),
+                (
+                    "GET /roles",
+                    json!([{"id": A1, "name": "Admin"}, {"id": A2, "name": "Guest"}]),
+                    json!([{"id": B1, "name": "Admin"}, {"id": B2, "name": "Guest"}]),
                 ),
             ],
         );
@@ -1567,12 +1473,12 @@ mod tests {
             ),
             Judgement::Same
         );
-        assert!(map.ambiguous.is_empty());
+        assert!(map.ambiguous.is_empty(), "{:?}", map.ambiguous);
     }
 
     #[test]
     fn two_claims_on_one_identifier_leave_it_unpaired() {
-        let mut config = Identity::default();
+        let mut config = keyed(&[("users", "GET /users", &["email"])]);
         config.map.push(ExplicitMapping {
             name: Some("stated".into()),
             baseline: json!(A1),
@@ -1610,7 +1516,7 @@ mod tests {
     #[test]
     fn identifiers_inside_longer_strings() {
         let map = built(
-            &Identity::default(),
+            &keyed(&[("users", "GET /users", &["email"])]),
             &[(
                 "GET /users",
                 json!([{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]),
@@ -1639,7 +1545,7 @@ mod tests {
             id: None,
             key: vec!["email".into()],
         });
-        let mut builder = Builder::new(&config, "http://a.test", "http://b.test", &|_| false);
+        let mut builder = Builder::new(&config, &|_| false);
         builder
             .observe_rule(
                 &config.resources[0],
