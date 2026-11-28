@@ -20,8 +20,8 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 ## Paused (owner, 2026-11-28)
 
 - Managed cloud execution: design only, no code written.
-- Cloudflare Workers hardening agent was stopped mid-run; its uncommitted work is in the tree
-  (`apps/web/cloudflare`, `apps/web/scripts/cf-*`, `wrangler.jsonc`) and is unreviewed.
+- (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
+  `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 
 ## Working and verified
 

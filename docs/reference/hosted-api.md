@@ -181,7 +181,7 @@ Response: `201 { "run": { "id", "url" }, "duplicate": false }`.
 - On the Free plan only the organisation's first project ingests (`402 plan_required`).
 - Quotas are checked twice: before the body is read (an exhausted quota costs almost nothing to refuse — this also applies to a re-upload of a report that is already stored) and again, authoritatively, inside the transaction that stores the run.
 
-The order of work is: kill switch → token → rate limit → quota pre-check → read and parse the body → validate the report head and hash the report → duplicate check → validate, sanitise, serialise, compress and encrypt the scenarios one at a time → write the chunks to the blob store → one database transaction (run, scenario rows, differences, audit entry, outbox rows, quota counters). Each scenario is serialised exactly once and there is never a second full copy of the report in memory; see [Cloudflare Workers](../cloudflare.md) for the measurements.
+The order of work is: kill switch → token → rate limit → quota pre-check → read and parse the body → validate the report head and hash the report → duplicate check → validate, sanitise, serialise, compress and encrypt the scenarios one at a time → write the chunks to the blob store → one database transaction (run, scenario rows, differences, audit entry, outbox rows, quota counters). Each scenario is serialised exactly once and there is never a second full copy of the report in memory.
 
 ### Limits
 
@@ -317,7 +317,7 @@ Every external dependency is an interface in `apps/web/src/server/adapters/<name
 
 Cloudflare bindings are read in one place, `src/server/adapters/cloudflare`, through OpenNext's `getCloudflareContext()`; off Workers it returns nothing and every adapter uses its portable implementation.
 
-Other variables: `PARITY_APP_URL`, `PARITY_TRUSTED_PROXY_HOPS`, `PARITY_DATA_KEY`, `PARITY_DATA_KEY_ID`, `PARITY_DATA_KEYS_PREVIOUS`, `PARITY_ARTIFACT_CHUNK_BYTES`, `CRON_SECRET`, `PARITY_ORG_PURGE_GRACE_DAYS`, `PARITY_AUDIT_RETENTION_DAYS`, `PARITY_MIGRATIONS_DIR`, the limits above, the quota and safeguard variables (`PARITY_QUOTA_<PLAN>_<NAME>`, `PARITY_GLOBAL_INGEST_PER_DAY`, `PARITY_GLOBAL_EMAILS_PER_DAY`, `PARITY_INGEST_DISABLED`, `PARITY_ANALYTICS_MAX_EVENTS_PER_REQUEST`), `PARITY_INGEST_TIMING` (measurements only: adds a `Server-Timing` header with phase durations to ingest responses) and `PARITY_LOCAL_PREVIEW` (the local Workers preview only; see [Cloudflare Workers](../cloudflare.md)).
+Other variables: `PARITY_APP_URL`, `PARITY_TRUSTED_PROXY_HOPS`, `PARITY_DATA_KEY`, `PARITY_DATA_KEY_ID`, `PARITY_DATA_KEYS_PREVIOUS`, `PARITY_ARTIFACT_CHUNK_BYTES`, `CRON_SECRET`, `PARITY_ORG_PURGE_GRACE_DAYS`, `PARITY_AUDIT_RETENTION_DAYS`, `PARITY_MIGRATIONS_DIR`, the limits above, the quota and safeguard variables (`PARITY_QUOTA_<PLAN>_<NAME>`, `PARITY_GLOBAL_INGEST_PER_DAY`, `PARITY_GLOBAL_EMAILS_PER_DAY`, `PARITY_INGEST_DISABLED`, `PARITY_ANALYTICS_MAX_EVENTS_PER_REQUEST`), `PARITY_INGEST_TIMING` (measurements only: adds a `Server-Timing` header with phase durations to ingest responses) and `PARITY_LOCAL_PREVIEW` (the local Workers preview only).
 
 With `R2_ENDPOINT` set, any S3-compatible store works in place of R2.
 
@@ -393,7 +393,7 @@ All three verify the signature over the raw body and are idempotent through `x19
 
 ## Cloudflare Workers
 
-The full description — architecture, bindings, limits, the local preview, the deploy checklist and the cost model — is in [Cloudflare Workers](../cloudflare.md).
+The bindings, the local preview and the deployment checklist are described in `apps/web/CLOUDFLARE.md` in the repository.
 
 ```bash
 npm run cf:db      -w @x1991/parity-web   # disposable Postgres in Docker for the preview, migrated
