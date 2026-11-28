@@ -79,7 +79,8 @@ jobs:
       - name: Benchmark
         run: |
           export CHROME_PATH="$(which google-chrome || which chromium-browser || which chromium)"
-          npm run perf:workspace -w @x1991/parity-web -- --json "$GITHUB_WORKSPACE/perf-workspace.json"
+          # The runner is itself a slow machine: no extra CPU slowdown here (see PERFORMANCE.md).
+          npm run perf:workspace -w @x1991/parity-web -- --cpu-slowdown 1 --json "$GITHUB_WORKSPACE/perf-workspace.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

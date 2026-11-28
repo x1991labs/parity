@@ -36,6 +36,9 @@ const BASE = option('--base', 'http://localhost:8799');
 const SCENARIOS = Number(option('--scenarios', '10000'));
 const JSON_OUT = option('--json', null);
 const KEEP = args.includes('--keep');
+// Interaction budgets assume a developer-class machine slowed 4×. A shared CI
+// runner is already several times slower, so CI passes --cpu-slowdown 1.
+const CPU_SLOWDOWN = Number(option('--cpu-slowdown', '4'));
 // Cloudflare's edge compresses text responses (Brotli); local workerd does not.
 // By default the browser goes through a small proxy that does the same, so the
 // measurement matches what production serves. --no-edge-compression measures raw.
@@ -262,7 +265,7 @@ async function measureRunPage(browser, url) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 900 });
   const session = await page.createCDPSession();
-  await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await session.send('Emulation.setCPUThrottlingRate', { rate: CPU_SLOWDOWN });
 
   const started = performance.now();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -329,7 +332,7 @@ async function measureRunPage(browser, url) {
   await page.close();
 
   return {
-    cpuSlowdown: 4,
+    cpuSlowdown: CPU_SLOWDOWN,
     listReadyMs,
     domNodes: Math.max(initial.domNodes, afterScroll.domNodes),
     listedScenarios: listed,
@@ -404,7 +407,7 @@ try {
 
   const ui = await measureRunPage(browser, runUrl);
   results.interaction = ui;
-  console.log(`run page, CPU slowed 4×: list ready in ${ui.listReadyMs} ms, ${ui.domNodes} DOM nodes, ${ui.renderedRows} of ${ui.listedScenarios.toLocaleString('en-US')} listed rows in the DOM`);
+  console.log(`run page, CPU slowed ${ui.cpuSlowdown}×: list ready in ${ui.listReadyMs} ms, ${ui.domNodes} DOM nodes, ${ui.renderedRows} of ${ui.listedScenarios.toLocaleString('en-US')} listed rows in the DOM`);
   console.log(`  keyboard ${ui.keyboardMs} ms · filter ${ui.filterMs} ms · open scenario ${ui.openScenarioMs} ms (worst input-to-paint)`);
   console.log(`  scroll ${ui.scrolledPx} px: frame p50 ${ui.scrollFrameP50Ms} ms, p95 ${ui.scrollFrameP95Ms} ms, max ${ui.scrollFrameMaxMs} ms`);
   for (const [label, value] of [['keyboard navigation', ui.keyboardMs], ['filtering', ui.filterMs], ['opening a scenario', ui.openScenarioMs]]) {

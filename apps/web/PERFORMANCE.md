@@ -45,7 +45,13 @@ edge does. The benchmark therefore puts a small compressing proxy in front of th
 default. `--no-edge-compression` measures the raw preview.
 
 CI runs both in `.github/workflows/performance.yml`: public pages on every change to the web
-app, the workspace benchmark on `main`, weekly and on demand.
+app, the workspace benchmark on `main`, weekly and on demand. The interaction budgets assume a
+developer-class machine slowed 4×; a shared CI runner is already several times slower, so CI
+runs the benchmark with `--cpu-slowdown 1`.
+
+Run Lighthouse in **both colour schemes** before changing a colour: a local Chrome follows the
+machine's theme, CI runs light. `--chrome-flags="--blink-settings=preferredColorScheme=1"`
+forces light, `=0` dark.
 
 ## Budgets enforced
 

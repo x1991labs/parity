@@ -20,8 +20,8 @@ function theme(name: string, type: 'light' | 'dark', fg: string, fg2: string, fg
   };
 }
 
-const LIGHT = theme('x-light', 'light', '#1a1917', '#5f5c55', '#6f6b63');
-const DARK = theme('x-dark', 'dark', '#ededeb', '#a1a19c', '#8a8a85');
+const LIGHT = theme('x-light', 'light', '#1a1917', '#5f5c55', '#67635b');
+const DARK = theme('x-dark', 'dark', '#ededeb', '#a1a19c', '#93938e');
 
 let pending: Promise<Highlighter> | undefined;
 
