@@ -8,15 +8,15 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const PARITY = process.env.PARITY_BIN || path.join(ROOT, 'target/release/parity');
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+export const PARITY = process.env.PARITY_BIN || path.join(ROOT, 'target/release/parity');
 const args = process.argv.slice(2);
-const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const REPEATS = Number(option('--repeats', '10'));
-const FAULTS = Number(option('--faults', '24'));
-const SEED = Number(option('--seed', '7'));
-const ONLY = option('--only', '').split(',').filter(Boolean);
-const workDir = (set) => path.join(process.env.PARITY_BENCH_DIR || path.join(homedir(), '.cache/parity-bench'), set);
+export const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+export const REPEATS = Number(option('--repeats', '10'));
+export const FAULTS = Number(option('--faults', '24'));
+export const SEED = Number(option('--seed', '7'));
+export const ONLY = option('--only', '').split(',').filter(Boolean);
+export const workDir = (set) => path.join(process.env.PARITY_BENCH_DIR || path.join(homedir(), '.cache/parity-bench'), set);
 export const DNS = process.env.PARITY_TEST_DOCKER_DNS ? ['--dns', process.env.PARITY_TEST_DOCKER_DNS] : [];
 
 export const docker = (...argv) => execFileSync('docker', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -35,7 +35,7 @@ export async function waitFor(url, headers = {}) {
 // ───────────────────────────── the fault-injecting proxy ─────────────────────────────
 
 /** Deterministic pseudo-random numbers, so a run can be repeated exactly. */
-function rng(seed) {
+export function rng(seed) {
   let state = seed >>> 0;
   return () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -44,18 +44,18 @@ function rng(seed) {
 }
 
 /** Every scalar leaf of a JSON value, as a path. Only the first element of an array is entered. */
-function leaves(value, at = []) {
+export function leaves(value, at = []) {
   if (Array.isArray(value)) return value.length > 0 ? leaves(value[0], [...at, 0]) : [];
   if (value !== null && typeof value === 'object') return Object.keys(value).flatMap((key) => leaves(value[key], [...at, key]));
   return [at];
 }
 const parentOf = (root, at) => at.slice(0, -1).reduce((node, key) => node[key], root);
 
-const FAULT_KINDS = ['drop_field', 'type_change', 'value_change', 'null_field', 'array_truncate', 'status_change', 'swap_reference', 'fresh_identifier', 'shift_time'];
+export const FAULT_KINDS = ['drop_field', 'type_change', 'value_change', 'null_field', 'array_truncate', 'status_change', 'swap_reference', 'fresh_identifier', 'shift_time'];
 // The last three aim at what identity resolution and time normalisation could conceal: an
 // identifier replaced by another one from the same answer (a wrong relationship), an identifier
 // replaced by one that exists nowhere, and a past time moved by three days.
-const IDENTITY_KINDS = ['swap_reference', 'fresh_identifier', 'shift_time'];
+export const IDENTITY_KINDS = ['swap_reference', 'fresh_identifier', 'shift_time'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const idNamed = (key) => typeof key === 'string' && (/^(id|_id|uuid|uid)$/i.test(key) || /(_id|_ids|Id|Ids|ID)$/.test(key));
 /** Every scalar leaf, entering every element of every array. */
@@ -74,6 +74,41 @@ const pathText = (at) => `$${at.map((k) => (typeof k === 'number' ? `[${k}]` : `
 
 /** Applies one fault to a response. Returns null when this response gives it nothing to act on. */
 function applyFault(fault, status, body) {
+  // A fault planted at a stated location (`at`: member names, `*` for the first element of a
+  // list), or at the scalar next to it (`beside`).
+  if (fault.at) {
+    const at = [];
+    let node = body;
+    for (const key of fault.at) {
+      const step = key === '*' ? 0 : key;
+      if (node === null || typeof node !== 'object' || !(step in node)) return null;
+      at.push(step);
+      node = node[step];
+    }
+    let target = at;
+    if (fault.beside) {
+      const parent = parentOf(body, at);
+      const sibling = Object.keys(parent ?? {}).find((k) => String(k) !== String(at[at.length - 1]) && (parent[k] === null || typeof parent[k] !== 'object') && parent[k] !== null && !UUID.test(String(parent[k])));
+      if (sibling === undefined) return null;
+      target = [...at.slice(0, -1), Array.isArray(parent) ? Number(sibling) : sibling];
+    }
+    const parent = parentOf(body, target);
+    const key = target[target.length - 1];
+    const value = parent[key];
+    if (fault.kind === 'drop_field') {
+      if (Array.isArray(parent)) parent.splice(key, 1);
+      else delete parent[key];
+    } else if (fault.kind === 'null_field') {
+      if (value === null) return null;
+      parent[key] = null;
+    } else if (fault.kind === 'type_change') {
+      parent[key] = typeof value === 'string' ? 0 : typeof value === 'object' ? 'x' : String(value);
+    } else {
+      if (value !== null && typeof value === 'object') return null;
+      parent[key] = typeof value === 'number' ? value + 1 : typeof value === 'boolean' ? !value : `${value ?? ''}x`;
+    }
+    return { status, body, path: pathText(target) };
+  }
   if (fault.kind === 'status_change') return { status: status === 200 ? 202 : 200, body };
   if (fault.kind === 'array_truncate') {
     const find = (node) => {
@@ -140,7 +175,7 @@ function applyFault(fault, status, body) {
  * the proxy's; without this the rig itself would look like a difference). `state.fault`, when
  * set, is applied to the first matching JSON response; `state.seen` records what passed.
  */
-function proxy(upstream, state) {
+export function proxy(upstream, state) {
   const target = new URL(upstream);
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -217,7 +252,7 @@ function proxy(upstream, state) {
 // ───────────────────────────── running parity ─────────────────────────────
 
 /** Runs the binary, measuring wall-clock time and the most memory it held at once. */
-function parity(argv, cwd, env = {}) {
+export function parity(argv, cwd, env = {}) {
   return new Promise((resolve) => {
     const started = performance.now();
     const timed = existsSync('/usr/bin/time');
@@ -237,7 +272,7 @@ function parity(argv, cwd, env = {}) {
     });
   });
 }
-const report = (dir) => {
+export const report = (dir) => {
   try {
     return JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
   } catch {
@@ -254,8 +289,8 @@ export const insertAfter = (file, anchor, line) => {
 
 // ───────────────────────────── the evaluation ─────────────────────────────
 
-const median = (values) => [...values].sort((x, y) => x - y)[Math.floor((values.length - 1) / 2)];
-const operationsIn = (text) => {
+export const median = (values) => [...values].sort((x, y) => x - y)[Math.floor((values.length - 1) / 2)];
+export const operationsIn = (text) => {
   try {
     const doc = JSON.parse(text);
     return Object.values(doc.paths ?? {}).reduce((n, item) => n + Object.keys(item ?? {}).filter((k) => ['get', 'put', 'post', 'delete', 'patch', 'head', 'options'].includes(k)).length, 0);
