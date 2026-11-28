@@ -34,9 +34,11 @@ import { setAnalyticsForTests } from '../src/server/adapters/analytics/index.ts'
 import { setStripeApiForTests } from '../src/server/adapters/billing/index.ts';
 import { setBlobStoreForTests } from '../src/server/adapters/blob/index.ts';
 import { setBindingsForTests } from '../src/server/adapters/cloudflare/index.ts';
+import { resetLocalDns, setDnsResolverForTests } from '../src/server/adapters/dns/index.ts';
 import { setEmailProviderForTests } from '../src/server/adapters/email/index.ts';
 import { setClerkBackendForTests } from '../src/server/adapters/identity/index.ts';
 import { sessionFromDevData } from '../src/server/adapters/identity/local.ts';
+import { resetLocalProbe, setHttpProbeForTests } from '../src/server/adapters/probe/index.ts';
 import { resetRateLimits } from '../src/server/adapters/ratelimit/index.ts';
 import { flushBackground } from '../src/server/background.ts';
 import { setSubscription } from '../src/server/billing.ts';
@@ -79,6 +81,8 @@ export interface CallOptions {
   headers?: Record<string, string>;
   /** Origin header; null omits it. Defaults to the app origin on non-GET requests. */
   origin?: string | null;
+  /** Aborted when the client goes away (a held request can see that). */
+  signal?: AbortSignal;
 }
 
 export interface Result<T = any> {
@@ -105,7 +109,7 @@ export async function call<T = any>(method: string, path: string, options: CallO
     body = JSON.stringify(options.body);
     headers.set('content-type', 'application/json');
   }
-  const req = new Request(url, { method, headers, body, ...(body ? { duplex: 'half' } : {}) } as RequestInit);
+  const req = new Request(url, { method, headers, body, ...(options.signal ? { signal: options.signal } : {}), ...(body ? { duplex: 'half' } : {}) } as RequestInit);
   const params = Object.fromEntries(match.r.names.map((n, i) => [n, decodeURIComponent(match.m![i + 1]!)]));
   const res = await handler(req, { params: Promise.resolve(params) });
   const text = await res.text();
@@ -119,6 +123,12 @@ export async function call<T = any>(method: string, path: string, options: CallO
 }
 
 const TABLES = [
+  'parity.managed_runs',
+  'parity.managed_check_counters',
+  'parity.managed_destinations',
+  'parity.managed_executor_nonces',
+  'parity.managed_executors',
+  'parity.managed_settings',
   // x1991.usage_rates is deliberately not here: it carries the seeded rate.
   'x1991.usage_open_reservations',
   'x1991.usage_ledger',
@@ -169,6 +179,10 @@ export async function resetDb(): Promise<void> {
   setAnalyticsForTests(null);
   setBindingsForTests(undefined);
   setInternalTokenForTests(null);
+  setDnsResolverForTests(null);
+  setHttpProbeForTests(null);
+  resetLocalDns();
+  resetLocalProbe();
 }
 
 export async function shutdown(): Promise<void> {

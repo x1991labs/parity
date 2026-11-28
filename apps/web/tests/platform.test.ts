@@ -114,23 +114,23 @@ describe('analytics', () => {
 describe('migrations', () => {
   test('files are ordered, timestamped and self-recording in their own schema ledger', async () => {
     const files = listMigrationFiles();
-    expect(files).toEqual(['20261128170000_x1991_platform.sql', '20261128170100_parity_product.sql', '20261128180000_parity_usage_quotas.sql', '20261128190000_parity_run_coverage.sql', '20261128200000_x1991_usage_ledger.sql']);
+    expect(files).toEqual(['20261128170000_x1991_platform.sql', '20261128170100_parity_product.sql', '20261128180000_parity_usage_quotas.sql', '20261128190000_parity_run_coverage.sql', '20261128200000_x1991_usage_ledger.sql', '20261128210000_parity_managed_execution.sql']);
     expect(await query('SELECT name FROM x1991.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170000_x1991_platform' }, { name: '20261128200000_x1991_usage_ledger' }]);
-    expect(await query('SELECT name FROM parity.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170100_parity_product' }, { name: '20261128180000_parity_usage_quotas' }, { name: '20261128190000_parity_run_coverage' }]);
+    expect(await query('SELECT name FROM parity.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170100_parity_product' }, { name: '20261128180000_parity_usage_quotas' }, { name: '20261128190000_parity_run_coverage' }, { name: '20261128210000_parity_managed_execution' }]);
     expect([...(await appliedMigrations(await getDb()))].sort()).toEqual(files.map((f) => f.replace('.sql', '')));
   });
 
   test('the runner is idempotent, and every file can be re-run by any tool without the runner', async () => {
     const db = await getDb();
     const again = await applyMigrations(db);
-    expect(again).toEqual({ applied: [], skipped: ['20261128170000_x1991_platform', '20261128170100_parity_product', '20261128180000_parity_usage_quotas', '20261128190000_parity_run_coverage', '20261128200000_x1991_usage_ledger'] });
+    expect(again).toEqual({ applied: [], skipped: ['20261128170000_x1991_platform', '20261128170100_parity_product', '20261128180000_parity_usage_quotas', '20261128190000_parity_run_coverage', '20261128200000_x1991_usage_ledger', '20261128210000_parity_managed_execution'] });
     const { admin } = await workspace('team');
     const { readFileSync } = await import('node:fs');
     for (const file of listMigrationFiles()) {
       await db.script(readFileSync(path.join(migrationsDir(), file), 'utf8')); // as psql / the Supabase CLI would
     }
     expect(await count('x1991.schema_migrations')).toBe(2);
-    expect(await count('parity.schema_migrations')).toBe(3);
+    expect(await count('parity.schema_migrations')).toBe(4);
     // Data survived the re-run.
     expect((await call('GET', `/api/orgs/${admin.orgId}/projects`, { cookie: admin.cookie })).body.projects).toHaveLength(1);
   });

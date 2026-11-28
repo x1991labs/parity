@@ -45,6 +45,10 @@ possibly cost). Until then nothing below fires.
 
 ## What to measure
 
+Managed execution has its own signals (executor liveness and clock skew, expired leases, refused
+executor requests); they are in [Managed execution](./managed-execution.md) and apply only once its
+gate is open, which it is not.
+
 ### Availability
 
 | Signal | Source | Threshold | Level |

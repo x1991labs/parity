@@ -29,6 +29,7 @@ export default function proxy(request: NextRequest, event: NextFetchEvent) {
 //
 // Machine endpoints are excluded on purpose. They never use a Clerk session:
 //   /api/v1/ingest                project token (and the proxy would buffer bodies only up to 10 MB)
+//   /api/v1/executor/*            the executor's Ed25519 signature over the raw body (managed execution)
 //   /api/{stripe,clerk,resend}/webhook   provider signature over the raw body
 //   /api/internal/*               CRON_SECRET bearer / queue secret
 //   /api/notifications/unsubscribe  signed link from an email
@@ -38,6 +39,6 @@ export const config = {
     '/app/:path*',
     '/sign-in/:path*',
     '/sign-up/:path*',
-    '/(api|trpc)((?!/v1/ingest|/stripe/webhook|/clerk/webhook|/resend/webhook|/internal/|/notifications/unsubscribe|/health).*)',
+    '/(api|trpc)((?!/v1/ingest|/v1/executor/|/stripe/webhook|/clerk/webhook|/resend/webhook|/internal/|/notifications/unsubscribe|/health).*)',
   ],
 };

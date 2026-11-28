@@ -62,7 +62,7 @@ export function uploadsEnabled(env: GateEnv = process.env): boolean {
   return flag(env, GATE_VARIABLES.uploads, !isStrictProductionEnv(env));
 }
 
-/** Managed (cloud) execution may reserve and spend. Off unless explicitly opened. */
+/** Managed (cloud) execution: its routes answer, and it may reserve and spend. Off unless explicitly opened. */
 export function managedExecutionEnabled(env: GateEnv = process.env): boolean {
   return flag(env, GATE_VARIABLES.managedExecution, false);
 }
