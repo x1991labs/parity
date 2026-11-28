@@ -116,6 +116,22 @@ which sets third-party cookies. That protection stays on. It is not disabled, de
 from the audit to raise a synthetic score, and the benchmark keeps reporting it. CI builds without
 a Clerk key (local identities), which is why the budget passes there.
 
+## Why CI judges the median of five samples
+
+The workspace benchmark failed on commits that changed no web code (`/app` scored 87, then 98 on the
+next commit) and once on filtering at 240 ms. A shared runner's speed varies more than the margin
+between a good page and the budget, so one sample decides nothing.
+
+CI therefore runs `--samples 5`: every Lighthouse audit and every interaction measurement is taken
+five times and the **median** is compared with the budget. Each page is requested once beforehand so
+that the server's first compile is not measured. The budgets are unchanged (performance 95,
+interactions 200 ms, scroll p95 50 ms, 2,500 DOM nodes). Accessibility and best practices do not
+depend on load, so the **worst** of the five counts there, as does the largest DOM. The samples are
+printed and stored in the artifact; a wide spread is worth a look even when the median passes.
+
+What this cannot do: tell a real 5% slowdown from runner noise. For that, measure locally with
+`--cpu-slowdown 4` on a quiet machine, which is what the budgets were set against.
+
 ## Known limits of these measurements (2026-11-28)
 
 - **Run page layout shift.** Cumulative layout shift on the run page is 0.034 on desktop (it was

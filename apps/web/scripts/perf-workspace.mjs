@@ -45,6 +45,14 @@ const CPU_SLOWDOWN = Number(option('--cpu-slowdown', '4'));
 // By default the browser goes through a small proxy that does the same, so the
 // measurement matches what production serves. --no-edge-compression measures raw.
 const EDGE_COMPRESSION = !args.includes('--no-edge-compression');
+// One sample on a shared CI runner is noise: the same commit has scored 87 and 98. Each page
+// and each interaction is measured SAMPLES times and judged on the median, which a busy
+// neighbour cannot move and a real regression does. The budgets themselves do not change.
+const SAMPLES = Math.max(1, Number(option('--samples', '1')));
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) / 2)];
+};
 const CHROME = process.env.CHROME_PATH;
 
 /** Budgets. A missed budget fails the script. */
@@ -398,20 +406,43 @@ try {
     [runUrl, 'desktop'],
     [runUrl, 'mobile'],
   ]) {
-    const row = await audit(browser, url, profile);
+    // The first load of a page compiles it in the server; that is not what the budget is about.
+    await fetch(url, { headers: { cookie } }).catch(() => {});
+    const samples = [];
+    for (let i = 0; i < SAMPLES; i++) samples.push(await audit(browser, url, profile));
+    // Speed is judged on the median sample. Accessibility and best practices do not depend on
+    // load, so the worst sample counts: a failure in any run is a failure.
+    const typical = [...samples].sort((a, b) => a.performance - b.performance)[Math.floor((samples.length - 1) / 2)];
+    const worst = (key) => samples.reduce((least, sample) => (sample[key] < least[key] ? sample : least));
+    const row = {
+      ...typical,
+      accessibility: worst('accessibility').accessibility,
+      bestPractices: worst('bestPractices').bestPractices,
+      failing: [...new Set(samples.flatMap((sample) => sample.failing))],
+      performanceSamples: samples.map((sample) => sample.performance),
+    };
     results.lighthouse.push(row);
     console.log(
-      `lighthouse ${profile.padEnd(7)} ${row.url.replace(run, '<run>').padEnd(44)} perf ${row.performance}  a11y ${row.accessibility}  bp ${row.bestPractices}  LCP ${row.lcpMs} ms  TBT ${row.tbtMs} ms  CLS ${row.cls}${row.failing.length ? `  failing: ${row.failing.join(', ')}` : ''}`,
+      `lighthouse ${profile.padEnd(7)} ${row.url.replace(run, '<run>').padEnd(44)} perf ${row.performance}${SAMPLES > 1 ? ` (median of ${row.performanceSamples.join(', ')})` : ''}  a11y ${row.accessibility}  bp ${row.bestPractices}  LCP ${row.lcpMs} ms  TBT ${row.tbtMs} ms  CLS ${row.cls}${row.failing.length ? `  failing: ${row.failing.join(', ')}` : ''}`,
     );
     if (profile === 'desktop' && row.performance < BUDGET.desktopPerformance) failures.push(`${row.url}: performance ${row.performance} < ${BUDGET.desktopPerformance}`);
     if (row.accessibility < BUDGET.accessibility) failures.push(`${row.url} (${profile}): accessibility ${row.accessibility}: ${row.failing.join(', ')}`);
     if (row.bestPractices < BUDGET.bestPractices) failures.push(`${row.url} (${profile}): best practices ${row.bestPractices}: ${row.failing.join(', ')}`);
   }
 
-  const ui = await measureRunPage(browser, runUrl);
+  const runs = [];
+  for (let i = 0; i < SAMPLES; i++) runs.push(await measureRunPage(browser, runUrl));
+  const ui = { ...runs[0] };
+  for (const key of ['listReadyMs', 'keyboardMs', 'filterMs', 'openScenarioMs', 'scrollFrameP50Ms', 'scrollFrameP95Ms']) ui[key] = median(runs.map((run) => run[key]));
+  // Structure is not noisy: the largest DOM and the smallest list seen are what count.
+  ui.domNodes = Math.max(...runs.map((run) => run.domNodes));
+  ui.listedScenarios = Math.min(...runs.map((run) => run.listedScenarios));
+  ui.scrollFrameMaxMs = Math.max(...runs.map((run) => run.scrollFrameMaxMs));
+  ui.samples = runs.map((run) => ({ keyboardMs: run.keyboardMs, filterMs: run.filterMs, openScenarioMs: run.openScenarioMs, scrollFrameP95Ms: run.scrollFrameP95Ms }));
   results.interaction = ui;
   console.log(`run page, CPU slowed ${ui.cpuSlowdown}×: list ready in ${ui.listReadyMs} ms, ${ui.domNodes} DOM nodes, ${ui.renderedRows} of ${ui.listedScenarios.toLocaleString('en-US')} listed rows in the DOM`);
   console.log(`  keyboard ${ui.keyboardMs} ms · filter ${ui.filterMs} ms · open scenario ${ui.openScenarioMs} ms (worst input-to-paint)`);
+  if (SAMPLES > 1) console.log(`  medians of ${SAMPLES} runs; filter samples ${runs.map((run) => run.filterMs).join(', ')} ms, scroll p95 samples ${runs.map((run) => run.scrollFrameP95Ms).join(', ')} ms`);
   console.log(`  scroll ${ui.scrolledPx} px: frame p50 ${ui.scrollFrameP50Ms} ms, p95 ${ui.scrollFrameP95Ms} ms, max ${ui.scrollFrameMaxMs} ms`);
   for (const [label, value] of [['keyboard navigation', ui.keyboardMs], ['filtering', ui.filterMs], ['opening a scenario', ui.openScenarioMs]]) {
     if (value > BUDGET.interactionMs) failures.push(`${label}: ${value} ms > ${BUDGET.interactionMs} ms`);
