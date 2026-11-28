@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { getProject, listProjects } from '../src/server/projects.ts';
 import { getRun } from '../src/server/runs.ts';
 import { query } from '../src/server/db.ts';
+import { getRunCost, reserveUsage, settleUsage } from '../src/server/usage-ledger.ts';
 import {
   ROUTE_PATTERNS,
   actor,
@@ -31,7 +32,13 @@ async function fixture() {
   const scenarioRow = detail.body.scenarios[0].id as string;
   const member = await colleague(a.admin);
   const b = await workspace('team');
-  return { a, b, run, scenarioRow, member };
+  // A managed run with a cost, in A.
+  process.env.PARITY_MANAGED_EXECUTION = '1';
+  const managedRun = 'mrun_tenancy';
+  const reserved = await reserveUsage({ orgId: a.org, product: 'parity', meter: 'runner_second', subjectId: managedRun, maxUnits: 60 });
+  if (!reserved.ok) throw new Error(reserved.message);
+  await settleUsage({ orgId: a.org, product: 'parity', reservationId: reserved.reservation.id, startedAt: 1_000, endedAt: 31_000, outcome: 'completed' });
+  return { a, b, run, scenarioRow, member, managedRun };
 }
 
 /** Every (method, path) that names a resource of organisation A. */
@@ -53,6 +60,10 @@ function requestsAgainst(org: string, f: Awaited<ReturnType<typeof fixture>>): [
     ['GET', `/api/orgs/${org}/projects`],
     ['POST', `/api/orgs/${org}/projects`, { name: 'intruder' }],
     ['GET', `/api/orgs/${org}/usage`],
+    ['GET', `/api/orgs/${org}/managed-usage`],
+    ['PUT', `/api/orgs/${org}/managed-usage/limit`, { limit_micro_usd: 1_000_000 }],
+    ['GET', `/api/orgs/${org}/managed-usage/runs/${f.managedRun}`],
+    ['GET', `/api/orgs/${org}/managed-usage/statements/2026-11`],
     ['GET', p],
     ['PATCH', p, { name: 'renamed' }],
     ['DELETE', p],
@@ -101,7 +112,7 @@ describe('tenant isolation', () => {
 
   test("A's resource ids do not resolve under B's own organisation path", async () => {
     const f = await fixture();
-    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects', '/usage']);
+    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects', '/usage', '/managed-usage', '/managed-usage/limit', '/managed-usage/statements/2026-11']);
     for (const [method, path, body] of requestsAgainst(f.b.org, f)) {
       const rest = path.slice(`/api/orgs/${f.b.org}`.length);
       if (own.has(rest)) continue; // B's own collection endpoints: legitimately theirs
@@ -143,6 +154,9 @@ describe('tenant isolation', () => {
     await expect(getProject(intruder.auth, f.b.org, f.a.project.id)).rejects.toMatchObject({ status: 404 });
     await expect(getRun(intruder.auth, f.b.org, f.run)).rejects.toMatchObject({ status: 404 });
     await expect(listProjects(intruder.auth, f.a.org)).rejects.toMatchObject({ status: 404 });
+    await expect(getRunCost(intruder.auth, f.a.org, f.managedRun)).rejects.toMatchObject({ status: 404 });
+    await expect(getRunCost(intruder.auth, f.b.org, f.managedRun)).rejects.toMatchObject({ status: 404 });
+    expect((await getRunCost(f.a.admin.auth, f.a.org, f.managedRun)).billed_units).toBe(30);
     expect((await listProjects(f.a.admin.auth, f.a.org)).projects).toHaveLength(1);
   });
 

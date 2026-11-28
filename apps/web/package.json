@@ -12,6 +12,8 @@
     "seed": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/seed.ts",
     "db:migrate": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts",
     "db:status": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate.ts --status",
+    "db:migrate:env": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/migrate-env.ts",
+    "env:check": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/check-env.ts",
     "purge": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/purge.ts",
     "cf:build": "node scripts/cf-build.mjs",
     "cf:verify": "node scripts/cf-build.mjs --verify-only",
@@ -23,7 +25,9 @@
     "cf:size": "node scripts/cf-size.mjs",
     "perf:public": "lhci autorun --config=lighthouserc.cjs",
     "perf:workspace": "node scripts/perf-workspace.mjs",
-    "cf:deploy": "node scripts/cf-build.mjs && wrangler deploy"
+    "cf:deploy": "node scripts/cf-build.mjs && wrangler deploy",
+    "cf:deploy:staging": "npm run env:check -- staging && node scripts/cf-build.mjs && wrangler deploy --env staging",
+    "cf:deploy:production": "npm run env:check -- production && node scripts/cf-build.mjs && wrangler deploy --env production"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",

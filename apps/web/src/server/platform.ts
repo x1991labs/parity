@@ -10,6 +10,8 @@ import type { PolicySettings } from '../lib/api-types.ts';
 import type { IdentitySession } from './adapters/identity/types.ts';
 import { exec, maybeOne } from './db.ts';
 import { PRODUCT } from './env.ts';
+import { HttpError } from './errors.ts';
+import { registrationAllowed } from './gates.ts';
 
 export interface OrgRow {
   id: string;
@@ -40,6 +42,9 @@ const ORG_SELECT = `SELECT o.id, o.slug, o.name, COALESCE(s.plan, 'free') AS pla
 export function loadOrg(orgId: string, options: { lock?: boolean } = {}): Promise<OrgRow | undefined> {
   return maybeOne<OrgRow>(`${ORG_SELECT} WHERE o.id = $1 AND o.deleted_at IS NULL${options.lock ? ' FOR UPDATE OF o' : ''}`, [orgId]);
 }
+
+export const registrationClosed = (): HttpError =>
+  new HttpError(403, 'registration_closed', 'Registration is not open yet. Access is by invitation for now.');
 
 // ---- mirror writes (all idempotent) -----------------------------------------
 
@@ -108,7 +113,7 @@ interface Snapshot {
  * something is seen or when the slug/role changed. Concurrent first requests
  * are safe: every write is an upsert.
  */
-export async function syncSession(session: IdentitySession): Promise<SessionState> {
+export async function syncSession(session: IdentitySession, options: { mode?: 'clerk' | 'local' } = {}): Promise<SessionState> {
   const orgId = session.org?.id ?? null;
   const snap = await maybeOne<Snapshot>(
     `SELECT (SELECT jsonb_build_object('id', u.id, 'email', u.email, 'name', u.name) FROM x1991.users u WHERE u.id = $1) AS "user",
@@ -121,6 +126,10 @@ export async function syncSession(session: IdentitySession): Promise<SessionStat
   let user = snap?.user ?? null;
   if (!user) {
     const profile = await session.loadUser();
+    // The public-registration gate: while it is shut, a person the mirror has never seen is
+    // not admitted (and nothing is stored about them) unless the allowlist names them.
+    // Development identities are not public registration and are never refused here.
+    if (options.mode === 'clerk' && !registrationAllowed(profile.email)) throw registrationClosed();
     user = { id: session.userId, email: profile.email, name: profile.name };
     await upsertUser(user, { overwrite: false });
   }

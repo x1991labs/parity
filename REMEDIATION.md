@@ -287,16 +287,21 @@ a list.
 
 ## Phase 4 — production workspace
 
-Preparation only. Nothing provisioned, nothing deployed, registration and billing off.
+Preparation only. **Nothing provisioned, nothing deployed, no migration applied to any remote
+database.** Procedures and their local rehearsals are in [`docs/operations/`](./docs/operations/README.md);
+each document there ends with a table of what was run locally and what can only be verified on the
+managed providers. Hosted suite on PostgreSQL 17.12, run serially: **351 tests, all passing**
+(223 before this work).
 
 | ID | Item | Evidence | Status |
 |---|---|---|---|
-| W3 | Migrations on a production-shaped database | The whole hosted-backend suite (223 tests, including tenant isolation, ingestion, quotas, billing substitutes and the new coverage migration) passes against PostgreSQL 17 through the real driver, run serially as the harness requires | Verified locally. **Not applied to the Supabase project** |
-| W5a | Backup and restore | `apps/web/scripts/restore-drill.sh`: logical backup, restore into a new database, identical row counts and content hashes for 24 tables, identical recorded migrations, migration runner reports nothing to do. Passed in 5 s on PostgreSQL 17 | Verified on a small local database (25 rows). **Not rehearsed on production-sized data or against the managed provider's own backups** |
-| W1 | Staging and production configuration separated | — | Open |
+| W3 | Migrations on a production-shaped database, with a staging gate | `apps/web/scripts/migrate-env.ts` applies pending migrations to a *named* database and records name, SHA-256, environment, who and duration in `x1991.migration_log`. Production is refused unless staging applied **and verified** the identical file; a file edited after being applied is refused (drift). No override exists. Rehearsed with `scripts/rehearse-migrations.sh`: fresh database → 5 migrations → suite 351/351; previous schema with 159,200 rows → new migration, every pre-existing table byte-identical; gate blocked twice, then open. `tests/operations.test.ts` (6 gate tests) | Verified locally. **Not applied to the Supabase project.** Behaviour with Supabase's roles and pooler is unverified |
+| W5a | Backup and restore | `apps/web/scripts/restore-drill.sh --synthetic 100000`: 849,056 rows in 28 tables (100,000 runs, 500,000 scenarios, 80,050 ledger entries), 368 MiB. Backup 1.5 s (12 MiB — synthetic rows compress far better than real ones), restore 12.0 s, verification 6.7 s. Identical row counts, content hashes, recorded migrations and 149 index / trigger / constraint definitions; the restored copy still refuses `UPDATE` on the ledger and the audit log; nothing left to migrate | Verified locally at that size, once, on a laptop. **The managed provider's backups have never been restored; recovery objectives are not defined; R2 has no backup; the data key's off-provider copy is the owner's** |
+| W1 | Staging and production configuration separated | Registry of what belongs to which environment (`src/server/ops/environment.ts`), `env.staging` added to `wrangler.jsonc`, `PARITY_ENVIRONMENT` declared in every section. `npm run env:check -- <staging\|production>` refuses a configuration that points at the other environment's database, bucket, queue, Hyperdrive, origin or Clerk instance, shares a resource, sets a development switch, or cannot be checked; `cf:deploy:staging` / `cf:deploy:production` run it first; the readiness endpoint runs it at runtime. 23 tests, both directions, including that no message contains a credential | Verified locally. **No staging environment exists.** The staging names and hostname are proposals awaiting the owner. Both checks refuse today with "not created", correctly |
+| W1b | Four independent release gates | `src/server/gates.ts`: public registration (`PARITY_PUBLIC_REGISTRATION`, new), uploads (`PARITY_UPLOADS`, new; `PARITY_INGEST_DISABLED` stays the kill switch), managed execution (`PARITY_MANAGED_EXECUTION`, new), live billing (`PARITY_ALLOW_LIVE_BILLING`, existing). A deployed build starts with all four shut; only the value `1` opens one. `tests/gates.test.ts` (24): all 16 combinations, each gate exercised through what it guards | Verified locally. Registration and uploads default to **open in development** (a deliberate reading; see `docs/operations/environments.md`). Clerk's own sign-up restriction must be set in the Clerk dashboard |
 | W2 | Clerk production instance | — | Needs owner |
 | W4 | R2, queues, connection pooling | — | Needs owner (infrastructure) |
-| W5b | Monitoring, alerting, rollback rehearsal | — | Open |
+| W5b | Monitoring, alerting, rollback | `GET /api/health/ready` added: database, schema, configuration, environment; 503 when any fails; discloses only which (7 tests). Monitoring **specification** with thresholds and destinations in `docs/operations/monitoring.md`. Rollback procedure in `docs/operations/rollback.md`: four of five migrations are not reversible and the fifth only while the ledger is empty; forward-fix procedure. Schema part rehearsed locally (reverse, refuse, forward-fix through the gate). The previous commit's suite on the new schema: 221 of 223, the 2 being assertions on the migration list | Endpoint and schema rollback verified locally. **No alert is configured anywhere. `wrangler rollback` has never been run: no Worker with a backend exists** |
 | W6 | Hardening list from audit §8 | Discovery no longer follows a redirect to another origin (it could have carried a custom credential header) | Open otherwise |
 
 ## Phase 5 — managed cloud execution
@@ -366,10 +371,20 @@ account runs its first managed comparison.
 | C3 | Seat enforcement, and Pro limited to one user | Open. Neither is enforced |
 | C4 | Live billing | Needs owner; after legal and operational prerequisites |
 | C5 | Free CI trial (time-limited) | Open. No trial exists in the code; Free ingests CI uploads indefinitely |
-| C6 | Notifications on Pro | Open. `run_notifications` is granted to Team only |
-| C7 | Usage metering and billing for managed execution: per-second metering, atomic reservations, hard spending limits, no charge for queue time or for failures attributable to us, per-run cost, monthly invoice, promotional credits, ledger independent from Stripe and shared across products | Specified (`MANAGED_EXECUTION.md` §8.1, `docs/reference/entitlements.md`). Not built. Gate G5b |
+| C6 | Notifications on Pro | Done in code and tests (`server/entitlements.ts`). The pricing page and one settings string still say Team: copy is frozen until the owner says otherwise |
+| C7 | Usage metering for managed execution | Built and tested as a ledger independent of Stripe: see the next table (its row C5). Nothing calls it yet, because managed execution does not exist. Invoice generation from a statement is not built |
 | C8 | Rate benchmark: our cost per runner-second on the real executor | Open. Only an estimate exists, on unconfirmed prices; needs the executor provisioned (needs owner) |
 | C9 | Terms of service and privacy policy | Drafts for review (R8). No acceptance step exists in the product |
+**No live billing. Nothing here moves money or talks to Stripe.** Managed execution does not
+exist; what exists is the accounting that will meter it, gated off by `PARITY_MANAGED_EXECUTION`.
+
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| C1 | Plan definitions aligned with the owner's (28 November) | `server/entitlements.ts`: notifications moved to Pro; `managed_execution` capability (Pro, Team; never Free); `max_seats` and `ci_trial_days` limits; managed execution limits per plan, configurable. `NAMED_ENTITLEMENTS` lists all sixteen named entitlements with what stands behind each; a test pins the six that have **nothing** behind them: time-limited CI trial, managed execution, scheduled comparisons, automation, one-user Pro, shared workspaces as a Team entitlement | Configuration and tests only. **The public pricing page (`pricing-data.ts`) and one workspace string (project settings, "Part of the Team plan.") still say notifications are Team** — design frozen, not touched; they need the owner's go-ahead |
+| C5 | Usage accounting for managed execution | Migration `20261128200000_x1991_usage_ledger` and `server/usage-ledger.ts`: product and meter dimensions; rate in integer micro-dollars (50 µ$ per runner-second, provisional); atomic reservations under a row lock; idempotent settlement from execution start to end; queue time and failures attributable to us at zero, with the reason; credits with expiry and consumption order; customer-set hard monthly limit (default $5, 0 = off); per-run cost and a monthly statement readable by members; append-only (the database refuses `UPDATE` and `DELETE`); imports no billing code. `tests/usage-ledger.test.ts`, 62 tests on real PostgreSQL. Concurrency: 40 simultaneous reservations for room for 10 → exactly 10; with the lock removed the same tests fail with an overspend (checked by hand, then restored) | Built and tested locally. **Applied to no remote database. Nothing calls it: there is no executor.** The rate is provisional and has not been benchmarked. No operator tool for granting credits; no invoice is produced from a statement |
+| C2 | Stripe test-mode lifecycle verified against Stripe | — | Needs owner (test credentials) |
+| C3 | Seat enforcement | `max_seats` is configuration only | Open |
+| C4 | Live billing | — | Needs owner; after legal and operational prerequisites |
 
 ## Phase 2 measurements
 

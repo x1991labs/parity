@@ -28,6 +28,8 @@ function choice<T extends string>(name: string, allowed: readonly T[]): T | null
   return raw as T;
 }
 
+import { liveBillingAllowed, resolveGates, uploadsEnabled, type Gate } from './gates.ts';
+
 export const PRODUCT = 'parity';
 
 /** `unlimited` / `none` → null; a non-negative integer → that number; anything else → the fallback. */
@@ -66,6 +68,14 @@ export const config = {
   /** Production rules apply (a production build that is not the local preview). */
   get isStrictProduction(): boolean {
     return this.isProduction && !this.localPreview;
+  },
+
+  /**
+   * The four release gates (public registration, uploads, managed execution,
+   * live billing). Independent of each other; see gates.ts.
+   */
+  get gates(): Record<Gate, boolean> {
+    return resolveGates(process.env);
   },
 
   // ---- database ----
@@ -199,9 +209,12 @@ export const config = {
 
   // ---- spending safeguards (whole deployment) ----
   safeguards: {
-    /** PARITY_INGEST_DISABLED=1: every ingest answers 503. The kill switch. */
+    /**
+     * The uploads gate is shut: every ingest answers 503. PARITY_INGEST_DISABLED=1
+     * (the kill switch), or a production deployment without PARITY_UPLOADS=1.
+     */
     get ingestDisabled(): boolean {
-      return process.env.PARITY_INGEST_DISABLED === '1';
+      return !uploadsEnabled(process.env);
     },
     /** Runs accepted per UTC day across ALL organisations (null = no cap). */
     get globalIngestPerDay(): number | null {
@@ -215,6 +228,11 @@ export const config = {
   /** Per-plan quota override: PARITY_QUOTA_<PLAN>_<NAME>, e.g. PARITY_QUOTA_FREE_RUNS_PER_DAY=100 or =unlimited. */
   quotaOverride(plan: string, name: string, fallback: number | null): number | null {
     return quota(`PARITY_QUOTA_${plan.toUpperCase()}_${name.toUpperCase()}`, fallback);
+  },
+
+  /** Per-plan managed execution override: PARITY_MANAGED_<PLAN>_<NAME> (a non-negative integer). */
+  managedOverride(plan: string, name: string, fallback: number): number {
+    return int(`PARITY_MANAGED_${plan.toUpperCase()}_${name.toUpperCase()}`, fallback);
   },
 
   // ---- billing ----
@@ -248,8 +266,9 @@ export const config = {
     get apiBase(): string {
       return str('STRIPE_API_BASE') ?? 'https://api.stripe.com';
     },
+    /** The live-billing gate (PARITY_ALLOW_LIVE_BILLING=1). */
     get allowLive(): boolean {
-      return process.env.PARITY_ALLOW_LIVE_BILLING === '1';
+      return liveBillingAllowed(process.env);
     },
   },
 

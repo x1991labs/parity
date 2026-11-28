@@ -7,6 +7,7 @@
 import { exec, tx } from './db.ts';
 import { config } from './env.ts';
 import { HttpError, tooLarge } from './errors.ts';
+import { registrationAllowed } from './gates.ts';
 import { claimWebhookEvent, upsertMembership, upsertOrganization, upsertUser } from './platform.ts';
 
 export interface ClerkEvent {
@@ -48,7 +49,9 @@ export async function applyClerkEvent(event: ClerkEvent, deliveryId: string): Pr
       case 'user.updated': {
         const user = userFields(data);
         if (user.id) {
-          await upsertUser(user, { overwrite: true }, now);
+          // Registration closed: keep people we already know up to date, create nobody.
+          if (registrationAllowed(user.email)) await upsertUser(user, { overwrite: true }, now);
+          else await exec('UPDATE x1991.users SET email = $2, name = $3, updated_at = $4 WHERE id = $1', [user.id, user.email.slice(0, 320), user.name.slice(0, 200), now]);
           // Notifications follow the person's current address.
           if (user.email) await exec('UPDATE parity.notification_subscriptions SET email = $2 WHERE user_id = $1 AND email <> $2', [user.id, user.email]);
         }

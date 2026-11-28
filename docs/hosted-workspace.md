@@ -21,9 +21,23 @@ Parity is pre-release: **the hosted workspace is not open for sign-up yet**, and
 | Review one run | The HTML report | The comparison workspace: filter, search, keyboard navigation, side-by-side bodies |
 | History | The report files you keep | Runs per project, retained for 7 days (Free) or 90 days by default (Pro, Team) |
 | Classify differences | — | Regression, intentional or nondeterministic, with notes |
-| Teams | — | Shared workspaces, roles, audit history, run notification e-mails (Team, proposed) |
+| Notifications | — | An e-mail to subscribers when a run fails (Pro, Team) |
+| Teams | — | Review by every member, roles, organisation default policy, audit history (Team, proposed) |
 
 The workspace only ever receives reports the CLI uploads. It does not run comparisons and has no access to your environments. What is stored is described in [Security and data handling](./security.md#what-the-hosted-workspace-stores).
+
+## What it does not do yet
+
+**Managed cloud execution is not available.** Today every comparison runs on your machine or your CI runner. When Parity can run comparisons for you, that will be charged separately from the plan, per second of execution, under these rules — they are already what the usage accounting enforces, and none of them can cost anything until managed execution exists:
+
+- only execution time is charged: not time spent waiting in a queue, and not a run that failed because of a fault on our side;
+- a workspace has a hard monthly spending limit that its admins set; a run that could exceed it is not started, and a limit of zero switches managed execution off;
+- every run shows what it cost and why;
+- Free workspaces have no managed execution.
+
+The price per second is not final, and nothing is charged: billing is not live.
+
+Scheduled comparisons and automation beyond CI uploads and the failed-run e-mail are named in the plans and are not built.
 
 ## Projects and tokens
 
