@@ -15,13 +15,23 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
 - Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
   drill). Nothing provisioned.
-- Phase 5 (managed execution): **specification revision 2 only.** The owner ruled that read-only
-  execution is not enough and nothing customer-controlled is reachable until the outbound path
-  is verified. Recommended path is an executor outside Cloudflare, which needs approval. No code.
+- Phase 5 (managed execution): specification revision 2, and **the executor is implemented and
+  tested locally** (see below). The owner ruled that read-only execution is not enough and
+  nothing customer-controlled is reachable until the outbound path is verified on the real host.
+  Not provisioned; the release gates are all still open.
 - Assisted proposals (`parity propose`): built, with an offline rule-based provider and a model
   provider tested against a local stand-in. Never measured with a real model (no credentials).
 - Third-party benchmark: `scripts/bench-external.sh` (Gitea, go-httpbin, json-server in local
   containers). It found defects the internal fixtures could not; see `REMEDIATION.md`.
+- **Managed-execution executor: implemented locally** in `crates/parity-executor` (guarded
+  transport, Ed25519-signed jobs, sealed credentials, one process per run, limits, cancellation,
+  outbound-only polling). 107 tests, all on loopback: `cargo test -p parity-executor`. Read
+  `infra/executor/ARCHITECTURE.md` first: §6 says what is proven and what is not, §7 lists the
+  open decisions. **Nothing is provisioned or deployed.** Not built: the control plane side (host
+  verification, signing, queue, leases, metering); the stand-in under `tests/support/` is for
+  tests only. Not run anywhere: `infra/executor/nftables.conf` and `parity-executor.service`,
+  the separate run user, anything on Linux. Tests reach loopback through the `test-hooks`
+  feature; a build with it fails `parity-executor self-check` and must never be deployed.
 - Managed execution executor: the owner approved a dedicated Rust server **on Google Cloud**,
   $10 a month to start. Plan: `infra/executor/DEPLOYMENT_PLAN.md`. **Do not provision** until the
   owner approves the configuration (five questions at the end of the plan).

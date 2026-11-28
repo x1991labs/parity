@@ -906,3 +906,35 @@ async fn the_run_process_starts_with_an_empty_environment() {
         .collect();
     assert!(inherited.is_empty(), "inherited variables: {inherited:?}");
 }
+
+/// Run on purpose, against a binary built WITHOUT the `test-hooks` feature:
+///
+/// ```text
+/// cargo build -p parity-executor --target-dir target/prod-check
+/// PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
+///   cargo test -p parity-executor --test executor -- --ignored a_production_build
+/// ```
+///
+/// It makes one real DNS query, for a name that does not exist.
+#[tokio::test]
+#[ignore = "needs PARITY_EXECUTOR_PROD_BIN, a binary built without the test-hooks feature"]
+async fn a_production_build_has_no_test_hooks() {
+    let binary = PathBuf::from(std::env::var("PARITY_EXECUTOR_PROD_BIN").expect("PARITY_EXECUTOR_PROD_BIN is set"));
+    let check = std::process::Command::new(&binary).arg("self-check").env_clear().output().unwrap();
+    assert!(String::from_utf8_lossy(&check.stdout).contains("test-hooks: off"), "{check:?}");
+
+    const HOST: &str = "no-such-host-7f3a9c.example.net";
+    let world = World::new();
+    let server = Server::ok("127.0.0.1:0").await;
+    let port = server.port();
+    // The hooks that would send this name to the loopback server, were they compiled in.
+    let mut settings = world.settings(&format!("{HOST}=127.0.0.1"), "127.0.0.1");
+    settings.child_program = binary;
+    let supervisor = world.supervisor_with(settings);
+    let plan = config((HOST, port), (HOST, port), &["/orders"], false);
+    let job = world.job("job_prod", "ws_acme", [(HOST, port), (HOST, port)], &plan, &[]);
+    let result = run(&supervisor, &world.sign(&job)).await;
+    assert_eq!(server.connections(), 0, "the production build did not use the scripted resolver");
+    assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
+    assert_eq!(outcomes(&result.report.unwrap())[0].1, "error");
+}

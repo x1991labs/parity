@@ -20,6 +20,8 @@ const CAND: &str = "staging.acme-shop.com";
 
 struct Service {
     child: tokio::process::Child,
+    /// Everything the service has written to standard error: its log.
+    log: Arc<std::sync::Mutex<String>>,
     _keys: world::TempDir,
 }
 
@@ -61,10 +63,23 @@ fn serve(world: &World, control_url: &str, signing: &ed25519_dalek::SigningKey, 
     for (name, value) in extra {
         command.env(name, value);
     }
-    Service {
-        child: command.spawn().expect("the executor starts"),
-        _keys: keys,
+    let mut child = command.spawn().expect("the executor starts");
+    let log = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut stderr = child.stderr.take().unwrap();
+    {
+        let log = log.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = stderr.read(&mut chunk).await {
+                if read == 0 {
+                    break;
+                }
+                log.lock().unwrap().push_str(&String::from_utf8_lossy(&chunk[..read]));
+            }
+        });
     }
+    Service { child, log, _keys: keys }
 }
 
 async fn slow_pair(delay: Duration) -> (Server, Server) {
@@ -135,6 +150,20 @@ async fn jobs_arrive_and_results_leave_over_outbound_polls_with_no_listening_soc
     assert_eq!(result["report"]["schema"], "parity.report/v1");
     assert!(!result.to_string().contains("tok_poll_SECRET"));
     assert_eq!(baseline.hits()[0].header("authorization"), Some("Bearer tok_poll_SECRET_base"));
+
+    // The service's own log names the run and its tenant, and holds no credential and no
+    // part of the plan or the report.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = service.log.lock().unwrap().clone();
+    assert!(
+        log.contains("\"event\":\"run_finished\"") && log.contains("\"tenant_id\":\"ws_acme\""),
+        "{log}"
+    );
+    assert!(
+        !log.contains("tok_poll_SECRET") && !log.contains("/item-") && !log.contains("acme-shop.com"),
+        "{log}"
+    );
+    assert!(log.contains("NOT A PRODUCTION BUILD"), "a test build says so when it starts: {log}");
 
     // Every request the executor made was signed, fresh and accepted; progress was relayed.
     assert_eq!(control.state.unauthenticated.load(std::sync::atomic::Ordering::SeqCst), 0);

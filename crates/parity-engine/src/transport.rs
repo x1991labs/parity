@@ -183,7 +183,9 @@ fn classify(error: reqwest::Error) -> TransportError {
     let all = chain.join(": ").to_ascii_lowercase();
     let (kind, message) = if error.is_timeout() {
         (TransportErrorKind::Timeout, "timed out".to_string())
-    } else if all.contains("dns")
+    // "dns error" is the connector's own wording. A bare "dns" also matches a TLS failure,
+    // whose message names the certificate's `DnsName`.
+    } else if all.contains("dns error")
         || all.contains("failed to lookup")
         || all.contains("name or service not known")
         || all.contains("nodename nor servname")

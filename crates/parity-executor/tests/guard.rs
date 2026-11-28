@@ -692,3 +692,106 @@ async fn the_connection_check_sees_the_real_peer_and_can_discard_a_response() {
     let error = refusing.send(Side::Baseline, &get(&url)).await.unwrap_err();
     assert_eq!(error.kind, TransportErrorKind::Blocked);
 }
+
+// ─────────────────────────────────────── TLS ───────────────────────────────────────
+
+/// A TLS server on loopback with a certificate for `name`. Records the server name each
+/// client asked for in its handshake.
+async fn tls_server(
+    name: &str,
+) -> (
+    std::net::SocketAddr,
+    Vec<u8>,
+    Arc<Mutex<Vec<Option<String>>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::AsyncWriteExt;
+    use tokio_rustls::rustls;
+    let certified = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+    let certificate = certified.cert.der().clone();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.clone()], key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let names = Arc::new(Mutex::new(Vec::new()));
+    let task = {
+        let names = names.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, peer)) = listener.accept().await else { break };
+                let (acceptor, names) = (acceptor.clone(), names.clone());
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else {
+                        names.lock().unwrap().push(None);
+                        return;
+                    };
+                    names.lock().unwrap().push(stream.get_ref().1.server_name().map(str::to_string));
+                    if support::read_request(&mut stream, peer).await.is_some() {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                            .await;
+                        let _ = stream.shutdown().await;
+                    }
+                });
+            }
+        })
+    };
+    (addr, certificate.to_vec(), names, task)
+}
+
+#[tokio::test]
+async fn https_connects_to_the_validated_address_and_speaks_tls_for_the_original_name() {
+    let (addr, certificate, names, task) = tls_server(BASELINE).await;
+    let port = addr.port();
+    let mut o = options(port, port);
+    o.scheme = "https";
+    o.root = Some(certificate);
+    let rig = rig(&format!("{BASELINE}=127.0.0.1;{CANDIDATE}=127.0.0.1"), o);
+
+    let response = rig
+        .transport
+        .send(Side::Baseline, &get(&format!("https://{BASELINE}:{port}/")))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        names.lock().unwrap().as_slice(),
+        &[Some(BASELINE.to_string())],
+        "the handshake named the host, not the address"
+    );
+    assert!(rig.budget.faulted().is_none(), "the peer-address check passed on a TLS connection");
+
+    // The same address under a name the certificate does not cover: the certificate is checked
+    // against the URL's name, so pinning the address does not weaken verification.
+    let error = rig
+        .transport
+        .send(Side::Candidate, &get(&format!("https://{CANDIDATE}:{port}/")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, TransportErrorKind::Tls, "{}", error.message);
+    task.abort();
+}
+
+#[tokio::test]
+async fn dns_rebinding_over_https_never_reaches_the_private_address() {
+    let (addr, certificate, names, task) = tls_server(BASELINE).await;
+    let port = addr.port();
+    let canary = Server::ok(&format!("[::1]:{port}")).await;
+    let mut o = options(port, port);
+    o.scheme = "https";
+    o.root = Some(certificate);
+    let rig = rig(&format!("{BASELINE}=127.0.0.1|::1"), o);
+    let url = format!("https://{BASELINE}:{port}/");
+    assert_eq!(rig.transport.send(Side::Baseline, &get(&url)).await.unwrap().status, 200);
+    let error = rig.transport.send(Side::Baseline, &get(&url)).await.unwrap_err();
+    assert_eq!(error.kind, TransportErrorKind::Blocked, "{}", error.message);
+    assert_eq!(canary.connections(), 0);
+    assert_eq!(names.lock().unwrap().len(), 1);
+    task.abort();
+}

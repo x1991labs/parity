@@ -81,9 +81,10 @@ impl GuardedTransport {
             .user_agent(options.user_agent.clone());
         #[cfg(feature = "test-hooks")]
         let builder = match &options.test_root_certificate {
-            Some(der) => builder.add_root_certificate(
-                reqwest::Certificate::from_der(der).map_err(|e| format!("the test root certificate is not valid: {e}"))?,
-            ),
+            // Only this root, verified by the bundled verifier rather than the platform's, so the
+            // test does not depend on the machine's trust settings.
+            Some(der) => builder
+                .tls_certs_only([reqwest::Certificate::from_der(der).map_err(|e| format!("the test root certificate is not valid: {e}"))?]),
             None => builder,
         };
         let client = builder.build().map_err(|e| format!("cannot initialise the HTTP client: {e}"))?;
