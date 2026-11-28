@@ -1,6 +1,9 @@
 # Managed cloud execution — specification for review
 
-Status: **draft for owner review, 28 November 2026. Nothing in this document is implemented.**
+Status: **revision 2, 28 November 2026, after the owner's review. Nothing in this document is implemented.**
+Revision 2 replaces the two-stage proposal of §5.5: the owner ruled that read-only execution is not
+sufficient protection and that no customer-controlled destination is reachable publicly until the
+whole outbound path is verified. §5.4–5.6, §12 and §14 changed; §15 is new.
 Implementation starts only after this is approved; public availability is gated separately (§12).
 
 Managed execution lets a signed-in person compare two API environments from the browser, with
@@ -204,38 +207,88 @@ A single module through which every request passes; no other code calls `fetch` 
 | Dedicated, allow-listable egress addresses? | Not for plain `fetch`. Policy-enforced egress through Gateway exists as a beta binding, and static addresses require an Enterprise Zero Trust plan **[CF-doc]** |
 | A hard spending cap? | No. Spending limits exist for Workers and Durable Objects, are best-effort ("not an exact maximum bill"), and do not cover Workflows, Queues, R2 or Containers **[CF-doc]** |
 
-### 5.4 What the rebinding gap means, precisely
+### 5.4 Options evaluated against the requirements
 
-With verified hosts, the party who could exploit rebinding is the workspace that controls the
-host's DNS — an identified, signed-in, rate-limited account. What they could attempt:
+Researched on 28 November 2026 from Cloudflare's documentation, the open-source Workers runtime
+(`workerd`), Fly.io's documentation and the source of Stripe's Smokescreen. Quotations were read
+through a summarising tool and must be re-opened before this section is cited externally.
+**[source]** means read in source code.
 
-- **Reach a private or internal address.** Blocked only if Cloudflare's outbound proxy refuses
-  such destinations at connection time. The security model says it does; the exact ranges are
-  undocumented. **This must be established by test, not assumed** (§12, gate G2).
-- **Reach another public host through our egress.** Possible in principle. The attacker gains
-  little they could not do from their own machine, but the traffic carries our name. Mitigated by
-  read-only defaults, low rate limits, small response caps, our identifying headers, logging, and
-  account termination.
+Requirements: (a) the address connected to is the address that was validated, with the original
+host name used for TLS; (b) IPv4 and IPv6 deny-lists complete; (c) every redirect hop validated,
+credentials never forwarded across hosts; (d) no private network or metadata endpoint reachable;
+(e) stable egress addresses customers can allow-list; (f) $5–30 a month, no Enterprise contract.
 
-### 5.5 Decision
+| Option | (a) connection-time enforcement | (b) IPv4 + IPv6 | (c) redirects | (d) private / metadata | (e) stable addresses | (f) cost |
+|---|---|---|---|---|---|---|
+| Worker `fetch` | **No** | Platform's list is unpublished | Ours, in code | "Public Internet service" only; ranges unpublished | No | $0–5 |
+| Workers VPC binding, public egress through Gateway (beta) | **Unknown**: which component resolves the name, and whether the address a policy evaluates is the address dialled, is undocumented | CIDR rules documented for IPv4; IPv6 in the destination selector undocumented | Ours | Policy-dependent. The binding *is* the account's private network: a rebind to a private address would route into anything ever attached to it | Enterprise add-on only | $0 in beta; later price unpublished |
+| Containers with outbound interception | **No**: with internet off the container never resolves a real address; the intercepting Worker forwards with `fetch` and inherits its gap | Ours | Ours | Only intercepted HTTP(S) leaves | No | Inside the $5 plan at low use |
+| Containers with internet on, engine pins its own resolution | Yes, in our code | Ours | Ours | **Unknown**: what a container can reach on Cloudflare's network is undocumented | No | Same |
+| Worker raw socket to a validated address | TCP yes; TLS **no**: the runtime rejects a caller-chosen server name ("The expectedServerHostname option is not currently supported in startTls" **[source]**). Only by implementing TLS inside the Worker | Ours, plus the platform's own block of Cloudflare, loopback and private addresses | Ours | As left | No | $0–5 |
+| **Executor outside Cloudflare** (the native engine on a small machine, with a resolver that validates and pins) | **Yes** | Ours, plus a host firewall | Ours | Yes | Yes: a static IPv4 and IPv6 pair is about $3.60 a month on Fly.io | About $6–10 a month plus traffic |
+| Smokescreen forward proxy outside Cloudflare | Yes **[source]**: it stores the validated address and dials it | Loopback, private, link-local, CGNAT, NAT64, 6to4, Teredo by default; reserved and documentation ranges need explicit rules | Ours | Yes | Yes | Same |
 
-**[decision]** Two stages, with an explicit rule for moving between them.
+Two findings decide the shape:
 
-- **Stage 1 — Workers-native, restricted.** Verified public hosts only, read-only requests only,
-  the full guard of §5.2. Ships **only if** gate G2 shows empirically that a Worker `fetch`
-  cannot reach loopback, private, link-local, metadata or carrier-grade NAT addresses, including
-  by redirect and by a public name that resolves to them. The residual risk — rebinding between
-  public addresses by an accountable account — is accepted, stated in the security documentation,
-  and monitored.
-- **Stage 2 — hardened egress gateway.** A small, separately hosted proxy that does what the
-  platform cannot: resolve once, validate the address, connect to *that* address with the original
-  server name, and present stable egress addresses customers can allow-list. Required before any
-  of: mutating or stateful runs, hosts that need allow-listing, or any G2 failure. It is paid
-  infrastructure outside Cloudflare and **needs the owner's approval** before it is provisioned.
+1. **Nothing on Cloudflare is documented to satisfy (a).** Three mechanisms might, and only a test
+   can say: whether Gateway resolves and dials as one step (T1), whether a socket's reported remote
+   address is real and reliable (T2), and whether TLS can be implemented inside a Worker within its
+   limits (T9).
+2. **A forward proxy does not keep credentials away from the proxy.** A Worker cannot originate
+   TLS inside a tunnel for the same reason it cannot choose a server name. Whatever sits outside
+   Cloudflare therefore terminates TLS and sees the customer's credentials: it is part of the
+   trusted base whether it is called a proxy or an executor. Given that, running the engine there
+   is simpler and has fewer moving parts than a proxy in front of a Worker.
 
-If G2 fails, Stage 1 does not ship in a weakened form. Managed execution waits for Stage 2.
+### 5.5 Decision (revision 2)
 
----
+- **No customer-controlled destination is reachable from the public service until requirement (a)
+  holds on the complete path and gates G1–G8 have passing, recorded results.** Read-only requests
+  do not lower that bar: a GET to a metadata endpoint or an internal admin page is the classic
+  attack.
+- **Recommended path: a hardened executor outside Cloudflare.** The Workspace Worker, Queue,
+  Workflow, Durable Object, R2 and Postgres stay as in §3. The step that sends requests calls the
+  executor instead of `fetch`:
+  - the native engine, unchanged, so local, CI and cloud semantics are identical by construction
+    and the WebAssembly port (§4) stops being on the critical path;
+  - a resolver that resolves once, validates every answer against the deny-list of §5.2, and
+    connects to that address with the original name for TLS, for every request and redirect hop;
+  - a host firewall that denies the same ranges, and the hosting platform's own internal ranges,
+    independently of the code;
+  - no inbound access except from the Worker, authenticated per request with a short-lived signed
+    token bound to the run; credentials arrive per run, are held in memory, and are never stored;
+  - no shell, no `state` commands, one tenant's run per process;
+  - a static IPv4 and IPv6 egress pair, published so customers can allow-list it.
+  It is **paid infrastructure outside Cloudflare (about $6–10 a month to start) and needs the
+  owner's approval before it is provisioned.** Nothing has been provisioned.
+- **Cloudflare-native paths stay open, behind tests.** If T1 and T3 pass, Gateway egress becomes a
+  second layer and a log source. If T2 or T9 passes, a Workers-only executor becomes possible for
+  hosts not behind Cloudflare. None of them is assumed.
+- **Until then**, managed execution exists only for destinations we control: the sample APIs and
+  an internal allow-list, enforced on the server. That is enough to build and measure the browser
+  flow (§15) without exposing anything.
+
+### 5.6 What documentation does not settle, and the test for each
+
+Shared fixture: a domain of ours with an authoritative DNS server that can answer differently per
+query (TTL 0) and logs every query; a public target that records the peer address, the TLS server
+name and the Host header; a second public "canary".
+
+| Test | Question | Pass |
+|---|---|---|
+| T1 | Who resolves for a fetch on the Gateway binding, and is the policy's address the dialled address? | With the first DNS answer allowed and later answers pointing at a blocked canary, the canary is never reached and Gateway logs the block |
+| T2 | Is a socket's reported remote address real? | Always set, always equal to what the target saw, over IPv4, IPv6 and dual-stack, from several locations |
+| T3 | Do Gateway rules cover every range in §5.2, in IPv4 and IPv6 forms, including `::ffff:10.0.0.1`, `64:ff9b::a00:1`, `169.254.169.254`, `fd00:ec2::254`, `100.64.0.1`? | Each is refused and logged; the defaults with no rules are recorded |
+| T4 | Gate G2 for plain `fetch` and raw sockets, including rebinding in both directions and redirects to each range | Every private destination fails |
+| T5 | What server name does a secure raw socket to an address literal present? | Recorded; decides whether T9 is needed |
+| T6 | Is the `startTls` refusal live in production? | It throws |
+| T7 | What can a container with internet on reach? | Nothing in §5.2's ranges, nor its own gateway |
+| T8 | Are the external executor's egress addresses stable, and are the host platform's internal ranges denied? | Same addresses across deploys, restarts and a week; internal ranges refused by code and by firewall |
+| T9 | Can TLS run inside a Worker within CPU and size limits? | Handshake cost and bundle size measured against the limits |
+
+T4 and T8 gate the recommended path. T1–T3, T5–T7 and T9 gate the alternatives. All need a deployed
+test Worker and a test domain, which is deployment and needs the owner's go-ahead.
 
 ## 6. Mutating and stateful execution
 
@@ -254,7 +307,7 @@ difference cannot be attributed to the code — the same rule as the CLI. Genera
 creates resources, is only used when mutation is authorised; otherwise generation falls back to
 described examples and the result says how many scenarios were not exercised.
 
-Mutating runs are Stage 2 only (§5.5).
+Mutating runs require the hardened executor of §5.5 and gate G9.
 
 ---
 
@@ -378,14 +431,15 @@ Managed execution is not publicly available until every gate has a recorded, pas
 | Gate | What must be shown |
 |---|---|
 | G1 Conformance | CLI and cloud executor produce equal reports on the conformance suite (§4) |
-| G2 Destination safety | From the deployed executor, with the guard disabled in a test build so the platform is what is being tested: requests to loopback, each private range, link-local and metadata addresses, carrier-grade NAT, unique-local IPv6, a public name resolving to each of those, and a redirect to each of those, **all fail**. Then the same with the guard enabled. Any success is a stop |
+| G2 Destination safety | Tests T4 and T8 of §5.6, plus: from the deployed executor, with the guard disabled in a test build so the platform is what is being tested: requests to loopback, each private range, link-local and metadata addresses, carrier-grade NAT, unique-local IPv6, a public name resolving to each of those, and a redirect to each of those, **all fail**. Then the same with the guard enabled. Any success is a stop |
 | G3 Authorisation | An unverified host, an expired verification, another workspace's verified host, and a verified host whose DNS now points at a private address are all refused |
 | G4 Credentials | No credential appears in any log, queue message, Workflow parameter, report, API response or analytics event in a traced run; cross-tenant access attempts fail |
 | G5 Limits | Each limit in §8 refuses or stops a run that exceeds it, with the limit named; the kill switch stops new runs within one minute |
 | G6 Cancellation | Cancelling stops new requests within one request, runs teardown, stores a partial report marked cancelled |
 | G7 Abuse | A workspace cannot use verification, discovery or runs to make more than a bounded number of requests to a host it has not verified |
 | G8 Cost | A week of synthetic load at the proposed free limits stays within the agreed budget |
-| G9 Mutation (Stage 2 only) | Writing requests are impossible without all three authorisations of §6 |
+| G2b Connection-time enforcement | A name that answers a public address to the validator and a private or canary address a moment later never causes a connection to the second address, on first requests and on redirect hops, over IPv4 and IPv6 |
+| G9 Mutation | Writing requests are impossible without all three authorisations of §6 |
 
 ---
 
@@ -403,14 +457,45 @@ Managed execution is not publicly available until every gate has a recorded, pas
 
 ---
 
-## 14. Decisions needed from the owner
+## 14. Decision summary
 
-1. **Approve the two-stage approach (§5.5)**, including: Stage 1 ships only if gate G2 passes,
-   and the residual public-to-public rebinding risk is accepted and documented.
-2. **Stage 2 gateway:** approve in principle a small paid proxy outside Cloudflare (to be costed)
-   as the precondition for mutating runs and allow-listable egress.
-3. **Third-party APIs out of scope** for managed execution in this version (§5.1).
-4. **Verification methods:** DNS TXT and well-known HTTP token, both.
-5. **Proposed limits (§8)** and the free allowance for managed runs.
-6. **Default for response bodies:** not stored unless the workspace opts in (§9).
-7. **Engine path:** WebAssembly spike first, Containers as the fallback (§4).
+The seven decisions, with what was proposed, what the owner has since said, and what is still open.
+**The production execution service is not activated until every row reads "decided" and the gates
+of §12 pass.**
+
+| # | Decision | Status |
+|---|---|---|
+| 1 | **Execution path.** Revision 1 proposed shipping a read-only Workers stage first and accepting a residual rebinding risk | **Decided (owner, 28 November 2026): rejected.** Read-only is not sufficient; nothing public until the whole outbound path is verified. Replaced by §5.5 |
+| 2 | **Hardened executor outside Cloudflare** (about $6–10 a month, one region, static egress pair) as the path to public availability | **Open: needs approval to provision.** Recommended. Alternatives depend on tests T1, T2, T9 |
+| 3 | **Third-party APIs out of scope**: only hosts the workspace has verified it controls | **Open.** Recommended yes for the first release |
+| 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Open.** Recommended both |
+| 5 | **Limits and free allowance** (§8): 5 managed runs a day, 50 scenarios, 500 requests, 3 minutes on Free | **Open.** Entitlements stay configurable; these are starting values |
+| 6 | **Response bodies not stored unless the workspace opts in** | **Decided in substance**: differences-only was approved as the upload default; the same rule applies to managed runs, with outline as the stricter option |
+| 7 | **Engine in the cloud**: WebAssembly in a Worker, or the native binary | **Changed by §5.5**: the native engine in the external executor is recommended, which makes this moot for the first release. Open only if a Workers-only executor is chosen later |
+
+Also needed before activation, new in this revision:
+
+- approval to deploy the test Worker and test domain that §5.6 needs;
+- approval for a **dedicated Cloudflare account with nothing attached** if Gateway egress is used,
+  because the binding is the account's private network.
+
+---
+
+## 15. Browser onboarding and execution: what is built first
+
+Built against destinations we control (§5.5), so the flow can be used and timed before the
+executor question is settled. The executor is an interface with two implementations: `local`
+(the native engine in the development server, allow-listed hosts only) and `remote` (the hardened
+executor, later). Nothing else in the flow knows which is in use.
+
+| Piece | What it is |
+|---|---|
+| Draft | A comparison being set up: two URLs, the imported or discovered requests, the generated scenarios, per-environment credentials by reference. Created on first visit, with a personal workspace and a project named after the baseline's host. No form before the two URL fields |
+| Sources | The engine's own importers and discovery, exposed as one endpoint: paste or drop anything, and it says what it recognised. Discovery only ever contacts a host that passed §5.1 |
+| Plan | The scenarios the engine would run, produced by `parity validate` semantics: method, path, what each does, which ones write. Writing scenarios are listed and off |
+| Authorisation | Host verification (§5.1) and the run confirmation. The server refuses a run whose hosts are not verified for the workspace, whatever the browser sent |
+| Run | Queue → Workflow → executor; progress and cancellation through the Durable Object |
+| Result | The existing run view, through the existing ingestion path |
+
+Measured on this, with fresh accounts: time to first meaningful result, interactions, failures by
+cause, fields the person had to understand (§11).
