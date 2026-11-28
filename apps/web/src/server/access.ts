@@ -41,7 +41,7 @@ export function effectiveRole(providerRole: string | null, override: string | nu
 
 /** Session → AuthContext (mirrors the user / organisation on first sight). */
 export async function authFromSession(session: IdentitySession, mode: AuthMode = config.authMode): Promise<AuthContext> {
-  const state = await syncSession(session);
+  const state = await syncSession(session, { mode });
   return {
     mode,
     user: state.user,

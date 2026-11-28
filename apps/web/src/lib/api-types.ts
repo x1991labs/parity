@@ -54,7 +54,8 @@ export type CapabilityId =
   | 'org_default_policy'
   | 'audit_log'
   | 'configurable_retention'
-  | 'run_notifications';
+  | 'run_notifications'
+  | 'managed_execution';
 
 /** Usage quotas of a plan. null = unlimited. */
 export interface PlanQuotasDto {
@@ -83,6 +84,10 @@ export interface EntitlementsDto {
     max_projects: number | null;
     default_retention_days: number;
     max_retention_days: number;
+    /** People in the workspace. null = as many as there are seats. Not enforced yet. */
+    max_seats?: number | null;
+    /** Days the CI integration is included before a paid plan is needed. null = no time limit. Not enforced yet. */
+    ci_trial_days?: number | null;
   };
   /** Usage quotas of the plan as configured on this deployment. */
   quotas?: PlanQuotasDto;
@@ -561,4 +566,106 @@ export interface UsageResponse {
 export interface IngestResponse {
   run: { id: string; url: string };
   duplicate: boolean;
+}
+
+// ---- managed execution usage (the x1991 usage ledger) ---------------------------
+// All money is integer micro-dollars (1 USD = 1,000,000). Managed execution is
+// not built: these describe the accounting that will meter it.
+
+export interface UsageCreditDto {
+  id: string;
+  amount_micro_usd: number;
+  remaining_micro_usd: number;
+  expires_at: string | null;
+  expired: boolean;
+  granted_at: string;
+  reason: string;
+}
+
+/** `GET /api/orgs/:org/managed-usage` */
+export interface ManagedUsageResponse {
+  product: string;
+  meter: string;
+  /** The deployment switch (PARITY_MANAGED_EXECUTION). */
+  service_enabled: boolean;
+  /** Whether the workspace's plan includes managed execution. */
+  plan_includes: boolean;
+  plan: PlanId;
+  rate: { micro_usd_per_unit: number; unit: string; provisional: boolean };
+  /** UTC month, `YYYY-MM`. */
+  period: string;
+  resets_at: string;
+  /** Hard spending limit for the month. 0 = managed execution is off for this workspace. */
+  limit_micro_usd: number;
+  limit_source: 'default' | 'custom';
+  max_limit_micro_usd: number;
+  spent_micro_usd: number;
+  /** Held by runs in progress. */
+  held_micro_usd: number;
+  /** Promotional credits that can still be used. */
+  credits_micro_usd: number;
+  /** What a new run could still reserve. */
+  available_micro_usd: number;
+  max_run_seconds: number;
+  credits: UsageCreditDto[];
+}
+
+/** `GET /api/orgs/:org/managed-usage/runs/:run` */
+export interface RunCostResponse {
+  run_id: string;
+  product: string;
+  meter: string;
+  status: 'reserved' | 'settled' | 'released';
+  period: string;
+  rate_micro_usd: number;
+  reserved_units: number;
+  reserved_micro_usd: number;
+  billed_units: number;
+  /** Measured execution, in whole units. Differs from billed_units when a run is waived or capped. */
+  measured_units: number;
+  execution_ms: number | null;
+  /** Time spent queued. Never billed. */
+  queue_ms: number | null;
+  amount_micro_usd: number;
+  credit_micro_usd: number;
+  billable_micro_usd: number;
+  corrections_micro_usd: number;
+  net_billable_micro_usd: number;
+  waived: 'never_started' | 'platform_failure' | null;
+  /** Why the run cost what it cost, in a sentence. */
+  explanation: string;
+  reserved_at: string;
+  settled_at: string | null;
+  corrections: { id: string; micro_usd: number; reason: string; at: string }[];
+}
+
+export interface UsageStatementLineDto {
+  product: string;
+  meter: string | null;
+  kind: 'usage' | 'credits' | 'adjustment';
+  description: string;
+  units: number;
+  rate_micro_usd: number;
+  /** Signed: credits and refunds are negative. */
+  amount_micro_usd: number;
+  entries: number;
+}
+
+/** `GET /api/orgs/:org/managed-usage/statements/:period` */
+export interface UsageStatementResponse {
+  period: string;
+  status: 'open' | 'closed';
+  currency: 'USD';
+  lines: UsageStatementLineDto[];
+  usage_micro_usd: number;
+  credits_micro_usd: number;
+  adjustments_micro_usd: number;
+  total_micro_usd: number;
+  /** The total in whole cents (half up). Nothing is charged: live billing is not enabled. */
+  payable_cents: number;
+  rounding_micro_usd: number;
+  settlements: number;
+  waived: number;
+  /** Periods with a statement, newest first. */
+  periods: string[];
 }

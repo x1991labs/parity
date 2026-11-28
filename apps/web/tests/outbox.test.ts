@@ -76,10 +76,12 @@ describe('subscriptions', () => {
     expect(await query('SELECT 1 FROM parity.notification_subscriptions')).toHaveLength(0);
   });
 
-  test('Team plan only to subscribe; unsubscribing always works', async () => {
+  test('Pro or Team to subscribe; unsubscribing always works', async () => {
     const t = await subscribed();
     await t.sub(t.admin);
     await setPlan(t.org, 'pro');
+    expect((await t.sub(t.admin)).status).toBe(200);
+    await setPlan(t.org, 'free');
     const path = `/api/orgs/${t.org}/projects/${t.project.id}/notifications`;
     expect((await call('GET', path, { cookie: t.admin.cookie })).body).toMatchObject({ subscribed: true, available: false });
     expect((await t.sub(t.admin)).status).toBe(402);
@@ -164,14 +166,14 @@ describe('enqueue', () => {
     expect(sent).toHaveLength(2);
   });
 
-  test('no emails off the Team plan, and none for other projects', async () => {
+  test('no emails on the Free plan, and none for other projects', async () => {
     const t = await subscribed();
     await t.sub(t.admin);
     const other = await workspace('team');
     fakeProvider();
     await ingest(other.token.secret, makeReport());
     expect(await outbox()).toHaveLength(0);
-    await setPlan(t.org, 'pro');
+    await setPlan(t.org, 'free');
     await ingest(t.token.secret, makeReport());
     expect(await outbox()).toHaveLength(0);
   });
@@ -459,6 +461,7 @@ describe('cron endpoint', () => {
     expect(res.body).toEqual({
       outbox: { claimed: 1, sent: 1, retried: 0, failed: 0, deferred: 0, retry_at: null },
       purge: { runs_deleted: 0, orgs_purged: 0, blobs_purged: 0, audit_deleted: 0 },
+      usage: { reservations_released: 0 },
     });
     expect(sent).toHaveLength(1);
   });

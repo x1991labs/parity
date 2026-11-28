@@ -1,5 +1,6 @@
 import { clerkMiddleware } from '@clerk/nextjs/server';
 import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
+import { signUpRedirect } from './server/gates';
 
 /**
  * Clerk runs here only when Clerk is the identity provider — the same rule as
@@ -15,6 +16,9 @@ function clerkEnabled(): boolean {
 }
 
 export default function proxy(request: NextRequest, event: NextFetchEvent) {
+  // The public-registration gate: while it is shut the sign-up page is not served.
+  const redirect = signUpRedirect(request.nextUrl.pathname, process.env);
+  if (redirect) return NextResponse.redirect(new URL(redirect, request.url));
   return clerkEnabled() ? clerk(request, event) : NextResponse.next();
 }
 

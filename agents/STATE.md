@@ -13,8 +13,13 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   Windows runners. `x1991labs/parity-action` and `x1991labs/homebrew-tap` exist, **private**,
   placeholder only. Nothing is published. Waiting on the founder for the signing key
   (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
-- Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
-  drill). Nothing provisioned.
+- Phase 4 (production workspace): procedures written and rehearsed locally; **nothing
+  provisioned, no migration applied to any remote database.** Read `docs/operations/README.md`.
+  Environment separation check (`npm run env:check -- staging|production`, refuses today because
+  neither exists), migrations with a staging gate (`npm run db:migrate:env`), readiness endpoint
+  (`GET /api/health/ready`), rollback and forward-fix procedure, monitoring specification (no alert
+  is configured anywhere), restore drill at 100,000 runs. Check: `scripts/rehearse-migrations.sh`
+  and `scripts/restore-drill.sh --synthetic 100000` in `apps/web`, against a local PostgreSQL.
 - Phase 5 (managed execution): **specification revision 2 only.** The owner ruled that read-only
   execution is not enough and nothing customer-controlled is reachable until the outbound path
   is verified. Recommended path is an executor outside Cloudflare, which needs approval. No code.
@@ -32,7 +37,17 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
 - Held-out results (2026-11-28) are in `REMEDIATION.md`. Worst finding, **not fixed**: two
   identical Directus installations are reported as changed on every run, because pre-existing
   per-instance random ids are not paired. httpbin was never completed.
-- Phase 6: not started. Pricing direction: Free, Pro $9.99/month for one user, Team per seat.
+- Phase 6: usage accounting for managed execution is built (`apps/web/src/server/usage-ledger.ts`,
+  migration `20261128200000_x1991_usage_ledger`, 62 tests) and **nothing calls it**: there is no
+  executor, the gate `PARITY_MANAGED_EXECUTION` is shut, and it has no Stripe dependency by design
+  (a test pins that — do not import billing code into it). Rate 50 micro-dollars per runner-second,
+  provisional, not benchmarked. Plans in `server/entitlements.ts` follow the owner's definitions;
+  `NAMED_ENTITLEMENTS` there says which named entitlements have nothing behind them (six). No live
+  billing.
+- Four release gates in `apps/web/src/server/gates.ts` (registration, uploads, managed execution,
+  live billing). A deployed build starts with all four shut: **a production deploy now needs
+  `PARITY_UPLOADS=1` and `PARITY_PUBLIC_REGISTRATION=1` (or an allowlist) set on purpose**, and
+  `PARITY_ENVIRONMENT`. Development defaults are unchanged.
 
 Things learned the hard way in this programme
 
@@ -46,7 +61,16 @@ Things learned the hard way in this programme
 - Docker on this machine resolves names unreliably; pass `--dns 1.1.1.1`
   (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
   with the Docker VM; mount paths under the home directory.
-- Migration `20261128190000_parity_run_coverage` is in the repository and **applied nowhere**.
+- Migrations `20261128190000_parity_run_coverage` and `20261128200000_x1991_usage_ledger` are in
+  the repository and **applied nowhere**. Adding a migration: also add its name to
+  `apps/web/src/server/ops/schema.ts` (a test fails otherwise), and keep it additive.
+- The Docker VM on this machine has almost no free disk (about 220 MB on 28 November; 58 GB of
+  other projects' images). A production-sized PostgreSQL does not fit in a container volume: put
+  the data directory on the host (`-v ~/somewhere:/var/lib/postgresql/data -e PGDATA=…/pgdata`).
+  Filling that disk affects every container on the machine.
+- The pricing page (`components/site/pricing-data.ts`) and the project settings string "Part of
+  the Team plan." still describe notifications as Team; in code they are Pro and Team since the
+  owner's plan definitions. The design is frozen, so they were left: ask before changing.
 - amd64-only container images do not run on this machine (no emulation). Use multi-arch images.
 - The hosted suite runs on real Postgres with `PARITY_TEST_DATABASE_URL=… npx vitest run
   --no-file-parallelism`. Without that flag it fails wholesale and means nothing. Port 55439 on

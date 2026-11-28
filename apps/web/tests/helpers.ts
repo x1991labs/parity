@@ -119,6 +119,10 @@ export async function call<T = any>(method: string, path: string, options: CallO
 }
 
 const TABLES = [
+  // x1991.usage_rates is deliberately not here: it carries the seeded rate.
+  'x1991.usage_open_reservations',
+  'x1991.usage_ledger',
+  'x1991.usage_accounts',
   'parity.usage_counters',
   'parity.org_usage',
   'parity.audit_log',
