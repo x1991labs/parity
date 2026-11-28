@@ -205,8 +205,58 @@ reported; the engine is not changed in response within the same piece of work, a
 that is later fixed against is retired from this set and replaced. Regression detection is
 measured by injecting generic faults (a dropped member, a changed type or value, a member set to
 null, a shortened list, a changed status) into the candidate's answers through a proxy, on
-endpoints and fields chosen by a seeded random draw. Results are in the next section once the run
-completes.
+endpoints and fields chosen by a seeded random draw.
+
+#### Results, 28 November 2026 (single pass, engine not changed afterwards)
+
+Eight comparisons of two identical instances and twenty fault draws per application. Raw output:
+`tests/heldout/results-2026-11-28.json`. **Three applications, one pass, local containers: this is
+a first reading, not a statement of general accuracy.**
+
+| | Directus, as found | Directus, description fetched with the token | PostgREST |
+|---|---|---|---|
+| Description discovered | Yes, but only the 10 public operations | No (by hand) | No (served at the root address) |
+| Commands · lines written by hand | 2 · 3 | 3 · 4 | 3 · 1 |
+| Scenarios · requests | 24 · 68 | 392 · 1151 | 134 · 322 |
+| Operations answered successfully | 2 of 5 | 22 of 43 | 6 of 11 |
+| Matched: success / expected error / unsettled error / unexpected error | 8 / 4 / 4 / 4 | 143 / 76 / 39 / 30 | 35 / 47 / 39 / 13 |
+| Inconclusive | 4 | 79 | 0 |
+| **Identical runs reporting a change** | **0 of 8** | **8 of 8** | **0 of 8** |
+| Injected faults detected | 17 of 17 (1 route) | 15 of 19 (13 routes) | 11 of 11 (2 routes) |
+| Median seconds per run | 0.1 | 1.3 | 0.1 |
+
+What it shows:
+
+- **A false positive on every run of the fuller Directus comparison.** 25 scenarios on `/users`,
+  `/users/me`, `/roles` and `/settings` differ between two identical installations because each
+  generates its own random identifiers (user, role, policy and project ids) at first start. The
+  engine correlates identifiers it sees created during a run; it has no rule for identifiers that
+  existed before the run and differ consistently between the two sides. A user would have to
+  write ignore rules by hand. **This is the most important defect found by either third-party
+  set, and it is not fixed.**
+- **The four missed faults** follow from it or from randomness: two shortened lists and one changed
+  value (`$.data.role`) sat in scenarios that were already reported as changed, so the injected
+  fault added nothing visible; one dropped member on `/utils/random/string` was reported
+  inconclusive, which is the honest answer for a random endpoint but is still not a detection.
+- **Fault coverage is narrow where successful coverage is narrow.** On Directus as found and on
+  PostgREST every applicable fault was caught, but they landed on one and two routes. 9 of 20
+  draws on PostgREST had nowhere to apply.
+- **Discovery misses common locations**: a description served at the root address (PostgREST) and
+  one that is only complete for an authenticated caller (Directus). The second is silent: the
+  user is told ten operations were found and has no reason to suspect there are more.
+- **79 inconclusive** scenarios on Directus are mostly `403` answers to made-up identifiers: the
+  engine cannot tell "forbidden" from "does not exist" and says so.
+- Half or fewer of the operations got a successful answer in every case.
+
+Kong's httpbin was not completed: its delay endpoints make one run take about 54 seconds, and the
+full measurement was lost to faults in the measuring proxy three times. An early two-repeat smoke
+run (description not discovered at `/spec.json`, 190 scenarios, 44 of 73 operations answered
+successfully) is not counted as a result.
+
+Follow-ups, **not started** (each one retires the application that showed it from this set):
+consistent pairing of pre-existing identifiers that differ between the two sides; discovery at
+the root address and `/spec.json`; discovery with the configured credential and a warning when
+the description looks partial.
 
 ## Phase 4 — production workspace
 

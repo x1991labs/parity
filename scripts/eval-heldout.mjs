@@ -189,7 +189,7 @@ function proxy(upstream, state) {
           });
         },
       );
-      forward.on('error', () => res.writeHead(502).end());
+      forward.on('error', () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
       forward.end(Buffer.concat(chunks));
     });
   });

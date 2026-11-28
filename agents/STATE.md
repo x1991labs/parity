@@ -29,6 +29,9 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   engine was changed because of it); `scripts/eval-heldout.mjs` is held out. **Never change the
   engine in response to the held-out set in the same piece of work.** If you fix something it
   showed, retire that application from the set and add a new one.
+- Held-out results (2026-11-28) are in `REMEDIATION.md`. Worst finding, **not fixed**: two
+  identical Directus installations are reported as changed on every run, because pre-existing
+  per-instance random ids are not paired. httpbin was never completed.
 - Phase 6: not started. Pricing direction: Free, Pro $9.99/month for one user, Team per seat.
 
 Things learned the hard way in this programme

@@ -1,0 +1,189 @@
+[
+  {
+    "name": "directus",
+    "what": "Directus 11 (Node, OpenAPI 3 behind authentication, static bearer token, relations and paging). Read-only",
+    "discovered": "OpenAPI at /server/specs/oas, 10 operations",
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 3,
+    "notes": [],
+    "scenarios": 24,
+    "requests": 68,
+    "matched": {
+      "success": 8,
+      "expected_error": 4,
+      "unsettled_error": 4,
+      "unexpected_error": 4
+    },
+    "inconclusive": 4,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 5,
+    "operations_reached_on_success": 2,
+    "identical_runs": 8,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 0.1,
+    "faults": {
+      "injected": 17,
+      "not_applicable": 3,
+      "detected": 17,
+      "missed": [],
+      "distinct_routes": 1,
+      "by_kind": {
+        "drop_field": "4 of 4",
+        "type_change": "1 of 1",
+        "value_change": "6 of 6",
+        "null_field": "1 of 1",
+        "array_truncate": "4 of 4",
+        "status_change": "1 of 1"
+      }
+    },
+    "routes_answering_json": 1
+  },
+  {
+    "name": "directus-full",
+    "what": "Directus 11 again, with the full description fetched by hand using the token (what an informed user would do). Read-only",
+    "discovered": "not discovered",
+    "commands": [
+      "parity init --no-discover",
+      "curl -H \"Authorization: Bearer …\" $BASELINE/server/specs/oas > openapi.json",
+      "parity compare"
+    ],
+    "lines_by_hand": 4,
+    "notes": [
+      "full description fetched with the token"
+    ],
+    "scenarios": 392,
+    "requests": 1151,
+    "matched": {
+      "success": 143,
+      "expected_error": 76,
+      "unsettled_error": 39,
+      "unexpected_error": 30
+    },
+    "inconclusive": 79,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 43,
+    "operations_reached_on_success": 22,
+    "identical_runs": 8,
+    "identical_runs_reporting_a_change": 8,
+    "reported_as_changed_when_identical": {
+      "GET /users · valid request": 8,
+      "GET /users · query parameter `limit` is very large": 8,
+      "GET /users · query parameter `limit` is negative": 8,
+      "GET /users · query parameter `offset` is 0": 8,
+      "GET /users · query parameter `filter` is an empty string": 8,
+      "GET /users · query parameter `meta` is an empty string": 8,
+      "GET /users · query parameter `search` is an empty string": 8,
+      "GET /users/me · valid request": 8,
+      "GET /users/me · valid request, seeded sample 1": 8,
+      "GET /users/me · query parameter `meta` is an empty string": 8,
+      "GET /roles · valid request": 8,
+      "GET /roles · query parameter `limit` is very large": 8,
+      "GET /roles · query parameter `limit` is negative": 8,
+      "GET /roles · query parameter `offset` is 0": 8,
+      "GET /roles · query parameter `page` is 0": 8,
+      "GET /roles · query parameter `filter` is an empty string": 8,
+      "GET /roles · query parameter `meta` is an empty string": 8,
+      "GET /roles · query parameter `search` is an empty string": 8,
+      "GET /settings · valid request": 8,
+      "GET /settings · query parameter `limit` is very large": 8,
+      "GET /settings · query parameter `limit` is negative": 8,
+      "GET /settings · query parameter `limit` is 0": 8,
+      "GET /settings · query parameter `offset` is 0": 8,
+      "GET /settings · query parameter `page` is 0": 8,
+      "GET /settings · query parameter `meta` is an empty string": 8
+    },
+    "seconds_per_run_median": 1.3,
+    "faults": {
+      "injected": 19,
+      "not_applicable": 1,
+      "detected": 15,
+      "missed": [
+        {
+          "route": "GET /settings",
+          "kind": "array_truncate",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /users/me",
+          "kind": "value_change",
+          "field": "$.data.role",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /utils/random/string",
+          "kind": "drop_field",
+          "field": "$.data",
+          "inconclusive": 3
+        },
+        {
+          "route": "GET /roles",
+          "kind": "array_truncate",
+          "inconclusive": 1
+        }
+      ],
+      "distinct_routes": 13,
+      "by_kind": {
+        "drop_field": "3 of 4",
+        "type_change": "1 of 1",
+        "value_change": "3 of 4",
+        "null_field": "1 of 1",
+        "array_truncate": "2 of 4",
+        "status_change": "5 of 5"
+      }
+    },
+    "routes_answering_json": 16
+  },
+  {
+    "name": "postgrest",
+    "what": "PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes",
+    "discovered": "not discovered",
+    "commands": [
+      "parity init",
+      "curl $BASELINE/ > openapi.json",
+      "parity compare"
+    ],
+    "lines_by_hand": 1,
+    "notes": [
+      "description not discovered (it is served at the root address)"
+    ],
+    "scenarios": 134,
+    "requests": 322,
+    "matched": {
+      "success": 35,
+      "expected_error": 47,
+      "unsettled_error": 39,
+      "unexpected_error": 13
+    },
+    "inconclusive": 0,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 11,
+    "operations_reached_on_success": 6,
+    "identical_runs": 8,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 0.1,
+    "faults": {
+      "injected": 11,
+      "not_applicable": 9,
+      "detected": 11,
+      "missed": [],
+      "distinct_routes": 2,
+      "by_kind": {
+        "drop_field": "2 of 2",
+        "type_change": "1 of 1",
+        "value_change": "1 of 1",
+        "null_field": "3 of 3",
+        "array_truncate": "0 of 0",
+        "status_change": "4 of 4"
+      }
+    },
+    "routes_answering_json": 3
+  }
+]
