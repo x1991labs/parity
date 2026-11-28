@@ -2,12 +2,14 @@
 //
 //     node scripts/package-shop-api-example.mjs
 //
-// Output: dist/parity-shop-api-example-<version>.tar.gz and its .sha256.
+// Output: apps/web/public/downloads/parity-shop-api-example-<version>.tar.gz and its
+// .sha256, which the website serves at /downloads/. Both files are committed; run this
+// again whenever the example changes.
 //
 // The archive contains the example service, its OpenAPI document, its Parity
 // configuration and scenarios, and nothing else. Parity itself is proprietary:
 // this script copies an explicit allowlist and then refuses to finish if any
-// packaged file points into the product's source tree. It publishes nothing.
+// packaged file points into the product's source tree. Only the example is MIT-licensed.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -55,7 +57,7 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-const dist = join(root, 'dist');
+const dist = join(root, 'apps/web/public/downloads');
 mkdirSync(dist, { recursive: true });
 const archive = join(dist, `${name}.tar.gz`);
 execFileSync('tar', ['-czf', archive, '-C', stage, name], { env: { ...process.env, COPYFILE_DISABLE: '1' } });

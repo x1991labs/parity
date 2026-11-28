@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Compare two versions of the Shop API example, read the result, find the seeded regression and open the HTML report — in about five minutes.
+description: Download the Shop API example, run its two versions, and follow the comparison Parity makes between them.
 section: Get started
 order: 1
 ---
@@ -9,36 +9,36 @@ order: 1
 
 This walk-through uses the **Shop API** example: one small Node.js service that can start as a `baseline` or as a `candidate` with deliberately seeded differences. You will run both, compare them, and read what Parity reports.
 
-> **Pre-release.** Parity is proprietary software and is not distributed publicly yet. This page describes how it works today; the [interactive demo](https://parity.x1991labs.com/demo) shows the same run without installing anything.
+> **Pre-release.** The Parity CLI is proprietary and **is not publicly distributed yet**, so the `parity` commands below cannot be run by the public today. The Shop API example is available now: you can download and run both versions of the service, and the [interactive demo](https://parity.x1991labs.com/demo) shows the comparison this page describes.
 
-You need the `parity` CLI, Node.js 22 or newer (to run the example service), and three terminals.
+You need Node.js 22 or newer (to run the example service) and three terminals. The steps from 3 onwards also need the `parity` CLI.
 
-## 1. Check the CLI
+## 1. Download the example
 
-Check that it is on your `PATH`:
+The example is a standalone archive under the MIT licence. Parity itself is not part of it.
 
 ```bash
-parity --version
+curl -LO https://parity.x1991labs.com/downloads/parity-shop-api-example-0.1.0.tar.gz
+curl -LO https://parity.x1991labs.com/downloads/parity-shop-api-example-0.1.0.tar.gz.sha256
+shasum -a 256 -c parity-shop-api-example-0.1.0.tar.gz.sha256
+tar -xzf parity-shop-api-example-0.1.0.tar.gz
+cd parity-shop-api-example-0.1.0
 ```
 
-```text
-parity 0.1.0
-```
-
-See [Installation](./installation.md) for how the CLI is distributed.
+On Linux, use `sha256sum -c` in place of `shasum -a 256 -c`.
 
 ## 2. Start the two versions
 
-From the directory that contains the example, start the baseline in one terminal:
+In the example directory, start the baseline in one terminal:
 
 ```bash
-node examples/shop-api/server.mjs --variant baseline --port 8080
+node server.mjs --variant baseline --port 8080
 ```
 
 and the candidate in another:
 
 ```bash
-node examples/shop-api/server.mjs --variant candidate --port 8081
+node server.mjs --variant candidate --port 8081
 ```
 
 The candidate prints the differences it was started with:
@@ -52,10 +52,9 @@ Both keep their state in memory. Restart them to get a clean slate.
 
 ## 3. Check the configuration
 
-The example has a ready-made [`parity.yaml`](../examples/shop-api/parity.yaml). In a third terminal:
+The example has a ready-made `parity.yaml`. Once you have the CLI ([Installation](./installation.md) describes how it will be distributed), in a third terminal:
 
 ```bash
-cd examples/shop-api
 parity validate
 ```
 
@@ -126,7 +125,7 @@ The three outcomes and every reason code are described in [Comparison rules](./c
 
 ## 6. Find the seeded regression
 
-Look at **Order lifecycle with discount**. The workflow ([`tests/parity/order-lifecycle.yaml`](../examples/shop-api/tests/parity/order-lifecycle.yaml)) creates a customer and an order, applies a discount code and reads the order back. These are its last three steps:
+Look at **Order lifecycle with discount**. The workflow (`tests/parity/order-lifecycle.yaml`) creates a customer and an order, applies a discount code and reads the order back. These are its last three steps:
 
 ```yaml
 steps:

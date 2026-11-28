@@ -1,0 +1,8 @@
+# Headers for files served straight from Workers static assets (they do not pass
+# through the application, so next.config.ts headers do not reach them).
+/downloads/*
+  X-Content-Type-Options: nosniff
+  Cache-Control: public, max-age=300
+
+/downloads/*.sha256
+  Content-Type: text/plain; charset=utf-8

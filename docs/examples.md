@@ -7,19 +7,21 @@ order: 3
 
 # The Shop API example
 
-`examples/shop-api` is a small, dependency-free Node.js service used throughout this documentation, by the end-to-end tests and by the [interactive demo](https://parity.x1991labs.com/demo). It is demonstration software: one file, state in memory, not something to deploy.
+The Shop API is a small, dependency-free Node.js service used throughout this documentation, by the end-to-end tests and by the [interactive demo](https://parity.x1991labs.com/demo). It is demonstration software: one file, state in memory, not something to deploy.
+
+It can be downloaded on its own, under the MIT licence: [parity-shop-api-example-0.1.0.tar.gz](https://parity.x1991labs.com/downloads/parity-shop-api-example-0.1.0.tar.gz) ([SHA-256](https://parity.x1991labs.com/downloads/parity-shop-api-example-0.1.0.tar.gz.sha256)). Parity itself is proprietary and is not part of the archive.
 
 One codebase starts in two behaviours:
 
 ```bash
-node examples/shop-api/server.mjs --variant baseline --port 8080
-node examples/shop-api/server.mjs --variant candidate --port 8081
+node server.mjs --variant baseline --port 8080
+node server.mjs --variant candidate --port 8081
 ```
 
 `baseline` is the reference implementation. `candidate` is "the next release": the same service with nine seeded differences switched on. Each difference is a flag, so you can also start a baseline with only some of them:
 
 ```bash
-node examples/shop-api/server.mjs --variant baseline --port 8081 --flags duplicate_payments,discount_not_persisted
+node server.mjs --variant baseline --port 8081 --flags duplicate_payments,discount_not_persisted
 ```
 
 ## What is in the directory

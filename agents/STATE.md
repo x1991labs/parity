@@ -39,8 +39,13 @@ usability problem is identified.
 - Diff tints name the side (`--x-side-baseline` ink, `--x-side-candidate` violet), never
   red/green: a candidate value is not correct because it is new.
 - `node scripts/package-shop-api-example.mjs` builds the standalone Shop API example
-  (`dist/`, MIT-licensed, allowlisted files, refuses to package anything that points into the
-  product tree). Nothing is published; the licence choice needs the owner's confirmation.
+  into `apps/web/public/downloads/` (served at `/downloads/`, archive and `.sha256` committed).
+  The owner approved MIT **for this example only**; all Parity product code stays proprietary.
+  The script copies an allowlist and refuses to package anything that points into the product
+  tree. Re-run it whenever `examples/shop-api` changes.
+- The owner accepted the limits documented in `apps/web/PERFORMANCE.md` for now.
+- **Design is frozen after this deployment.** Next is a product readiness and usability audit
+  (owner's prompt), before any new functionality.
 
 
 - **Homepage redesign and workspace copy pass.** Uncommitted in the working tree; the live
