@@ -196,7 +196,14 @@ for (const api of APIS) {
     let flaky = same.report.summary.changed > 0 ? 1 : 0;
     for (let i = 1; i < REPEATS; i += 1) {
       const again = await run([]);
-      if (!again.report || again.report.summary.changed > 0) flaky += 1;
+      if (!again.report || again.report.summary.changed > 0) {
+        flaky += 1;
+        for (const scenario of again.report?.scenarios ?? []) {
+          if (scenario.outcome !== 'changed') continue;
+          const lines = scenario.steps.flatMap((step) => step.differences.map((d) => `    ${step.name}: ${d.message}`));
+          console.error(`${api.name} · ${variant}: identical versions reported a change in "${scenario.name}"\n${lines.join('\n')}\n    ${scenario.reason ?? ''}`);
+        }
+      }
     }
     const noise = await run([api.noise]);
     const found = [];
@@ -230,11 +237,11 @@ for (const api of APIS) {
   }
 }
 
-console.log('| API | Scenarios from | Commands · lines by hand | First result | Scenarios | Operations reached | Matched: success / expected error / not exercised | False positives: identical / ids only | Identical runs reporting a change | Regressions found |');
+console.log('| API | Scenarios from | Commands · lines by hand | First result | Scenarios | Operations reached | Matched: success / expected error / edge-case error / not exercised | False positives: identical / ids only | Identical runs reporting a change | Regressions found |');
 console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---:|');
 for (const row of rows) {
   console.log(
-    `| ${row.api} (${row.shape}) | ${row.variant} | ${row.commands.length} · ${row.manual_lines} | ${row.seconds_to_first_result} s | ${row.scenarios} | ${row.operations_reached} of ${row.operations} | ${row.matched.success} / ${row.matched.expected_error} / ${row.matched.unexpected_error} | ${row.false_positives_identical} / ${row.false_positives_ids_only} | ${row.identical_runs_reporting_a_change} | ${row.regressions_found} of ${row.regressions} |`,
+    `| ${row.api} (${row.shape}) | ${row.variant} | ${row.commands.length} · ${row.manual_lines} | ${row.seconds_to_first_result} s | ${row.scenarios} | ${row.operations_reached} of ${row.operations} | ${row.matched.success} / ${row.matched.expected_error} / ${row.matched.unsettled_error ?? 0} / ${row.matched.unexpected_error} | ${row.false_positives_identical} / ${row.false_positives_ids_only} | ${row.identical_runs_reporting_a_change} | ${row.regressions_found} of ${row.regressions} |`,
   );
 }
 for (const row of rows) {

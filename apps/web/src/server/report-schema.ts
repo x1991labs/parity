@@ -118,6 +118,7 @@ export const reportSchema = z.looseObject({
     dry_run: z.boolean(),
     baseline: environment,
     candidate: environment,
+    shared: z.enum(['full', 'differences', 'outline']).optional(),
     git: z
       .looseObject({
         repository: str(300).optional(),
@@ -136,7 +137,16 @@ export const reportSchema = z.looseObject({
     skipped: count,
     differences: count,
     requests: count,
+    matched: z
+      .looseObject({ success: count, expected_error: count, unsettled_error: count.optional(), unexpected_error: count })
+      .optional(),
   }),
+  state: z
+    .looseObject({
+      status: z.enum(['not_needed', 'prepared', 'equivalent', 'differs', 'failed', 'not_verified']),
+      message: str(2000).optional(),
+    })
+    .optional(),
   policy: z.looseObject({
     unexpected_changes: action,
     environment_errors: action,

@@ -3,7 +3,7 @@
  * `RunSource` interface, not on where the data comes from: the hosted API and
  * the public demo (fixture reports, no account) are two implementations.
  */
-import type { Difference, Outcome, PolicyResult, ReasonCode, Report, ScenarioResult, ScenarioSource, Summary } from '@x1991/parity-report';
+import type { Difference, Outcome, PolicyResult, ReasonCode, Report, ScenarioResult, ScenarioSource, StateStatus, Summary } from '@x1991/parity-report';
 import type { Tone } from '@x1991/ui';
 
 export type Classification = 'unreviewed' | 'regression' | 'intentional' | 'nondeterministic';
@@ -76,6 +76,42 @@ export interface RunMeta {
   workflowRunUrl?: string;
   violations: string[];
   warnings: string[];
+  /** Whether both environments started from the same state. Absent when the run did not say. */
+  state?: { status: StateStatus; message?: string };
+  /** How much of the responses the uploaded copy carries. */
+  shared?: 'full' | 'differences' | 'outline';
+}
+
+/** How the unchanged scenarios break down, in the CLI's words. Empty when every one matched on success. */
+export function matchedBreakdown(summary: Summary): string | undefined {
+  const m = summary.matched;
+  if (!m || summary.unchanged === 0) return undefined;
+  const unsettled = m.unsettled_error ?? 0;
+  if (m.expected_error === 0 && unsettled === 0 && m.unexpected_error === 0) return undefined;
+  const parts = [`${m.success} on a successful response`];
+  if (m.expected_error > 0) parts.push(`${m.expected_error} on an expected error`);
+  if (unsettled > 0) parts.push(`${unsettled} on an edge-case error (validity not settled)`);
+  if (m.unexpected_error > 0) parts.push(`${m.unexpected_error} on an unexpected error (not exercised)`);
+  return parts.join(' · ');
+}
+
+/** One line on the starting state, in the CLI's words. */
+export function stateLine(state: RunMeta['state']): string | undefined {
+  if (!state) return undefined;
+  switch (state.status) {
+    case 'not_needed':
+      return undefined;
+    case 'prepared':
+      return 'Prepared (reset and seed ran on both environments; not verified by a probe)';
+    case 'equivalent':
+      return 'The same on the configured probes (state they do not read was not compared)';
+    case 'differs':
+      return 'Differs (verify probes returned different answers)';
+    case 'failed':
+      return `Could not be prepared — ${state.message ?? 'a step failed'}`;
+    case 'not_verified':
+      return 'Not verified (scenarios change state; nothing resets, seeds or checks it)';
+  }
 }
 
 export interface ScenarioDetail {
@@ -239,6 +275,8 @@ export function runMetaFromReport(report: Report, id = report.run.id): RunMeta {
     workflowRunUrl: report.run.git?.workflow_run_url,
     violations: policy.violations,
     warnings: policy.warnings ?? [],
+    state: report.state ? { status: report.state.status, message: report.state.message } : undefined,
+    shared: report.run.shared,
   };
 }
 

@@ -4,7 +4,7 @@
  * Authenticated by a project token; a token can only ever write to its own
  * project. Idempotent on (project_id, report.run.id).
  */
-import type { IngestResponse } from '../lib/api-types.ts';
+import type { IngestResponse, RunCoverage } from '../lib/api-types.ts';
 import { capture } from './adapters/analytics/index.ts';
 import { rateLimit } from './adapters/ratelimit/index.ts';
 import { ArtifactPacker, artifactPrefix, deleteArtifacts, enqueueBlobPurge, writeArtifacts, type PackedArtifacts } from './artifacts.ts';
@@ -100,6 +100,64 @@ function redactMembers(value: unknown, depth = 0): { value: unknown; changed: bo
   return { value: out, changed };
 }
 
+/**
+ * Values that are credentials by their shape, as in the engine: a private key, a JSON Web
+ * Token, the key formats of well-known providers, and whatever follows `Bearer ` or `Basic `.
+ * Publishable identifiers (`pk_live_…`) are not secrets and are not matched.
+ */
+const CREDENTIAL_SHAPES: RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  /(?<![\w.-])eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)?/g,
+  /(?<![\w.-])(?:github_pat_|gh[pousr]_)[A-Za-z0-9_-]{30,}/g,
+  /(?<![\w.-])glpat-[A-Za-z0-9_-]{20,}/g,
+  /(?<![\w.-])(?:sk|rk)_(?:live|test)_[A-Za-z0-9_-]{16,}/g,
+  /(?<![\w.-])whsec_[A-Za-z0-9_-]{16,}/g,
+  /(?<![\w.-])xox[baprs]-[A-Za-z0-9_-]{20,}/g,
+  /(?<![\w.-])sk-ant-[A-Za-z0-9_-]{20,}/g,
+  /(?<![\w.-])sk-(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}/g,
+  /(?<![\w.-])npm_[A-Za-z0-9_-]{36,}/g,
+  /(?<![\w.-])shpat_[A-Za-z0-9_-]{32,}/g,
+  /(?<![\w.-])AIza[A-Za-z0-9_-]{35,}/g,
+  /(?<![\w.-])A[KS]IA[A-Z0-9]{16}(?![A-Za-z0-9])/g,
+];
+const CREDENTIAL_SCHEME = /(?<![A-Za-z0-9])((?:bearer|basic) )[A-Za-z0-9_.~+/=-]{16,}/gi;
+
+export function scrubCredentialShapes(text: string): string {
+  if (text.length < 20) return text;
+  let out = text.replace(CREDENTIAL_SCHEME, `$1${REDACTED}`);
+  for (const shape of CREDENTIAL_SHAPES) out = out.replace(shape, REDACTED);
+  return out;
+}
+
+/** Scrubs credential-shaped text from every string of a JSON value. Returns whether anything changed. */
+function scrubShapes(value: unknown, depth = 0): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    const scrubbed = scrubCredentialShapes(value);
+    return { value: scrubbed, changed: scrubbed !== value };
+  }
+  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
+  let changed = false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const result = scrubShapes(value[i], depth + 1);
+      if (result.changed) {
+        value[i] = result.value;
+        changed = true;
+      }
+    }
+    return { value, changed };
+  }
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    const result = scrubShapes(object[key], depth + 1);
+    if (result.changed) {
+      object[key] = result.value;
+      changed = true;
+    }
+  }
+  return { value, changed };
+}
+
 /** The last member name of a JSONPath such as `$.account.api_key` or `$['api key']`. */
 function lastMember(path: string): string | undefined {
   const match = /(?:\.([A-Za-z_][\w-]*)|\['((?:[^'\\]|\\.)*)'\])(?:\[\d+\])*$/.exec(path);
@@ -149,6 +207,14 @@ function sanitizeScenario(scenario: Scenario): void {
           changed = true;
         }
       }
+      for (const side of ['baseline', 'candidate'] as const) {
+        if (!(side in difference)) continue;
+        const result = scrubShapes(difference[side]);
+        if (result.changed) {
+          difference[side] = result.value as never;
+          changed = true;
+        }
+      }
       // The message was written from the original values and may quote them; it cannot be
       // rebuilt here the way the engine does, so it says less.
       if (changed) difference.message = `\`${difference.path}\` differs (some values redacted).`;
@@ -161,6 +227,8 @@ function sanitizeScenario(scenario: Scenario): void {
       }
     }
   }
+  // Last, every remaining string of the scenario: names, URLs, bodies, notes, messages.
+  scrubShapes(scenario);
 }
 
 function stripBodies(exchange: Exchange | undefined): void {
@@ -287,6 +355,28 @@ export interface IngestResult {
  * organisation is not in the path — the workspace is the viewer's active
  * Clerk organisation.
  */
+/**
+ * What the run showed, for the run row: how the unchanged scenarios break down, whether the
+ * starting state was the same, and how much of the responses this copy carries. The breakdown
+ * is kept only when it adds up to `unchanged`; a sender cannot make a run look better
+ * exercised than its own total says.
+ */
+export function runCoverage(report: {
+  run: { shared?: 'full' | 'differences' | 'outline' };
+  summary: { unchanged: number; matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number } };
+  state?: { status: string; message?: string };
+}): RunCoverage | null {
+  const coverage: RunCoverage = {};
+  const m = report.summary.matched;
+  if (m) {
+    const matched = { success: m.success, expected_error: m.expected_error, unsettled_error: m.unsettled_error ?? 0, unexpected_error: m.unexpected_error };
+    if (matched.success + matched.expected_error + matched.unsettled_error + matched.unexpected_error === report.summary.unchanged) coverage.matched = matched;
+  }
+  if (report.state) coverage.state = { status: report.state.status as never, ...(report.state.message ? { message: scrubCredentialShapes(report.state.message) } : {}) };
+  if (report.run.shared) coverage.shared = report.run.shared;
+  return Object.keys(coverage).length > 0 ? coverage : null;
+}
+
 export function runUrl(origin: string, projectSlug: string, runId: string): string {
   return `${origin}/app/projects/${encodeURIComponent(projectSlug)}/runs/${runId}`;
 }
@@ -505,9 +595,10 @@ async function ingestParsedReport(auth: TokenAuth, raw: unknown, options: Ingest
                                 candidate_url, candidate_revision, pull_request, repository, ref, workflow_run_url,
                                 config_fingerprint, tool_version, started_at, finished_at, duration_ms, cancelled, dry_run,
                                 policy, comparison, token_id, created_at, artifact_prefix, chunk_count, artifact_bytes,
-                                data_key_id, org_id, scenario_rows)
+                                data_key_id, org_id, scenario_rows, coverage)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-               $24, $25, $26, $27, $28, $29, $30, $31::jsonb, $32::jsonb, $33, $34, $35, $36, $37, $38, $39, $40)
+               $24, $25, $26, $27, $28, $29, $30, $31::jsonb, $32::jsonb, $33, $34, $35, $36, $37, $38, $39, $40,
+               $41::jsonb)
        ON CONFLICT (project_id, report_run_id) DO NOTHING`,
       [
         runId,
@@ -550,6 +641,7 @@ async function ingestParsedReport(auth: TokenAuth, raw: unknown, options: Ingest
         packed.keyId,
         org.id,
         scenarioCount,
+        jsonb(runCoverage(report)),
       ],
     );
     if (inserted === 0) return false;

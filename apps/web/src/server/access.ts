@@ -9,7 +9,7 @@
  * indistinguishable from one that does not exist: both are 404.
  */
 import type { ComparisonConfig, PolicyResult } from '@x1991/parity-report';
-import type { AuthMode, PolicySettings, ProjectEnvironments, Role, UserDto } from '../lib/api-types.ts';
+import type { AuthMode, PolicySettings, ProjectEnvironments, Role, RunCoverage, UserDto } from '../lib/api-types.ts';
 import { getIdentityProvider, type IdentitySession } from './adapters/identity/index.ts';
 import { maybeOne } from './db.ts';
 import { defaultRoleFor } from './entitlements.ts';
@@ -121,6 +121,7 @@ export interface RunRow {
   org_id: string | null;
   /** Scenario rows stored for this run (counted by the server, unlike `total`). */
   scenario_rows: number;
+  coverage: RunCoverage | null;
 }
 
 export interface OrgAccess {

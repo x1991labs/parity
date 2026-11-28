@@ -3,8 +3,59 @@
 //! Nothing in the engine requires this. The hosted service receives results;
 //! it never receives credentials for, or network access to, the APIs under test.
 
-use crate::report::Report;
+use crate::redact::REDACTED;
+use crate::report::{Disclosure, Exchange, Report};
+use serde_json::Value;
 use std::time::Duration;
+
+/// The copy of a report that leaves the machine.
+///
+/// Redaction recognises secrets by name, by known value and by shape, and none of those is
+/// proof that a response holds nothing sensitive. So the default is not to send what was not
+/// needed: the differences are sent, the bodies and headers they were found in are not.
+pub fn disclose(report: &Report, level: Disclosure) -> Report {
+    let mut out = report.clone();
+    out.run.shared = Some(level);
+    if level == Disclosure::Full {
+        return out;
+    }
+    let exchange = |exchange: &mut Option<Exchange>| {
+        let Some(exchange) = exchange else { return };
+        if let Some(request) = &mut exchange.request {
+            request.headers.retain(|name, _| name == "content-type");
+            request.body = None;
+            request.body_text = None;
+        }
+        if let Some(response) = &mut exchange.response {
+            response.headers.retain(|name, _| name == "content-type");
+            response.withheld = response.body.is_some() || response.body_text.is_some() || response.body_bytes > 0;
+            response.body = None;
+            response.body_text = None;
+        }
+    };
+    for scenario in &mut out.scenarios {
+        for step in &mut scenario.steps {
+            exchange(&mut step.baseline);
+            exchange(&mut step.candidate);
+            step.extracted = None;
+            if level == Disclosure::Outline {
+                for difference in &mut step.differences {
+                    // Absent stays absent and null stays null: that is the shape of the
+                    // difference, not a value anyone returned.
+                    for side in [&mut difference.baseline, &mut difference.candidate] {
+                        if side.as_ref().is_some_and(|v| !v.is_null()) {
+                            *side = Some(Value::String(REDACTED.to_string()));
+                        }
+                    }
+                    difference.delta = None;
+                    difference.redacted = true;
+                    difference.message = format!("`{}` differs (values were not uploaded).", difference.path);
+                }
+            }
+        }
+    }
+    out
+}
 
 #[derive(Debug)]
 pub struct Uploaded {
@@ -12,7 +63,8 @@ pub struct Uploaded {
     pub duplicate: bool,
 }
 
-pub async fn upload(report: &Report, api_url: &str, token: &str) -> Result<Uploaded, String> {
+pub async fn upload(report: &Report, level: Disclosure, api_url: &str, token: &str) -> Result<Uploaded, String> {
+    let report = &disclose(report, level);
     let base = api_url.trim_end_matches('/');
     let parsed = url::Url::parse(base).map_err(|e| format!("`{base}` is not a valid URL: {e}"))?;
     if parsed.scheme() != "https" && !crate::config::is_local_url(base) {

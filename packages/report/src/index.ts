@@ -79,6 +79,8 @@ export interface ResponseRecord {
   body_bytes: number;
   /** Body was larger than report.max_body_bytes and has been omitted from the report. */
   truncated?: boolean;
+  /** The body and headers were recorded locally and left out of the uploaded copy. */
+  withheld?: boolean;
   duration_ms: number;
 }
 
@@ -175,6 +177,8 @@ export type Matched =
   | 'success'
   /** Both returned the same error, and an error is what the scenario asked for. */
   | 'expected_error'
+  /** Both returned the same client error for an edge case whose validity the source does not settle. */
+  | 'unsettled_error'
   /** Both returned the same error where the request was meant to work: not exercised. */
   | 'unexpected_error';
 
@@ -213,6 +217,8 @@ export interface RunInfo {
   dry_run: boolean;
   baseline: EnvironmentInfo;
   candidate: EnvironmentInfo;
+  /** Set on a copy reduced before upload: what of the environments' responses it carries. */
+  shared?: 'full' | 'differences' | 'outline';
   git?: {
     repository?: string;
     ref?: string;
@@ -231,7 +237,7 @@ export interface Summary {
   differences: number;
   requests: number;
   /** How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older CLIs. */
-  matched?: { success: number; expected_error: number; unexpected_error: number };
+  matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number };
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';

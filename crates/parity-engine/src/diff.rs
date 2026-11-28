@@ -90,6 +90,10 @@ pub struct Difference {
     pub delta: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub nondeterministic: bool,
+    /// The candidate gave a different answer here to the same request sent twice, where the
+    /// baseline did not. Still a change: the values shown are one sample of it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub candidate_varies: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub redacted: bool,
 }
@@ -124,6 +128,7 @@ impl Difference {
             message,
             delta: None,
             nondeterministic: false,
+            candidate_varies: false,
             redacted: false,
         }
     }

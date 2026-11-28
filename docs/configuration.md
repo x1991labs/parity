@@ -194,7 +194,8 @@ Controls scenario generation from OpenAPI sources.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `concurrency` | integer 1–256 | `8` | Scenarios executed at once. Steps inside a scenario always run in order. |
+| `concurrency` | integer 1–256 | `8` | Read-only scenarios executed at once. Steps inside a scenario always run in order. |
+| `mutating_concurrency` | integer 1–256 | `1` | Scenarios that make mutating requests executed at once. They run after every read-only scenario has finished. See [how scenarios are scheduled](./workflows.md#setup-and-teardown). |
 | `timeout_ms` | integer > 0 | `10000` | Per-request timeout. |
 | `retries` | integer | `0` | Retries for requests that never reached the server (connection and DNS failures only). A request that was answered is never retried. |
 | `max_response_bytes` | integer | `10485760` (10 MiB) | Larger responses make the scenario inconclusive. |
@@ -234,6 +235,8 @@ What happens:
 
 The report records the result under `state` (`prepared`, `equivalent`, `differs`, `failed` or `not_verified`).
 
+**What `equivalent` does and does not mean.** It means every `verify` probe returned the same answer from both environments, under the comparison rules. It does not mean the two systems hold the same data. A probe reads what it reads: a count of orders says nothing about the contents of those orders, about tables no endpoint exposes, about caches, queues or sequences. Passing probes rule out the differences they would have seen and no others. Choose probes that read the state your scenarios depend on, and prefer a reset that rebuilds the data over a probe that inspects it.
+
 ## `policy`
 
 What each kind of result does to the verdict. Each key takes `fail`, `warn` or `ignore`.
@@ -258,6 +261,7 @@ Additions to the built-in redaction. The built-in lists always apply; see [Secur
 | `headers` | list of names | Additional header names whose values are redacted. |
 | `fields` | list of names | Additional JSON member names redacted wherever they appear. Matched as a suffix, ignoring case, `-` and `_`. |
 | `paths` | list of JSONPaths | Locations redacted in request and response bodies. |
+| `recognise_secrets` | boolean, default `true` | Also redact values that are credentials by their shape (JSON Web Tokens, `Bearer` tokens, private keys, well-known provider key formats) wherever they appear. |
 
 ```yaml
 redaction:
@@ -273,6 +277,7 @@ redaction:
 | `output` | path | `.parity/report.json` | Where `compare` writes the JSON report. `--output` overrides it. |
 | `max_body_bytes` | integer | `262144` (256 KiB) | Bodies larger than this are compared in full but left out of the report. The same limit applies to each value a difference carries: a larger one is replaced by its size. |
 | `include_unchanged_bodies` | boolean | `false` | Keep response bodies for unchanged scenarios too. |
+| `upload` | `differences`, `full` or `outline` | `differences` | What `--upload` sends to a hosted workspace. The report on disk is always complete. `--upload-data` overrides it. See [what an upload contains](./security.md#what-an-upload-contains). |
 
 ## Environment interpolation
 

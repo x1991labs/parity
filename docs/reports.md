@@ -133,12 +133,13 @@ A TypeScript description of the whole document is in [`packages/report/src/index
 
 ### What unchanged means
 
-Two responses being equal is not the same as the behaviour being exercised. Every unchanged scenario is one of three things, recorded in its `matched` field:
+Two responses being equal is not the same as the behaviour being exercised. Every unchanged scenario is one of four things, recorded in its `matched` field:
 
 | `matched` | Both environments… | What it tells you |
 |---|---|---|
 | `success` | answered successfully (below 400) and identically | The behaviour is the same for this request. |
-| `expected_error` | returned the same error, and an error is what the scenario asked for — a step declares it with `expect: { status: … }`, or the generated request is deliberately invalid or an edge case the description does not settle (`null`, zero, an empty value) | The rejection is the same. |
+| `expected_error` | returned the same error, and an error is what the scenario asked for — a step declares it with `expect: { status: … }`, or the generated request is deliberately invalid (a missing required member, a wrong type, a value outside a declared bound) | The rejection is the same. |
+| `unsettled_error` | returned the same client error for a generated edge case the description does not settle (`null`, zero, an empty value, a random sample) | The two agree. Whether rejecting that input is right is not something a comparison can tell you, and the path that accepts it was not exercised. |
 | `unexpected_error` | returned the same error where the request was meant to work | **Nothing about the behaviour behind the error.** A made-up identifier answered 404 twice; the endpoint was not exercised. |
 
 Scenarios matched on an unexpected error are listed in the terminal output and the job summary, appear as *skipped* in JUnit, and are governed by [`policy.unexpected_errors`](./configuration.md#policy) (default `warn`). A run in which nothing matched on a successful response is not a pass: it exits `4`.
@@ -213,6 +214,7 @@ Response bodies of unchanged scenarios are left out unless `report.include_uncha
 | `message` | The sentence shown in every rendering. |
 | `delta` | Candidate minus baseline, for numeric changes. |
 | `nondeterministic` | `true` when the location also varies between two baseline runs. |
+| `candidate_varies` | `true` when the candidate answered differently at this location to the same request sent twice, and the baseline did not. |
 | `redacted` | `true` when the values were withheld; the location and kind are still reported. |
 
 ## `parity upload`

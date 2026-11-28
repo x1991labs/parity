@@ -36,6 +36,7 @@ export function runSummary(row: RunRow): RunSummaryDto {
       skipped: row.skipped,
       differences: row.differences,
       requests: row.requests,
+      ...(row.coverage?.matched ? { matched: row.coverage.matched } : {}),
     },
     seed: Number(row.seed),
     baseline: { url: row.baseline_url, revision: row.baseline_revision || null },
@@ -52,6 +53,7 @@ export function runSummary(row: RunRow): RunSummaryDto {
     cancelled: row.cancelled === true,
     dry_run: row.dry_run === true,
     created_at: iso(row.created_at),
+    coverage: row.coverage ?? null,
   };
 }
 

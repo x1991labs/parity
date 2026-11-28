@@ -285,6 +285,16 @@ export interface CreateTokenResponse {
 
 export type Verdict = 'pass' | 'fail';
 
+/** What a run showed beyond its counts. Absent parts were not reported by the engine that produced the run. */
+export interface RunCoverage {
+  /** How the unchanged scenarios break down; the four add up to `summary.unchanged`. */
+  matched?: { success: number; expected_error: number; unsettled_error: number; unexpected_error: number };
+  /** Whether both environments started from the same state, as far as the configured probes show. */
+  state?: { status: 'not_needed' | 'prepared' | 'equivalent' | 'differs' | 'failed' | 'not_verified'; message?: string };
+  /** How much of the responses the uploaded copy carries. */
+  shared?: 'full' | 'differences' | 'outline';
+}
+
 export interface RunSummaryDto {
   id: string;
   project_id: string;
@@ -301,6 +311,7 @@ export interface RunSummaryDto {
     skipped: number;
     differences: number;
     requests: number;
+    matched?: NonNullable<RunCoverage['matched']>;
   };
   seed: number;
   baseline: { url: string; revision: string | null };
@@ -318,6 +329,7 @@ export interface RunSummaryDto {
   cancelled: boolean;
   dry_run: boolean;
   created_at: string;
+  coverage: RunCoverage | null;
 }
 
 export interface RunsResponse {

@@ -68,6 +68,7 @@ Things worth knowing:
 - **A missing token is not an error.** `--upload` without `PARITY_TOKEN` prints a warning and skips the upload. This is what happens for pull requests from forks, which do not receive secrets.
 - **Uploads are idempotent.** The run id is the idempotency key; sending the same report again does not create a second run.
 - **The report is already redacted** when it leaves your machine. See [redaction](./security.md#redaction).
+- **Bodies are not uploaded unless you ask.** By default an upload carries the differences and not the request and response bodies they were found in; `--upload-data full` sends everything, `--upload-data outline` withholds the differing values too. The CLI prints which it did. See [what an upload contains](./security.md#what-an-upload-contains).
 - To target a different deployment, set `PARITY_API_URL` or `--api-url`. A token is never sent over plain HTTP to a non-local host.
 
 Record revisions (`--baseline-revision`, `--candidate-revision`; the action does this for you) so that runs in the workspace can be tied to commits and so that reviews can be scoped.

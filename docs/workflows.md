@@ -257,7 +257,13 @@ teardown:
 - **`teardown`** steps run last, also when an earlier step failed or the run was cancelled. They are never compared and their failures are ignored.
 - **`serial: true`** runs the workflow by itself before any concurrent scenario starts. Use it for workflows that reset or depend on shared state.
 
-Scenarios run concurrently (`execution.concurrency`, default 8), and both environments receive the same step at the same time. Write workflows so that they do not depend on each other: create what you need, and make created values unique with `{{$run}}`.
+Scenarios run in an order chosen so that none observes another's writes:
+
+1. `serial: true` workflows, one at a time.
+2. Every scenario that only reads (GET, HEAD, OPTIONS throughout), `execution.concurrency` at a time (default 8). Nothing is writing during this phase, so a request that lists a collection sees the same thing on both sides.
+3. Every scenario that writes, `execution.mutating_concurrency` at a time (default 1).
+
+Both environments receive the same step at the same time. Writing scenarios run one at a time because two that overlap can see each other's data — a list that includes a record another scenario has just created — and the two environments need not interleave them identically, which would report a difference between identical systems. If your writing scenarios touch only what they create and never read a shared collection or total, raise `execution.mutating_concurrency` to make them faster. Either way, create what you need and make created values unique with `{{$run}}`.
 
 ## Scenario ids
 

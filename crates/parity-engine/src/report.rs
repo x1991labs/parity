@@ -101,7 +101,34 @@ pub struct ResponseRecord {
     pub body_bytes: usize,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
+    /// The body and headers were recorded locally and left out of this copy of the report.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub withheld: bool,
     pub duration_ms: u64,
+}
+
+/// How much of what the two environments returned a copy of the report carries. The report
+/// written to disk is always `full`; this decides what a hosted workspace is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disclosure {
+    /// Everything in the local report: requests, responses, headers, extracted values.
+    Full,
+    /// What differed, with the differing values, and nothing else the APIs returned.
+    #[default]
+    Differences,
+    /// Where things differed and how, without any returned value.
+    Outline,
+}
+
+impl Disclosure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Disclosure::Full => "full",
+            Disclosure::Differences => "differences",
+            Disclosure::Outline => "outline",
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -188,6 +215,10 @@ pub enum Matched {
     Success,
     /// Both returned the same error, and an error is what the scenario asked for.
     ExpectedError,
+    /// Both returned the same client error for an edge case (null, zero, empty, a random
+    /// sample) whose validity the source does not settle. The rejection is the same; whether
+    /// rejecting is right is not something the comparison can say.
+    UnsettledError,
     /// Both returned the same error where the scenario meant the request to work.
     UnexpectedError,
 }
@@ -259,6 +290,9 @@ pub struct RunInfo {
     pub candidate: EnvironmentInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitInfo>,
+    /// Set on a copy that was reduced before leaving the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Disclosure>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -280,6 +314,8 @@ pub struct Summary {
 pub struct MatchedCounts {
     pub success: usize,
     pub expected_error: usize,
+    #[serde(default)]
+    pub unsettled_error: usize,
     pub unexpected_error: usize,
 }
 
@@ -338,6 +374,7 @@ impl Summary {
                     s.unchanged += 1;
                     match scenario.matched {
                         Some(Matched::ExpectedError) => s.matched.expected_error += 1,
+                        Some(Matched::UnsettledError) => s.matched.unsettled_error += 1,
                         Some(Matched::UnexpectedError) => s.matched.unexpected_error += 1,
                         _ => s.matched.success += 1,
                     }

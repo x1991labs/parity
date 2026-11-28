@@ -651,6 +651,11 @@ pub enum NondeterminismCheck {
 pub struct Execution {
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// How many scenarios that make mutating requests run at once. One by default: two
+    /// scenarios that write at the same time can see each other's data, and the two
+    /// environments need not interleave them the same way.
+    #[serde(default = "default_mutating_concurrency")]
+    pub mutating_concurrency: usize,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// Retries for requests that never reached the server (connection failures only).
@@ -676,6 +681,9 @@ pub struct Execution {
 fn default_concurrency() -> usize {
     8
 }
+fn default_mutating_concurrency() -> usize {
+    1
+}
 fn default_timeout_ms() -> u64 {
     10_000
 }
@@ -690,6 +698,7 @@ impl Default for Execution {
     fn default() -> Self {
         Execution {
             concurrency: default_concurrency(),
+            mutating_concurrency: default_mutating_concurrency(),
             timeout_ms: default_timeout_ms(),
             retries: 0,
             max_response_bytes: default_max_response_bytes(),
@@ -818,7 +827,7 @@ impl Default for Policy {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Redaction {
     /// Additional header names to redact (the built-in list always applies).
@@ -830,6 +839,21 @@ pub struct Redaction {
     /// JSONPaths to redact in request and response bodies.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// Also redact values that are credentials by their shape (JSON Web Tokens, `Bearer`
+    /// tokens, private keys, well-known provider key formats) wherever they appear.
+    #[serde(default = "default_true")]
+    pub recognise_secrets: bool,
+}
+
+impl Default for Redaction {
+    fn default() -> Self {
+        Redaction {
+            headers: Vec::new(),
+            fields: Vec::new(),
+            paths: Vec::new(),
+            recognise_secrets: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -843,6 +867,10 @@ pub struct ReportConfig {
     /// Keep request/response bodies for unchanged scenarios too.
     #[serde(default)]
     pub include_unchanged_bodies: bool,
+    /// What `--upload` sends to a hosted workspace: `differences` (the default), `full` or
+    /// `outline`. The report on disk is not affected.
+    #[serde(default)]
+    pub upload: crate::report::Disclosure,
 }
 
 fn default_report_output() -> String {
@@ -858,6 +886,7 @@ impl Default for ReportConfig {
             output: default_report_output(),
             max_body_bytes: default_max_body_bytes(),
             include_unchanged_bodies: false,
+            upload: crate::report::Disclosure::default(),
         }
     }
 }
@@ -998,6 +1027,9 @@ impl Config {
         PathSet::parse(&self.redaction.paths).map_err(|e| ConfigError::new(e.to_string()))?;
         if self.execution.concurrency == 0 || self.execution.concurrency > 256 {
             return Err(ConfigError::new("execution.concurrency must be between 1 and 256"));
+        }
+        if self.execution.mutating_concurrency == 0 || self.execution.mutating_concurrency > 256 {
+            return Err(ConfigError::new("execution.mutating_concurrency must be between 1 and 256"));
         }
         if self.execution.timeout_ms == 0 {
             return Err(ConfigError::new("execution.timeout_ms must be greater than 0"));

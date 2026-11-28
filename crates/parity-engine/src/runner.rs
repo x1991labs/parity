@@ -168,7 +168,7 @@ pub async fn run<T: Transport>(
         });
     };
 
-    // Serial scenarios first, one at a time; then everything else with bounded concurrency.
+    // Serial scenarios first, one at a time.
     if let Some((code, reason)) = stopped {
         for (index, scenario) in scenarios.iter().enumerate() {
             let result = skeleton(scenario, Outcome::Skipped, code, reason.to_string(), Vec::new());
@@ -181,18 +181,28 @@ pub async fn run<T: Transport>(
         finish(index, &result);
         results[index] = Some(result);
     }
-    let concurrent = scenarios.iter().enumerate().filter(|(_, s)| !s.serial && stopped.is_none());
-    let mut stream = futures::stream::iter(concurrent)
-        .map(|(index, scenario)| {
-            let ctx = &ctx;
-            async move { (index, run_scenario(ctx, scenario).await) }
-        })
-        .buffer_unordered(config.execution.concurrency.max(1));
-    while let Some((index, result)) = stream.next().await {
-        finish(index, &result);
-        results[index] = Some(result);
+    // Then two phases, so that no scenario observes another's writes. A request that lists a
+    // collection while other scenarios add to it sees whatever happened to be there, and the
+    // two environments need not interleave the same way: identical systems, different answers.
+    //
+    //   1. Scenarios that only read, together. Nothing is writing, so what they see is fixed.
+    //   2. Scenarios that write, `execution.mutating_concurrency` at a time (one, by default).
+    for (mutating, limit) in [(false, config.execution.concurrency), (true, config.execution.mutating_concurrency)] {
+        let phase = scenarios
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.serial && stopped.is_none() && s.is_mutating() == mutating);
+        let mut stream = futures::stream::iter(phase)
+            .map(|(index, scenario)| {
+                let ctx = &ctx;
+                async move { (index, run_scenario(ctx, scenario).await) }
+            })
+            .buffer_unordered(limit.max(1));
+        while let Some((index, result)) = stream.next().await {
+            finish(index, &result);
+            results[index] = Some(result);
+        }
     }
-    drop(stream);
     if let Some(handle) = deadline {
         handle.abort();
     }
@@ -228,6 +238,7 @@ pub async fn run<T: Transport>(
                 revision: config.environments.candidate.revision.clone(),
             },
             git: options.git.clone().filter(|g| !g.is_empty()),
+            shared: None,
         },
         summary,
         policy,
@@ -248,9 +259,10 @@ pub fn display_url(redactor: &Redactor, raw: &str) -> String {
     }
 }
 
-/// Final pass: no literal secret survives serialisation, wherever it ended up.
+/// Final pass: no known secret, and nothing shaped like a credential, survives serialisation,
+/// wherever it ended up (a scenario named after a URL that carries a key, for one).
 fn scrubbed(report: Report, redactor: &Redactor) -> Report {
-    if !redactor.has_secrets() {
+    if !redactor.scrubs() {
         return report;
     }
     let Ok(mut value) = serde_json::to_value(&report) else {
@@ -272,6 +284,7 @@ struct Abort {
 struct Kept {
     step_index: usize,
     baseline: Observed,
+    candidate: Option<Observed>,
 }
 
 fn skeleton(scenario: &Scenario, outcome: Outcome, code: ReasonCode, reason: String, steps: Vec<StepResult>) -> ScenarioResult {
@@ -419,6 +432,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
                 kept.push(Kept {
                     step_index: steps.len(),
                     baseline: observed,
+                    candidate: executed.candidate_observed,
                 });
             }
         }
@@ -482,6 +496,23 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
                 "One environment reported a conflict (409) and the other did not. That usually means the two did not begin from the same starting state, not that behaviour changed; see `state` in the configuration."
                     .to_string(),
             );
+        }
+        let unstable: Vec<String> = {
+            let mut paths: Vec<String> = steps
+                .iter()
+                .flat_map(|s| &s.differences)
+                .filter(|d| d.candidate_varies && !d.nondeterministic)
+                .map(|d| generalise(&d.path))
+                .collect();
+            paths.sort();
+            paths.dedup();
+            paths
+        };
+        if !unstable.is_empty() {
+            notes.push(format!(
+                "The candidate gave different answers to the same request sent twice at {}; the baseline did not. That is a change in itself, and the values reported are one sample of it.",
+                unstable.join(", ")
+            ));
         }
         match noise_check {
             Some(NoiseCheck::NotRunMutating) => notes.push(
@@ -549,7 +580,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
 fn classify_match(scenario: &Scenario, steps: &[StepResult]) -> Matched {
     use crate::scenario::Expectation;
     let declared: Vec<Option<&Vec<u16>>> = phases(scenario).map(|(_, step)| step.expect_status.as_ref()).collect();
-    let (mut successes, mut expected_errors) = (0usize, 0usize);
+    let (mut successes, mut expected_errors, mut unsettled) = (0usize, 0usize, 0usize);
     for (index, step) in steps.iter().enumerate() {
         if step.phase != Phase::Step || !step.compared {
             continue;
@@ -567,13 +598,17 @@ fn classify_match(scenario: &Scenario, steps: &[StepResult]) -> Matched {
             .is_some_and(|list| statuses.iter().all(|s| list.contains(s)));
         if worst < 400 {
             successes += 1;
-        } else if was_declared || (worst < 500 && scenario.expects != Expectation::Success) {
+        } else if was_declared || (worst < 500 && scenario.expects == Expectation::ClientError) {
             expected_errors += 1;
+        } else if worst < 500 && scenario.expects == Expectation::Any {
+            unsettled += 1;
         } else {
             return Matched::UnexpectedError;
         }
     }
-    if successes == 0 && expected_errors > 0 {
+    if successes == 0 && unsettled > 0 {
+        Matched::UnsettledError
+    } else if successes == 0 && expected_errors > 0 {
         Matched::ExpectedError
     } else {
         Matched::Success
@@ -884,6 +919,7 @@ struct Executed {
     abort: Option<Abort>,
     unmet: Vec<String>,
     baseline_observed: Option<Observed>,
+    candidate_observed: Option<Observed>,
 }
 
 struct Built {
@@ -1088,6 +1124,7 @@ fn response_record<T: Transport>(ctx: &Ctx<'_, T>, raw: &RawResponse, observed: 
         body_text,
         body_bytes: raw.body.len(),
         truncated,
+        withheld: false,
         duration_ms: raw.duration.as_millis() as u64,
     }
 }
@@ -1228,6 +1265,7 @@ async fn execute_step<T: Transport>(
         abort,
         unmet: Vec::new(),
         baseline_observed: None,
+        candidate_observed: None,
     };
 
     // 1. Build each side's request from its own context.
@@ -1520,6 +1558,7 @@ async fn execute_step<T: Transport>(
         abort,
         unmet,
         baseline_observed: Some(observed_b),
+        candidate_observed: Some(observed_c),
     }
 }
 
@@ -1561,6 +1600,7 @@ fn assertion_difference(description: &str, path: &str, baseline_ok: bool, candid
         ),
         delta: None,
         nondeterministic: false,
+        candidate_varies: false,
         redacted: false,
     }
 }
@@ -1634,6 +1674,22 @@ async fn mark_nondeterministic<T: Transport>(
     kept: &[Kept],
     steps: &mut [StepResult],
 ) -> bool {
+    let mut candidate_replayed = false;
+    let completed = baseline_noise(ctx, scenario, rules, kept, steps, &mut candidate_replayed).await;
+    if completed {
+        candidate_self_check(ctx, scenario, rules, kept, steps, candidate_replayed).await;
+    }
+    completed
+}
+
+async fn baseline_noise<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    rules: &CompiledComparison,
+    kept: &[Kept],
+    steps: &mut [StepResult],
+    candidate_replayed: &mut bool,
+) -> bool {
     let mut varied = false;
     for pass in 0..MAX_REPLAYS {
         if pass > 0 {
@@ -1643,8 +1699,17 @@ async fn mark_nondeterministic<T: Transport>(
             }
             tokio::time::sleep(REPLAY_PAUSE).await;
         }
-        if scenario.is_mutating() && replay(ctx, scenario, Side::Candidate, rules, kept, None).await.is_none() {
-            return false;
+        // The candidate's replay is compared with its own first run too: a location where the
+        // candidate disagrees with itself and the baseline does not is a change of a particular
+        // kind, and the report should say which.
+        if scenario.is_mutating() {
+            if replay(ctx, scenario, Side::Candidate, rules, kept, Some(&mut *steps))
+                .await
+                .is_none()
+            {
+                return false;
+            }
+            *candidate_replayed = true;
         }
         match replay(ctx, scenario, Side::Baseline, rules, kept, Some(&mut *steps)).await {
             Some(saw_variation) => varied |= saw_variation,
@@ -1652,6 +1717,26 @@ async fn mark_nondeterministic<T: Transport>(
         }
     }
     true
+}
+
+const CANDIDATE_VARIES: &str = " The candidate answered differently here when asked twice; the values are one sample.";
+
+/// For a read-only scenario with differences the baseline's own variation does not explain:
+/// one replay of the candidate, to see whether it is the candidate that is unstable. A failed
+/// replay leaves the differences as they are, which is the cautious reading.
+async fn candidate_self_check<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    rules: &CompiledComparison,
+    kept: &[Kept],
+    steps: &mut [StepResult],
+    already: bool,
+) {
+    let unexplained = steps.iter().flat_map(|s| &s.differences).any(|d| !d.nondeterministic);
+    if already || !unexplained || scenario.is_mutating() || ctx.cancel.is_cancelled() {
+        return;
+    }
+    let _ = replay(ctx, scenario, Side::Candidate, rules, kept, Some(steps)).await;
 }
 
 /// Whether a difference the baseline shows against itself explains a candidate difference.
@@ -1741,6 +1826,17 @@ async fn replay<T: Transport>(
             }
             None => rules.clone(),
         };
+        if side == Side::Candidate {
+            let Some(first) = &original.candidate else { continue };
+            let self_diff = diff::compare(first, &replayed, &step_rules, &Correlation::default());
+            for difference in &mut steps[step_index].differences {
+                if !difference.nondeterministic && !difference.candidate_varies && self_diff.iter().any(|own| explains(own, difference)) {
+                    difference.candidate_varies = true;
+                    difference.message.push_str(CANDIDATE_VARIES);
+                }
+            }
+            continue;
+        }
         // Identifiers this very replay generated are not noise: pair them with the first run's.
         let self_diff = diff::compare(&original.baseline, &replayed, &step_rules, &Correlation::default());
         if self_diff.is_empty() {
@@ -1749,6 +1845,11 @@ async fn replay<T: Transport>(
         varied = true;
         for difference in &mut steps[step_index].differences {
             if self_diff.iter().any(|own| explains(own, difference)) {
+                if difference.candidate_varies {
+                    // Both vary here: that is ordinary noise, not something the candidate brought.
+                    difference.candidate_varies = false;
+                    difference.message = difference.message.replace(CANDIDATE_VARIES, "");
+                }
                 difference.nondeterministic = true;
                 if !difference.message.contains("baseline runs") {
                     difference.message.push_str(" This location also varies between two baseline runs.");

@@ -6,7 +6,13 @@
 //! 1. header names (`authorization`, `cookie`, …),
 //! 2. JSON member names (`password`, `api_key`, …) and configured JSONPaths,
 //! 3. literal secret values known to the run (from `${ENV}` interpolation and
-//!    `auth:` blocks), scrubbed from every string wherever they appear.
+//!    `auth:` blocks), scrubbed from every string wherever they appear,
+//! 4. values that are recognisably credentials by their shape (a JSON Web Token, a
+//!    `Bearer` token, a private key, the key formats of well-known providers), wherever
+//!    they appear: under any member name, in a URL path, in a message.
+//!
+//! None of this is proof of absence. A secret with no recognisable shape, under a name that
+//! is not listed, in a value the run never knew, passes through; see `docs/security.md`.
 
 use crate::config::{ConfigError, Redaction};
 use crate::diff::Difference;
@@ -51,6 +57,7 @@ pub struct Redactor {
     fields: Vec<String>,
     paths: PathSet,
     secrets: Vec<String>,
+    recognise: bool,
 }
 
 /// Whether a member name marks its value as a secret, by the built-in list alone.
@@ -81,11 +88,17 @@ impl Redactor {
             fields,
             paths: PathSet::parse(&config.paths).map_err(|e| ConfigError::new(e.to_string()))?,
             secrets,
+            recognise: config.recognise_secrets,
         })
     }
 
     pub fn has_secrets(&self) -> bool {
         !self.secrets.is_empty()
+    }
+
+    /// Whether a finished document needs the final pass of [`Redactor::scrub`].
+    pub fn scrubs(&self) -> bool {
+        self.recognise || !self.secrets.is_empty()
     }
 
     pub fn is_sensitive_header(&self, name: &str) -> bool {
@@ -106,7 +119,7 @@ impl Redactor {
             .any(|elem| matches!(elem, PathElem::Key(k) if self.is_sensitive_field(k)))
     }
 
-    /// Scrubs literal secrets from free text.
+    /// Scrubs literal secrets, and values shaped like credentials, from free text.
     pub fn text(&self, input: &str) -> String {
         let mut out = input.to_string();
         for secret in &self.secrets {
@@ -114,7 +127,16 @@ impl Redactor {
                 out = out.replace(secret.as_str(), REDACTED);
             }
         }
+        if self.recognise {
+            if let Some(scrubbed) = recognised(&out) {
+                out = scrubbed;
+            }
+        }
         out
+    }
+
+    fn touches(&self, text: &str) -> bool {
+        self.secrets.iter().any(|secret| text.contains(secret.as_str())) || (self.recognise && recognised(text).is_some())
     }
 
     pub fn headers(&self, headers: &[(String, String)]) -> IndexMap<String, String> {
@@ -248,7 +270,13 @@ impl Redactor {
             changed |= redacted != *value;
             *value = redacted;
         }
-        if changed {
+        let withheld = Some(Value::String(REDACTED.to_string()));
+        if changed && diff.baseline == diff.candidate && diff.baseline == withheld {
+            // Both values were credentials by their shape: nothing of them is left to show.
+            diff.delta = None;
+            diff.redacted = true;
+            diff.message = format!("`{}` differs (values redacted).", diff.path);
+        } else if changed {
             // The message was written from the original values. Write it again from the
             // redacted ones; if this kind of message cannot be rebuilt, say less rather than risk more.
             // (`redacted` stays false: the difference still carries its non-sensitive members.)
@@ -294,22 +322,18 @@ impl Redactor {
 
     /// Last line of defence: scrub literal secrets from every string in a serialised document.
     pub fn scrub(&self, value: &mut Value) {
-        if self.secrets.is_empty() {
+        if self.secrets.is_empty() && !self.recognise {
             return;
         }
         match value {
             Value::String(s) => {
-                if self.secrets.iter().any(|secret| s.contains(secret.as_str())) {
+                if self.touches(s) {
                     *s = self.text(s);
                 }
             }
             Value::Array(items) => items.iter_mut().for_each(|v| self.scrub(v)),
             Value::Object(map) => {
-                let keys: Vec<String> = map
-                    .keys()
-                    .filter(|k| self.secrets.iter().any(|s| k.contains(s.as_str())))
-                    .cloned()
-                    .collect();
+                let keys: Vec<String> = map.keys().filter(|k| self.touches(k)).cloned().collect();
                 for key in keys {
                     if let Some(v) = map.shift_remove(&key) {
                         map.insert(self.text(&key), v);
@@ -320,6 +344,156 @@ impl Redactor {
             _ => {}
         }
     }
+}
+
+/// Key formats that identify themselves by a fixed prefix: the prefix, and the least number of
+/// key characters that must follow it. Publishable identifiers (`pk_live_…`) are not secrets
+/// and are not listed.
+const KEY_PREFIXES: &[(&str, usize)] = &[
+    ("github_pat_", 30),
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("ghr_", 30),
+    ("glpat-", 20),
+    ("sk_live_", 16),
+    ("sk_test_", 16),
+    ("rk_live_", 16),
+    ("rk_test_", 16),
+    ("whsec_", 16),
+    ("xoxb-", 20),
+    ("xoxp-", 20),
+    ("xoxa-", 20),
+    ("xoxr-", 20),
+    ("xoxs-", 20),
+    ("sk-ant-", 20),
+    ("npm_", 36),
+    ("shpat_", 32),
+    ("AIza", 35),
+];
+
+const fn is_token_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+/// Whether `run`, a maximal stretch of token characters and dots, is a credential by its shape.
+/// Returns how many bytes of it are the credential.
+fn credential_len(run: &str) -> Option<usize> {
+    let bytes = run.as_bytes();
+    // A JSON Web Token: three (signed) or five (encrypted) base64url segments, the first of
+    // which is the encoding of a JSON object and so begins `eyJ`.
+    if run.starts_with("eyJ") {
+        let segments: Vec<&str> = run.trim_end_matches('.').split('.').collect();
+        if (segments.len() == 3 || segments.len() == 5) && segments[0].len() >= 10 && segments[1].len() >= 10 {
+            return Some(run.trim_end_matches('.').len());
+        }
+    }
+    for (prefix, least) in KEY_PREFIXES {
+        if let Some(rest) = run.strip_prefix(prefix) {
+            let key = rest.bytes().take_while(|c| is_token_char(*c)).count();
+            if key >= *least {
+                return Some(prefix.len() + key);
+            }
+        }
+    }
+    // An AWS access key identifier: `AKIA` or `ASIA` and sixteen upper-case letters or digits.
+    if (run.starts_with("AKIA") || run.starts_with("ASIA")) && bytes.len() >= 20 {
+        let id = &bytes[..20];
+        let ends = bytes.get(20).map_or(true, |c| !c.is_ascii_alphanumeric());
+        if ends && id.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+            return Some(20);
+        }
+    }
+    // The generic `sk-…` form: long, and with digits, so that hyphenated words are left alone.
+    if let Some(rest) = run.strip_prefix("sk-") {
+        let key = rest.bytes().take_while(|c| is_token_char(*c)).count();
+        if key >= 32 && rest.bytes().take(key).any(|c| c.is_ascii_digit()) {
+            return Some(3 + key);
+        }
+    }
+    None
+}
+
+/// Replaces everything in `input` that is a credential by its shape. `None` when nothing is.
+fn recognised(input: &str) -> Option<String> {
+    // Cheap rejection first: almost every string in a report is nothing like a credential.
+    let interesting = input.len() >= 20
+        && (input.contains("eyJ")
+            || input.contains("-----BEGIN")
+            || input.contains("earer ")
+            || input.contains("asic ")
+            || input.contains("AKIA")
+            || input.contains("ASIA")
+            || input.contains("sk-")
+            || KEY_PREFIXES.iter().any(|(prefix, _)| input.contains(prefix)));
+    if !interesting {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        // A PEM private key, to its end marker or the end of the text.
+        if input[i..].starts_with("-----BEGIN ") {
+            let head = &input[i..];
+            let label_end = head[11..].find("-----").map(|n| n + 11);
+            if let Some(label_end) = label_end.filter(|end| head[..*end].ends_with("PRIVATE KEY")) {
+                let end = head[label_end..]
+                    .find("-----END ")
+                    .and_then(|start| {
+                        let from = label_end + start + 9;
+                        head[from..].find("-----").map(|n| from + n + 5)
+                    })
+                    .unwrap_or(head.len());
+                out.push_str(REDACTED);
+                changed = true;
+                i += end;
+                continue;
+            }
+        }
+        // `Bearer <token>` and `Basic <credentials>`, as they appear in headers and in error
+        // messages that quote a header back.
+        let scheme = ["bearer ", "basic "]
+            .iter()
+            .find(|scheme| {
+                input.get(i..i + scheme.len()).is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            })
+            .map(|scheme| scheme.len());
+        if let Some(scheme) = scheme {
+            let start = i + scheme;
+            let len = bytes[start..]
+                .iter()
+                .take_while(|c| is_token_char(**c) || matches!(**c, b'.' | b'~' | b'+' | b'/' | b'='))
+                .count();
+            if len >= 16 {
+                out.push_str(&input[i..start]);
+                out.push_str(REDACTED);
+                changed = true;
+                i = start + len;
+                continue;
+            }
+        }
+        if is_token_char(bytes[i]) && (i == 0 || !(is_token_char(bytes[i - 1]) || bytes[i - 1] == b'.')) {
+            let len = bytes[i..].iter().take_while(|c| is_token_char(**c) || **c == b'.').count();
+            if let Some(secret) = credential_len(&input[i..i + len]) {
+                out.push_str(REDACTED);
+                changed = true;
+                i += secret;
+                continue;
+            }
+            out.push_str(&input[i..i + len]);
+            i += len;
+            continue;
+        }
+        // One whole character, whatever its width.
+        let width = input[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&input[i..i + width]);
+        i += width;
+    }
+    changed.then_some(out)
 }
 
 #[cfg(test)]
@@ -334,6 +508,7 @@ mod tests {
                 headers: vec!["X-Internal".into()],
                 fields: vec!["iban".into()],
                 paths: vec!["$.customer.email".into()],
+                ..Redaction::default()
             },
             &["tok_live_abcdef123456".to_string(), "abc".to_string()],
         )
@@ -393,6 +568,7 @@ mod tests {
             message: "`$.customer.api_key` changed from \"old-key\" to \"new-key\".".into(),
             delta: None,
             nondeterministic: false,
+            candidate_varies: false,
             redacted: false,
         };
         r.difference(&mut d);
@@ -410,6 +586,7 @@ mod tests {
             message: "`$.account` was removed (baseline had {\"id\":1,\"password\":\"hunter2\"}).".into(),
             delta: None,
             nondeterministic: false,
+            candidate_varies: false,
             redacted: false,
         };
         r.difference(&mut d);
@@ -425,5 +602,90 @@ mod tests {
         let mut doc = json!({"a": ["x tok_live_abcdef123456 y"], "tok_live_abcdef123456": {"b": "tok_live_abcdef123456"}});
         r.scrub(&mut doc);
         assert!(!doc.to_string().contains("tok_live_abcdef123456"));
+    }
+
+    /// REMEDIATION.md T18: a credential is recognised by what it is, not only by where it is.
+    #[test]
+    fn recognises_credentials_by_shape_wherever_they_are() {
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let github = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+        let stripe = "sk_test_4eC39HqLyjWDarjtT1zdp7dc";
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+
+        // Under a member name nobody listed, and nested.
+        let body = r.body(&json!({"session": jwt, "meta": {"note": format!("issued {github}."), "k": [stripe]}, "pem": pem}));
+        let text = body.to_string();
+        for secret in [jwt, github, stripe, "MIIEpAIBAAKCAQEA"] {
+            assert!(!text.contains(secret), "{secret} survived in {text}");
+        }
+        assert_eq!(
+            body["meta"]["note"],
+            json!(format!("issued {REDACTED}.")),
+            "the rest of the text stays"
+        );
+
+        // In a URL path, where no parameter name marks it.
+        let url = r.url(&format!("https://api.example.test/hooks/{github}/deliveries?page=2"));
+        assert_eq!(url, format!("https://api.example.test/hooks/{REDACTED}/deliveries?page=2"));
+        assert!(!r.url(&format!("https://x.test/keys/{aws}")).contains(aws));
+
+        // Quoted back in a message.
+        let quoted = r.text("rejected header Authorization: Bearer abcdefghijklmnop0123456789 (expired)");
+        assert_eq!(quoted, format!("rejected header Authorization: Bearer {REDACTED} (expired)"));
+
+        // A difference whose two values are both credentials keeps its location and nothing else.
+        let mut d = Difference {
+            id: String::new(),
+            kind: DifferenceKind::ValueChanged,
+            location: Location::Body,
+            path: "$.session".into(),
+            baseline: Some(json!(jwt)),
+            candidate: Some(json!(format!("{jwt}x"))),
+            message: format!("`$.session` changed from \"{jwt}\" to \"{jwt}x\"."),
+            delta: None,
+            nondeterministic: false,
+            candidate_varies: false,
+            redacted: false,
+        };
+        r.difference(&mut d);
+        assert!(d.redacted);
+        assert!(!serde_json::to_string(&d).unwrap().contains("eyJhbGci"), "{d:?}");
+
+        // The last pass over a finished document catches what earlier passes never saw.
+        let mut doc = json!({"notes": [format!("see {stripe}")], "deep": {"x": jwt}});
+        r.scrub(&mut doc);
+        assert!(!doc.to_string().contains(stripe) && !doc.to_string().contains("eyJhbGci"));
+    }
+
+    /// Recognition must not shred ordinary values: identifiers, hashes, prose, publishable keys.
+    #[test]
+    fn leaves_ordinary_values_alone() {
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        for ordinary in [
+            "ord_01HZX3V8Q2K9T7M4N6P5R8S1W0",
+            "9f86d081884c7d659a2f9eacf0b3d2c1e4a7b6d5c8f1e2d3a4b5c6d7e8f9a0b1",
+            "pk_live_51H8abcdefghijklmnopqrstuv",
+            "sk-and-a-long-hyphenated-slug-with-no-numbers-in-it",
+            "The basic plan includes everything in the bearer documentation",
+            "eyJ is how the encoding of a JSON object begins",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "AKIAVERYLONGUPPERCASEIDENTIFIER123",
+            "Ünïcödé text with ghp_short",
+        ] {
+            assert_eq!(r.text(ordinary), ordinary);
+        }
+        // And it can be switched off.
+        let off = Redactor::new(
+            &Redaction {
+                recognise_secrets: false,
+                ..Redaction::default()
+            },
+            &[],
+        )
+        .unwrap();
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        assert_eq!(off.text(jwt), jwt);
     }
 }

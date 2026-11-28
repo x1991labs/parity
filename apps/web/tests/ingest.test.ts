@@ -9,7 +9,7 @@ import { flushBackground } from '../src/server/background.ts';
 import { dataKey, decryptJson, encryptJson } from '../src/server/crypto.ts';
 import { query } from '../src/server/db.ts';
 import { config } from '../src/server/env.ts';
-import { canonicalJson, stripUrlCredentials } from '../src/server/ingest.ts';
+import { canonicalJson, scrubCredentialShapes, stripUrlCredentials } from '../src/server/ingest.ts';
 import {
   actor,
   auditActions,
@@ -285,6 +285,68 @@ describe('ingest', () => {
     // A difference with nothing sensitive in it is stored exactly as it arrived.
     expect(plain).toMatchObject({ baseline: 10, candidate: 12, message: '`$.total` changed from 10 to 12.' });
     expect(detail.body.result.steps[0].baseline.response.body.user).toEqual({ name: 'a', password: '[REDACTED]' });
+  });
+
+  // REMEDIATION.md T6b: the workspace knows what a run actually showed, not only that it was "unchanged".
+  test('a run records how its unchanged scenarios break down, its starting state and what was uploaded', async () => {
+    const { admin, token } = await workspace();
+    const report = makeReport();
+    const unchanged = report.summary.unchanged;
+    report.summary.matched = { success: 0, expected_error: 0, unsettled_error: 0, unexpected_error: unchanged };
+    report.state = { status: 'equivalent', steps: [] };
+    report.run.shared = 'differences';
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    expect(run.body.run.coverage).toEqual({
+      matched: { success: 0, expected_error: 0, unsettled_error: 0, unexpected_error: unchanged },
+      state: { status: 'equivalent' },
+      shared: 'differences',
+    });
+    expect(run.body.run.summary.matched.unexpected_error).toBe(unchanged);
+
+    // A breakdown that does not add up to the run's own total is not stored.
+    const lying = makeReport();
+    lying.summary.matched = { success: lying.summary.unchanged + 5, expected_error: 0, unsettled_error: 0, unexpected_error: 0 };
+    const second = await ingest(token.secret, lying);
+    const stored = await call('GET', `/api/orgs/${admin.orgId}/runs/${second.body.run.id}`, { cookie: admin.cookie });
+    expect(stored.body.run.coverage).toBeNull();
+    expect(stored.body.run.summary.matched).toBeUndefined();
+
+    // A report from an engine that says none of this is stored as before.
+    const old = await ingest(token.secret, makeReport());
+    const plain = await call('GET', `/api/orgs/${admin.orgId}/runs/${old.body.run.id}`, { cookie: admin.cookie });
+    expect(plain.body.run.coverage).toBeNull();
+  });
+
+  // REMEDIATION.md T18: a credential under an unlisted name, in a URL path or quoted in a
+  // message is recognised by its shape, whoever sent the report.
+  test('credential-shaped values are redacted on the server wherever they appear', async () => {
+    const { admin, token } = await workspace();
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    const key = 'ghp_0123456789abcdefghijABCDEFGHIJ012345';
+    const leaky = step('get', [
+      difference('d-session', { path: '$.session', baseline: jwt, candidate: `${jwt}A`, message: `\`$.session\` changed from "${jwt}" to "${jwt}A".` }),
+      difference('d-plain', { path: '$.total', baseline: 10, candidate: 12, message: '`$.total` changed from 10 to 12.' }),
+    ]);
+    leaky.baseline!.request!.url = `https://baseline.example.test/hooks/${key}/status`;
+    leaky.baseline!.response!.body = { session: jwt, nested: [{ note: `rotate ${key} soon` }], plan: 'pk_live_51H8abcdefghijklmnopqrstuv' };
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('leaky', [leaky])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    for (const leaked of ['eyJhbGci', key]) expect(detail.text).not.toContain(leaked);
+    const stored = detail.body.result.steps[0];
+    expect(stored.baseline.request.url).toBe('https://baseline.example.test/hooks/[REDACTED]/status');
+    expect(stored.baseline.response.body.nested[0].note).toBe('rotate [REDACTED] soon');
+    // Not everything that looks like a key is a secret, and ordinary differences are untouched.
+    expect(stored.baseline.response.body.plan).toBe('pk_live_51H8abcdefghijklmnopqrstuv');
+    expect(stored.differences[1]).toMatchObject({ baseline: 10, candidate: 12, message: '`$.total` changed from 10 to 12.' });
+    for (const ordinary of ['The basic plan includes everything in the bearer documentation', '9f86d081884c7d659a2f9eacf0b3d2c1e4a7b6d5c8f1e2d3a4b5c6d7e8f9a0b1', 'sk-and-a-long-hyphenated-slug-with-no-numbers-in-it', 'AKIAVERYLONGUPPERCASEIDENTIFIER123']) {
+      expect(scrubCredentialShapes(ordinary)).toBe(ordinary);
+    }
+    expect(scrubCredentialShapes('Authorization: Bearer abcdefghijklmnop0123456789 (expired)')).toBe('Authorization: Bearer [REDACTED] (expired)');
+    expect(scrubCredentialShapes('key AKIAIOSFODNN7EXAMPLE.')).toBe('key [REDACTED].');
   });
 
   test('sensitive headers are redacted again on the server, and URL credentials are stripped', async () => {

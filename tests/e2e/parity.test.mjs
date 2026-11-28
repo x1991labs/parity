@@ -505,7 +505,8 @@ test('T6: matching error responses are counted apart and never called a pass', a
   const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
   const report = readReport(dir);
   const m = report.summary.matched;
-  assert.equal(m.success + m.expected_error + m.unexpected_error, report.summary.unchanged);
+  assert.equal(m.success + m.expected_error + m.unsettled_error + m.unexpected_error, report.summary.unchanged);
+  assert.ok(m.unsettled_error > 0, 'edge cases the description does not settle are counted apart');
   assert.ok(m.unexpected_error > 0, 'requests for resources that do not exist');
   assert.ok(m.expected_error > 0);
   assert.match(run.stdout, /matched only on an error response/);
@@ -681,4 +682,83 @@ test('D1: curl commands are enough for a first comparison, with no configuration
   assert.equal(report.summary.total, 2);
   assert.ok(report.scenarios.some((s) => s.outcome === 'changed' && diffs(s).some((d) => d.path === '$.price')));
   assert.ok(!JSON.stringify(report).includes('some-real-token-123'));
+});
+
+/** A stand-in for the hosted workspace that keeps what it was sent. */
+async function receiver() {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', (d) => (text += d));
+    req.on('end', () => {
+      received.push(text);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ run: { url: 'http://workspace.test/runs/1' } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  return { url: `http://127.0.0.1:${server.address().port}`, received };
+}
+
+test('T18: a credential is recognised by its shape, under any name and in a URL path', async () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  const key = 'ghp_0123456789abcdefghijABCDEFGHIJ012345';
+  const b = await tiny(() => [200, { session: jwt, note: `rotate ${key} soon`, plan: 'basic' }]);
+  const c = await tiny(() => [200, { session: `${jwt}A`, note: `rotate ${key} soon`, plan: 'pro' }]);
+  const dir = scratch({ 'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Hook\n        path: /hooks/${key}/status\n` });
+  const run = await parity(['compare', '--baseline', b, '--candidate', c, '--verbose', '--html', 'r.html', '--junit', 'j.xml', '--summary', 's.md'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  const outputs = {
+    terminal: run.stdout + run.stderr,
+    json: readFileSync(path.join(dir, '.parity/report.json'), 'utf8'),
+    html: readFileSync(path.join(dir, 'r.html'), 'utf8'),
+    junit: readFileSync(path.join(dir, 'j.xml'), 'utf8'),
+    markdown: readFileSync(path.join(dir, 's.md'), 'utf8'),
+  };
+  for (const [name, text] of Object.entries(outputs)) {
+    assert.ok(!text.includes('eyJhbGci'), `the token reached the ${name} output`);
+    assert.ok(!text.includes(key), `the key reached the ${name} output`);
+  }
+  // The findings themselves survive: a changed session and a changed plan.
+  const paths = diffs(readReport(dir).scenarios[0]).map((d) => d.path);
+  assert.deepEqual(paths.sort(), ['$.plan', '$.session']);
+});
+
+test('uploads carry the differences and not the bodies, unless asked', async () => {
+  const b = await tiny(() => [200, { plan: 'basic', address: { street: '1 Private Road' }, items: [1, 2, 3] }]);
+  const c = await tiny(() => [200, { plan: 'pro', address: { street: '1 Private Road' }, items: [1, 2, 3] }]);
+  const dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - requests:\n      - name: Account\n        path: /account\n' });
+  const hosted = await receiver();
+  const env = { PARITY_TOKEN: 'pty_test_token_0123456789' };
+  const base = ['compare', '--baseline', b, '--candidate', c, '--upload', '--api-url', hosted.url];
+
+  const run = await parity(base, { cwd: dir, env });
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /sent: differences only/);
+  assert.equal(hosted.received.length, 1, run.stdout + run.stderr);
+  const sent = JSON.parse(hosted.received[0]);
+  assert.equal(sent.run.shared, 'differences');
+  assert.ok(!hosted.received[0].includes('Private Road'), 'an unchanged part of the body was uploaded');
+  const step = sent.scenarios[0].steps[0];
+  assert.equal(step.baseline.response.body, undefined);
+  assert.equal(step.baseline.response.withheld, true);
+  assert.deepEqual(step.differences.map((d) => [d.path, d.baseline, d.candidate]), [['$.plan', 'basic', 'pro']]);
+  // The report on disk is untouched.
+  assert.equal(readReport(dir).scenarios[0].steps[0].baseline.response.body.address.street, '1 Private Road');
+  assert.equal(readReport(dir).run.shared, undefined);
+
+  const outline = await parity([...base, '--upload-data', 'outline'], { cwd: dir, env });
+  assert.match(outline.stdout, /without any returned value/);
+  assert.ok(!hosted.received[1].includes('basic') && !hosted.received[1].includes('"pro"'), hosted.received[1]);
+  assert.equal(JSON.parse(hosted.received[1]).scenarios[0].steps[0].differences[0].path, '$.plan');
+
+  const full = await parity([...base, '--upload-data', 'full'], { cwd: dir, env });
+  assert.match(full.stdout, /the full report/);
+  assert.ok(hosted.received[2].includes('Private Road'));
+
+  // The configuration can make a different level the default; the flag still wins.
+  writeFileSync(path.join(dir, 'parity.yaml'), readFileSync(path.join(dir, 'parity.yaml'), 'utf8') + 'report:\n  upload: full\n');
+  await parity(base, { cwd: dir, env });
+  assert.ok(hosted.received[3].includes('Private Road'));
 });

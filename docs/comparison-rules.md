@@ -227,6 +227,8 @@ Scenarios that make mutating requests are not replayed by default, because that 
 
 - If **every** difference in the scenario is nondeterministic, the scenario is **inconclusive** with reason `nondeterministic`, and the message lists the paths to ignore.
 - If some differences remain, the scenario is **changed**; the nondeterministic ones stay in the report, marked.
+- If differences remain, the **candidate** is then asked once more. A location where the candidate disagrees with its own earlier answer, and the baseline did not, is marked `candidate_varies`. It is still a change — the candidate became unstable there — but the two values shown are one sample of it, and the next run will show others. A read-only scenario costs one extra candidate request for this; a mutating one is checked only when `execution.replay_mutating` is set.
+- What this cannot see: a candidate that varies but happened to agree with the baseline on this run. An unchanged scenario is not replayed.
 
 ```text
   ? GET /health · valid request

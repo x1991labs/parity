@@ -297,6 +297,13 @@ function BodyPane({ step, activeDifferenceId, onSelectDifference }: { step: Step
       </p>
     );
   }
+  if (rb.withheld || rc.withheld) {
+    return (
+      <p className="px-3 py-5 text-[12.5px] leading-relaxed text-fg-2">
+        Response bodies were not uploaded; they are in the report on the machine that ran the comparison. The differences above are complete. To upload bodies, run with <code className="font-mono text-[11.5px]">--upload-data full</code>.
+      </p>
+    );
+  }
   if (rb.body !== undefined || rc.body !== undefined) {
     if (rb.body !== undefined && rc.body !== undefined) {
       return <JsonDiffView baseline={rb.body} candidate={rc.body} differences={step.differences} activeDifferenceId={activeDifferenceId} onSelectDifference={onSelectDifference} />;

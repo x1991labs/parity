@@ -182,7 +182,128 @@ async fn configured_credentials_win_over_generated_headers() {
     }
 }
 
+// ───────────────────────────── scheduling: scenarios must not see each other ─────────────────────────────
+
+/// A stateful API whose two copies answer at different speeds, as two real deployments do.
+struct TwoStores {
+    items: [Mutex<Vec<u64>>; 2],
+    next: [AtomicUsize; 2],
+}
+
+impl Transport for TwoStores {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        let index = usize::from(side == Side::Candidate);
+        // The candidate is slower, and slower still to read: enough for other scenarios to get in.
+        let pause = match (side, request.method.as_str()) {
+            (Side::Baseline, _) => 1,
+            (Side::Candidate, "GET") => 9,
+            (Side::Candidate, _) => 3,
+        };
+        tokio::time::sleep(Duration::from_millis(pause)).await;
+        let (status, body) = match request.method.as_str() {
+            "POST" => {
+                let id = self.next[index].fetch_add(1, Ordering::SeqCst) as u64 + 1;
+                self.items[index].lock().unwrap().push(id);
+                (201, json!({"id": id}))
+            }
+            "DELETE" => {
+                let id: u64 = request.url.rsplit('/').next().unwrap().parse().unwrap_or(0);
+                self.items[index].lock().unwrap().retain(|item| *item != id);
+                (204, Value::Null)
+            }
+            _ => (200, json!({"count": self.items[index].lock().unwrap().len()})),
+        };
+        Ok(RawResponse {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: if body.is_null() {
+                Vec::new()
+            } else {
+                serde_json::to_vec(&body).unwrap()
+            },
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+/// Found by the discovery benchmark: one identical-version run in about fifty reported a
+/// change, because a request that lists a collection ran while other scenarios were adding
+/// to it, and the two environments interleaved differently. Scenarios that only read run
+/// before anything writes; scenarios that write do not overlap unless the configuration
+/// says they may.
+#[tokio::test]
+async fn scenarios_do_not_observe_each_others_writes() {
+    let mut raw = String::from("workflows:\n  - name: Count\n    steps:\n      - request: GET /items\n");
+    for n in 0..8 {
+        raw.push_str(&format!(
+            "  - name: Create and count {n}\n    steps:\n      - id: create\n        request: {{ method: POST, path: /items, body: {{ n: {n} }} }}\n        extract: {{ item: $.id }}\n      - request: GET /items\n    teardown:\n      - request: DELETE /items/{{{{item}}}}\n"
+        ));
+    }
+    let scenarios = workflow(&raw);
+    for round in 0..5 {
+        let transport = Arc::new(TwoStores {
+            items: [Mutex::new(Vec::new()), Mutex::new(Vec::new())],
+            next: [AtomicUsize::new(0), AtomicUsize::new(0)],
+        });
+        let report = run(
+            &config(""),
+            &scenarios,
+            &transport,
+            &RunOptions::default(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        let wrong: Vec<String> = report
+            .scenarios
+            .iter()
+            .filter(|s| s.outcome != Outcome::Unchanged)
+            .map(|s| format!("{}: {:?} {:?}", s.name, s.outcome, s.reason))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "round {round}: identical systems, different results\n{}",
+            wrong.join("\n")
+        );
+    }
+}
+
 // ───────────────────────────── T6, T7: what "unchanged" means ─────────────────────────────
+
+/// T19 — an edge case whose validity the description does not settle is not counted with the
+/// requests that are deliberately invalid. Both reject it the same way; that the rejection was
+/// *expected* is more than anyone knows.
+#[tokio::test]
+async fn an_edge_case_rejected_by_both_is_not_called_an_expected_error() {
+    use parity_engine::scenario::Expectation;
+    let transport = Scripted::new(|_, request| {
+        Ok(if request.url.ends_with("/accepted") {
+            (200, json!({"ok": true}))
+        } else {
+            (422, json!({"error": "invalid"}))
+        })
+    });
+    let mut scenarios = workflow(
+        "workflows:\n  - name: Null phone\n    steps:\n      - request: POST /rejected\n  - name: Missing name\n    steps:\n      - request: POST /rejected\n  - name: Empty phone\n    steps:\n      - request: POST /accepted\n",
+    );
+    scenarios[0].expects = Expectation::Any;
+    scenarios[1].expects = Expectation::ClientError;
+    scenarios[2].expects = Expectation::Any;
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://127.0.0.1:1\" }\n  candidate: { url: \"http://127.0.0.1:2\" }\n";
+    let cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let report = execute(&cfg, &scenarios, &transport).await;
+    let v = as_json(&report);
+    assert_eq!(v["scenarios"][0]["matched"], "unsettled_error", "{}", v["scenarios"][0]);
+    assert_eq!(v["scenarios"][1]["matched"], "expected_error");
+    assert_eq!(v["scenarios"][2]["matched"], "success", "an edge case both accept is a success");
+    assert_eq!(
+        v["summary"]["matched"],
+        json!({"success": 1, "expected_error": 1, "unsettled_error": 1, "unexpected_error": 0})
+    );
+    let text = parity_engine::render::matched_breakdown(&report).unwrap();
+    assert!(text.contains("1 on an edge-case error"), "{text}");
+}
 
 /// T6 — two matching error responses are not reported as a matching success.
 #[tokio::test]
@@ -249,6 +370,43 @@ async fn noise_in_a_list_does_not_hide_a_changed_member() {
         .find(|d| d.path.ends_with(".price"))
         .expect("price difference");
     assert!(!price.nondeterministic, "the price never varied in the baseline");
+}
+
+/// T9b — the candidate is the one that became unstable: it answers the same request
+/// differently each time, the baseline does not. That is reported as a change (it is one), and
+/// marked as instability rather than left to look like one fixed wrong value.
+#[tokio::test]
+async fn candidate_only_nondeterminism_is_a_change_and_says_what_kind() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let transport = Scripted::new(move |side, _| {
+        if side == Side::Baseline {
+            return Ok((200, json!({"total": 10, "currency": "EUR", "rank": 1})));
+        }
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        Ok((200, json!({"total": 10, "currency": "USD", "rank": 100 + n})))
+    });
+    let scenarios = workflow("name: Quote\nsteps:\n  - request: GET /quote\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    let scenario = &report.scenarios[0];
+    assert_eq!(scenario.outcome, Outcome::Changed, "{:?}", scenario.reason);
+    let by_path = |path: &str| scenario.steps[0].differences.iter().find(|d| d.path == path).unwrap();
+    let (rank, currency) = (by_path("$.rank"), by_path("$.currency"));
+    assert!(rank.candidate_varies && !rank.nondeterministic, "{rank:?}");
+    assert!(rank.message.contains("asked twice"), "{}", rank.message);
+    // A fixed wrong value next to it is not tarred with the same brush.
+    assert!(!currency.candidate_varies, "{currency:?}");
+    let reason = scenario.reason.clone().unwrap_or_default();
+    assert!(reason.contains("$.rank") && !reason.contains("$.currency"), "{reason}");
+    assert_eq!(
+        as_json(&report)["scenarios"][0]["steps"][0]["differences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| d["candidate_varies"] == true)
+            .count(),
+        1
+    );
 }
 
 /// T9 — a changed scenario that was not checked for noise says so.

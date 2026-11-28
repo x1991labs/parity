@@ -6,7 +6,7 @@ mod ui;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use parity_engine::config::{Config, ConfigError, PolicyAction, SourceSpec, DEFAULT_CONFIG_FILE};
-use parity_engine::report::{exit, GitInfo, Outcome, Report};
+use parity_engine::report::{exit, Disclosure, GitInfo, Outcome, Report};
 use parity_engine::runner::{self, Event, RunOptions};
 use parity_engine::scenario::Scenario;
 use parity_engine::sources::{self, openapi::glob_match, Loaded};
@@ -199,6 +199,11 @@ struct CompareArgs {
     /// Hosted workspace URL for --upload
     #[arg(long, env = "PARITY_API_URL", value_name = "URL", default_value = DEFAULT_API_URL)]
     api_url: String,
+
+    /// What --upload sends: differences (default), full (bodies and headers too) or outline
+    /// (no returned values at all). Overrides `report.upload`
+    #[arg(long, value_name = "LEVEL", value_parser = parse_disclosure)]
+    upload_data: Option<Disclosure>,
 }
 
 #[derive(Args)]
@@ -259,6 +264,29 @@ struct UploadArgs {
     /// Hosted workspace URL
     #[arg(long, env = "PARITY_API_URL", value_name = "URL", default_value = DEFAULT_API_URL)]
     api_url: String,
+
+    /// What is sent: differences (default), full (bodies and headers too) or outline
+    /// (no returned values at all)
+    #[arg(long, value_name = "LEVEL", value_parser = parse_disclosure, default_value = "differences")]
+    upload_data: Disclosure,
+}
+
+fn parse_disclosure(text: &str) -> Result<Disclosure, String> {
+    match text {
+        "full" => Ok(Disclosure::Full),
+        "differences" => Ok(Disclosure::Differences),
+        "outline" => Ok(Disclosure::Outline),
+        other => Err(format!("`{other}` is not one of: differences, full, outline")),
+    }
+}
+
+/// One line saying what left the machine, so that nobody has to guess.
+fn sent(level: Disclosure) -> &'static str {
+    match level {
+        Disclosure::Full => "sent: the full report, request and response bodies included",
+        Disclosure::Differences => "sent: differences only; bodies and headers stayed here (--upload-data full to include them)",
+        Disclosure::Outline => "sent: where behaviour differed, without any returned value",
+    }
 }
 
 fn main() -> ExitCode {
@@ -693,19 +721,23 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     }
 
     if args.upload && !args.dry_run {
+        let level = args.upload_data.unwrap_or(config.report.upload);
         match &token {
             None => style.warn(
                 "--upload was requested but PARITY_TOKEN is not set; the report was not uploaded (expected for pull requests from forks)",
             ),
-            Some(token) => match upload::upload(&report, &args.api_url, token).await {
-                Ok(done) => style.say(&format!(
-                    "  {}",
-                    style.dim(&format!(
-                        "uploaded {}{}",
-                        done.run_url.unwrap_or_default(),
-                        if done.duplicate { " (already present)" } else { "" }
-                    ))
-                )),
+            Some(token) => match upload::upload(&report, level, &args.api_url, token).await {
+                Ok(done) => {
+                    style.say(&format!(
+                        "  {}",
+                        style.dim(&format!(
+                            "uploaded {}{}",
+                            done.run_url.unwrap_or_default(),
+                            if done.duplicate { " (already present)" } else { "" }
+                        ))
+                    ));
+                    style.say(&format!("  {}", style.dim(sent(level))));
+                }
                 // An upload problem is not a behavioural result and must not change the verdict.
                 Err(e) => style.warn(&format!("upload failed: {e}")),
             },
@@ -912,8 +944,9 @@ async fn upload_command(args: UploadArgs, color: ColorChoice, quiet: bool) -> i3
         );
         return exit::CONFIG;
     };
-    match upload::upload(&report, &args.api_url, &token).await {
+    match upload::upload(&report, args.upload_data, &args.api_url, &token).await {
         Ok(done) => {
+            style.say(&format!("  {}", style.dim(sent(args.upload_data))));
             style.say(&format!(
                 "  {} uploaded {}{}",
                 style.green("✓"),

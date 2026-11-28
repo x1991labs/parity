@@ -100,12 +100,15 @@ pub fn headline(report: &Report) -> String {
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.
 pub fn matched_breakdown(report: &Report) -> Option<String> {
     let m = &report.summary.matched;
-    if report.summary.unchanged == 0 || (m.expected_error == 0 && m.unexpected_error == 0) {
+    if report.summary.unchanged == 0 || (m.expected_error == 0 && m.unsettled_error == 0 && m.unexpected_error == 0) {
         return None;
     }
     let mut parts = vec![format!("{} on a successful response", m.success)];
     if m.expected_error > 0 {
         parts.push(format!("{} on an expected error", m.expected_error));
+    }
+    if m.unsettled_error > 0 {
+        parts.push(format!("{} on an edge-case error (validity not settled)", m.unsettled_error));
     }
     if m.unexpected_error > 0 {
         parts.push(format!("{} on an unexpected error (not exercised)", m.unexpected_error));
@@ -119,7 +122,7 @@ pub fn state_line(report: &Report) -> Option<String> {
     Some(match state.status {
         StateStatus::NotNeeded => return None,
         StateStatus::Prepared => "prepared (reset and seed ran on both environments; not verified by a probe)".to_string(),
-        StateStatus::Equivalent => "equivalent (verify probes returned the same answers)".to_string(),
+        StateStatus::Equivalent => "the same on the configured probes (state they do not read was not compared)".to_string(),
         StateStatus::Differs => "differs (verify probes returned different answers)".to_string(),
         StateStatus::Failed => format!("could not be prepared — {}", state.message.as_deref().unwrap_or("a step failed")),
         StateStatus::NotVerified => "not verified (scenarios change state; nothing resets, seeds or checks it)".to_string(),

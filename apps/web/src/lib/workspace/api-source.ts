@@ -27,6 +27,8 @@ export function runMetaFromDto(run: RunSummaryDto, policy?: { violations: string
     workflowRunUrl: run.workflow_run_url ?? undefined,
     violations: policy?.violations ?? [],
     warnings: policy?.warnings ?? [],
+    state: run.coverage?.state,
+    shared: run.coverage?.shared,
   };
 }
 

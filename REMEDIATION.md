@@ -39,14 +39,31 @@ Phase 1 evidence (28 November 2026): `cargo test --workspace` 83 passed (19 in `
 `node --test tests/e2e` 32 passed against the real binary; `npm test -w @x1991/parity-web` 221 passed.
 "Verified" rows were also exercised through the release binary against the packaged Shop API example.
 
-Still open after phase 1
+Carried over from phase 1 and closed in phase 2
 
-| ID | Limitation | Why it is not done |
-|---|---|---|
-| T6b | The hosted workspace stores a run's counts in columns, so `summary.matched` and `state` are not shown at run level there (the per-scenario note is) | Needs a migration; belongs with the production workspace work (phase 4) |
-| T9b | Candidate-only nondeterminism is not detected | Needs a candidate self-comparison; low value until mutating replay is in use |
-| T18 | Redaction is by member name and literal value; a secret in a URL path or under an unlisted name is not recognised | Inherent to rule-based redaction; documented in `docs/security.md` |
-| T19 | `expected_error` includes edge cases whose validity the description does not settle | By design; documented in `docs/reports.md` |
+| ID | Concern | What was done | Test | Status |
+|---|---|---|---|---|
+| T6b | The hosted workspace did not show, at run level, how the unchanged scenarios break down or whether the starting state was the same | A `coverage` column on runs (migration `20261128190000_parity_run_coverage`), filled on ingestion and only when the breakdown adds up to the run's own total; returned by the API; shown in the run facts and the headline | `ingest.test.ts` "a run records how its unchanged scenarios break down…" | Done (migration is in the repository; **not applied to any deployed database**) |
+| T9b | Candidate-only nondeterminism | After the baseline check, the candidate is asked once more; a location where it disagrees with itself and the baseline did not is marked `candidate_varies`, stays a change, and is named in the scenario's note | `audit::candidate_only_nondeterminism_is_a_change_and_says_what_kind` | Done |
+| T18 | A secret in a URL path or under an unlisted name was not recognised | Credentials are also recognised by shape (JWT, `Bearer`/`Basic`, PEM private keys, GitHub, GitLab, Stripe, Slack, AWS, Google, npm, Shopify, `sk-…`) in every string of the report, in the CLI and again on the server. Uploads are reduced by default (`differences`): bodies and headers stay on the machine unless `--upload-data full` | `redact::recognises_credentials_by_shape_wherever_they_are`, `redact::leaves_ordinary_values_alone`, e2e "T18…", e2e "uploads carry the differences and not the bodies", `ingest.test.ts` "credential-shaped values…" | Verified |
+| T19 | `expected_error` included edge cases whose validity the description does not settle | A fourth category, `unsettled_error`, shown as "on an edge-case error (validity not settled)" | `audit::an_edge_case_rejected_by_both_is_not_called_an_expected_error`, e2e T6 | Verified |
+| T12b | "Equivalent" starting state read as a stronger claim than the probes support | Worded "the same on the configured probes (state they do not read was not compared)"; `docs/configuration.md` says what it does and does not mean | Review | Done |
+
+Limits that remain, stated rather than fixed
+
+- A secret with no recognisable shape, under an ordinary name, that the run never knew as a secret, is not redacted. `outline` uploads exist for when no returned value may leave.
+- A candidate that is unstable but happened to agree with the baseline on this run is not detected: unchanged scenarios are not replayed.
+- State verification covers what the probes read and nothing else.
+
+Defects found by CI and by the benchmark during phase 2 (not in the audit)
+
+| ID | Defect | Fix | Test | Status |
+|---|---|---|---|---|
+| F1 | Two identical environments reported as different on CI: two variations of a creating request sent the same e-mail address and raced | Every variation of a creating request gets its own value for conventionally unique members, except the member the variation is about | `openapi::variations_of_a_creating_request_do_not_collide`; 30 of 30 identical runs clean | Verified |
+| F2 | About one identical-version run in fifty reported a change: a request listing a collection ran while other scenarios wrote to it, and the two environments interleaved differently | Scheduling: read-only scenarios run before anything writes; writing scenarios run one at a time unless `execution.mutating_concurrency` is raised | `audit::scenarios_do_not_observe_each_others_writes`; 480 of 480 identical runs clean across the three sample APIs | Verified |
+| F3 | The final scrub of the report was skipped when the run had no known secrets, so a key in a scenario's path survived in `source.operation` | The scrub runs whenever recognition is on | e2e "T18…" | Verified |
+
+The benchmark now compares each identical pair repeatedly (`PARITY_MEASURE_REPEATS`, default 10) because one clean run was what hid F1 and F2.
 
 ## Owner decisions recorded after phase 1 (28 November 2026)
 
@@ -122,3 +139,31 @@ its release gates G1–G9 pass.
 | C2 | Stripe test-mode lifecycle verified against Stripe | Needs owner (test credentials) |
 | C3 | Seat enforcement | Open |
 | C4 | Live billing | Needs owner; after legal and operational prerequisites |
+
+## Phase 2 measurements
+
+`node scripts/measure-discovery.mjs`, release binary, 28 November 2026, after F1–F3. Three sample APIs
+written separately with different conventions: a documented stateful API with bearer authentication
+(`examples/shop-api`), one that serves a Swagger 2 description under a base path with HTTP Basic and
+numeric identifiers (`tests/fixtures/apis/inventory.mjs`), and one with no description at all and an
+API-key header (`tests/fixtures/apis/notes.mjs`). They are fixtures in this repository, not third-party
+services; real external APIs have not been measured yet.
+
+| API | Scenarios from | Commands · lines written by hand | Tool time to first result | Operations reached on success | Unchanged: success / expected error / edge-case error / not exercised | Identical runs reporting a change | Seeded regressions found |
+|---|---|---|---:|---:|---:|---:|---:|
+| Shop | before phase 2 (chaining off) | 2 · 1 | 0.03 s | 5 of 14 | 15 / 32 / 28 / 5 | 0 of 60 | 3 of 7 |
+| Shop | `parity init` | 2 · 0 | 0.03 s | 10 of 14 | 31 / 32 / 17 / 0 | 0 of 60 | 6 of 7 |
+| Inventory | `parity init`, description discovered from the running API | 2 · 2 | 0.03 s | 8 of 8 | 26 / 20 / 25 / 0 | 0 of 60 | 5 of 5 |
+| Notes | `parity import session.har` | 3 · 2 | 0.02 s | 8 of 8 | 2 / 0 / 0 / 0 | 0 of 60 | 5 of 5 |
+
+Reading it honestly:
+
+- "Tool time" is the time Parity takes against local servers. It is not the time a person takes; no
+  person has been timed. The human measurements the onboarding brief asks for (interactions, failure
+  rate, effort, with fresh environments and real APIs) are still to be made.
+- "Lines written by hand" are the credentials only.
+- Shop still misses one seeded regression (`duplicate_payments`) and does not reach `POST /payments`,
+  `/health`, `/recommendations` (both nondeterministic, reported inconclusive) or `/admin/stats`.
+  Reaching payments needs a three-step chain the generator does not infer.
+- The Notes result is two workflows replayed from a recording: it covers exactly what the recorded
+  session did and nothing else.
