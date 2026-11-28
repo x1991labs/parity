@@ -169,6 +169,4 @@ invitations are Clerk's. Sends go through an outbox table with a unique idempote
   where a single-label name reaches production, set `allow_mutations: false` explicitly.
 - **Rate limiting** is in-memory and therefore per instance; on Cloudflare Workers that means per
   isolate. A platform rate-limit binding should replace it before real traffic.
-- **The temporary sending domain** (`mail.zharnikov.dev`) stands in for `mail.x1991labs.com`
-  until that domain is active. It is configuration (`PARITY_EMAIL_FROM`), not code.
 - **Prebuilt binaries** do not exist yet; the release workflow builds them when a tag is pushed.

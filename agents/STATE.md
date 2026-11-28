@@ -15,8 +15,8 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
   equivalent `cloudflare.config.ts` and running `cf deploy` there. After `wrangler login`,
   `npm run deploy` in `sites/labs` does the same thing.
   `hello@x1991labs.com` has no MX records yet, so mail to it bounces.
-- `x1991labs.com` is now the active domain. Still to move off the temporary `zharnikov.dev`:
-  the Resend sending domain (`mail.x1991labs.com`) and `PARITY_EMAIL_FROM`.
+- **Sending domain `mail.x1991labs.com`** — verified in Resend, test email delivered
+  2026-11-28. Replaces the temporary `mail.zharnikov.dev`, which is fully removed.
 
 ## Paused (owner, 2026-11-28)
 
@@ -69,7 +69,6 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 ## Decisions waiting on the owner
 
 - Supabase connection string (or Hyperdrive setup) for the hosted app.
-- When `x1991labs.com` is active: move the sending domain from `mail.zharnikov.dev`.
 - Approval before anything is deployed to Cloudflare or made public.
 
 ## Known limitations to keep visible
