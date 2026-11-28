@@ -7,7 +7,7 @@ order: 3
 
 # OpenAPI generation
 
-Given an OpenAPI 3.x document, Parity builds one valid request for every operation and then varies it one aspect at a time. Each variation is a separate single-request scenario with a stable id.
+Given an OpenAPI 3.x or Swagger 2.0 document, Parity builds one valid request for every operation and then varies it one aspect at a time. Each variation is a separate scenario with a stable id. Where a request refers to a resource, the scenario [creates it first](#reaching-the-success-path).
 
 ```yaml
 sources:
@@ -56,6 +56,24 @@ Up to three kinds of valid scenario are produced:
 | `#valid` | Required parameters only, examples preferred. |
 | `#valid:all_parameters` | Every optional parameter included (only when the operation has optional parameters). |
 | `#valid:random-N` | Seeded random choices: random enum members, random strings, optional parameters included by coin flip. `generation.random_valid` of these per operation (default 1). Random values replace examples, so these requests are often rejected by a real API; they are treated as edge cases, not as requests that are expected to succeed. |
+
+## Reaching the success path
+
+A request for `GET /orders/{id}` only compares real behaviour if the order exists. A description rarely says which identifiers exist, so generation creates what a request refers to:
+
+| The description has | So the scenario |
+|---|---|
+| `POST /orders` and `GET /orders/{id}` | creates an order first (setup, not compared), then reads **that** order |
+| `POST /orders/{id}/discount` and `GET /orders/{id}` | creates an order, applies the discount, then **reads the order back** — so a write that is acknowledged but not stored is found |
+| a body member named `customer_id` and `POST /customers` | creates a customer first and uses its identifier |
+| `POST /customers` and `GET /customers/{id}` | reads the customer back after creating it |
+| `DELETE /customers/{id}` | deletes what the setup created, afterwards |
+
+The identifiers each environment issues are paired, so they are not reported as differences. Members that are unique by convention (`email`, `username`, `slug`) get a value that differs per scenario and is the same in both environments.
+
+The inference uses only the shape of the paths and the names of the members. Where that does not say how a resource comes to exist — `GET /products/{sku}` with no `POST /products` — nothing is guessed and the request is sent with the documented example. It is a way to exercise more operations with a successful response; it is not a claim that every dependency of an API has been understood, and it does not replace a [workflow](./workflows.md) for a business flow.
+
+Chained scenarios make mutating requests, so they need [authorisation](./security.md#the-mutation-guard) on non-local environments. Switch chaining off for one operation with `x-parity-chain: false`, or everywhere with [`generation.chain: false`](./configuration.md#generation).
 
 ## Variations
 
@@ -135,8 +153,8 @@ sources:
 
 ## Limits
 
-- **Requests are stateless.** A generated scenario is one request. Behaviour that depends on earlier calls — reading back what a POST created, idempotency, state transitions — is out of reach. Use [workflows](./workflows.md) for that.
-- **Path parameters need examples.** Without one, `GET /orders/{orderId}` is sent with a placeholder such as `string`, and both versions will usually answer 404. That still compares the not-found behaviour, but it does not exercise the endpoint. Add an `example` that exists in both environments:
+- **Only simple state is inferred.** Creating what a request refers to and reading back after a write are generated (see [reaching the success path](#reaching-the-success-path)). Behaviour that depends on a particular sequence — idempotency, state transitions, anything spanning several business steps — is out of reach. Use [workflows](./workflows.md) for that.
+- **Path parameters with nothing to create them need examples.** When the description has no operation that creates the resource, `GET /products/{sku}` is sent with the documented example, or a placeholder such as `string`, and both versions may answer 404. That is reported as [matched only on an error response](./reports.md#what-unchanged-means). Add an `example` that exists in both environments:
 
   ```yaml
   parameters:
@@ -151,5 +169,5 @@ sources:
 - **A header or query parameter your environment configures is never generated.** If the description declares `X-API-Key` as a parameter and the environment sets it under `auth` or `headers`, the configured value is sent.
 - **Mutating requests are sent.** POST, PUT, PATCH and DELETE scenarios really do create and delete things. Parity only sends them to local addresses unless you [authorise mutations](./security.md#the-mutation-guard).
 - **Generated identifiers are not correlated.** A response containing a server-generated ID will differ between the two versions. Ignore the field for the source (`compare: { ignore: [$.id] }`) or use a workflow.
-- **Swagger 2.0 is not supported.** Convert the document to OpenAPI 3.x first.
+- **Swagger 2.0 is converted, not natively read.** Body parameters, `definitions`, shared parameters and `basePath` are understood; form uploads (`formData`) and security definitions are not.
 - **No claim of coverage.** Parity does not measure which code paths or what share of the input space the scenarios reach, and an unchanged result is not a proof that two versions are equivalent.

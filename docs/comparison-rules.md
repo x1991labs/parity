@@ -2,7 +2,7 @@
 title: Comparison rules
 description: Exactly how two responses are compared — status, headers, JSON bodies, arrays, numbers, null versus missing, correlated identifiers — and what each outcome and reason code means.
 section: Scenarios
-order: 2
+order: 5
 ---
 
 # Comparison rules
@@ -198,6 +198,24 @@ sources:
 ```
 
 — or cover the operation with a workflow.
+
+## What is normalised by default
+
+Two kinds of difference exist between any two servers, whatever their code, and are not reported unless you ask:
+
+| Rule | What it treats as equal | What is still reported |
+|---|---|---|
+| `clock` | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart: each server stamped the same request with its own clock | Timestamps further apart; a value that stopped being a timestamp; a timestamp that appeared or disappeared |
+| `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own | A secret that is present on one side and missing or `null` on the other, or that changed type |
+
+Both are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, or changes the content of a secret without changing its type, is not detected while the rule is on. Turn either off:
+
+```yaml
+comparison:
+  normalize: []          # report every difference
+```
+
+Identifiers are not normalised by a rule. They are recognised: an identifier a request returns is paired with the one the other environment returned, in [workflows](./workflows.md#extract), in [generated scenarios](./openapi.md#reaching-the-success-path) and in [imported recordings](./importing.md#recorded-identifiers).
 
 ## Nondeterminism detection
 

@@ -608,3 +608,77 @@ test('D3: generated requests create what they refer to, so the success path is r
   assert.equal(discount.outcome, 'changed');
   assert.ok(diffs(discount).some((d) => d.step === 'read-back' && d.path === '$.discount'), JSON.stringify(diffs(discount)));
 });
+
+// ───────────────────────────── phase 2: starting without writing scenarios ─────────────────────────────
+
+import { createNotes, recordSession } from '../fixtures/apis/notes.mjs';
+import { createInventory } from '../fixtures/apis/inventory.mjs';
+
+async function serve(server) {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+const withAuth = (dir, line) => {
+  const file = path.join(dir, 'parity.yaml');
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/^(    url: .*)$/gm, `$1\n    ${line}`));
+};
+
+test('D2: init finds the description a running API publishes, Swagger 2 included', async () => {
+  const b = await serve(createInventory({}).server);
+  const c = await serve(createInventory({ flags: ['adjust_not_saved'] }).server);
+  const dir = scratch({});
+  const init = await parity(['init', '--baseline', b, '--candidate', c], { cwd: dir });
+  assert.equal(init.code, 0, init.stdout + init.stderr);
+  assert.match(init.stdout, /Found the Swagger 2 description at .*\/swagger\.json \(8 operations\)/);
+  assert.ok(existsSync(path.join(dir, 'openapi.json')));
+  assert.ok(!existsSync(path.join(dir, 'tests/parity/example.yaml')), 'no scenario is invented for endpoints that do not exist');
+  withAuth(dir, 'auth: { basic: { username: stock, password: "${STOCK_PASSWORD}" } }');
+  const run = await parity(['compare'], { cwd: dir, env: { STOCK_PASSWORD: 'stock-demo-password' } });
+  const report = readReport(dir);
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(report.summary.matched.unexpected_error, 0, run.stdout);
+  // Found through an inferred create → adjust → read-back chain, with numeric identifiers.
+  const adjust = byId(report, 'openapi:POST /api/v1/items/{itemId}/adjust#valid');
+  assert.equal(adjust.outcome, 'changed');
+  assert.ok(diffs(adjust).some((d) => d.step === 'read-back' && d.path === '$.quantity'), JSON.stringify(diffs(adjust)));
+  assert.ok(!(run.stdout + JSON.stringify(report)).includes('stock-demo-password'));
+});
+
+test('D1: an API with no description is compared from a recording of it being used', async () => {
+  const recorded = await serve(createNotes({}).server);
+  const b = await serve(createNotes({}).server);
+  const c = await serve(createNotes({ flags: ['pin_not_saved', 'random_ids'] }).server);
+  const dir = scratch({ 'session.har': await recordSession(recorded) });
+  const init = await parity(['init', '--baseline', b, '--candidate', c], { cwd: dir });
+  assert.match(init.stdout, /parity import session\.har/, 'with nothing to generate from, init says how to start');
+  const imported = await parity(['import', 'session.har'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.stdout + imported.stderr);
+  assert.match(imported.stdout, /credentials were not imported \(x-api-key\)/);
+  const workflow = readFileSync(path.join(dir, 'tests/parity/session.workflows.yaml'), 'utf8');
+  assert.ok(!workflow.includes('notes-demo-key'), 'the recorded API key must not be written to a scenario file');
+  assert.ok(!/nb_10\d|note_10\d/.test(workflow), 'recorded identifiers are replaced by the ones each environment issues');
+  withAuth(dir, 'auth: { header: { name: X-API-Key, value: "${NOTES_KEY}" } }');
+  const run = await parity(['compare'], { cwd: dir, env: { NOTES_KEY: 'notes-demo-key' } });
+  const report = readReport(dir);
+  assert.equal(run.code, 1, run.stdout);
+  const changed = report.scenarios.filter((s) => s.outcome === 'changed');
+  assert.equal(changed.length, 1);
+  const paths = [...new Set(diffs(changed[0]).map((d) => d.path))];
+  assert.ok(paths.length > 0 && paths.every((p) => p.endsWith('.pinned')), `only the regression is reported, not the identifiers that differ: ${paths}`);
+});
+
+test('D1: curl commands are enough for a first comparison, with no configuration file', async () => {
+  const b = await shop({ variant: 'baseline' });
+  const c = await shop({ variant: 'baseline', flags: ['price_as_string'] });
+  const dir = scratch({
+    'calls.sh': "curl -s https://shop.example.test/products/BOOK-001 -H 'Authorization: Bearer some-real-token-123'\ncurl 'https://shop.example.test/products?category=books&limit=2'\n",
+  });
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url, '--curl', 'calls.sh'], { cwd: dir });
+  const report = readReport(dir);
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  assert.equal(report.summary.total, 2);
+  assert.ok(report.scenarios.some((s) => s.outcome === 'changed' && diffs(s).some((d) => d.path === '$.price')));
+  assert.ok(!JSON.stringify(report).includes('some-real-token-123'));
+});

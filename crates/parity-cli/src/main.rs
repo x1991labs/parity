@@ -1,5 +1,6 @@
 //! `parity` — behavioural regression testing for APIs.
 
+mod import;
 mod init;
 mod ui;
 
@@ -48,8 +49,10 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
-    /// Create parity.yaml and an example workflow
+    /// Create parity.yaml, finding the API description if the baseline publishes one
     Init(init::InitArgs),
+    /// Turn requests that already work (HAR, cURL, Postman, OpenAPI, Swagger) into scenario files
+    Import(import::ImportArgs),
     /// Compare the behaviour of the baseline and candidate environments
     Compare(CompareArgs),
     /// Check the configuration and scenario sources without sending requests
@@ -74,7 +77,7 @@ struct SourceArgs {
     #[arg(long, env = "PARITY_CANDIDATE_URL", value_name = "URL")]
     candidate: Option<String>,
 
-    /// Add an OpenAPI 3.x document as a scenario source
+    /// Add an OpenAPI 3.x or Swagger 2 document as a scenario source
     #[arg(long, value_name = "FILE")]
     openapi: Vec<String>,
 
@@ -89,6 +92,14 @@ struct SourceArgs {
     /// Add a Postman collection (v2.1) as a scenario source
     #[arg(long, value_name = "FILE")]
     postman: Vec<String>,
+
+    /// Add a HAR recording (from a browser's network panel or a proxy) as a scenario source
+    #[arg(long, value_name = "FILE")]
+    har: Vec<String>,
+
+    /// Add a file of `curl` commands as a scenario source
+    #[arg(long, value_name = "FILE")]
+    curl: Vec<String>,
 
     /// Seed for scenario generation
     #[arg(long, value_name = "N")]
@@ -265,7 +276,8 @@ fn main() -> ExitCode {
     };
     let color = if cli.no_color { ColorChoice::Never } else { cli.color };
     let code = match cli.command {
-        Command::Init(args) => init::run(args, &Style::detect(color, false, cli.quiet, false)),
+        Command::Init(args) => runtime().block_on(init::run(args, &Style::detect(color, false, cli.quiet, false))),
+        Command::Import(args) => import::run(args, &Style::detect(color, false, cli.quiet, false)),
         Command::Validate(args) => validate(args, color, cli.quiet),
         Command::Report(args) => report(args, color, cli.quiet),
         Command::Compare(args) => runtime().block_on(compare(args, color, cli.quiet)),
@@ -286,7 +298,12 @@ fn runtime() -> tokio::runtime::Runtime {
 fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
     let explicit = args.config.clone();
     let path = explicit.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
-    let has_inline_sources = !(args.openapi.is_empty() && args.workflows.is_empty() && args.requests.is_empty() && args.postman.is_empty());
+    let has_inline_sources = !(args.openapi.is_empty()
+        && args.workflows.is_empty()
+        && args.requests.is_empty()
+        && args.postman.is_empty()
+        && args.har.is_empty()
+        && args.curl.is_empty());
     let mut config = if path.exists() || explicit.is_some() {
         Config::load(&path)?
     } else if has_inline_sources {
@@ -327,6 +344,18 @@ fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
     for file in &args.postman {
         config.sources.push(SourceSpec {
             postman: Some(absolute(file)),
+            ..Default::default()
+        });
+    }
+    for file in &args.har {
+        config.sources.push(SourceSpec {
+            har: Some(absolute(file)),
+            ..Default::default()
+        });
+    }
+    for file in &args.curl {
+        config.sources.push(SourceSpec {
+            curl: Some(absolute(file)),
             ..Default::default()
         });
     }

@@ -30,7 +30,8 @@ parity 0.1.0
 
 | Command | What it does |
 |---|---|
-| `parity init` | Creates `parity.yaml` and an example workflow in `tests/parity/`. Never prompts. |
+| `parity init` | Creates `parity.yaml`, finding the API description on disk or from the running baseline. Never prompts. |
+| `parity import` | Turns a HAR recording, cURL commands, a Postman collection or an API description into scenario files. |
 | `parity validate` | Checks the configuration and scenario sources without sending requests. |
 | `parity compare` | Compares the baseline and candidate environments. |
 | `parity report` | Renders an existing report as terminal output, Markdown, JUnit, HTML or JSON. |
@@ -47,18 +48,18 @@ parity init
 ```
 
 ```text
+  + ./openapi.json
   + ./parity.yaml
-  + ./tests/parity/example.yaml
+  + ./tests/parity/example.yaml.txt
 
-  No OpenAPI document found; add one under `sources` to generate scenarios.
+  Found the OpenAPI description at http://localhost:8080/openapi.json (14 operations).
 
   Next:
     1. Start both versions of your API (http://localhost:8080 and http://localhost:8081).
-    2. parity validate   check the configuration
-    3. parity compare    compare their behaviour
+    2. parity compare    compare their behaviour
 ```
 
-`init` looks for an OpenAPI document in the usual places (`openapi.yaml`, `openapi.json`, `api/openapi.yaml`, `docs/openapi.yaml`, `spec/openapi.yaml`, `swagger.yaml` and a few more) and adds it as a source when it finds one. It refuses to overwrite an existing `parity.yaml` unless you pass `--force`.
+`init` looks for an OpenAPI or Swagger document in the usual places on disk (`openapi.yaml`, `openapi.json`, `api/openapi.yaml`, `docs/openapi.yaml`, `spec/openapi.yaml`, `swagger.yaml` and a few more). If there is none, it [asks the running baseline](./importing.md#finding-the-description) for one. With no description at all it says how to start from a recording, cURL commands or a Postman collection instead. The workflow it writes is a template (`.yaml.txt`), not a scenario, so nothing fails on a first run. It refuses to overwrite an existing `parity.yaml` unless you pass `--force`.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -66,6 +67,7 @@ parity init
 | `--candidate <URL>` | `http://localhost:8081` | Candidate URL written to the configuration |
 | `--openapi <FILE>` | auto-detected | OpenAPI document to generate scenarios from |
 | `--dir <DIR>` | `.` | Directory to initialise |
+| `--no-discover` | off | Do not ask the baseline for its description |
 | `--force` | off | Overwrite existing files |
 
 ## Update and uninstall

@@ -110,14 +110,16 @@ Credentials embedded in a URL (`https://user:pass@host`) are used as Basic authe
 
 ## `sources`
 
-A list. Each entry defines **exactly one** of `openapi`, `workflows`, `requests` or `postman`, plus optional filters and rules.
+A list. Each entry defines **exactly one** of `openapi`, `workflows`, `requests`, `postman`, `har` or `curl`, plus optional filters and rules. See [Importing requests](./importing.md) for where each comes from.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `openapi` | path | An OpenAPI 3.x document (YAML or JSON). See [OpenAPI generation](./openapi.md). |
+| `openapi` | path | An OpenAPI 3.x or Swagger 2.0 document (YAML or JSON). See [OpenAPI generation](./openapi.md). |
 | `workflows` | path | A workflow file, or a directory searched recursively for `.yaml` / `.yml`. See [Workflows](./workflows.md). |
 | `requests` | path or list | A requests file, or requests written inline. See [manual requests](./workflows.md#manual-requests). |
 | `postman` | path | A Postman Collection v2.0 / v2.1 export. See [Postman import](./workflows.md#postman-import). |
+| `har` | path | A HAR recording. See [a recording](./importing.md#a-recording-har). |
+| `curl` | path | A file of `curl` commands, one request each. See [cURL](./importing.md#curl). |
 | `include` | list of globs | Keep only matching scenarios. |
 | `exclude` | list of globs | Drop matching scenarios. |
 | `tags` | list of strings | Tags added to every scenario from this source. |
@@ -170,6 +172,8 @@ comparison:
     - path: $.metrics.latency_p50
       relative: 0.1
 ```
+| `normalize` | list of `clock`, `secrets` | both | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
+| `clock_skew_s` | integer | `60` | How far apart two timestamps may be and still count as the same moment. |
 
 ## `generation`
 
@@ -184,6 +188,7 @@ Controls scenario generation from OpenAPI sources.
 | `variations` | list | all eight | Any of `valid`, `missing_required`, `null`, `numeric_boundary`, `invalid_enum`, `empty`, `string_length`, `invalid_type`. |
 | `random_valid` | integer | `1` | Additional valid requests per operation built from seeded random choices. |
 | `methods` | list | all | Restrict generation to these HTTP methods, e.g. `[GET, HEAD]`. |
+| `chain` | boolean | `true` | Create the resources a generated request refers to before sending it. See [reaching the success path](./openapi.md#reaching-the-success-path). |
 
 ## `execution`
 

@@ -220,6 +220,12 @@ pub struct SourceSpec {
     pub requests: Option<RequestsSource>,
     #[serde(default)]
     pub postman: Option<String>,
+    /// Requests recorded by a browser or a proxy (HTTP Archive).
+    #[serde(default)]
+    pub har: Option<String>,
+    /// A file of `curl` commands, one request each.
+    #[serde(default)]
+    pub curl: Option<String>,
     /// Only operations/scenarios matching one of these globs (`GET /orders*`, `name*`).
     #[serde(default)]
     pub include: Vec<String>,
@@ -968,13 +974,15 @@ impl Config {
                 source.workflows.is_some(),
                 source.requests.is_some(),
                 source.postman.is_some(),
+                source.har.is_some(),
+                source.curl.is_some(),
             ]
             .iter()
             .filter(|b| **b)
             .count();
             if set != 1 {
                 return Err(ConfigError::new(format!(
-                    "sources[{i}] must define exactly one of `openapi`, `workflows`, `requests` or `postman`"
+                    "sources[{i}] must define exactly one of `openapi`, `workflows`, `requests`, `postman`, `har` or `curl`"
                 )));
             }
         }

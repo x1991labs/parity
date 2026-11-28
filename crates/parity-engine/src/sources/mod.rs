@@ -1,5 +1,7 @@
 //! Turns the `sources:` section of the configuration into scenarios.
 
+pub mod discover;
+pub mod import;
 pub mod openapi;
 pub mod postman;
 
@@ -74,7 +76,11 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
     if let Some(file) = &spec.openapi {
         let path = config.resolve_path(file);
         let label = display(config, &path);
-        let document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        let mut document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        if document.get("swagger").is_some() {
+            // Swagger 2 is read through the same generator, after conversion.
+            document = import::swagger2_to_openapi3(document).map_err(|e| e.in_file(&path))?;
+        }
         let document = openapi::bundle(document, &path).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
         let scenarios = openapi::generate(&document, &label, &config.generation, &filter, &spec.tags).map_err(|e| {
             if e.file.is_none() {
@@ -120,9 +126,36 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
             postman::import(&document, &label).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
         warnings.extend(import_warnings);
         (SourceKind::Postman, label, scenarios)
+    } else if let Some(file) = spec.har.as_ref().or(spec.curl.as_ref()) {
+        // Recorded and copied requests go through the same files a person would write by hand.
+        let path = config.resolve_path(file);
+        let label = display(config, &path);
+        let text = read(&path, "recording")?;
+        let (requests, notes) = if spec.har.is_some() {
+            let host = url::Url::parse(&config.environments.baseline.url).ok().and_then(|u| {
+                u.host_str().map(|h| match u.port() {
+                    Some(port) => format!("{h}:{port}"),
+                    None => h.to_string(),
+                })
+            });
+            import::from_har(&text, host.as_deref())
+        } else {
+            import::from_curl(&text)
+        }
+        .map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
+        let outcome = import::write(requests, &label, notes);
+        warnings.extend(outcome.notes.iter().map(|note| format!("{label}: {note}")));
+        let mut scenarios = Vec::new();
+        if let Some(yaml) = &outcome.workflows_yaml {
+            scenarios.extend(scenario::parse_workflows(yaml, &path, &label)?);
+        }
+        if let Some(yaml) = &outcome.requests_yaml {
+            scenarios.extend(scenario::parse_requests(yaml, &path, &label)?);
+        }
+        (SourceKind::Request, label, scenarios)
     } else {
         return Err(ConfigError::new(
-            "a source must define one of `openapi`, `workflows`, `requests` or `postman`",
+            "a source must define one of `openapi`, `workflows`, `requests`, `postman`, `har` or `curl`",
         ));
     };
     scenarios.retain(|s| {

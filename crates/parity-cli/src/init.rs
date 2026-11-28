@@ -27,6 +27,10 @@ pub struct InitArgs {
     /// Overwrite existing files
     #[arg(long)]
     force: bool,
+
+    /// Do not ask the baseline for its API description
+    #[arg(long)]
+    no_discover: bool,
 }
 
 const OPENAPI_CANDIDATES: [&str; 10] = [
@@ -137,7 +141,7 @@ teardown:
   - request: DELETE /items/{{item_id}}
 "#;
 
-pub fn run(args: InitArgs, style: &Style) -> i32 {
+pub async fn run(args: InitArgs, style: &Style) -> i32 {
     let config_path = args.dir.join("parity.yaml");
     let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
     let has_workflows = std::fs::read_dir(args.dir.join("tests/parity"))
@@ -154,8 +158,41 @@ pub fn run(args: InitArgs, style: &Style) -> i32 {
         );
         return exit::CONFIG;
     }
-    let openapi = args.openapi.clone().or_else(|| detect_openapi(&args.dir));
+    let mut openapi = args.openapi.clone().or_else(|| detect_openapi(&args.dir));
     let mut created = Vec::new();
+    let mut discovered: Option<String> = None;
+    let mut discovery_note: Option<String> = None;
+    // No description on disk: most frameworks serve one. Ask the baseline, if it is running.
+    if openapi.is_none() && !args.no_discover {
+        match parity_engine::sources::discover::discover(&args.baseline, &[], std::time::Duration::from_secs(3)).await {
+            Ok(Some(found)) => {
+                let file = format!("openapi.{}", found.extension);
+                let path = args.dir.join(&file);
+                let _ = std::fs::create_dir_all(&args.dir);
+                match std::fs::write(&path, &found.text) {
+                    Ok(()) => {
+                        created.push(path.display().to_string());
+                        discovered = Some(format!(
+                            "{} at {}{} ({} operation{})",
+                            if found.swagger2 {
+                                "Swagger 2 description"
+                            } else {
+                                "OpenAPI description"
+                            },
+                            args.baseline.trim_end_matches('/'),
+                            found.location,
+                            found.operations,
+                            if found.operations == 1 { "" } else { "s" }
+                        ));
+                        openapi = Some(format!("./{file}"));
+                    }
+                    Err(e) => discovery_note = Some(format!("found a description but could not save it: {e}")),
+                }
+            }
+            Ok(None) => discovery_note = Some(format!("{} publishes no API description at the usual addresses", args.baseline)),
+            Err(e) => discovery_note = Some(e.message),
+        }
+    }
     let mut write = |path: &Path, contents: &str| -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -183,12 +220,24 @@ pub fn run(args: InitArgs, style: &Style) -> i32 {
         style.line(&format!("  {} {}", style.green("+"), path));
     }
     style.line("");
-    match &openapi {
-        Some(path) => style.line(&format!("  Found {} — scenarios will be generated from it.", style.bold(path))),
-        None => style.line(&format!(
-            "  {}",
-            style.dim("No OpenAPI document found; add one under `sources` to generate scenarios.")
-        )),
+    match (&discovered, &openapi) {
+        (Some(what), _) => style.line(&format!("  Found the {what}.")),
+        (None, Some(path)) => style.line(&format!("  Found {} — scenarios will be generated from it.", style.bold(path))),
+        (None, None) => {
+            if let Some(note) = &discovery_note {
+                style.line(&format!("  {}", style.dim(note)));
+            }
+            style.line("  No API description. Start from requests that already work:");
+            style.line(&format!(
+                "    {}   a recording from the browser's network panel",
+                style.bold("parity import session.har")
+            ));
+            style.line(&format!(
+                "    {}    one curl command per request",
+                style.bold("parity import calls.sh")
+            ));
+            style.line(&format!("    {}", style.bold("parity import collection.postman.json")));
+        }
     }
     style.line("");
     style.line("  Next:");
@@ -196,8 +245,7 @@ pub fn run(args: InitArgs, style: &Style) -> i32 {
         "    1. Start both versions of your API ({} and {}).",
         args.baseline, args.candidate
     ));
-    style.line(&format!("    2. {}   check the configuration", style.bold("parity validate")));
-    style.line(&format!("    3. {}    compare their behaviour", style.bold("parity compare")));
+    style.line(&format!("    2. {}    compare their behaviour", style.bold("parity compare")));
     style.line("");
     exit::PASS
 }
