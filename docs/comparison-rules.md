@@ -288,6 +288,7 @@ Scenarios that are not simply unchanged or changed carry a `reason` (text) and a
 | `auth_rejected` | inconclusive | **Both** environments answered 401 or 403 and the step did not `expect` it. |
 | `rate_limited` | inconclusive | Either environment answered 429 and the step did not `expect` it. |
 | `nondeterministic` | inconclusive | Every difference also appears between two runs of the baseline. |
+| `not_the_operation` | inconclusive | Both environments answered with a web page (`text/html`, 2xx) where the description says the operation returns JSON. The address is wrong, usually the [base path](./openapi.md#where-the-requests-are-sent); the operation was not reached. |
 | `identity_unresolved` | inconclusive | The only differences are identifiers that differ between environments which generated their own, and nothing establishes whether they name the same resources. See [resource identity](./identity.md). |
 | `extraction_failed` | inconclusive | An `extract` found nothing (or `null`) in one of the responses; later steps depend on it. |
 | `expectation_unmet` | inconclusive | An `expect` status or an `assert` failed in **both** environments, or a setup step failed. |

@@ -57,6 +57,33 @@ Up to three kinds of valid scenario are produced:
 | `#valid:all_parameters` | Every optional parameter included (only when the operation has optional parameters). |
 | `#valid:random-N` | Seeded random choices: random enum members, random strings, optional parameters included by coin flip. `generation.random_valid` of these per operation (default 1). Random values replace examples, so these requests are often rejected by a real API; they are treated as edge cases, not as requests that are expected to succeed. |
 
+## Where the requests are sent
+
+A description's paths are relative to the address it says the API is served at. With
+
+```yaml
+servers:
+  - url: /api/v2
+paths:
+  /projects: …
+```
+
+the request is `GET {environment url}/api/v2/projects`. Parity takes the path of the **first** `servers` entry (an absolute URL contributes only its path; `{variables}` take their defaults), and Swagger 2's `basePath`. Each run that adds a base path says so:
+
+```text
+  openapi.json: requests are sent under `/api/v2`, the base path the description declares.
+```
+
+If an environment URL already ends with that path (`http://localhost:3456/api/v2`), nothing is added. If your environments serve the API somewhere else than the description says, say where:
+
+```yaml
+sources:
+  - openapi: ./openapi.json
+    base_path: /gateway/tasks     # or "" to send the paths exactly as written
+```
+
+A wrong address is usually obvious as a wall of 404s. It is not obvious on a server that also hosts a web application, which answers any address it does not know with its front page and a 200: two identical pages, on both sides. So when an operation the description says returns JSON is answered by **both** environments with `text/html`, the scenario is **inconclusive** (`not_the_operation`), not unchanged, and the run carries a warning with the count.
+
 ## Reaching the success path
 
 A request for `GET /orders/{id}` only compares real behaviour if the order exists. A description rarely says which identifiers exist, so generation creates what a request refers to:

@@ -124,6 +124,7 @@ A list. Each entry defines **exactly one** of `openapi`, `workflows`, `requests`
 | `exclude` | list of globs | Drop matching scenarios. |
 | `tags` | list of strings | Tags added to every scenario from this source. |
 | `compare` | object | Comparison rules for every scenario from this source. |
+| `base_path` | string | For `openapi`: the path every operation is served under (`/api/v2`). Taken from the description when omitted; `""` sends the paths exactly as written. See [where the requests are sent](./openapi.md#where-the-requests-are-sent). |
 
 `include` and `exclude` are globs where `*` matches any run of characters, case-insensitively. For an OpenAPI source they match the operation, written `METHOD /path/template` (`GET /orders*`, `* /admin/*`). For the other sources they match the scenario name; `include` also matches the scenario id.
 
