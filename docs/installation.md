@@ -11,8 +11,10 @@ Parity is pre-release (v0.1.0) and proprietary. **The CLI is not distributed pub
 
 | | Status |
 |---|---|
-| Prebuilt binaries for Linux and macOS (x86-64 and arm64), with published SHA-256 checksums | Planned for the first public release |
-| Homebrew, npm or other package managers | Not planned yet |
+| Prebuilt binaries for Linux (x86-64 and arm64, glibc and static), macOS (Apple silicon and Intel) and Windows (x86-64), with a signed list of SHA-256 checksums | Built and rehearsed; not published. Planned for the first public release |
+| Install scripts (`sh` and PowerShell) that verify the signature before installing | Written and rehearsed; not published |
+| Homebrew | A formula is prepared and was rehearsed on macOS and Linux; the tap is not public |
+| npm or other package managers | Not planned yet |
 
 Until then, the [interactive demo](https://parity.x1991labs.com/demo) shows real reports without installing anything. The rest of this page describes the CLI as it works today.
 
