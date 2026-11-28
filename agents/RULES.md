@@ -43,7 +43,11 @@ and only link to URLs you have validated.
 
 ## Architecture
 
-- Preserve the Next.js 16 app. No microservices, Kubernetes or dedicated servers.
+- Preserve the Next.js 16 app. No microservices or Kubernetes. One exception to "no dedicated
+  servers", decided by the owner on 28 November 2026: the managed-execution executor
+  (`crates/parity-executor`), a single hardened Rust server outside Cloudflare, with Cloudflare
+  remaining the control plane. It is implemented locally and **not provisioned**; provisioning
+  needs the owner's approval of the specific configuration (`infra/executor/`).
 - Must run on Cloudflare Workers: no native modules, no request-time filesystem access, no
   module-global connection pools shared across requests, keep request work light.
 - Every external dependency goes behind an adapter in `apps/web/src/server/adapters/` with a
@@ -53,8 +57,10 @@ and only link to URLs you have validated.
 - Shared across products: identity, organisations, billing infrastructure (`x1991` schema).
   Product data, permissions and entitlements stay isolated (`parity` schema). Never `public`.
 - Tenancy is enforced in code on every query path; cross-tenant access is a 404.
-- The engine runs only on customer machines and CI runners. The hosted service never calls
-  customer APIs.
+- The engine runs on customer machines and CI runners, and the web application never calls
+  customer APIs. Managed execution, when it is released, changes that in one place only: the
+  executor calls destinations a workspace has proved it controls, under every gate in
+  `MANAGED_EXECUTION.md` §12. Until those gates pass, nothing hosted calls a customer API.
 
 ## Safety with real accounts
 
