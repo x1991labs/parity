@@ -489,7 +489,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         ),
     );
     if env.baseline.url.trim_end_matches('/') == env.candidate.url.trim_end_matches('/') && !args.dry_run {
-        style.warn("baseline and candidate point at the same URL; every scenario will be unchanged by construction");
+        style.warn("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
     }
 
     let transport = match HttpTransport::new(HttpOptions {

@@ -96,7 +96,7 @@ export function DemoPanel() {
           </div>
         ) : source ? (
           <ToastProvider>
-            <RunView source={source} initialScenarioId={SCENARIO} />
+            <RunView source={source} initialScenarioId={SCENARIO} embedded />
           </ToastProvider>
         ) : (
           <PanelSkeleton />

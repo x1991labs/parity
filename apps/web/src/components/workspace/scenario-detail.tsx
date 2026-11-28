@@ -33,6 +33,7 @@ export interface ScenarioDetailProps {
   onClassify: (differenceIds: string[], classification: Classification) => void;
   activeDifferenceId?: string;
   onActiveDifference: (id: string | undefined) => void;
+  embedded?: boolean;
 }
 
 function has(value: unknown): boolean {
@@ -374,7 +375,8 @@ function Timeline({ scenario, selected, onSelect }: { scenario: ScenarioResult; 
   );
 }
 
-export function ScenarioDetailView({ run, detail, loading, error, canReview, reviewNote, onClassify, activeDifferenceId, onActiveDifference }: ScenarioDetailProps) {
+export function ScenarioDetailView({ run, detail, loading, error, canReview, reviewNote, onClassify, activeDifferenceId, onActiveDifference, embedded }: ScenarioDetailProps) {
+  const Title = embedded ? 'h4' : 'h1';
   const scenario = detail?.scenario;
   const firstInteresting = useMemo(() => {
     if (!scenario) return 0;
@@ -439,7 +441,7 @@ export function ScenarioDetailView({ run, detail, loading, error, canReview, rev
   return (
     <article className="mx-auto max-w-[1180px] px-6 pb-16 pt-5">
       <header>
-        <h1 className="text-[16px] font-semibold leading-snug tracking-[-0.01em] text-fg">{scenario.name}</h1>
+        <Title className="text-[16px] font-semibold leading-snug tracking-[-0.01em] text-fg">{scenario.name}</Title>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fg-2">
           <span className="inline-flex items-center gap-1.5">
             <StatusDot tone={outcomeTone(scenario.outcome)} shape={outcomeShape(scenario.outcome)} />

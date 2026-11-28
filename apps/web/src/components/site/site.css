@@ -130,7 +130,6 @@ mark.doc-hit {
   background: var(--x-warn-soft);
   color: var(--x-fg);
   border-radius: 2px;
-  padding: 0 1px;
 }
 
 /* Terminal transcript glyph tones (landing page). */
@@ -145,4 +144,12 @@ mark.doc-hit {
 }
 .term-dim {
   color: var(--x-fg-3);
+}
+
+/* Long endpoint paths and identifiers must wrap rather than widen the page. */
+.x-prose h2,
+.x-prose h3,
+.x-prose p,
+.x-prose li {
+  overflow-wrap: anywhere;
 }

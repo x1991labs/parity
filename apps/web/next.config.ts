@@ -14,6 +14,10 @@ const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   transpilePackages: ['@x1991/ui', '@x1991/parity-report', '@x1991/email'],
+  async rewrites() {
+    // Raw Markdown for every documentation page at the natural address.
+    return [{ source: '/docs/:slug*.md', destination: '/docs/raw/:slug*.md' }];
+  },
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];
   },

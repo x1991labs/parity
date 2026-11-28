@@ -50,7 +50,8 @@ function Count({ value, label, tone }: { value: number; label: string; tone?: 'b
 }
 
 /** The facts of a run, in one dense block: verdict, what was compared, how it went. */
-export function RunHeader({ run, aside }: { run: RunMeta; aside?: ReactNode }) {
+export function RunHeader({ run, aside, embedded }: { run: RunMeta; aside?: ReactNode; embedded?: boolean }) {
+  const Heading = embedded ? 'h3' : 'h1';
   const pr = pullRequestUrl(run.repository, run.pullRequest);
   const compare = compareUrl(run.repository, run.baseline.revision, run.candidate.revision);
   const s = run.summary;
@@ -60,7 +61,7 @@ export function RunHeader({ run, aside }: { run: RunMeta; aside?: ReactNode }) {
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <StatusDot tone={run.verdict === 'pass' ? 'ok' : s.changed > 0 ? 'bad' : 'warn'} label={run.verdict === 'pass' ? 'Passed' : 'Failed'} />
-            <h1 className="truncate text-[14px] font-semibold tracking-[-0.005em] text-fg">{runHeadline(s, run.cancelled)}</h1>
+            <Heading className="truncate text-[14px] font-semibold tracking-[-0.005em] text-fg">{runHeadline(s, run.cancelled)}</Heading>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-fg-2">
             {run.pullRequest ? (
@@ -155,13 +156,19 @@ export interface RunViewProps {
   /** Rendered at the right of the header (e.g. a "demo data" label). */
   headerAside?: ReactNode;
   className?: string;
+  /**
+   * Embedded in another page (the landing-page demo): headings drop a level so the host page keeps
+   * its own h1, and keyboard shortcuts only act while the pointer or focus is inside the viewer.
+   */
+  embedded?: boolean;
 }
 
 /**
  * The behavioural diff viewer: a virtualised list of scenarios on the left,
  * the selected scenario on the right. Everything is reachable from the keyboard.
  */
-export function RunView({ source, initialScenarioId, onScenarioChange, headerAside, className }: RunViewProps) {
+export function RunView({ source, initialScenarioId, onScenarioChange, headerAside, className, embedded }: RunViewProps) {
+  const [engaged, setEngaged] = useState(false);
   const toast = useToast();
   const [rows, setRows] = useState<ScenarioRow[]>(source.scenarios);
   const [filter, setFilter] = useState<ScenarioFilter>(() => ({
@@ -284,14 +291,21 @@ export function RunView({ source, initialScenarioId, onScenarioChange, headerAsi
         }
       },
     })),
-  ]);
+  ], !embedded || engaged);
 
   const reviewTotals = useMemo(() => rows.reduce((acc, row) => ({ total: acc.total + row.review.total, unreviewed: acc.unreviewed + row.review.unreviewed }), { total: 0, unreviewed: 0 }), [rows]);
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col', className)}>
+    <div
+      className={cn('flex h-full min-h-0 flex-col', className)}
+      onMouseEnter={embedded ? () => setEngaged(true) : undefined}
+      onMouseLeave={embedded ? () => setEngaged(false) : undefined}
+      onFocus={embedded ? () => setEngaged(true) : undefined}
+      onBlur={embedded ? (event) => !event.currentTarget.contains(event.relatedTarget) && setEngaged(false) : undefined}
+    >
       <RunHeader
         run={source.run}
+        embedded={embedded}
         aside={
           <span className="flex items-center gap-2">
             {reviewTotals.total > 0 ? (
@@ -330,6 +344,7 @@ export function RunView({ source, initialScenarioId, onScenarioChange, headerAsi
               onClassify={classify}
               activeDifferenceId={activeDifference}
               onActiveDifference={setActiveDifference}
+              embedded={embedded}
             />
           ) : (
             <div className="px-6 py-16 text-[13px] leading-relaxed text-fg-3">

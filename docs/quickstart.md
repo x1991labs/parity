@@ -131,7 +131,7 @@ The three outcomes and every reason code are described in [Comparison rules](./c
 
 ## 6. Find the seeded regression
 
-Look at **Order lifecycle with discount**. The workflow ([`tests/parity/order-lifecycle.yaml`](../examples/shop-api/tests/parity/order-lifecycle.yaml)) creates a customer and an order, applies a discount code and reads the order back:
+Look at **Order lifecycle with discount**. The workflow ([`tests/parity/order-lifecycle.yaml`](../examples/shop-api/tests/parity/order-lifecycle.yaml)) creates a customer and an order, applies a discount code and reads the order back. These are its last three steps:
 
 ```yaml
 steps:

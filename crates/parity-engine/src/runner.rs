@@ -297,7 +297,8 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
                 let plan = |env: &Environment| Exchange {
                     request: Some(RequestRecord {
                         method: step.request.method.clone(),
-                        url: ctx.redactor.url(&format!("{}{}", env.url.trim_end_matches('/'), step.request.path)),
+                        // Shown as written: the path still contains unrendered `{{variables}}`, so it is not parsed as a URL.
+                        url: format!("{}{}", display_url(&ctx.redactor, &env.url), ctx.redactor.text(&step.request.path)),
                         headers: IndexMap::new(),
                         body: match &step.request.body {
                             Body::Json(v) => Some(ctx.redactor.body(v)),
