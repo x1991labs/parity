@@ -466,7 +466,7 @@ of §12 pass.**
 | # | Decision | Status |
 |---|---|---|
 | 1 | **Execution path.** Revision 1 proposed shipping a read-only Workers stage first and accepting a residual rebinding risk | **Decided (owner, 28 November 2026): rejected.** Read-only is not sufficient; nothing public until the whole outbound path is verified. Replaced by §5.5 |
-| 2 | **Hardened executor outside Cloudflare** (about $6–10 a month, one region, static egress pair) as the path to public availability | **Open: needs approval to provision.** Recommended. Alternatives depend on tests T1, T2, T9 |
+| 2 | **Hardened executor outside Cloudflare** | **Decided (owner, 28 November 2026): approved in direction**, as a dedicated Rust execution server on Google Cloud with $10 a month to start; Cloudflare remains the control plane. Provisioning waits for approval of the specific configuration: [`infra/executor/DEPLOYMENT_PLAN.md`](./infra/executor/DEPLOYMENT_PLAN.md) |
 | 3 | **Third-party APIs out of scope**: only hosts the workspace has verified it controls | **Open.** Recommended yes for the first release |
 | 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Open.** Recommended both |
 | 5 | **Limits and free allowance** (§8): 5 managed runs a day, 50 scenarios, 500 requests, 3 minutes on Free | **Open.** Entitlements stay configurable; these are starting values |
