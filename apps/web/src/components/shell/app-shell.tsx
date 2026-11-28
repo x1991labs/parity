@@ -167,7 +167,7 @@ export function AppShell({ children, nav, home, workspace, account, banner, comm
                 className={cn('flex h-7 items-center justify-between gap-2 rounded-[5px] px-2 text-[13px]', isActive(item) ? 'bg-active font-medium text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
               >
                 <span className="truncate">{item.label}</span>
-                {item.hint ? <span className="shrink-0 text-[11px] text-fg-3">{item.hint}</span> : null}
+                {item.hint ? <span className="shrink-0 text-[11px] text-fg-2">{item.hint}</span> : null}
               </Link>
             ))}
           </div>

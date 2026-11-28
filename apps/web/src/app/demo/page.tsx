@@ -24,9 +24,13 @@ export default function DemoProjectPage() {
       {error ? (
         <EmptyState title="The demo data could not be loaded">{error}</EmptyState>
       ) : runs === null ? (
-        <div className="space-y-2">
-          {Array.from({ length: 6 }, (_, i) => (
-            <Skeleton key={i} className="h-10 w-full" />
+        // Same box as the table that replaces it (seven 44px rows), so nothing below moves.
+        <div className="overflow-hidden rounded-[var(--x-radius-lg)] border border-line" aria-busy="true" aria-label="Loading runs">
+          <div className="hidden h-[29px] border-b border-line bg-surface md:block" />
+          {Array.from({ length: 7 }, (_, i) => (
+            <div key={i} className="flex h-[44px] items-center px-3.5">
+              <Skeleton className="h-4 w-full" />
+            </div>
           ))}
         </div>
       ) : (

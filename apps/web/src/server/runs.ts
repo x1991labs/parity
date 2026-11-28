@@ -133,39 +133,42 @@ function scenarioRowDto(row: ScenarioLightRow, review: ReviewRollup | null): Sce
   };
 }
 
-type RolledUpRow = ScenarioLightRow & { [K in keyof ReviewRollup as `rv_${K}`]: number | null };
 
-export async function getRun(auth: AuthContext, orgRef: string, runId: string): Promise<RunDetailResponse> {
+/** Rows in the first slice of a run (`?limit=`): enough to fill the list and open the first scenarios. */
+export const RUN_FIRST_SLICE = 200;
+
+/**
+ * A run with its scenario rows. With `limit`, only the first rows by position
+ * are returned and `scenarios_truncated` says whether there are more. The
+ * workspace asks for a first slice and the whole run in parallel, so the page is
+ * usable in the time a small response takes, whatever the size of the run.
+ */
+export async function getRun(auth: AuthContext, orgRef: string, runId: string, options: { limit?: number } = {}): Promise<RunDetailResponse> {
   const { run, project, org, role } = await requireRun(auth, orgRef, runId);
-  // One query for every light row and its review rollup; no payloads are read.
-  const rows = await query<RolledUpRow>(
-    `SELECT ${LIGHT_COLUMNS}, a.total AS rv_total, a.unreviewed AS rv_unreviewed, a.regression AS rv_regression,
-            a.intentional AS rv_intentional, a.nondeterministic AS rv_nondeterministic
-       FROM parity.scenarios s
-       LEFT JOIN (${ROLLUP_BY_SCENARIO_SQL}) a ON a.scenario_id = s.scenario_id
-      WHERE s.run_id = $1
-      ORDER BY s.position`,
-    [run.id],
-  );
+  const limit = options.limit && options.limit > 0 ? Math.min(Math.floor(options.limit), 1000) : null;
+  // Two plain queries joined here, not one SQL join. Joined in SQL, the planner
+  // has to guess how many rows each side returns, and straight after a large
+  // upload (before autovacuum has analysed the tables) it guesses "one" and
+  // re-runs the rollup for every scenario: measured at 22 s for a 10,000-scenario
+  // run, against ~60 ms this way. Neither query can be planned badly: one index
+  // range scan each. No payloads are read.
+  const [rows, rollups] = await Promise.all([
+    query<ScenarioLightRow>(`SELECT ${LIGHT_COLUMNS} FROM parity.scenarios s WHERE s.run_id = $1 ORDER BY s.position${limit ? ` LIMIT ${limit + 1}` : ''}`, [run.id]),
+    query<ReviewRollup & { scenario_id: string }>(ROLLUP_BY_SCENARIO_SQL, [run.id]),
+  ]);
+  const rollupByScenario = new Map(rollups.map(({ scenario_id, ...rollup }) => [scenario_id, rollup as ReviewRollup]));
+  // The rollup total covers the whole run, also when the rows are a slice.
   const total = emptyRollup();
-  const scenarios = rows.map((row) => {
-    if (row.rv_total === null) return scenarioRowDto(row, null);
-    const review: ReviewRollup = {
-      total: row.rv_total,
-      unreviewed: row.rv_unreviewed ?? 0,
-      regression: row.rv_regression ?? 0,
-      intentional: row.rv_intentional ?? 0,
-      nondeterministic: row.rv_nondeterministic ?? 0,
-    };
-    for (const key of Object.keys(total) as (keyof ReviewRollup)[]) total[key] += review[key];
-    return scenarioRowDto(row, review);
-  });
+  for (const rollup of rollupByScenario.values()) for (const key of Object.keys(total) as (keyof ReviewRollup)[]) total[key] += rollup[key];
+  const truncated = limit !== null && rows.length > limit;
+  const scenarios = (truncated ? rows.slice(0, limit) : rows).map((row) => scenarioRowDto(row, rollupByScenario.get(row.scenario_id) ?? null));
   return {
     run: runSummary(run),
     project: { id: project.id, org_id: project.org_id, name: project.name, slug: project.slug, repository_url: project.repository_url },
     policy: run.policy,
     comparison: run.comparison,
     scenarios,
+    scenarios_truncated: truncated,
     review: total,
     can_review: canReview(org, role),
   };

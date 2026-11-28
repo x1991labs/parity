@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import { ClerkProvider } from '@clerk/nextjs';
 import { GeistSans } from 'geist/font/sans';
 import { GeistMono } from 'geist/font/mono';
 import { themeScript } from '@x1991/ui';
@@ -27,38 +26,13 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-/**
- * Clerk is the identity provider. Without a publishable key (local identity
- * mode, CI) the provider is skipped so nothing tries to reach Clerk.
- */
-const clerkEnabled = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) && process.env.PARITY_AUTH !== 'local';
-
-const clerkAppearance = {
-  variables: {
-    colorPrimary: 'var(--x-fg)',
-    colorBackground: 'var(--x-raised)',
-    colorText: 'var(--x-fg)',
-    colorTextSecondary: 'var(--x-fg-2)',
-    colorInputBackground: 'var(--x-raised)',
-    colorInputText: 'var(--x-fg)',
-    colorDanger: 'var(--x-bad)',
-    colorSuccess: 'var(--x-ok)',
-    colorWarning: 'var(--x-warn)',
-    colorNeutral: 'var(--x-fg)',
-    borderRadius: '6px',
-    fontFamily: 'var(--font-geist-sans)',
-    fontSize: '13px',
-  },
-};
-
 export default function RootLayout({ children }: { children: ReactNode }) {
-  const body = clerkEnabled ? <ClerkProvider appearance={clerkAppearance}>{children}</ClerkProvider> : children;
   return (
     <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body>{body}</body>
+      <body>{children}</body>
     </html>
   );
 }

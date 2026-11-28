@@ -18,7 +18,12 @@ function Run() {
   const router = useRouter();
   const toast = useToast();
   const { org } = useWorkspace();
-  const { data, error } = useApi<RunDetailResponse>(paths.run(org.id, runId));
+  // Two requests in parallel: the first slice (a few dozen kilobytes) makes the
+  // page usable at once; the full list of a large run (megabytes for 10,000
+  // scenarios) replaces it when it arrives. Selection and loaded details carry over.
+  const { data: first } = useApi<RunDetailResponse>(paths.runFirst(org.id, runId));
+  const { data: full, error } = useApi<RunDetailResponse>(paths.run(org.id, runId));
+  const data = full ?? first;
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const reviewNote = useMemo(() => {

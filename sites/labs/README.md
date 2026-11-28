@@ -57,5 +57,5 @@ directory. It deploys only from `main`, and only when the repository variable
 **Zone settings** worth having on (dashboard → SSL/TLS → Edge Certificates): *Always Use
 HTTPS*. Security headers, including the content security policy, are in `public/_headers`.
 
-**Contact address.** The site links to `hello@x1991labs.com`. The zone needs mail routing
-(for example Cloudflare Email Routing, which is free) before that address receives anything.
+**Contact address.** `hello@x1991labs.com` is forwarded by Cloudflare Email Routing (catch-all rule on the
+zone).

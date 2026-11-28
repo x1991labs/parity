@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from 'react';
 import { Skeleton, ToastProvider } from '@x1991/ui';
 import type { RunSource } from '@/components/workspace/model';
 
@@ -45,13 +45,37 @@ export function DemoPanel() {
   const [source, setSource] = useState<RunSource | null>(null);
   const [error, setError] = useState<string>();
 
+  // The viewer and its data are heavy and sit below the fold on most screens.
+  // Nothing is downloaded or executed until the panel is about to scroll into
+  // view (or receives focus), so the rest of the page stays static and idle.
+  const [wanted, setWanted] = useState(false);
   useEffect(() => {
+    const node = frame.current;
+    if (!node || wanted) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setWanted(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setWanted(true);
+      },
+      { rootMargin: '200px 0px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [wanted]);
+
+  useEffect(() => {
+    if (!wanted) return;
     let cancelled = false;
     import('@/lib/demo/data')
       .then((m) => m.createDemoSource(RUN))
       .then(
         (loaded) => {
-          if (!cancelled) setSource(loaded);
+          // A transition lets React render the viewer in small slices instead of
+          // one long task, so the page stays responsive while it appears.
+          if (!cancelled) startTransition(() => setSource(loaded));
         },
         (e: Error) => {
           if (!cancelled) setError(e.message);
@@ -60,7 +84,7 @@ export function DemoPanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [wanted]);
 
   // The viewer registers page-wide shortcuts (j/k, arrows, /). On this page they
   // must only apply while focus is inside the viewer, so the arrow keys keep
@@ -85,7 +109,7 @@ export function DemoPanel() {
           Open the full demo
         </Link>
       </div>
-      <div ref={frame} tabIndex={-1} className="h-[640px] max-h-[82dvh] min-h-[460px] outline-none">
+      <div ref={frame} tabIndex={-1} onFocus={() => setWanted(true)} className="h-[640px] max-h-[82dvh] min-h-[460px] outline-none">
         {error ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
             <p className="text-[13px] font-medium text-fg">The demonstration run could not be loaded</p>

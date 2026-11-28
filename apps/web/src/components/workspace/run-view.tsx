@@ -51,7 +51,7 @@ function Count({ value, label, tone }: { value: number; label: string; tone?: 'b
 
 /** The facts of a run, in one dense block: verdict, what was compared, how it went. */
 export function RunHeader({ run, aside, embedded }: { run: RunMeta; aside?: ReactNode; embedded?: boolean }) {
-  const Heading = embedded ? 'h3' : 'h1';
+  const Heading = embedded ? 'h2' : 'h1';
   const pr = pullRequestUrl(run.repository, run.pullRequest);
   const compare = compareUrl(run.repository, run.baseline.revision, run.candidate.revision);
   const s = run.summary;
@@ -186,8 +186,13 @@ export function RunView({ source, initialScenarioId, onScenarioChange, headerAsi
   const list = useRef<ScenarioListHandle>(null);
   const detailPane = useRef<HTMLDivElement>(null);
 
+  // A new source for the same run (the full list replacing the first slice of a
+  // large run) only brings more rows: what is selected and loaded stays.
+  const loadedRun = useRef(source.run.id);
   useEffect(() => {
     setRows(source.scenarios);
+    if (loadedRun.current === source.run.id) return;
+    loadedRun.current = source.run.id;
     setDetails({});
     setFailure({});
   }, [source]);

@@ -18,15 +18,22 @@ export default function proxy(request: NextRequest, event: NextFetchEvent) {
   return clerkEnabled() ? clerk(request, event) : NextResponse.next();
 }
 
+// Clerk runs only where a session can matter: the workspace, the sign-in and
+// sign-up pages, and the session-authenticated API. Public pages (landing,
+// docs, pricing, demo) are static and never pass through it, so they carry no
+// Clerk cookies, redirects or latency.
+//
 // Machine endpoints are excluded on purpose. They never use a Clerk session:
 //   /api/v1/ingest                project token (and the proxy would buffer bodies only up to 10 MB)
 //   /api/{stripe,clerk,resend}/webhook   provider signature over the raw body
-//   /api/internal/cron            CRON_SECRET bearer
+//   /api/internal/*               CRON_SECRET bearer / queue secret
 //   /api/notifications/unsubscribe  signed link from an email
 //   /api/health                   liveness
 export const config = {
   matcher: [
-    '/((?!_next|api/v1/ingest|api/stripe/webhook|api/clerk/webhook|api/resend/webhook|api/internal/|api/notifications/unsubscribe|api/health|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)',
+    '/app/:path*',
+    '/sign-in/:path*',
+    '/sign-up/:path*',
     '/(api|trpc)((?!/v1/ingest|/stripe/webhook|/clerk/webhook|/resend/webhook|/internal/|/notifications/unsubscribe|/health).*)',
   ],
 };

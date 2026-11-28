@@ -1,0 +1,90 @@
+name: Performance
+
+# Budgets from apps/web/PERFORMANCE.md.
+#   public     Lighthouse CI on the production build of the public pages. Every change.
+#   workspace  The signed-in workspace with a 10,000-scenario run, in the local
+#              Workers runtime. On main, weekly, and on demand (it takes a few minutes).
+on:
+  push:
+    branches: [main]
+    paths: ['apps/web/**', 'packages/ui/**', 'packages/report/**', 'docs/**', '.github/workflows/performance.yml']
+  pull_request:
+    paths: ['apps/web/**', 'packages/ui/**', 'packages/report/**', 'docs/**', '.github/workflows/performance.yml']
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 24
+  # No external service is contacted: local identity, in-process or Docker Postgres, local adapters.
+  PARITY_AUTH: local
+  BILLING_PROVIDER: local
+  EMAIL_PROVIDER: local
+  ANALYTICS_PROVIDER: none
+  BLOB_STORE: postgres
+
+jobs:
+  public:
+    name: Public pages (Lighthouse CI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @x1991/parity-web
+      - run: npm run perf:public -w @x1991/parity-web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lighthouse-public
+          path: apps/web/.lighthouseci
+          include-hidden-files: true
+          retention-days: 14
+
+  workspace:
+    name: Workspace (10,000 scenarios)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Database
+        run: npm run cf:db -w @x1991/parity-web
+      - name: Workers preview (production build in workerd)
+        env:
+          PARITY_INGEST_MAX_BODY_BYTES: 20971520
+        run: |
+          nohup npm run cf:preview -w @x1991/parity-web > preview.log 2>&1 &
+          for i in $(seq 1 120); do
+            curl -sf -o /dev/null http://localhost:8799/api/health && exit 0
+            sleep 5
+          done
+          tail -50 preview.log
+          exit 1
+      - name: Benchmark
+        run: |
+          export CHROME_PATH="$(which google-chrome || which chromium-browser || which chromium)"
+          npm run perf:workspace -w @x1991/parity-web -- --json "$GITHUB_WORKSPACE/perf-workspace.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-workspace
+          path: |
+            perf-workspace.json
+            preview.log
+          retention-days: 14

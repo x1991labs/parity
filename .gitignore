@@ -17,3 +17,4 @@ playwright-report/
 .wrangler/
 .dev.vars
 .next-*/
+.lighthouseci/

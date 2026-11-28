@@ -17,11 +17,11 @@ const TOKEN: Record<Cell['type'], string> = {
 
 function CellView({ cell, tone }: { cell: Cell | null; tone: string }) {
   if (!cell) {
-    return <div aria-hidden className="h-full bg-[repeating-linear-gradient(135deg,transparent_0_5px,var(--x-hover)_5px_6px)]" />;
+    return <div role="cell" className="h-full bg-[repeating-linear-gradient(135deg,transparent_0_5px,var(--x-hover)_5px_6px)]" />;
   }
   const full = `${cell.name !== undefined ? `${JSON.stringify(cell.name)}: ` : ''}${cell.text}`;
   return (
-    <div className={cn('flex h-full items-center overflow-hidden whitespace-pre pr-3', tone)} style={{ paddingLeft: 12 + cell.indent * 14 }} title={full.length > 60 ? full : undefined}>
+    <div role="cell" className={cn('flex h-full items-center overflow-hidden whitespace-pre pr-3', tone)} style={{ paddingLeft: 12 + cell.indent * 14 }} title={full.length > 60 ? full : undefined}>
       <span className="truncate">
         {cell.name !== undefined ? (
           <>
@@ -44,6 +44,15 @@ const GUTTER: Record<Mark, { glyph: string; className: string; title?: string }>
   removed: { glyph: '−', className: 'text-bad' },
   added: { glyph: '+', className: 'text-ok' },
   excluded: { glyph: '≈', className: 'text-fg-3', title: 'These values differ, but the comparison rules exclude this location (ignored path, correlated identifier or tolerance).' },
+};
+
+/** Spoken equivalent of the gutter glyph. */
+const ROW_LABEL: Record<Mark, string | undefined> = {
+  same: undefined,
+  changed: 'Changed',
+  removed: 'Only in baseline',
+  added: 'Only in candidate',
+  excluded: 'Differs, excluded by rules',
 };
 
 export interface JsonDiffViewProps {
@@ -100,22 +109,24 @@ export function JsonDiffView({ baseline, candidate, differences, activeDifferenc
         </span>
       </div>
       <div ref={parent} className="overflow-auto" style={{ height }} role="table" aria-label="Side-by-side response bodies">
-        <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+        <div role="rowgroup" style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
           {virtualizer.getVirtualItems().map((virtual) => {
             const item = items[virtual.index]!;
             const style = { position: 'absolute' as const, top: 0, left: 0, right: 0, height: ROW_HEIGHT, transform: `translateY(${virtual.start}px)` };
             if (item.kind === 'fold') {
               return (
-                <button
-                  key={`fold-${item.id}`}
-                  type="button"
-                  style={style}
-                  onClick={() => setExpanded((current) => new Set(current).add(item.id))}
-                  className="flex items-center gap-2 border-y border-line bg-surface px-3 text-left font-sans text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg-2"
-                >
-                  <span aria-hidden>⋯</span>
-                  {item.count} unchanged lines
-                </button>
+                <div key={`fold-${item.id}`} role="row" style={style} className="flex">
+                  <div role="cell" className="flex min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((current) => new Set(current).add(item.id))}
+                      className="flex min-w-0 flex-1 items-center gap-2 border-y border-line bg-surface px-3 text-left font-sans text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg-2"
+                    >
+                      <span aria-hidden>⋯</span>
+                      {item.count} unchanged lines
+                    </button>
+                  </div>
+                </div>
               );
             }
             return <RowView key={item.index} row={item.row} style={style} active={!!item.row.differenceId && item.row.differenceId === activeDifferenceId} onSelect={onSelectDifference} />;
@@ -132,16 +143,17 @@ function RowView({ row, style, active, onSelect }: { row: Row; style: React.CSSP
   return (
     <div
       role="row"
+      aria-label={ROW_LABEL[row.mark]}
       style={style}
       data-mark={row.mark}
       onClick={clickable ? () => onSelect!(row.differenceId!) : undefined}
       className={cn('grid grid-cols-[22px_minmax(0,1fr)_22px_minmax(0,1fr)]', clickable && 'hover:brightness-[0.97] dark:hover:brightness-125', active && 'shadow-[inset_2px_0_0_var(--x-fg)]')}
     >
-      <span className={cn('select-none text-center', row.left ? LEFT_TONE[row.mark] : '', gutter.className)} title={gutter.title} aria-hidden={!gutter.glyph}>
+      <span className={cn('select-none text-center', row.left ? LEFT_TONE[row.mark] : '', gutter.className)} title={gutter.title} aria-hidden>
         {row.left ? gutter.glyph : ''}
       </span>
       <CellView cell={row.left} tone={LEFT_TONE[row.mark]} />
-      <span className={cn('select-none border-l border-line text-center', row.right ? RIGHT_TONE[row.mark] : '', gutter.className)} title={gutter.title} aria-hidden={!gutter.glyph}>
+      <span className={cn('select-none border-l border-line text-center', row.right ? RIGHT_TONE[row.mark] : '', gutter.className)} title={gutter.title} aria-hidden>
         {row.right ? gutter.glyph : ''}
       </span>
       <CellView cell={row.right} tone={RIGHT_TONE[row.mark]} />

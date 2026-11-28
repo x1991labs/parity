@@ -363,7 +363,11 @@ export interface RunDetailResponse {
   project: { id: string; org_id: string; name: string; slug: string; repository_url: string | null };
   policy: PolicyResult;
   comparison: ComparisonConfig;
+  /** Every scenario, or the first N by position when requested with `?limit=N`. */
   scenarios: ScenarioRowDto[];
+  /** True when `?limit=N` left rows out. */
+  scenarios_truncated: boolean;
+  /** Covers the whole run, also when `scenarios` is a slice. */
   review: ReviewRollup;
   /** Whether the current user may classify differences (plan + role). */
   can_review: boolean;

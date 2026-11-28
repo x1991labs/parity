@@ -248,3 +248,34 @@ describe('who may review', () => {
     expect(await query('SELECT 1 FROM parity.reviews')).toHaveLength(0);
   });
 });
+
+describe('reading a run in slices', () => {
+  test('?limit returns the first rows by position, says so, and keeps the whole-run rollup', async () => {
+    const t = await setup();
+    // Five scenarios; the only one with differences is the last, outside the slice.
+    const scenarios = [
+      ...Array.from({ length: 4 }, (_, i) => scenario(`plain-${i}`, [step('get')])),
+      scenario('get-order', [step('get', [difference('d1'), difference('d2', { path: '$.currency' })])]),
+    ];
+    const run = await t.run({ scenarios });
+
+    const full = (await call('GET', `${t.base}/${run}`, { cookie: t.admin.cookie })).body;
+    expect(full.scenarios.map((s: any) => s.scenario_id)).toEqual(['plain-0', 'plain-1', 'plain-2', 'plain-3', 'get-order']);
+    expect(full.scenarios_truncated).toBe(false);
+    expect(full.scenarios[4].review).toEqual({ total: 2, unreviewed: 2, regression: 0, intentional: 0, nondeterministic: 0 });
+    expect(full.scenarios[0].review).toBeNull();
+
+    const slice = (await call('GET', `${t.base}/${run}?limit=2`, { cookie: t.admin.cookie })).body;
+    expect(slice.scenarios.map((s: any) => s.scenario_id)).toEqual(['plain-0', 'plain-1']);
+    expect(slice.scenarios_truncated).toBe(true);
+    expect(slice.scenarios[0].id).toBe(full.scenarios[0].id);
+    expect(slice.review).toEqual(full.review);
+    expect(slice.review.total).toBe(2);
+
+    // A limit that covers the run is not a truncation; nonsense limits mean "everything".
+    expect((await call('GET', `${t.base}/${run}?limit=5`, { cookie: t.admin.cookie })).body.scenarios_truncated).toBe(false);
+    for (const bad of ['0', '-3', 'abc']) {
+      expect((await call('GET', `${t.base}/${run}?limit=${bad}`, { cookie: t.admin.cookie })).body.scenarios).toHaveLength(5);
+    }
+  });
+});

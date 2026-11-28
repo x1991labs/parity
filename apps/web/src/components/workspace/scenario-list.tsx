@@ -142,7 +142,7 @@ export const ScenarioList = forwardRef<ScenarioListHandle, Props>(function Scena
                 className={cn('flex h-6 items-center gap-1.5 rounded-[5px] px-1.5 text-[12px]', active ? 'bg-active text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}
               >
                 {tab === 'all' ? 'All' : OUTCOME_LABEL[tab]}
-                <span className="tabular text-[11px] text-fg-3">{counts[tab].toLocaleString('en')}</span>
+                <span className={cn('tabular text-[11px]', active ? 'text-fg-2' : 'text-fg-3')}>{counts[tab].toLocaleString('en')}</span>
               </button>
             );
           })}

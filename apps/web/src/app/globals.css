@@ -47,6 +47,15 @@
     scrollbar-color: var(--x-line-strong) transparent;
   }
 
+  /*
+   * WCAG 2.2 target size. With the 13px root, the compact control heights
+   * (h-6, h-7) come out under 24px; keep the dense look but never go below it.
+   */
+  :where(a, button, input, select, [role='tab'], [role='button']):where(.h-6, .h-7) {
+    min-height: 24px;
+  }
+
+
   body {
     min-height: 100dvh;
   }

@@ -14,7 +14,6 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
   `wrangler.jsonc`, so the deploy was done by copying `dist/` to a temp folder with an
   equivalent `cloudflare.config.ts` and running `cf deploy` there. After `wrangler login`,
   `npm run deploy` in `sites/labs` does the same thing.
-  `hello@x1991labs.com` has no MX records yet, so mail to it bounces.
 - **Sending domain `mail.x1991labs.com`** — verified in Resend, test email delivered
   2026-11-28. Replaces the temporary `mail.zharnikov.dev`, which is fully removed.
 
@@ -27,6 +26,14 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
   still say the engine and CLI are open source.
 
 ## Working and verified
+
+- **Performance budgets** — see `apps/web/PERFORMANCE.md`. Public pages at Lighthouse
+  100/100/100/100 on the production build; workspace at 100 (desktop) with a 10,000-scenario
+  run in the local Workers preview. Enforced by `npm run perf:public` (Lighthouse CI) and
+  `npm run perf:workspace`, both in `.github/workflows/performance.yml`. Clerk loads only under
+  `/app`, `/sign-in`, `/sign-up` (`ClerkBoundary`); never mount it in the root layout.
+- **Mail routing** — Cloudflare Email Routing forwards `*@x1991labs.com` and
+  `*@mail.x1991labs.com` to the owner (catch-all rule).
 
 | Area | Status | Check |
 |---|---|---|

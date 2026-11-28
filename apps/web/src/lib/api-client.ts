@@ -181,6 +181,8 @@ export const paths = {
   projectAudit: (org: string, project: string, q?: PageParams) => withQuery(`${projectBase(org, project)}/audit`, { ...q }),
   notifications: (org: string, project: string) => `${projectBase(org, project)}/notifications`,
   run: runBase,
+  /** The run with only its first scenario rows: small and fast, for the first paint of a large run. */
+  runFirst: (org: string, run: string) => `${runBase(org, run)}?limit=200`,
   scenario: (org: string, run: string, scenario: string) => `${runBase(org, run)}/scenarios/${seg(scenario)}`,
   reviews: (org: string, run: string) => `${runBase(org, run)}/reviews`,
   reviewsBulk: (org: string, run: string) => `${runBase(org, run)}/reviews/bulk`,

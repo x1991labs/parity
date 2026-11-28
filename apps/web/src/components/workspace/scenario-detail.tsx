@@ -376,8 +376,13 @@ function Timeline({ scenario, selected, onSelect }: { scenario: ScenarioResult; 
 }
 
 export function ScenarioDetailView({ run, detail, loading, error, canReview, reviewNote, onClassify, activeDifferenceId, onActiveDifference, embedded }: ScenarioDetailProps) {
-  const Title = embedded ? 'h4' : 'h1';
+  const Title = embedded ? 'h3' : 'h1';
   const scenario = detail?.scenario;
+  // Heading levels follow the outline: scenario → step (only shown when there are
+  // several) → section. Embedded, the whole view sits two levels deeper.
+  const multiStep = (scenario?.steps.length ?? 0) > 1;
+  const StepHeading = embedded ? 'h4' : 'h2';
+  const SectionHeading = multiStep ? (embedded ? 'h5' : 'h3') : StepHeading;
   const firstInteresting = useMemo(() => {
     if (!scenario) return 0;
     const withDiff = scenario.steps.findIndex((s) => s.differences.length > 0);
@@ -483,7 +488,7 @@ export function ScenarioDetailView({ run, detail, loading, error, canReview, rev
         <section className="mt-5" aria-label="Selected step">
           {scenario.steps.length > 1 ? (
             <div className="mb-2 flex items-baseline justify-between gap-3">
-              <h2 className="truncate text-[13px] font-medium text-fg">{step.name}</h2>
+              <StepHeading className="truncate text-[13px] font-medium text-fg">{step.name}</StepHeading>
               <StatusPair step={step} />
             </div>
           ) : null}
@@ -492,9 +497,9 @@ export function ScenarioDetailView({ run, detail, loading, error, canReview, rev
           {step.differences.length > 0 ? (
             <div className="mb-4 overflow-hidden rounded-[var(--x-radius-lg)] border border-line">
               <div className="flex items-center justify-between gap-3 border-b border-line bg-surface px-3 py-1.5">
-                <h3 className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-3">
+                <SectionHeading className="text-[11px] font-medium uppercase tracking-[0.06em] text-fg-3">
                   What changed <span className="tabular ml-1 normal-case tracking-normal">{step.differences.length}</span>
-                </h3>
+                </SectionHeading>
                 <div className="flex items-center gap-2 text-[11.5px] text-fg-3">
                   <span className="hidden items-center gap-1 md:flex">
                     <Kbd>[</Kbd>
