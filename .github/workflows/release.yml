@@ -187,7 +187,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           for f in staged/v"$VERSION"/assets/parity-*.tar.gz; do
-            tar -tzf "$f" | sort | tr '\n' ' ' | grep -q "LICENSE.md THIRD-PARTY-NOTICES.txt parity" || { echo "::error::$f is missing a file"; exit 1; }
+            tar -tzf "$f" | LC_ALL=C sort | tr '\n' ' ' | grep -q "LICENSE.md THIRD-PARTY-NOTICES.txt parity" || { echo "::error::$f is missing a file"; exit 1; }
           done
       - name: Homebrew installs the formula
         if: runner.os == 'macOS' || matrix.os == 'ubuntu-latest'
