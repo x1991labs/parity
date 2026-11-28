@@ -10,10 +10,33 @@ name: Release
 #
 # Run it by hand ("Run workflow") to rehearse a release without a tag. The production signing
 # key is never present here: the draft release is unsigned until the founder signs it offline.
+#
+# Two further mechanisms are prepared in the "provenance" job and are OFF unless switched on
+# (distribution/SUPPLY-CHAIN.md says why, and what to check on the first run). Neither replaces
+# the founder's signature, and the installers use neither.
+#   - Keyless Sigstore signatures (cosign). Switch: repository variable
+#     PARITY_SIGSTORE_KEYLESS=true, or the "sigstore" box when running by hand. Every signature
+#     is recorded for good in Sigstore's PUBLIC log together with this private repository's name,
+#     this workflow's path, the ref and the commit hash.
+#   - GitHub build-provenance attestations. Switch: repository variable PARITY_ATTESTATIONS=true,
+#     or the "attest" box. In a private repository these need a GitHub Enterprise Cloud plan and
+#     cannot be verified by the public.
+#
+# Every action is pinned to a commit. To update one, change the hash and the version comment
+# together, in a reviewed pull request.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
+    inputs:
+      sigstore:
+        description: "Keyless Sigstore signatures. PERMANENTLY publishes this repository's name, the workflow path, the ref and the commit hash in a public log."
+        type: boolean
+        default: false
+      attest:
+        description: "GitHub build-provenance attestation. Fails in a private repository without GitHub Enterprise Cloud."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,9 +61,10 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, windows: true }
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: musl toolchain
         if: matrix.musl
@@ -88,7 +112,7 @@ jobs:
         run: |
           file "target/$TARGET/release/parity"
           file "target/$TARGET/release/parity" | grep -Eq "statically linked|static-pie linked"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-${{ matrix.target }}
           path: out/*
@@ -101,11 +125,11 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: build-*
           path: assets
@@ -134,16 +158,115 @@ jobs:
           node scripts/release/checksums.mjs verify rehearsal --key keys/public.pem
           node scripts/release/stage.mjs --version "$VERSION" --assets rehearsal --out staged --test-key keys/public.pem
           cat staged/v*/NOT-PUBLISHABLE.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-assets
           path: assets
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: staged-release
           path: staged
           retention-days: 7
+
+  # A second and a third statement about the same files, beside the founder's signature and never
+  # instead of it. The production key is not involved: both use a certificate that is valid for
+  # minutes and is issued against this run's identity. Their output is kept as a workflow
+  # artifact and is NOT attached to the draft release: scripts/release/sign-release.sh refuses a
+  # release that contains files missing from SHA256SUMS, and that check stays as it is.
+  provenance:
+    name: Sigstore signature and build provenance (off unless switched on)
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the run's OpenID Connect token, exchanged for the short-lived signing certificate
+      attestations: write # store the attestation with this repository
+    env:
+      KEYLESS: ${{ vars.PARITY_SIGSTORE_KEYLESS == 'true' || inputs.sigstore == true }}
+      ATTEST: ${{ vars.PARITY_ATTESTATIONS == 'true' || inputs.attest == true }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned-assets
+          path: assets
+      - name: What will be signed
+        run: |
+          mkdir -p sigstore
+          ls -l assets
+          test -s assets/SHA256SUMS
+          ls assets/parity-* >/dev/null
+
+      - name: Install cosign
+        if: env.KEYLESS == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Keyless Sigstore signatures of SHA256SUMS and every archive
+        if: env.KEYLESS == 'true'
+        run: |
+          cosign version
+          for file in assets/SHA256SUMS assets/parity-*; do
+            cosign sign-blob --yes --bundle "sigstore/$(basename "$file").sigstore.json" "$file"
+          done
+      - name: The signatures verify against this workflow's identity, and against no other
+        if: env.KEYLESS == 'true'
+        env:
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          identity="https://github.com/$GITHUB_WORKFLOW_REF"
+          echo "certificate identity: $identity"
+          for file in assets/SHA256SUMS assets/parity-*; do
+            bundle="sigstore/$(basename "$file").sigstore.json"
+            cosign verify-blob --bundle "$bundle" --certificate-identity "$identity" --certificate-oidc-issuer "$ISSUER" "$file"
+          done
+          # A signature must not verify for another identity, or for a file it was not made for.
+          if cosign verify-blob --bundle sigstore/SHA256SUMS.sigstore.json --certificate-identity "$identity.other" --certificate-oidc-issuer "$ISSUER" assets/SHA256SUMS; then
+            echo "::error::the signature verified against the wrong identity"; exit 1
+          fi
+          if cosign verify-blob --bundle sigstore/SHA256SUMS.sigstore.json --certificate-identity "$identity" --certificate-oidc-issuer "$ISSUER" assets/manifest.json; then
+            echo "::error::the signature verified for a different file"; exit 1
+          fi
+
+      - name: Build-provenance attestation of SHA256SUMS and every archive
+        id: attest
+        if: env.ATTEST == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/SHA256SUMS
+            assets/parity-*
+      - name: The attestation verifies
+        if: env.ATTEST == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" sigstore/build-provenance.attestation.json
+          for file in assets/SHA256SUMS assets/parity-*; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+
+      - name: Record what was and was not produced
+        if: always()
+        run: |
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "ref: $GITHUB_REF  commit: $GITHUB_SHA"
+            echo "sha256 of SHA256SUMS: $(sha256sum assets/SHA256SUMS | cut -d' ' -f1)"
+            echo "keyless Sigstore signatures requested: $KEYLESS"
+            echo "build-provenance attestation requested: $ATTEST"
+            echo "files:"
+            ls -1 sigstore | grep -v '^STATUS.txt$' | sed 's/^/  /' || true
+            echo "The founder's signature (SHA256SUMS.sig) is separate and is what the installers verify."
+          } > sigstore/STATUS.txt
+          cat sigstore/STATUS.txt >> "$GITHUB_STEP_SUMMARY"
+          [ "$KEYLESS" = true ] || echo "::notice::Keyless Sigstore signing is switched off (PARITY_SIGSTORE_KEYLESS)."
+          [ "$ATTEST" = true ] || echo "::notice::Build-provenance attestation is switched off (PARITY_ATTESTATIONS)."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: sigstore
+          path: sigstore
+          retention-days: 90
 
   install:
     name: Install on ${{ matrix.os }}
@@ -159,7 +282,7 @@ jobs:
       PARITY_DOWNLOAD_BASE: http://127.0.0.1:18473/assets
     steps:
       # No checkout: the installers must work with nothing but what a release publishes.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: staged-release
           path: staged
@@ -256,16 +379,19 @@ jobs:
   release:
     name: Draft release, unsigned (private repository)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [sign, install]
+    # "provenance" is here so that a release with Sigstore switched on and failing does not go
+    # ahead quietly. With both switches off that job only records that nothing was requested.
+    needs: [sign, install, provenance]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsigned-assets
           path: assets
       # No SHA256SUMS.sig: the installers refuse this release until the founder signs it.
+      # No Sigstore files either: they stay in the run's "sigstore" artifact (see above).
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}

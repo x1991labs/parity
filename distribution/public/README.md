@@ -74,7 +74,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 Release key fingerprint (SHA-256 of the public key): `__PARITY_KEY_ID__`
 
-**What this does not give you.** The signature shows that the files are the ones x1991 Labs released and were not altered afterwards. It is not Apple notarisation and it is not Windows code signing: the binaries are **not** signed with an Apple Developer ID or a Windows code-signing certificate, the operating system does not know who published them, and it may say so. The Homebrew formula carries checksums copied from the signed list; Homebrew checks those checksums and not the signature. The key built into an install script is only as trustworthy as the place you got the script from.
+**What this does not give you.** The signature shows that the files are the ones x1991 Labs released and were not altered afterwards. It is not Apple notarisation and it is not Windows code signing: the binaries are **not** signed with an Apple Developer ID or a Windows code-signing certificate, the operating system does not know who published them, and it may say so. The Homebrew formula carries checksums copied from the signed list; Homebrew checks those checksums and not the signature. The key built into an install script is only as trustworthy as the place you got the script from. Releases do not carry a Sigstore signature or a build-provenance attestation.
 
 ### macOS
 
@@ -99,7 +99,7 @@ Delete the binary: `~/.local/bin/parity`, or `%LOCALAPPDATA%\Programs\Parity` on
 
 ## Licence
 
-Two licences apply. The files in this repository — the Action, the install scripts, the examples — are under the [MIT licence](./LICENSE). The compiled Parity programs attached to releases are proprietary and are covered by the [binary distribution licence](./BINARY-LICENSE.md): free to install and run, not to redistribute or modify. The source code of the programs is not published.
+Two licences apply. The files in this repository — the Action, the install scripts, the examples — are under the [MIT licence](./LICENSE). The compiled Parity programs attached to releases are proprietary and are covered by the [binary distribution licence](./BINARY-LICENSE.md): free to install and run, not to redistribute or modify. The MIT licence does not apply to them. The source code of the programs is not published.
 
 ## Security
 

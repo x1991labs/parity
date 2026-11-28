@@ -6,6 +6,12 @@ sufficient protection and that no customer-controlled destination is reachable p
 whole outbound path is verified. §5.4–5.6, §12 and §14 changed; §15 is new.
 Implementation starts only after this is approved; public availability is gated separately (§12).
 
+**Commercial update, 28 November 2026 (owner).** §8, §10 and §14 now follow the commercial model in
+[`docs/reference/entitlements.md`](./docs/reference/entitlements.md), which is the authoritative
+statement: Free has no general-purpose managed execution; Pro and Team have access; usage is billed
+separately per runner-second with hard spending limits. The earlier proposal of five managed runs a
+day on Free is superseded. Still nothing is implemented, and nothing is billed.
+
 Managed execution lets a signed-in person compare two API environments from the browser, with
 nothing installed. Parity's servers send the requests. That is the product's most valuable
 capability and its most dangerous one: a service that sends HTTP requests to addresses its users
@@ -38,6 +44,12 @@ Requirements, from the owner's brief:
 - Saved projects, GitHub integration, scheduled comparisons and paid features are introduced
   *after* the first result, in context.
 - None of this may cost authorisation, security, correctness or meaningful coverage.
+
+**Unresolved against the commercial model.** "No plan to pick" before the first result was written
+when Free included a managed allowance. Free now has no general-purpose managed execution (§10), so
+a new account's first managed comparison needs one of: the sample APIs we operate only (§5.5),
+promotional compute credits granted at sign-up, or starting Pro first. The owner has not chosen
+(`docs/reference/entitlements.md`, open decision 2).
 
 ### 1.1 The screens
 
@@ -120,7 +132,8 @@ executor enforces its own.
    re-checks destination verification (§5.1), and writes a `run` row in state `queued` with the
    frozen scenario set and limits. Secrets are referenced by id, not copied.
 2. **Admit.** A queue consumer starts the Workflow if the workspace is under its concurrency and
-   budget; otherwise the run waits or is refused with the limit named.
+   budget and the run's maximum cost can be reserved against its spending limit (§8.1); otherwise
+   the run waits or is refused with the limit named. Waiting is not billed.
 3. **Prepare.** Destination checks again (DNS may have changed). If the environment is authorised
    for it, `state.reset` / `seed` / `verify` run exactly as in the CLI. A state mismatch ends the
    run as "starting state differs", as it does locally.
@@ -178,9 +191,14 @@ Rules:
   through the same guard with the strictest limits: one GET, no redirects, 64 KiB, 5 seconds.
 - A TXT record proves control of DNS, not of the addresses the name later resolves to. That is
   why §5.2 applies on every request, not once.
-- Third-party APIs (a payment provider, a CRM) cannot be verified and are **out of scope for
-  managed execution** in this version. Comparing against services you do not control is a
-  separate decision with its own abuse model.
+- **Ownership scope**: a verification covers that exact host and port and nothing else. No
+  wildcards; subdomains and the parent domain are not covered; another workspace must verify the
+  same host itself.
+- **Expiry [proposed]**: a failed re-check withdraws the verification at once; a verification
+  with no successful re-check in 30 days is expired and must be repeated.
+- Third-party APIs (a payment provider, a CRM) cannot be verified and are **out of scope for the
+  initial managed release** (owner, 28 November 2026). Comparing against, or monitoring, services
+  you do not control is a separate decision with its own abuse model.
 
 ### 5.2 The Egress Guard: every outbound request
 
@@ -193,7 +211,7 @@ A single module through which every request passes; no other code calls `fetch` 
 | Resolution | Resolve A and AAAA over DNS-over-HTTPS before the run and again whenever a batch starts. Refuse the host if **any** answer is loopback, private (RFC 1918), link-local including `169.254.169.254`, carrier-grade NAT `100.64.0.0/10`, unique-local or link-local IPv6, IPv4-mapped IPv6 of any of those, multicast, or reserved |
 | Redirects | `redirect: "manual"` always. At most three hops. Each hop is re-validated in full and must stay on the same verified host. Credentials are never sent to a different host: by default a followed redirect forwards every header, `Authorization` included **[CF-doc]**, which is why following is never delegated to the platform |
 | Platform | Compatibility flag `global_fetch_strictly_public`, so a request to a name in our own zone cannot reach our origin behind the front door **[CF-doc]** |
-| Response | Headers and body size-capped while streaming (default 1 MiB per response, lower on the free plan). Per-request timeout. Content is treated as data: never executed, never rendered as HTML |
+| Response | Headers and body size-capped while streaming (default 1 MiB per response). Per-request timeout. Content is treated as data: never executed, never rendered as HTML |
 | Rate | Per host and per workspace token buckets; `429` and `Retry-After` are honoured and count against the run |
 | Identity | A fixed `User-Agent` naming Parity and a contact address, and a run identifier header, so a target's operator can recognise and report traffic |
 
@@ -334,32 +352,62 @@ Mutating runs require the hardened executor of §5.5 and gate G9.
 ## 8. Limits, metering and spend
 
 All limits are entitlements: values in configuration, enforced on the server, never only in the UI.
-The numbers are starting points for review, not commitments.
+The numbers are starting points for review, not commitments. **None of this is built.** The
+authoritative statement, with the status of every item, is
+[`docs/reference/entitlements.md`](./docs/reference/entitlements.md).
 
-| Limit | Free (proposed) | Paid (proposed) | Enforced by |
-|---|---|---|---|
-| Managed runs per day | 5 | 200 | Atomic counter, as for uploads today |
-| Concurrent runs per workspace | 1 | 3 | Queue admission |
-| Scenarios per run | 50 | 1,000 | Planner |
-| Requests per run (both sides, replays included) | 500 | 10,000 | Executor budget |
-| Run duration | 3 minutes | 15 minutes | Workflow deadline |
-| Response size | 256 KiB | 1 MiB | Egress Guard |
-| Requests per second per host | 5 | 20 | Token bucket |
-| Scheduled comparisons | — | Yes | Scheduler |
+**Free has no general-purpose managed execution** (owner, 28 November 2026). The Free column of the
+earlier table (5 runs a day, 50 scenarios, 500 requests, 3 minutes) is withdrawn.
+
+| Limit | Pro and Team (proposed) | Enforced by |
+|---|---|---|
+| Concurrent runs per workspace | 3 | Queue admission |
+| Scenarios per run | 1,000 | Planner |
+| Requests per run (both sides, replays included) | 10,000 | Executor budget |
+| Run duration | 15 minutes | Executor deadline; also the basis of the spending reservation |
+| Response size | 1 MiB | Egress Guard |
+| Requests per second per host | 20 | Token bucket |
+| Managed runs per day | An abuse ceiling only (was 200); spend is controlled by the spending limit below | Atomic counter, as for uploads today |
+| Scheduled comparisons | Yes | Scheduler |
+
+### 8.1 Usage billing
+
+Managed execution is billed separately from the subscription, per **runner-second**: one second
+during which a runner executes one run. **Provisional reference rate: $0.00005 per runner-second
+($0.18 per runner-hour), to be benchmarked before it is final.** No live billing until the owner
+authorises it.
+
+Required behaviours (owner). Each is specified in `docs/reference/entitlements.md`:
+
+| Behaviour | Where it is enforced |
+|---|---|
+| Accurate per-second metering | The executor times each run on its own monotonic clock and reports start and end with the signed result; the control plane records one usage event per run id, so a retry cannot count twice |
+| Atomic spending reservations | At admission (§3.1 step 2): the run's maximum cost (duration limit × rate) is reserved against the workspace's balance in one transaction that locks its budget row. No reservation, no run. Settled to the actual cost when the run ends |
+| Customer-configurable hard spending limits | A monthly limit per workspace. Admission stops at the limit; a running run stops at its reservation and is reported as stopped by the limit, never as a pass. Usage above the limit is never charged |
+| No billing for queue time | Metering starts when the executor starts the run, not when it is submitted |
+| No billing for infrastructure failures attributable to us | A run ended by an executor crash, a lost control connection or a control-plane fault is recorded with failure class `platform` and priced at zero |
+| Per-run cost visibility | Runner-seconds, rate and cost on every run; totals, reservations, credits and the limit on the usage page |
+| Monthly consolidated invoicing | One statement per workspace per calendar month (UTC), in arrears, with the subscription |
+| Configurable promotional compute credits | Operator-granted, with amount, reason and expiry; consumed before billable usage |
+| Usage accounting independent from Stripe | The ledger lives in our database, in the shared `x1991` schema, keyed by organisation and product, so it can serve all six x1991 Labs products and Suite subscriptions. The payment provider receives a finished monthly total through the billing adapter and is never the record of usage |
 
 Safeguards above the workspace:
 
 - A deployment-wide daily budget for managed requests and a switch that stops new runs.
 - Per-target-host limits across all workspaces, so one host cannot be flooded by many accounts.
-- Our own metering is the control. Cloudflare's spending limits are an extra tripwire, not the
-  mechanism, because they are best-effort and do not cover every product used here.
-- Runs are metered (requests, bytes, CPU time, duration) per workspace, visible on the usage
-  page that already exists.
+- Our own metering is the control. Cloud providers' budget alerts and spending limits are an extra
+  tripwire, not the mechanism: Cloudflare's are best-effort and do not cover every product used
+  here, and a Google Cloud budget alert does not stop spending.
+- Runs are metered (runner-seconds, requests, bytes) per workspace, visible on the usage page that
+  already exists for uploads.
 
-**Cost per run [estimate].** A 100-scenario read-only run is roughly 300 outbound requests and
-under a second of CPU. At published rates that is well under a tenth of a cent in Workers,
-Workflows and Durable Objects charges combined. Free-tier managed execution is affordable at the
-proposed limits; the cost risk is abuse, not legitimate use, which is what the limits are for.
+**Cost per run.** For the customer, at the provisional rate, a comparison that executes for
+40 seconds costs $0.002 and a run that reaches the 15-minute limit costs $0.045. For us, the
+executor of [`infra/executor/DEPLOYMENT_PLAN.md`](./infra/executor/DEPLOYMENT_PLAN.md) is a fixed
+monthly cost (about $4 in a US free-tier region, about $10–11 in Europe; both figures unconfirmed),
+so our cost per runner-second depends on how much is sold: the estimate, its break-even points and
+everything it leaves out are in `docs/reference/entitlements.md`. **It has not been benchmarked.**
+The earlier estimate in this section was for execution inside Workers and no longer applies.
 
 ---
 
@@ -378,31 +426,35 @@ proposed limits; the cost risk is abuse, not legitimate use, which is what the l
 
 ## 10. Commercial model
 
-From the owner's brief of 28 November 2026. The distinction is **occasional testing versus
-continuous automated protection**.
+The owner's decision of 28 November 2026. The authoritative statement, with what exists today for
+each line, is [`docs/reference/entitlements.md`](./docs/reference/entitlements.md); this table is a
+summary and must not diverge from it. The distinction is **occasional testing versus continuous
+automated protection**.
 
-| | Free | Paid workspace — $9.99 / month, to be evaluated before any per-seat pricing |
-|---|---|---|
-| Comparison accuracy and findings | Full. Nothing hidden or degraded | Full |
-| Manual comparisons, scenario generation, importers | Yes | Yes |
-| Local execution (CLI) | Yes | Yes |
-| Interactive diff viewer | Yes | Yes |
-| Managed execution | Limited (§8) | Higher limits |
-| Continuous CI integration, pull-request annotations | 14-day trial, no card | Yes |
-| Scheduled comparisons | — | Yes |
-| History | Short | Extended |
-| Notifications | — | Yes |
-| Collaboration (shared review, roles, audit) | — | Yes |
+| | Free | Pro — $9.99 / month, one user | Team — $19.99 / seat / month (proposed) |
+|---|---|---|---|
+| Comparison accuracy and findings | Full. Nothing hidden or degraded | Full | Full |
+| Manual local comparisons (CLI), scenario generation, importers | Yes | Yes | Yes |
+| Interactive reports | Yes | Yes | Yes |
+| History | Limited | Extended | Extended |
+| Continuous CI integration | Time-limited trial | Yes | Yes |
+| Managed execution | **No general-purpose managed execution** | Access; usage billed per runner-second (§8.1) | Same |
+| Scheduled comparisons | — | Yes | Yes |
+| Automation and notifications | — | Yes | Yes |
+| Shared workspaces; review and approval workflows; organisation policies; roles, permissions and audit history | — | — | Yes |
 
 Rules that follow:
 
 - Entitlements stay configurable until limits are final.
 - The CLI has no invasive licence enforcement and no mandatory online dependency.
 - **An expired entitlement must never turn a failed or unexecuted check into a successful one.**
-  When a paid capability is unavailable, the check says so and fails or is neutral; it never
-  reports success.
+  When a paid capability is unavailable, or a run is stopped by a spending limit, the check says so
+  and fails or is neutral; it never reports success.
+- Usage accounting does not depend on the payment provider (§8.1).
 - Stripe stays in test mode until legal, operational and security prerequisites are met and the
   owner authorises live billing.
+- Draft terms for all of this, for legal review: [`legal/TERMS-OF-SERVICE.md`](./legal/TERMS-OF-SERVICE.md)
+  §6–8 and [`distribution/LEGAL-QUESTIONS.md`](./distribution/LEGAL-QUESTIONS.md) §3–4.
 
 ---
 
@@ -435,9 +487,10 @@ Managed execution is not publicly available until every gate has a recorded, pas
 | G3 Authorisation | An unverified host, an expired verification, another workspace's verified host, and a verified host whose DNS now points at a private address are all refused |
 | G4 Credentials | No credential appears in any log, queue message, Workflow parameter, report, API response or analytics event in a traced run; cross-tenant access attempts fail |
 | G5 Limits | Each limit in §8 refuses or stops a run that exceeds it, with the limit named; the kill switch stops new runs within one minute |
+| G5b Metering and spend | Recorded runner-seconds equal measured run durations rounded up, with no run missing or counted twice; queue time and `platform` failures are priced at zero; with more simultaneous runs than a spending limit can cover, exactly those that fit are admitted; a run that reaches its reservation is stopped and is not reported as a pass |
 | G6 Cancellation | Cancelling stops new requests within one request, runs teardown, stores a partial report marked cancelled |
 | G7 Abuse | A workspace cannot use verification, discovery or runs to make more than a bounded number of requests to a host it has not verified |
-| G8 Cost | A week of synthetic load at the proposed free limits stays within the agreed budget |
+| G8 Cost | A week of synthetic load on the real executor stays within the agreed budget, and yields the measured cost per runner-second against which the provisional rate (§8.1) is confirmed or changed |
 | G2b Connection-time enforcement | A name that answers a public address to the validator and a private or canary address a moment later never causes a connection to the second address, on first requests and on redirect hops, over IPv4 and IPv6 |
 | G9 Mutation | Writing requests are impossible without all three authorisations of §6 |
 
@@ -459,7 +512,7 @@ Managed execution is not publicly available until every gate has a recorded, pas
 
 ## 14. Decision summary
 
-The seven decisions, with what was proposed, what the owner has since said, and what is still open.
+The decisions, with what was proposed, what the owner has since said, and what is still open.
 **The production execution service is not activated until every row reads "decided" and the gates
 of §12 pass.**
 
@@ -467,11 +520,15 @@ of §12 pass.**
 |---|---|---|
 | 1 | **Execution path.** Revision 1 proposed shipping a read-only Workers stage first and accepting a residual rebinding risk | **Decided (owner, 28 November 2026): rejected.** Read-only is not sufficient; nothing public until the whole outbound path is verified. Replaced by §5.5 |
 | 2 | **Hardened executor outside Cloudflare** | **Decided (owner, 28 November 2026): approved in direction**, as a dedicated Rust execution server on Google Cloud with $10 a month to start; Cloudflare remains the control plane. Provisioning waits for approval of the specific configuration: [`infra/executor/DEPLOYMENT_PLAN.md`](./infra/executor/DEPLOYMENT_PLAN.md) |
-| 3 | **Third-party APIs out of scope**: only hosts the workspace has verified it controls | **Open.** Recommended yes for the first release |
-| 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Open.** Recommended both |
-| 5 | **Limits and free allowance** (§8): 5 managed runs a day, 50 scenarios, 500 requests, 3 minutes on Free | **Open.** Entitlements stay configurable; these are starting values |
+| 3 | **Third-party APIs out of scope**: only hosts the workspace has verified it controls | **Decided (owner, 28 November 2026):** third-party API monitoring is out of scope for the initial managed release |
+| 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Decided (owner, 28 November 2026):** both, "with defined ownership scope and expiry". Scope is defined in §5.1; the expiry period there is a proposal |
+| 5 | **Limits and free allowance** (§8): 5 managed runs a day, 50 scenarios, 500 requests, 3 minutes on Free | **Superseded (owner, 28 November 2026).** Free has no general-purpose managed execution. The Pro and Team limits in §8 remain starting values |
 | 6 | **Response bodies not stored unless the workspace opts in** | **Decided in substance**: differences-only was approved as the upload default; the same rule applies to managed runs, with outline as the stricter option |
 | 7 | **Engine in the cloud**: WebAssembly in a Worker, or the native binary | **Changed by §5.5**: the native engine in the external executor is recommended, which makes this moot for the first release. Open only if a Workers-only executor is chosen later |
+
+| 8 | **Commercial model**: Free / Pro $9.99 a month, one user / Team per seat; managed execution billed separately per runner-second | **Decided (owner, 28 November 2026)**, with two figures not final: Team at $19.99 a seat is proposed, and the rate of $0.00005 per runner-second is a provisional reference to be benchmarked (G8). No live billing until authorised |
+| 9 | **Billing behaviours** (§8.1): per-second metering, atomic reservations, hard spending limits, no charge for queue time or for failures attributable to us, per-run cost, monthly consolidated invoice, promotional credits, accounting independent from Stripe | **Decided (owner, 28 November 2026)** as requirements. Not built. Open within them: the exact definition of a runner-second and of "attributable to us" (`docs/reference/entitlements.md`) |
+| 10 | **A new account's first managed comparison**, now that Free has no managed execution (§1) | **Open** |
 
 Also needed before activation, new in this revision:
 

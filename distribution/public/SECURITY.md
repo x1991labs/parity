@@ -11,6 +11,7 @@ Parity is pre-release and has not had an independent security audit.
 - Every release lists the SHA-256 of each archive in `SHA256SUMS`, signed (`SHA256SUMS.sig`) with the x1991 Labs release key, ECDSA P-256. The public key is `release.pub.pem` in this repository.
 - The install scripts and the GitHub Action verify the signature and then the checksum before unpacking anything, and install nothing if either fails.
 - The action runs the exact version it was published with.
+- Releases do not carry a Sigstore signature or a build-provenance attestation.
 - The binaries are **not** notarised by Apple and **not** signed with a Windows code-signing certificate. The release signature does not replace either. See the README for what each operating system does as a result.
 
 The private half of the release key is kept offline and is not held by GitHub or by the build system. If the key is ever replaced, the new key will be announced in this file and in the release notes, and for one release both keys will be accepted. If it is ever compromised, a security advisory here will say which releases are affected and how to check an installed binary.

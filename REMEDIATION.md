@@ -141,6 +141,12 @@ Not measured, and not to be inferred from the above:
 - **Commercial.** Free; Pro at $9.99 a month for one user; Team per seat. Limits stay configurable. No live billing.
 - **Next milestone.** A real external developer installing Parity or running an authorised comparison in the browser, unaided.
 
+## Owner decisions, 28 November 2026 (legal, commercial model, provenance)
+
+- **Legal.** "The intended licensor is x1991 Labs, Inc., once incorporation is confirmed. Do not publish proprietary binaries under the founder's personal name merely to accelerate release. Delaware governing law is the proposed starting point, subject to appropriate legal review and mandatory protections in applicable jurisdictions. Do not finalize a zero-dollar liability cap or assume that describing the software as professional-use-only resolves consumer protection obligations. Prepare the binary licence, terms of service, privacy policy and remaining legal questions for review. Clearly mark drafts." MIT only for the Action wrapper, installation scripts and standalone examples.
+- **Commercial model.** Free: accurate manual local comparisons, interactive reports, limited history, a time-limited CI integration trial, **no general-purpose managed cloud execution** (this supersedes "limited managed execution" above and the five-runs-a-day proposal). Pro, $9.99 a month: one user, continuous CI integration, managed execution access, scheduled comparisons, extended history, automation and notifications. Team, $19.99 a seat a month (proposed): everything in Pro, shared workspaces, review and approval workflows, organisation policies, roles, permissions and audit history. Managed execution billed separately per second at a provisional reference rate of $0.00005 per runner-second, to be benchmarked. No live billing until authorised. Third-party API monitoring out of scope for the initial managed release; destinations verified by DNS record or well-known HTTP token. Specification: `docs/reference/entitlements.md`.
+- **Provenance.** "Prepare Sigstore signing and build provenance alongside the founder-controlled offline signing process where appropriate." See R9.
+
 ## Phase 3 — distribution
 
 Prepared, rehearsed and tested. **Nothing is published.** Both distribution repositories exist and are private, holding only a placeholder.
@@ -154,12 +160,12 @@ Prepared, rehearsed and tested. **Nothing is published.** Both distribution repo
 | R5 | A first comparison on a machine that has never seen the repository | `test-install.sh`: fresh container, install, unpack the public example, compare; exit 0 for identical versions, 1 for seeded regressions | Verified locally |
 | R6 | Operating-system warnings documented from observation where possible | macOS 27: the binary is ad-hoc, linker-signed, and `spctl --assess` answers `rejected`; it runs from a terminal when installed by the script (no quarantine attribute). Windows Server runner: installed and ran from PowerShell without a prompt. **Not observed:** a browser download on macOS or Windows, SmartScreen, Smart App Control; the README's statements about those are from documentation | Partly observed |
 | R7 | The founder controls the signing key | The key never reaches CI: the workflow writes `SHA256SUMS` and an unsigned draft; `scripts/release/sign-release.sh` signs that exact list offline and refuses a key stored in the repository. Procedure for generation, storage, backup, rotation and revocation: `distribution/KEYS.md`. Key commands checked with OpenSSL 4.1 and LibreSSL 3.3 | Done; **needs the founder** to generate the key |
-| R8 | Licences | `LICENSE` (MIT) for the wrapper, scripts and examples; `BINARY-LICENSE.md` drafted; twelve open questions in `distribution/LEGAL-QUESTIONS.md`. Third-party notices (about 155 crates, no copyleft) generated per target and shipped in every archive | Draft; **needs owner and a lawyer** |
-| R9 | Sigstore and provenance | `distribution/SUPPLY-CHAIN.md`. Provenance made in a private repository is not verifiable by customers; keyless signing from it would publish the repository's name and commit hashes. Recommended: attest the publication step from the public repository once it is public | Evaluated; decision **needs owner** |
+| R8 | Licences and legal drafts | `LICENSE` (MIT) for the wrapper, scripts and examples only. `BINARY-LICENSE.md` revised after the owner's decisions of 28 November 2026: licensor x1991 Labs, Inc. (pending incorporation, which blocks publication), Delaware proposed, liability cap left as an explicit open choice (not zero), non-excludable rights preserved, no reliance on professional-use-only. New drafts: `legal/TERMS-OF-SERVICE.md`, `legal/PRIVACY-POLICY.md`. One review packet with every question marked decided, proposed or open: `distribution/LEGAL-QUESTIONS.md`. Third-party notices (about 155 crates, no copyleft) generated per target and shipped in every archive | Drafts, **not reviewed by a lawyer, not in force**; **needs incorporation, a lawyer and the owner** |
+| R9 | Sigstore and provenance | Prepared beside the founder's signature, never instead of it: job `provenance` in `release.yml` makes keyless cosign signatures and a GitHub build-provenance attestation of the archives and `SHA256SUMS`, each behind a switch that is **off**; output is a workflow artifact, not part of the draft release; installers unchanged. All actions in the workflow pinned to commit hashes. Looked up: attestations in a private repository need GitHub Enterprise Cloud (the organisation is on Free) and are not publicly verifiable; keyless signing permanently publishes the repository name, workflow path, refs and commit hashes. `distribution/SUPPLY-CHAIN.md` | Written; YAML parses. **Never run**: first-rehearsal checklist in `SUPPLY-CHAIN.md`. Switching either on **needs owner** |
 | R10 | `security@x1991labs.com` | Test message sent 28 November 2026; **the owner confirmed it arrived** | Verified |
 | R11 | Marketplace materials | — | Open |
 
-Still needed from the owner before anything is published: the key (R7), the licence (R8), the Sigstore decision (R9), and approval to make the repositories public.
+Still needed before anything is published: **incorporation of x1991 Labs, Inc.** (the owner ruled that binaries are not published under the founder's personal name), the key (R7), legal review of the licence, terms and privacy policy (R8), the Sigstore decision (R9), and approval to make the repositories public.
 
 ## Verification beyond the internal fixtures
 
@@ -284,14 +290,25 @@ was validated, and the runtime rejects a caller-chosen TLS server name. The reco
 native engine in a small hardened executor outside Cloudflare (about $6–10 a month), which **needs
 approval to provision**. No code has been written. No customer-controlled destination is reachable.
 
+Commercial update (28 November 2026): §8, §10 and §14 of the specification now follow
+`docs/reference/entitlements.md`. Free has no general-purpose managed execution; usage is billed
+per runner-second with atomic reservations and hard spending limits (§8.1, gate G5b). Decisions 3
+and 4 of §14 are decided, decision 5 is superseded, and one new question is open: how a new
+account runs its first managed comparison.
+
 ## Phase 6 — commercial readiness
 
 | ID | Item | Status |
 |---|---|---|
-| C1 | Entitlement review: what is worth paying for | Open |
+| C1 | Entitlement review: what is worth paying for | **Decided by the owner, 28 November 2026**, and written as one specification: `docs/reference/entitlements.md` (Free; Pro $9.99 a month, one user; Team $19.99 a seat, proposed; managed execution billed per runner-second at a provisional $0.00005). Each entitlement is marked exists / specified, not built / not started. **The code does not match it yet**: eleven differences are listed there; no code was changed. Nine decisions remain open |
 | C2 | Stripe test-mode lifecycle verified against Stripe | Needs owner (test credentials) |
-| C3 | Seat enforcement | Open |
+| C3 | Seat enforcement, and Pro limited to one user | Open. Neither is enforced |
 | C4 | Live billing | Needs owner; after legal and operational prerequisites |
+| C5 | Free CI trial (time-limited) | Open. No trial exists in the code; Free ingests CI uploads indefinitely |
+| C6 | Notifications on Pro | Open. `run_notifications` is granted to Team only |
+| C7 | Usage metering and billing for managed execution: per-second metering, atomic reservations, hard spending limits, no charge for queue time or for failures attributable to us, per-run cost, monthly invoice, promotional credits, ledger independent from Stripe and shared across products | Specified (`MANAGED_EXECUTION.md` §8.1, `docs/reference/entitlements.md`). Not built. Gate G5b |
+| C8 | Rate benchmark: our cost per runner-second on the real executor | Open. Only an estimate exists, on unconfirmed prices; needs the executor provisioned (needs owner) |
+| C9 | Terms of service and privacy policy | Drafts for review (R8). No acceptance step exists in the product |
 
 ## Phase 2 measurements
 

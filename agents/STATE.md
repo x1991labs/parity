@@ -11,8 +11,8 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
 - Phases 1 and 2: accepted by the owner.
 - Phase 3 (distribution): prepared and rehearsed on real Linux, macOS (arm64 and Intel) and
   Windows runners. `x1991labs/parity-action` and `x1991labs/homebrew-tap` exist, **private**,
-  placeholder only. Nothing is published. Waiting on the founder for the signing key
-  (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
+  placeholder only. Nothing is published. Waiting on incorporation, the founder's signing key
+  (`distribution/KEYS.md`), legal review (`distribution/LEGAL-QUESTIONS.md`) and approval.
 - Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
   drill). Nothing provisioned.
 - Phase 5 (managed execution): **specification revision 2 only.** The owner ruled that read-only
@@ -32,7 +32,23 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
 - Held-out results (2026-11-28) are in `REMEDIATION.md`. Worst finding, **not fixed**: two
   identical Directus installations are reported as changed on every run, because pre-existing
   per-instance random ids are not paired. httpbin was never completed.
-- Phase 6: not started. Pricing direction: Free, Pro $9.99/month for one user, Team per seat.
+- Phase 6: specification only. **`docs/reference/entitlements.md` is the authoritative commercial
+  model** (owner, 2026-11-28): Free (no general-purpose managed execution, time-limited CI trial),
+  Pro $9.99/month for one user, Team $19.99/seat (proposed), managed execution billed per
+  runner-second (provisional $0.00005, not benchmarked). It lists eleven places where the code
+  disagrees (no trial, Pro not limited to one user, notifications Team-only, seats unenforced,
+  no metering or spend ledger) and nine open decisions. **No code was changed for it.**
+- Legal: drafts only, each marked "DRAFT — not reviewed by a lawyer — not in force":
+  `distribution/public/BINARY-LICENSE.md`, `legal/TERMS-OF-SERVICE.md`, `legal/PRIVACY-POLICY.md`.
+  The review packet is `distribution/LEGAL-QUESTIONS.md`. **Publication is blocked on the
+  incorporation of x1991 Labs, Inc.**; never publish under the founder's personal name. Keep the
+  word DRAFT in the licence until it is reviewed: `stage.mjs` uses it as the gate.
+- Sigstore and provenance: job `provenance` in `.github/workflows/release.yml`, **off by default
+  and never run**. Keyless signing writes the private repository's name and commit hashes to a
+  public log for good, so do not tick "sigstore" or set `PARITY_SIGSTORE_KEYLESS` without the
+  owner's say-so. Attestations cannot work here (private repository, GitHub Free plan). The
+  installers still verify only the founder's signature. Checklist for the first rehearsal:
+  `distribution/SUPPLY-CHAIN.md`. Release-workflow actions are pinned to commit hashes.
 
 Things learned the hard way in this programme
 

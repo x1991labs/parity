@@ -2,6 +2,8 @@
 
 One ECDSA P-256 key signs `SHA256SUMS` for every release. The installers and the GitHub Action carry its public half and install nothing that it has not signed. **The founder holds the private half. It is never in source control, never in application configuration, never a GitHub secret, and CI never sees it.** CI builds and writes the checksums; the founder signs that exact list afterwards with `scripts/release/sign-release.sh`.
 
+**Sigstore does not change any of this.** The release workflow can additionally make keyless Sigstore signatures and a build-provenance attestation (`SUPPLY-CHAIN.md`; both switched off by default). Those use certificates that live for minutes and are issued against the CI run's identity. They involve no long-lived key, they are not made with this key, they are not a way to sign without the founder, and the installers do not look at them. A release without the founder's `SHA256SUMS.sig` cannot be installed, whatever Sigstore says about it.
+
 What the key protects: a release asset altered after the founder signed, on GitHub or anywhere it is mirrored. What it does not protect: a build that was already wrong when it was signed (see `SUPPLY-CHAIN.md`), and an install script fetched from a compromised website, which carries its own copy of the public key.
 
 ## Generate
@@ -44,7 +46,7 @@ scripts/release/sign-release.sh v1.2.3 --key /Volumes/KEYS/parity-release-2026.p
 
 It downloads the draft release CI built, recomputes every checksum, shows what will be signed, asks for the tag to be typed, signs, verifies the signature against `distribution/release.pub.pem`, and uploads only `SHA256SUMS.sig`. It refuses a key file that lives inside the repository. It does not publish.
 
-Before typing the tag: the commit the tag points at is the one you reviewed, and the release workflow for it is green.
+Before typing the tag: the commit the tag points at is the one you reviewed, and the release workflow for it is green. If keyless signing was switched on for that run, its `sigstore` artifact holds a signature of the same `SHA256SUMS`; the hash printed by `sign-release.sh` should equal the one in that artifact's `STATUS.txt`. That is a cross-check that CI and you are looking at the same list, not a precondition for signing.
 
 ## Rotate (planned)
 
