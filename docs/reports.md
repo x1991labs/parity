@@ -78,6 +78,7 @@ A TypeScript description of the whole document is in [`packages/report/src/index
 | `summary` | Counts. |
 | `policy` | The policies in force, the verdict and the exit code. |
 | `comparison` | The global comparison rules the run used. |
+| `identity` | Present when resources were looked up. Which resources were established to be the same under a different identifier in each environment (`mappings`, each with its `evidence`, `basis`, `source` and how often it was `applied`), whether the environments are `independent` or `shared` and why, and what could not be established (`ambiguous`, `conflicts`, `unresolved_scenarios`). See [resource identity](./identity.md). |
 | `scenarios` | One entry per scenario, in source order. |
 
 ### `run`
@@ -215,6 +216,7 @@ Response bodies of unchanged scenarios are left out unless `report.include_uncha
 | `delta` | Candidate minus baseline, for numeric changes. |
 | `nondeterministic` | `true` when the location also varies between two baseline runs. |
 | `candidate_varies` | `true` when the candidate answered differently at this location to the same request sent twice, and the baseline did not. |
+| `unresolved_identity` | `true` when the two values are identifiers and nothing establishes whether they name the same resource. Not counted as a change; see [resource identity](./identity.md). |
 | `redacted` | `true` when the values were withheld; the location and kind are still reported. |
 
 ## `parity upload`

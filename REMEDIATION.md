@@ -264,6 +264,26 @@ consistent pairing of pre-existing identifiers that differ between the two sides
 the root address and `/spec.json`; discovery with the configured credential and a warning when
 the description looks partial.
 
+## Engine quality remediation (owner, 28 November 2026, after the held-out report)
+
+Directus, PostgREST and httpbin are **development examples from here on**: the engine was changed
+because of what they showed. A new held-out set replaces them (below).
+
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| Q1 | Resources that exist in both environments under different identifiers are paired on stated evidence (explicit mapping, declared natural key, a member that identifies by meaning and is unique, whole content when unique, environment variables), relationship-aware, with ambiguity and conflict detected and every pair reported | `crates/parity-engine/src/identity.rs`; `tests/identity.rs` (17 tests): identical installations with their own identifiers are equal; every mapping is in the report with its evidence and how often it was applied; a shared name pairs neither; a contradicted mapping is a conflict | Verified by test. On the application that exposed it (Directus, full description): identical runs reporting a change **8 of 8 → 0 of 8**, injected faults detected **15 of 19 → 18 of 19** (the remaining one is a random-string endpoint, inconclusive) |
+| Q2 | Identity must not conceal regressions | `tests/identity.rs::identity_does_not_conceal_regressions` and five more: wrong role, wrong owner, dangling reference, lost policy, wrong current user, renamed resource, wrong link, identifier type change, missing resource, changed permission, real change of order are each still reported; in environments that share identifiers nothing is downgraded | Verified by test |
+| Q3 | Where correspondence cannot be established the scenario is inconclusive, not matched and not changed | Reason code `identity_unresolved`; difference flag `unresolved_identity`. Directus: 15 scenarios (role → access rows that carry no content to match on) | Verified by test |
+| Q4 | Two consequences of an established pair, each counted and switchable: past timestamps inside a separately created resource (`normalize: resource_times`), and lists in the order of generated values (accepted from four elements; two or three are inconclusive) | `tests/identity.rs::times_are_set_aside_only_where_each_environment_recorded_its_own`, `a_short_list_in_generated_order_is_inconclusive_not_matched`, `a_real_change_of_order_is_still_a_change_of_order` | Verified by test. **Known cost, documented:** a regression in a computed past timestamp on a separately created resource is not detected while the rule is on |
+| Q5 | Discovery at the root address and `/spec.json` | `tests/e2e`: "a description served at the root address is found". PostgREST: not discovered → discovered, **3 commands · 1 line → 2 commands · 0 lines** | Verified |
+| Q6 | A description is never presented as the whole API; a description that depends on credentials is detected and can be fetched with them | `parity init --bearer-env NAME` / `--header-env HEADER=NAME`; `tests/e2e` "a description read without credentials is never presented as the whole API", "a server that asks for credentials is reported as such" | Verified by test. The value is never written; the configuration refers to the variable |
+| Q7 | Cost of Q1: up to `identity.discover` (60) extra read-only requests to each environment per run | Directus: 1151 → 1250 requests, median run 1.3 s → 2.8 s (debug build) | Measured once |
+
+Not done in this item: identifiers of resources created during a scenario in independent
+environments are paired only where a workflow or generated chain extracts them (as before);
+resources nested in lists inside lists are not discovered; evidence comes from the first page of
+a list.
+
 ## Phase 4 — production workspace
 
 Preparation only. Nothing provisioned, nothing deployed, registration and billing off.

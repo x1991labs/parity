@@ -201,22 +201,23 @@ sources:
 
 ## What is normalised by default
 
-Two kinds of difference exist between any two servers, whatever their code, and are not reported unless you ask:
+Some differences exist between any two servers, whatever their code, and are not reported unless you ask:
 
 | Rule | What it treats as equal | What is still reported |
 |---|---|---|
 | `clock` | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart: each server stamped the same request with its own clock | Timestamps further apart; a value that stopped being a timestamp; a timestamp that appeared or disappeared |
 | `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own. Also the plain-text body of an endpoint whose path ends in such a name (`/user/gpg_key_token`) | A secret that is present on one side and missing or `null` on the other, or that changed type |
 | `address` | Two strings that differ only by each environment's own address: `https://staging.example/orders/1` against `https://preview.example/orders/1`, in a JSON value, a compared header or a text body. An API that links to itself gives a different answer on every host it runs on | Anything else in the same string, and a link to a third place |
+| `resource_times` | Two valid timestamps in the past inside a resource that each environment created for itself: one resource, established as such under [identity](./identity.md), with a different identifier in each | Timestamps in the future; timestamps on a resource with the same identifier in both; anything that is not a timestamp on both sides |
 
-Both are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, or changes the content of a secret without changing its type, is not detected while the rule is on. Turn either off:
+All are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, changes the content of a secret without changing its type, or changes a past timestamp on a separately created resource is not detected while the rule is on. Turn any of them off by listing only the ones you want:
 
 ```yaml
 comparison:
   normalize: []          # report every difference
 ```
 
-Identifiers are not normalised by a rule. They are recognised: an identifier a request returns is paired with the one the other environment returned, in [workflows](./workflows.md#extract), in [generated scenarios](./openapi.md#reaching-the-success-path) and in [imported recordings](./importing.md#recorded-identifiers).
+Identifiers are not normalised by a rule. They are recognised: an identifier a request returns is paired with the one the other environment returned, in [workflows](./workflows.md#extract), in [generated scenarios](./openapi.md#reaching-the-success-path) and in [imported recordings](./importing.md#recorded-identifiers). Resources that existed before the run, under a different identifier in each environment, are paired on stated evidence or not at all: see [resource identity](./identity.md).
 
 ## Nondeterminism detection
 
@@ -287,6 +288,7 @@ Scenarios that are not simply unchanged or changed carry a `reason` (text) and a
 | `auth_rejected` | inconclusive | **Both** environments answered 401 or 403 and the step did not `expect` it. |
 | `rate_limited` | inconclusive | Either environment answered 429 and the step did not `expect` it. |
 | `nondeterministic` | inconclusive | Every difference also appears between two runs of the baseline. |
+| `identity_unresolved` | inconclusive | The only differences are identifiers that differ between environments which generated their own, and nothing establishes whether they name the same resources. See [resource identity](./identity.md). |
 | `extraction_failed` | inconclusive | An `extract` found nothing (or `null`) in one of the responses; later steps depend on it. |
 | `expectation_unmet` | inconclusive | An `expect` status or an `assert` failed in **both** environments, or a setup step failed. |
 | `response_too_large` | inconclusive | A response exceeded `execution.max_response_bytes`. |

@@ -68,6 +68,8 @@ parity init
 | `--openapi <FILE>` | auto-detected | OpenAPI document to generate scenarios from |
 | `--dir <DIR>` | `.` | Directory to initialise |
 | `--no-discover` | off | Do not ask the baseline for its description |
+| `--bearer-env <NAME>` | none | Environment variable holding a bearer token. Used to ask for the description and written to the configuration as `${NAME}`, never as its value |
+| `--header-env <HEADER=NAME>` | none | The same for a credential sent in another header |
 | `--force` | off | Overwrite existing files |
 
 ## Update and uninstall

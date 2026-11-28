@@ -96,6 +96,7 @@ pub fn config_fingerprint(config: &Config) -> String {
     let doc = serde_json::json!({
         "version": config.version,
         "comparison": config.comparison,
+        "identity": config.identity,
         "generation": config.generation,
         "sources": format!("{:?}", config.sources),
         "state": config.state,
@@ -121,15 +122,17 @@ pub async fn run<T: Transport>(
         with_addresses.comparison.addresses = Some((config.environments.baseline.url.clone(), config.environments.candidate.url.clone()));
         with_addresses
     };
-    let redactor = Redactor::new(&config.redaction, &config.secrets)?;
-    let ctx = Ctx {
+    let nonce = options.nonce.clone().unwrap_or_else(|| random_hex(4));
+    // Preparation runs under the rules as written. What it learns about identity is then part
+    // of the rules everything else is compared under.
+    let preparing = Ctx {
         config,
         transport,
-        redactor,
+        redactor: Redactor::new(&config.redaction, &config.secrets)?,
         rules: config.comparison.compile()?,
         options,
         cancel,
-        nonce: options.nonce.clone().unwrap_or_else(|| random_hex(4)),
+        nonce: nonce.clone(),
         now: started_at.clone(),
         requests: AtomicUsize::new(0),
     };
@@ -146,7 +149,29 @@ pub async fn run<T: Transport>(
     let state = if options.dry_run {
         None
     } else {
-        prepare_state(&ctx, scenarios.iter().any(|s| s.is_mutating())).await?
+        prepare_state(&preparing, scenarios.iter().any(|s| s.is_mutating())).await?
+    };
+    let prepared = !matches!(state.as_ref().map(|s| s.status), Some(StateStatus::Differs | StateStatus::Failed));
+    let identity = if options.dry_run || !prepared || config.identity.mode == crate::identity::IdentityMode::Off {
+        None
+    } else {
+        Some(std::sync::Arc::new(discover_identity(&preparing, scenarios).await?))
+    };
+    let config = &{
+        let mut with_identity = config.clone();
+        with_identity.comparison.identity = identity.clone().map(crate::config::SharedIdentity);
+        with_identity
+    };
+    let ctx = Ctx {
+        config,
+        transport,
+        redactor: Redactor::new(&config.redaction, &config.secrets)?,
+        rules: config.comparison.compile()?,
+        options,
+        cancel,
+        nonce,
+        now: started_at.clone(),
+        requests: AtomicUsize::new(preparing.requests.load(Ordering::SeqCst)),
     };
     let stopped = state.as_ref().and_then(|s| match s.status {
         StateStatus::Differs => Some((
@@ -249,6 +274,22 @@ pub async fn run<T: Transport>(
         summary,
         policy,
         comparison: config.comparison.clone(),
+        identity: identity.as_ref().filter(|map| !map.is_empty() || map.requests > 0).map(|map| {
+            let mut shown = map.report();
+            shown.unresolved_scenarios = scenarios
+                .iter()
+                .filter(|s| s.reason_code == Some(ReasonCode::IdentityUnresolved))
+                .count();
+            // Identifiers are not secrets, but a variable named like one may hold one.
+            for mapping in &mut shown.mappings {
+                for value in [&mut mapping.baseline, &mut mapping.candidate] {
+                    if let Value::String(text) = value {
+                        *text = ctx.redactor.text(text);
+                    }
+                }
+            }
+            shown
+        }),
         state,
         scenarios,
     };
@@ -276,6 +317,144 @@ fn scrubbed(report: Report, redactor: &Redactor) -> Report {
     };
     redactor.scrub(&mut value);
     serde_json::from_value(value).unwrap_or(report)
+}
+
+// ───────────────────────────── identity ─────────────────────────────
+
+/// Looks, before anything is compared, for resources that exist in both environments, and
+/// establishes which identifier in one is which in the other. Read-only requests only: the
+/// ones declared under `identity.resources`, then the plain reads the scenarios already make.
+async fn discover_identity<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenarios: &[Scenario],
+) -> Result<crate::identity::IdentityMap, crate::config::ConfigError> {
+    use crate::config::ConfigError;
+    let settings = &ctx.config.identity;
+    let environments = &ctx.config.environments;
+    let mut builder = crate::identity::Builder::new(settings, &environments.baseline.url, &environments.candidate.url);
+    builder.variables(&environments.baseline.variables, &environments.candidate.variables, &|name| {
+        ctx.redactor.is_sensitive_field(name)
+    });
+    let holder = Scenario {
+        id: "identity".to_string(),
+        name: "identity".to_string(),
+        description: None,
+        source: crate::scenario::Source {
+            kind: crate::scenario::SourceKind::Workflow,
+            file: None,
+            operation: None,
+            variation: None,
+        },
+        tags: Vec::new(),
+        variables: IndexMap::new(),
+        setup: Vec::new(),
+        steps: Vec::new(),
+        teardown: Vec::new(),
+        comparison: None,
+        serial: true,
+        expects: crate::scenario::Expectation::Success,
+    };
+    let step_for = |request: crate::scenario::RequestSpec, index: usize| Step {
+        id: format!("identity-{}", index + 1),
+        name: format!("{} {}", request.method, request.path),
+        request,
+        extract: IndexMap::new(),
+        compare: false,
+        comparison: None,
+        expect_status: None,
+        assertions: Vec::new(),
+    };
+    for (index, rule) in settings.resources.iter().enumerate() {
+        let context = format!("identity.resources[{index}]");
+        let line = if rule.request.trim().contains(char::is_whitespace) {
+            rule.request.trim().to_string()
+        } else {
+            format!("GET {}", rule.request.trim())
+        };
+        let request = crate::scenario::parse_request(&Value::String(line), &context)?;
+        if !crate::scenario::is_safe_method(&request.method) {
+            return Err(
+                ConfigError::new(format!("{context}: `{}` is not a read-only request", rule.request))
+                    .hint("identity is established with GET requests only; nothing is written to find out what exists"),
+            );
+        }
+        if rule.key.is_empty() {
+            return Err(ConfigError::new(format!("{context}: `key` needs at least one member")));
+        }
+        builder.note_request();
+        match fetch_pair(ctx, &holder, &step_for(request, index)).await {
+            Some((b, c)) => {
+                if let Err(problem) = builder.observe_rule(rule, &b, &c) {
+                    builder.problem(problem);
+                }
+            }
+            None => builder.problem(format!(
+                "`{}` was not answered with JSON and a 2xx status by both environments, so `{}` could not be paired",
+                rule.request, rule.name
+            )),
+        }
+    }
+
+    if settings.discover > 0 {
+        // Plain reads the run is going to make anyway, shortest address first: collections
+        // before the things in them.
+        let mut reads: Vec<(String, &Scenario, &Step)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for scenario in scenarios {
+            if scenario.is_mutating() || scenario.expects != crate::scenario::Expectation::Success || !scenario.setup.is_empty() {
+                continue;
+            }
+            let Some(step) = scenario.steps.first() else { continue };
+            if !step.request.method.eq_ignore_ascii_case("GET") {
+                continue;
+            }
+            let vars = initial_vars(ctx, scenario, &environments.baseline);
+            let Ok(built) = build_request(ctx, scenario, step, &environments.baseline, &vars) else {
+                continue;
+            };
+            if seen.insert(built.prepared.url.clone()) {
+                reads.push((built.prepared.url, scenario, step));
+            }
+        }
+        reads.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
+        reads.truncate(settings.discover);
+        let answers: Vec<(String, Option<(Value, Value)>)> = futures::stream::iter(reads)
+            .map(|(_, scenario, step)| async move {
+                let source = format!("{} {}", step.request.method, step.request.path);
+                (source, fetch_pair(ctx, scenario, step).await)
+            })
+            .buffered(ctx.config.execution.concurrency.max(1))
+            .collect()
+            .await;
+        for (source, answer) in answers {
+            builder.note_request();
+            if let Some((b, c)) = answer {
+                builder.observe(&source, &b, &c);
+            }
+        }
+    }
+    Ok(builder.finish())
+}
+
+/// Both answers to one read, as JSON, when both environments gave one with a 2xx status.
+async fn fetch_pair<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: &Step) -> Option<(Value, Value)> {
+    let environments = &ctx.config.environments;
+    let vars_b = initial_vars(ctx, scenario, &environments.baseline);
+    let vars_c = initial_vars(ctx, scenario, &environments.candidate);
+    let built_b = build_request(ctx, scenario, step, &environments.baseline, &vars_b).ok()?;
+    let built_c = build_request(ctx, scenario, step, &environments.candidate, &vars_c).ok()?;
+    let (raw_b, raw_c) = tokio::join!(
+        send(ctx, Side::Baseline, &built_b.prepared, false),
+        send(ctx, Side::Candidate, &built_c.prepared, false)
+    );
+    let json = |raw: Result<RawResponse, TransportError>| {
+        let raw = raw.ok().filter(|r| (200..300).contains(&r.status))?;
+        match observe(&raw).body {
+            ObservedBody::Json(value) => Some(value),
+            _ => None,
+        }
+    };
+    Some((json(raw_b)?, json(raw_c)?))
 }
 
 // ───────────────────────────── one scenario ─────────────────────────────
@@ -488,7 +667,23 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             None => noise_check = Some(NoiseCheck::Failed),
         }
     }
-    let deterministic = steps.iter().flat_map(|s| &s.differences).filter(|d| !d.nondeterministic).count();
+    // An identifier that could not be paired is neither a change nor noise.
+    let unresolved: Vec<String> = {
+        let mut paths: Vec<String> = steps
+            .iter()
+            .flat_map(|s| &s.differences)
+            .filter(|d| d.unresolved_identity && !d.nondeterministic)
+            .map(|d| generalise(&d.path))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    let deterministic = steps
+        .iter()
+        .flat_map(|s| &s.differences)
+        .filter(|d| !d.nondeterministic && !d.unresolved_identity)
+        .count();
     let noisy: Vec<String> = {
         let mut paths: Vec<String> = steps
             .iter()
@@ -534,6 +729,12 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             paths.dedup();
             paths
         };
+        if !unresolved.is_empty() {
+            notes.push(format!(
+                "Also: the identifiers at {} differ and could not be paired, so those are not counted as changes.",
+                unresolved.join(", ")
+            ));
+        }
         if !unstable.is_empty() {
             notes.push(format!(
                 "The candidate gave different answers to the same request sent twice at {}; the baseline did not. That is a change in itself, and the values reported are one sample of it.",
@@ -551,6 +752,15 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             _ => {}
         }
         (Outcome::Changed, None, if notes.is_empty() { None } else { Some(notes.join(" ")) })
+    } else if !unresolved.is_empty() {
+        (
+            Outcome::Inconclusive,
+            Some(ReasonCode::IdentityUnresolved),
+            Some(format!(
+                "The two environments hold different identifiers at {}, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the resource under `identity.resources` (a natural key such as an email or a slug), or state the pair under `identity.map`.",
+                unresolved.join(", ")
+            )),
+        )
     } else if difference_count > 0 {
         (
             Outcome::Inconclusive,
@@ -1677,6 +1887,7 @@ fn assertion_difference(description: &str, path: &str, baseline_ok: bool, candid
             word(candidate_ok)
         ),
         delta: None,
+        unresolved_identity: false,
         nondeterministic: false,
         candidate_varies: false,
         redacted: false,

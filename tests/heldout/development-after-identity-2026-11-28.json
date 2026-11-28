@@ -1,0 +1,105 @@
+[
+  {
+    "name": "directus-full",
+    "what": "Directus 11 again, with the full description fetched by hand using the token (what an informed user would do). Read-only",
+    "discovered": "not discovered",
+    "commands": [
+      "parity init --no-discover",
+      "curl -H \"Authorization: Bearer …\" $BASELINE/server/specs/oas > openapi.json",
+      "parity compare"
+    ],
+    "lines_by_hand": 4,
+    "notes": [
+      "full description fetched with the token"
+    ],
+    "scenarios": 392,
+    "requests": 1250,
+    "matched": {
+      "success": 153,
+      "expected_error": 76,
+      "unsettled_error": 39,
+      "unexpected_error": 30
+    },
+    "inconclusive": 94,
+    "errors": 0,
+    "normalized": {
+      "clock": 0,
+      "secrets": 0,
+      "address": 0,
+      "identity": 36
+    },
+    "operations_with_scenarios": 43,
+    "operations_reached_on_success": 23,
+    "identical_runs": 8,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 2.8,
+    "faults": {
+      "injected": 19,
+      "not_applicable": 1,
+      "detected": 18,
+      "missed": [
+        {
+          "route": "GET /utils/random/string",
+          "kind": "drop_field",
+          "field": "$.data",
+          "inconclusive": 3
+        }
+      ],
+      "distinct_routes": 13,
+      "by_kind": {
+        "drop_field": "3 of 4",
+        "type_change": "1 of 1",
+        "value_change": "4 of 4",
+        "null_field": "1 of 1",
+        "array_truncate": "4 of 4",
+        "status_change": "5 of 5"
+      }
+    },
+    "routes_answering_json": 16
+  },
+  {
+    "name": "postgrest",
+    "what": "PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes",
+    "discovered": "Swagger 2 at /, 11 operations",
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 0,
+    "notes": [],
+    "scenarios": 134,
+    "requests": 334,
+    "matched": {
+      "success": 35,
+      "expected_error": 47,
+      "unsettled_error": 39,
+      "unexpected_error": 13
+    },
+    "inconclusive": 0,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 11,
+    "operations_reached_on_success": 6,
+    "identical_runs": 8,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 0.1,
+    "faults": {
+      "injected": 11,
+      "not_applicable": 9,
+      "detected": 11,
+      "missed": [],
+      "distinct_routes": 2,
+      "by_kind": {
+        "drop_field": "2 of 2",
+        "type_change": "1 of 1",
+        "value_change": "1 of 1",
+        "null_field": "3 of 3",
+        "array_truncate": "0 of 0",
+        "status_change": "4 of 4"
+      }
+    },
+    "routes_answering_json": 3
+  }
+]

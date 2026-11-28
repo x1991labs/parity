@@ -31,6 +31,49 @@ pub struct InitArgs {
     /// Do not ask the baseline for its API description
     #[arg(long)]
     no_discover: bool,
+
+    /// Name of the environment variable holding a bearer token. Used to ask for the
+    /// description, and written to the configuration as `${NAME}` (never the value)
+    #[arg(long, value_name = "NAME")]
+    bearer_env: Option<String>,
+
+    /// A header carrying a credential, as HEADER=NAME: the header is sent with the value of
+    /// the environment variable NAME
+    #[arg(long, value_name = "HEADER=NAME")]
+    header_env: Option<String>,
+}
+
+/// The credential named on the command line: the header to send now, and the lines that make
+/// each environment in the configuration send it later. The value itself is never written.
+/// The header to send, and the configuration lines that send it later.
+type Credential = ((String, String), String);
+
+fn credential(args: &InitArgs) -> Result<Option<Credential>, String> {
+    let read = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("the environment variable `{name}` is not set"))
+    };
+    match (&args.bearer_env, &args.header_env) {
+        (Some(_), Some(_)) => Err("pass one of --bearer-env and --header-env, not both".to_string()),
+        (Some(name), None) => Ok(Some((
+            ("authorization".to_string(), format!("Bearer {}", read(name)?)),
+            format!("    auth:\n      bearer: ${{{name}}}\n"),
+        ))),
+        (None, Some(pair)) => {
+            let (header, name) = pair
+                .split_once('=')
+                .filter(|(h, n)| !h.trim().is_empty() && !n.trim().is_empty())
+                .ok_or_else(|| format!("--header-env `{pair}` must look like `X-API-Key=API_KEY`"))?;
+            let (header, name) = (header.trim(), name.trim());
+            Ok(Some((
+                (header.to_string(), read(name)?),
+                format!("    auth:\n      header: {{ name: {header}, value: \"${{{name}}}\" }}\n"),
+            )))
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 const OPENAPI_CANDIDATES: [&str; 10] = [
@@ -53,7 +96,12 @@ fn detect_openapi(dir: &Path) -> Option<String> {
         .map(|s| format!("./{s}"))
 }
 
+#[cfg(test)]
 fn config_text(baseline: &str, candidate: &str, openapi: Option<&str>, workflows: bool) -> String {
+    config_text_with(baseline, candidate, openapi, workflows, "")
+}
+
+fn config_text_with(baseline: &str, candidate: &str, openapi: Option<&str>, workflows: bool, auth: &str) -> String {
     let openapi_source = match openapi {
         Some(path) => format!("  - openapi: {path}\n"),
         None => "  # - openapi: ./openapi.yaml                  # generate requests from an OpenAPI or Swagger document\n".to_string(),
@@ -73,9 +121,9 @@ version: 1
 environments:
   baseline:
     url: {baseline}
-  candidate:
+{auth}  candidate:
     url: {candidate}
-  # Each environment can carry its own credentials and variables. Values written
+{auth}  # Each environment can carry its own credentials and variables. Values written
   # as ${{NAME}} are read from the process environment and never appear in reports.
   #   auth:
   #     bearer: ${{API_TOKEN}}
@@ -162,10 +210,42 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     let mut created = Vec::new();
     let mut discovered: Option<String> = None;
     let mut discovery_note: Option<String> = None;
+    // Said whenever a description was read from the server: what it may be leaving out.
+    let mut completeness: Vec<String> = Vec::new();
+    let credential = match credential(&args) {
+        Ok(credential) => credential,
+        Err(message) => {
+            style.error(
+                &message,
+                Some("credentials are read from the environment so that they are never written to a file"),
+            );
+            return exit::CONFIG;
+        }
+    };
+    let auth_lines = credential.as_ref().map(|(_, lines)| lines.clone()).unwrap_or_default();
     // No description on disk: most frameworks serve one. Ask the baseline, if it is running.
-    if openapi.is_none() && !args.no_discover {
-        match parity_engine::sources::discover::discover(&args.baseline, &[], std::time::Duration::from_secs(3)).await {
-            Ok(Some(found)) => {
+    // Asked again with credentials and --force, the server is asked again: the description on
+    // disk may be the shorter one it gives to anonymous callers.
+    let ask_again = args.force && credential.is_some() && args.openapi.is_none();
+    if (openapi.is_none() || ask_again) && !args.no_discover {
+        use parity_engine::sources::discover::survey;
+        let timeout = std::time::Duration::from_secs(3);
+        let anonymous = survey(&args.baseline, &[], timeout).await;
+        let signed_in = match &credential {
+            Some((header, _)) => Some(survey(&args.baseline, std::slice::from_ref(header), timeout).await),
+            None => None,
+        };
+        let operations = |n: usize| format!("{n} operation{}", if n == 1 { "" } else { "s" });
+        // The fuller of the two is the one to generate from.
+        let anonymous_found = anonymous.as_ref().ok().and_then(|s| s.found.clone());
+        let signed_in_found = signed_in.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.found.clone());
+        let chosen = match (&signed_in_found, &anonymous_found) {
+            (Some(with), Some(without)) if with.operations < without.operations => anonymous_found.clone(),
+            (Some(_), _) => signed_in_found.clone(),
+            (None, _) => anonymous_found.clone(),
+        };
+        match chosen {
+            Some(found) => {
                 let file = format!("openapi.{}", found.extension);
                 let path = args.dir.join(&file);
                 let _ = std::fs::create_dir_all(&args.dir);
@@ -173,7 +253,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                     Ok(()) => {
                         created.push(path.display().to_string());
                         discovered = Some(format!(
-                            "{} at {}{} ({} operation{})",
+                            "{} at {}{} ({})",
                             if found.swagger2 {
                                 "Swagger 2 description"
                             } else {
@@ -181,16 +261,54 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                             },
                             args.baseline.trim_end_matches('/'),
                             found.location,
-                            found.operations,
-                            if found.operations == 1 { "" } else { "s" }
+                            operations(found.operations)
                         ));
                         openapi = Some(format!("./{file}"));
+                        match (&signed_in_found, &anonymous_found) {
+                            (Some(with), Some(without)) if with.operations != without.operations => completeness.push(format!(
+                                "Without credentials the server lists {}; with them, {}. The fuller description was saved.",
+                                operations(without.operations),
+                                operations(with.operations)
+                            )),
+                            (Some(with), None) => completeness.push(format!(
+                                "The server gives its description only to a caller with credentials ({}).",
+                                operations(with.operations)
+                            )),
+                            (None, Some(without)) if credential.is_none() && without.secured => completeness.push(format!(
+                                "This API uses authentication, and its description was read without credentials. It lists {}; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).",
+                                operations(without.operations)
+                            )),
+                            _ => {}
+                        }
+                        completeness.push(
+                            "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+                                .to_string(),
+                        );
                     }
                     Err(e) => discovery_note = Some(format!("found a description but could not save it: {e}")),
                 }
             }
-            Ok(None) => discovery_note = Some(format!("{} publishes no API description at the usual addresses", args.baseline)),
-            Err(e) => discovery_note = Some(e.message),
+            None => {
+                let survey = signed_in.unwrap_or(anonymous);
+                discovery_note = Some(match survey {
+                    Ok(survey) if !survey.gated.is_empty() && credential.is_none() => format!(
+                        "{} asked for credentials at {}{}. If it describes itself to signed-in callers: parity init --bearer-env NAME (or --header-env HEADER=NAME)",
+                        args.baseline,
+                        survey.gated[0],
+                        if survey.gated.len() > 1 {
+                            format!(" and {} other addresses", survey.gated.len() - 1)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    Ok(survey) if !survey.gated.is_empty() => format!(
+                        "{} rejected the credentials at {} and publishes no API description at the usual addresses",
+                        args.baseline, survey.gated[0]
+                    ),
+                    Ok(_) => format!("{} publishes no API description at the usual addresses", args.baseline),
+                    Err(e) => e.message,
+                });
+            }
         }
     }
     let mut write = |path: &Path, contents: &str| -> Result<(), String> {
@@ -203,7 +321,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     };
     if let Err(e) = write(
         &config_path,
-        &config_text(&args.baseline, &args.candidate, openapi.as_deref(), has_workflows),
+        &config_text_with(&args.baseline, &args.candidate, openapi.as_deref(), has_workflows, &auth_lines),
     ) {
         style.error(&e, None);
         return exit::CONFIG;
@@ -221,7 +339,12 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     }
     style.line("");
     match (&discovered, &openapi) {
-        (Some(what), _) => style.line(&format!("  Found the {what}.")),
+        (Some(what), _) => {
+            style.line(&format!("  Found the {what}."));
+            for note in &completeness {
+                style.line(&format!("  {}", style.dim(note)));
+            }
+        }
         (None, Some(path)) => style.line(&format!("  Found {} — scenarios will be generated from it.", style.bold(path))),
         (None, None) => {
             if let Some(note) = &discovery_note {

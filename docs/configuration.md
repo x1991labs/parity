@@ -172,8 +172,22 @@ comparison:
     - path: $.metrics.latency_p50
       relative: 0.1
 ```
-| `normalize` | list of `clock`, `secrets`, `address` | all three | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
+| `normalize` | list of `clock`, `secrets`, `address`, `resource_times` | all four | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
 | `clock_skew_s` | integer | `60` | How far apart two timestamps may be and still count as the same moment. |
+
+## `identity`
+
+Which resource in one environment is which in the other, when each generated its own identifiers. Explained in [resource identity](./identity.md).
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `auto` \| `off` | `auto` | `off` compares identifiers as plain values and sends no discovery requests |
+| `environments` | `auto` \| `shared` \| `independent` | `auto` | Whether the environments generated their own identifiers. Decides whether an unpaired identifier is inconclusive or a change |
+| `fields` | list of member names | `[id, _id, uuid]` | Members that hold a resource's own identifier |
+| `resources` | list | `[]` | Resources with a declared natural key: `name`, `request` (a `GET`), optional `items` and `id`, and `key` |
+| `map` | list | `[]` | Pairs stated outright: `baseline`, `candidate`, optional `name` |
+| `variables` | boolean | `true` | Pair environment variables of the same name whose values differ |
+| `discover` | integer | `60` | The most scenario requests read to look for existing resources |
 
 ## `generation`
 

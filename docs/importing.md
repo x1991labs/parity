@@ -26,7 +26,7 @@ parity compare --baseline http://localhost:8080 --candidate http://localhost:808
 
 ## Finding the description
 
-`parity init` looks for a description on disk first. If there is none, it asks the baseline at the addresses frameworks conventionally use — `/openapi.json`, `/swagger.json`, `/v3/api-docs` and a dozen more — with plain GET requests, and saves the first answer that really is an OpenAPI or Swagger document:
+`parity init` looks for a description on disk first. If there is none, it asks the baseline at the addresses frameworks conventionally use — `/openapi.json`, `/swagger.json`, `/v3/api-docs` and some thirty more, ending with the root address, where servers whose whole surface is generated describe themselves — with plain GET requests, and saves the first answer that really is an OpenAPI or Swagger document:
 
 ```text
   + ./openapi.json
@@ -35,7 +35,33 @@ parity compare --baseline http://localhost:8080 --candidate http://localhost:808
   Found the Swagger 2 description at http://localhost:8080/swagger.json (8 operations).
 ```
 
-Pass `--no-discover` to skip this. Discovery finds a description; it does not tell you that the description is complete or current.
+Pass `--no-discover` to skip this.
+
+### A description is not the whole API
+
+Discovery finds a description; it does not tell you that the description is complete or current, and `init` says so every time it saves one. Two cases are called out specifically.
+
+**The description depends on who asks.** Many products list only public operations to an anonymous caller. When a description read without credentials declares that the API uses authentication, `init` says that a signed-in caller may be shown more, and how to find out:
+
+```text
+  Found the OpenAPI description at http://localhost:8055/server/specs/oas (10 operations).
+  This API uses authentication, and its description was read without credentials. It lists 10 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).
+```
+
+Name the environment variable that holds the credential, and `init` asks both ways and keeps the fuller answer:
+
+```bash
+API_TOKEN=… parity init --baseline http://localhost:8055 --candidate http://localhost:8056 --bearer-env API_TOKEN --force
+```
+
+```text
+  Found the OpenAPI description at http://localhost:8055/server/specs/oas (43 operations).
+  Without credentials the server lists 10 operations; with them, 43 operations. The fuller description was saved.
+```
+
+The configuration it writes refers to the variable (`bearer: ${API_TOKEN}`) for both environments. The value is read from the environment, sent only to the server you named, and never written to a file. `--header-env X-API-Key=API_KEY` does the same for a credential carried in another header.
+
+**The server asks for credentials.** When no description is found and a conventional address answered 401 or 403, `init` reports that instead of saying the server publishes none.
 
 ## A recording (HAR)
 

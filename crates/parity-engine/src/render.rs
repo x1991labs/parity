@@ -126,6 +126,24 @@ pub fn normalized_line(report: &Report) -> Option<String> {
             plural(n.address, "value", "values")
         ));
     }
+    if n.identity > 0 {
+        parts.push(format!(
+            "{} naming the same resource under each environment's own identifier",
+            plural(n.identity, "identifier", "identifiers")
+        ));
+    }
+    if n.resource_times > 0 {
+        parts.push(format!(
+            "{} recorded when each environment created its own copy of a resource",
+            plural(n.resource_times, "timestamp", "timestamps")
+        ));
+    }
+    if n.identity_order > 0 {
+        parts.push(format!(
+            "{} in the order of values each environment generated for itself",
+            plural(n.identity_order, "list", "lists")
+        ));
+    }
     if n.clock > 0 {
         parts.push(format!("{} within the clock skew", plural(n.clock, "timestamp", "timestamps")));
     }
@@ -133,6 +151,63 @@ pub fn normalized_line(report: &Report) -> Option<String> {
         parts.push(format!("{} named as secrets", plural(n.secrets, "value", "values")));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// What was established about which resource is which, in a few lines. Empty when identity
+/// decided nothing and left nothing open.
+pub fn identity_lines(report: &Report) -> Vec<String> {
+    let Some(identity) = &report.identity else { return Vec::new() };
+    let mut lines = Vec::new();
+    if identity.mappings_total > 0 {
+        let applied = identity.mappings.iter().filter(|m| m.applied > 0).count();
+        let examples: Vec<&str> = identity
+            .mappings
+            .iter()
+            .filter(|m| m.applied > 0)
+            .take(3)
+            .map(|m| m.label.as_str())
+            .collect();
+        lines.push(format!(
+            "{} paired under a different identifier in each environment, {applied} of them applied{}",
+            plural(identity.mappings_total, "resource", "resources"),
+            if examples.is_empty() {
+                String::new()
+            } else {
+                format!(" (such as {})", examples.join(", "))
+            }
+        ));
+    }
+    if identity.environments == "independent" && identity.mappings_total == 0 {
+        lines.push(format!("the environments generated their own identifiers: {}", identity.basis));
+    }
+    if let Some(first) = identity.ambiguous.first() {
+        lines.push(format!(
+            "{} could not be told apart (first: {} at {}: {} in the baseline and {} in the candidate share {})",
+            plural(identity.ambiguous.len(), "group of resources", "groups of resources"),
+            first.source,
+            first.path,
+            first.baseline,
+            first.candidate,
+            first.shared
+        ));
+    }
+    if let Some(first) = identity.conflicts.first() {
+        lines.push(format!(
+            "{} in what identifies a resource (first: {})",
+            plural(identity.conflicts.len(), "conflict", "conflicts"),
+            first.explanation
+        ));
+    }
+    for problem in &identity.problems {
+        lines.push(problem.clone());
+    }
+    if identity.unresolved_scenarios > 0 {
+        lines.push(format!(
+            "{} inconclusive because identifiers differ and could not be paired; declare what identifies the resource under `identity.resources`, or state the pair under `identity.map`",
+            plural(identity.unresolved_scenarios, "scenario is", "scenarios are")
+        ));
+    }
+    lines
 }
 
 /// One line on whether the environments started from the same state. `None` when there is nothing to say.
@@ -236,6 +311,12 @@ pub fn markdown(report: &Report) -> String {
     if let Some(breakdown) = matched_breakdown(report) {
         out.push_str(&format!("**Unchanged** {}\n\n", md_escape(&breakdown)));
     }
+    if let Some(normalized) = normalized_line(report) {
+        out.push_str(&format!("**Treated as equal** {}\n\n", md_escape(&normalized)));
+    }
+    for line in identity_lines(report) {
+        out.push_str(&format!("**Identity** {}\n\n", md_escape(&line)));
+    }
     if let Some(state) = state_line(report) {
         out.push_str(&format!("**Starting state** {}\n\n", md_escape(&state)));
     }
@@ -295,6 +376,31 @@ pub fn markdown(report: &Report) -> String {
         out.push_str("\n**Policy violated:** ");
         out.push_str(&md_escape(&report.policy.violations.join("; ")));
         out.push_str(&format!(" (exit code {}).\n", report.policy.exit_code));
+    }
+    if let Some(identity) = report.identity.as_ref().filter(|i| i.mappings.iter().any(|m| m.applied > 0)) {
+        let applied: Vec<&crate::identity::Mapping> = identity.mappings.iter().filter(|m| m.applied > 0).collect();
+        out.push_str(&format!(
+            "\n<details><summary>Resources treated as the same under different identifiers ({})</summary>\n\n| Resource | Baseline | Candidate | Established by | Applied |\n|---|---|---|---|---:|\n",
+            applied.len()
+        ));
+        let show = |value: &serde_json::Value| match value {
+            serde_json::Value::String(text) => md_code(text),
+            other => md_code(&other.to_string()),
+        };
+        for mapping in applied.iter().take(40) {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                md_escape(&mapping.label),
+                show(&mapping.baseline),
+                show(&mapping.candidate),
+                md_escape(&mapping.basis),
+                mapping.applied
+            ));
+        }
+        if applied.len() > 40 {
+            out.push_str(&format!("\n{} more are in the JSON report under `identity`.\n", applied.len() - 40));
+        }
+        out.push_str("\n</details>\n");
     }
     if !report.policy.warnings.is_empty() {
         out.push_str("\n**Warnings:** ");

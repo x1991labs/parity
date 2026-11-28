@@ -57,6 +57,8 @@ pub enum ReasonCode {
     StateDiffers,
     /// Preparing the environments (reset or seed) failed.
     StatePreparationFailed,
+    /// Identifiers differ between the environments and could not be paired.
+    IdentityUnresolved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -584,6 +586,10 @@ pub struct Report {
     pub summary: Summary,
     pub policy: PolicyResult,
     pub comparison: Comparison,
+    /// Which resources were established to be the same under different identifiers, on what
+    /// evidence, and what could not be established.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::identity::IdentityReport>,
     /// Whether both environments started from the same state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateReport>,

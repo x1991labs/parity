@@ -81,6 +81,9 @@ pub struct Config {
     pub sources: Vec<SourceSpec>,
     #[serde(default)]
     pub comparison: Comparison,
+    /// Which resource in one environment is which in the other.
+    #[serde(default)]
+    pub identity: crate::identity::Identity,
     #[serde(default)]
     pub generation: Generation,
     #[serde(default)]
@@ -110,6 +113,7 @@ impl Default for Config {
             environments: Environments::default(),
             sources: Vec::new(),
             comparison: Comparison::default(),
+            identity: crate::identity::Identity::default(),
             generation: Generation::default(),
             execution: Execution::default(),
             policy: Policy::default(),
@@ -336,6 +340,10 @@ pub struct Comparison {
     /// from `environments`; not something a configuration file sets.
     #[serde(skip)]
     pub addresses: Option<(String, String)>,
+    /// The correspondence between the two environments' identifiers, established by the runner
+    /// before anything is compared. Not something a configuration file sets; see `identity`.
+    #[serde(skip)]
+    pub identity: Option<SharedIdentity>,
     /// How far apart two timestamps may be and still count as "the moment the request was handled".
     #[serde(default = "default_clock_skew_s")]
     pub clock_skew_s: u64,
@@ -356,10 +364,16 @@ pub enum Normalize {
     /// runs on; two strings that differ only by the baseline's address against the
     /// candidate's are equal.
     Address,
+    /// A resource that was created separately in each environment (the same resource under a
+    /// different identifier in each, as established under `identity`) carries each
+    /// environment's own record of when: `created_at`, `last_login`. Two valid timestamps in
+    /// the past, inside such a resource, are equal. Timestamps anywhere else, timestamps in the
+    /// future, and anything that is not a timestamp on both sides are compared as usual.
+    ResourceTimes,
 }
 
 fn default_normalize() -> Vec<Normalize> {
-    vec![Normalize::Clock, Normalize::Secrets, Normalize::Address]
+    vec![Normalize::Clock, Normalize::Secrets, Normalize::Address, Normalize::ResourceTimes]
 }
 fn default_clock_skew_s() -> u64 {
     60
@@ -379,8 +393,20 @@ impl Default for Comparison {
             tolerances: Vec::new(),
             normalize: default_normalize(),
             addresses: None,
+            identity: None,
             clock_skew_s: default_clock_skew_s(),
         }
+    }
+}
+
+/// The identity map, shared by every comparison of a run. Two rule sets are equal whatever
+/// map they carry: the map is an input of the run, not part of the rules.
+#[derive(Debug, Clone)]
+pub struct SharedIdentity(pub std::sync::Arc<crate::identity::IdentityMap>);
+
+impl PartialEq for SharedIdentity {
+    fn eq(&self, _: &Self) -> bool {
+        true
     }
 }
 
@@ -498,11 +524,13 @@ impl Comparison {
             tolerances,
             clock_skew: self.normalize.contains(&Normalize::Clock).then_some(self.clock_skew_s as f64),
             secrets_by_presence: self.normalize.contains(&Normalize::Secrets),
+            resource_times: self.normalize.contains(&Normalize::ResourceTimes),
             addresses: self
                 .normalize
                 .contains(&Normalize::Address)
                 .then(|| self.addresses.as_ref().and_then(|(b, c)| address_forms(b, c)))
                 .flatten(),
+            identity: self.identity.as_ref().map(|shared| shared.0.clone()),
         })
     }
 }
@@ -522,9 +550,13 @@ pub struct CompiledComparison {
     pub clock_skew: Option<f64>,
     /// Compare members named like secrets by presence and type only.
     pub secrets_by_presence: bool,
+    /// Treat past timestamps inside a separately created resource as equal.
+    pub resource_times: bool,
     /// Pairs of (baseline form, candidate form) of the environments' own addresses, longest
     /// first: the full base URL, the origin, and the host with its port.
     pub addresses: Option<Vec<(String, String)>>,
+    /// Which identifier in the baseline is which in the candidate.
+    pub identity: Option<std::sync::Arc<crate::identity::IdentityMap>>,
 }
 
 /// The ways an environment's own address appears in what it returns. `None` when the two
@@ -564,6 +596,15 @@ impl CompiledComparison {
                         .map_or(true, |next| matches!(next, '/' | '?' | '#' | '"' | '\'' | ' ' | '>' | ')' | ','))
                 })
         })
+    }
+
+    /// A baseline string with the baseline's own address replaced by the candidate's.
+    pub fn in_candidate_terms(&self, baseline: &str) -> Option<String> {
+        let forms = self.addresses.as_ref()?;
+        forms
+            .iter()
+            .find(|(b, _)| baseline.contains(b.as_str()))
+            .map(|(b, c)| baseline.replace(b.as_str(), c))
     }
 
     /// Whether two strings differ only by each environment's own address.

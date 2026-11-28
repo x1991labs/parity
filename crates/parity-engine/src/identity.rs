@@ -1,0 +1,1566 @@
+//! Which resource in one environment is which resource in the other.
+//!
+//! Two environments that were initialised independently hold the same resources under
+//! different identifiers: the administrator is `7c1f…` here and `e09a…` there. Compared value
+//! by value, every answer that mentions one differs, and none of those differences says
+//! anything about the code.
+//!
+//! The answer is not to stop comparing identifiers. It is to establish, from evidence, which
+//! identifier corresponds to which, and then to compare *through* that correspondence:
+//!
+//! * a pair that was established and is honoured is equal, and the report says so;
+//! * a pair that was established and is **not** honoured (the candidate's user points at a role
+//!   that is not the counterpart of the baseline's) is a difference, as it always was;
+//! * identifiers for which nothing was established are not guessed at. In environments known
+//!   to have independent identifiers the scenario is inconclusive; otherwise it is a
+//!   difference, as it always was.
+//!
+//! Evidence, strongest first: a mapping written in the configuration; a natural key declared
+//! for a resource; a member that identifies by meaning (`email`, `slug`, …) and is unique in
+//! its collection on both sides; and the whole content of the resource, when exactly one
+//! resource on each side has it. Content is compared with identifiers already paired replaced
+//! by their pair, so a resource that is told apart only by what it refers to is paired once
+//! what it refers to is. A value that would have to correspond to two different values is a
+//! conflict: it is paired with neither.
+//!
+//! Nothing here is decided by position alone, by name alone when the name is not unique, or by
+//! the shape of a value.
+
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// ───────────────────────────── configuration ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityMode {
+    /// Look for resources that exist in both environments before comparing.
+    #[default]
+    Auto,
+    /// Compare identifiers as plain values.
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentitySpaces {
+    /// Decide from what discovery finds.
+    #[default]
+    Auto,
+    /// Both environments hold the same data under the same identifiers (a restored copy, a
+    /// shared fixture). An identifier that differs is a difference.
+    Shared,
+    /// Each environment generated its own identifiers. An identifier that differs and cannot
+    /// be paired makes the scenario inconclusive.
+    Independent,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExplicitMapping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub baseline: Value,
+    pub candidate: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRule {
+    /// What the resource is called in the report (`users`).
+    pub name: String,
+    /// The read-only request that lists it: `GET /users` or `/users`.
+    pub request: String,
+    /// Where the list is in the answer (`$.data`). Found automatically when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<String>,
+    /// The member holding the identifier. Defaults to the first of `identity.fields` present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The natural key: members that together identify the resource in every environment
+    /// (`[email]`, `[tenant, slug]`). Dots reach into nested objects.
+    pub key: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    #[serde(default)]
+    pub mode: IdentityMode,
+    #[serde(default)]
+    pub environments: IdentitySpaces,
+    /// Member names that hold a resource's own identifier.
+    #[serde(default = "default_fields")]
+    pub fields: Vec<String>,
+    /// Correspondences stated outright.
+    #[serde(default)]
+    pub map: Vec<ExplicitMapping>,
+    /// Resources with a declared natural key.
+    #[serde(default)]
+    pub resources: Vec<ResourceRule>,
+    /// Pair environment variables of the same name whose values differ.
+    #[serde(default = "yes")]
+    pub variables: bool,
+    /// The most read-only requests taken from the scenarios to look for existing resources.
+    /// `0` turns automatic discovery off; declared `resources` are still fetched.
+    #[serde(default = "default_discover")]
+    pub discover: usize,
+}
+
+fn default_fields() -> Vec<String> {
+    ["id", "_id", "uuid"].iter().map(|s| s.to_string()).collect()
+}
+fn yes() -> bool {
+    true
+}
+fn default_discover() -> usize {
+    60
+}
+
+impl Default for Identity {
+    fn default() -> Self {
+        Identity {
+            mode: IdentityMode::Auto,
+            environments: IdentitySpaces::Auto,
+            fields: default_fields(),
+            map: Vec::new(),
+            resources: Vec::new(),
+            variables: true,
+            discover: default_discover(),
+        }
+    }
+}
+
+// ───────────────────────────── what a value looks like ─────────────────────────────
+
+/// The forms generated identifiers take. Used for two things only: to decide whether a
+/// difference *could* be an unpaired identifier (so that it is reported as unresolved instead of
+/// as a change, in environments known to be independent), and to keep generated values out of
+/// the content that resources are matched on. It never makes two values equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Uuid,
+    Ulid,
+    ObjectId,
+    Prefixed,
+}
+
+pub fn shape(text: &str) -> Option<Shape> {
+    let bytes = text.as_bytes();
+    let hex = |b: &[u8]| !b.is_empty() && b.iter().all(|c| c.is_ascii_hexdigit());
+    if bytes.len() == 36 && [8, 13, 18, 23].iter().all(|&i| bytes[i] == b'-') {
+        let groups: Vec<&[u8]> = bytes.split(|c| *c == b'-').collect();
+        if groups.len() == 5 && groups.iter().all(|g| hex(g)) {
+            return Some(Shape::Uuid);
+        }
+    }
+    if bytes.len() == 26
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_digit() || (c.is_ascii_uppercase() && !b"ILOU".contains(c)))
+        && bytes[0] <= b'7'
+    {
+        return Some(Shape::Ulid);
+    }
+    if bytes.len() == 24 && hex(bytes) && bytes.iter().any(|c| c.is_ascii_digit()) && bytes.iter().any(|c| c.is_ascii_alphabetic()) {
+        return Some(Shape::ObjectId);
+    }
+    // `usr_2bX9…`: a short lower-case prefix, an underscore, then at least twelve characters
+    // that mix letters and digits.
+    if let Some((prefix, rest)) = text.split_once('_') {
+        let rest_bytes = rest.as_bytes();
+        if (2..=10).contains(&prefix.len())
+            && prefix.bytes().all(|c| c.is_ascii_lowercase())
+            && rest_bytes.len() >= 12
+            && rest_bytes.iter().all(|c| c.is_ascii_alphanumeric())
+            && rest_bytes.iter().any(|c| c.is_ascii_digit())
+            && rest_bytes.iter().any(|c| c.is_ascii_alphabetic())
+        {
+            return Some(Shape::Prefixed);
+        }
+    }
+    None
+}
+
+/// Whether a member name says its value is an identifier: `id`, `user_id`, `userId`, `ownerID`,
+/// `role_ids`, or one of the configured identity fields.
+pub fn identifier_named(name: &str, fields: &[String]) -> bool {
+    if fields.iter().any(|f| f == name) || name.eq_ignore_ascii_case("id") {
+        return true;
+    }
+    let camel = |suffix: &str| {
+        name.strip_suffix(suffix)
+            .and_then(|head| head.chars().last())
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    name.ends_with("_id") || name.ends_with("_ids") || camel("Id") || camel("ID") || camel("Ids") || camel("IDs")
+}
+
+fn is_timestamp(text: &str) -> bool {
+    text.len() >= 19 && time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).is_ok()
+}
+
+fn scalar(value: &Value) -> bool {
+    matches!(value, Value::String(_) | Value::Number(_))
+}
+
+fn key_of(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(format!("s:{s}")),
+        Value::Number(n) => Some(format!("n:{n}")),
+        _ => None,
+    }
+}
+
+// ───────────────────────────── the map ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    /// Written in `identity.map`.
+    Explicit,
+    /// An environment variable of the same name with a different value in each environment.
+    Variable,
+    /// The natural key declared in `identity.resources`.
+    NaturalKey,
+    /// A member that identifies by meaning, unique in its collection on both sides.
+    SemanticKey,
+    /// The whole content of the resource, which exactly one resource on each side has.
+    Content,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mapping {
+    /// What the pair is called wherever it is applied (`users[email=ada@example.com]`).
+    pub label: String,
+    pub baseline: Value,
+    pub candidate: Value,
+    pub evidence: Evidence,
+    /// What exactly matched, in words.
+    pub basis: String,
+    /// The request the two resources were seen in, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// How many compared values this pair made equal in this run.
+    #[serde(default)]
+    pub applied: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ambiguity {
+    pub source: String,
+    pub path: String,
+    /// What the resources that could not be told apart have in common.
+    pub shared: String,
+    pub baseline: usize,
+    pub candidate: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub value: Value,
+    /// `baseline` or `candidate`: the side `value` belongs to.
+    pub side: String,
+    /// The two values it would have had to correspond to.
+    pub claims: Vec<Value>,
+    pub explanation: String,
+}
+
+/// What the report says about identity. Every mapping that was established is listed, with
+/// the evidence for it and how often it was applied.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IdentityReport {
+    /// `independent` or `shared`.
+    pub environments: String,
+    /// Why.
+    pub basis: String,
+    /// Pairs of requests sent to look for existing resources.
+    #[serde(default)]
+    pub requests: usize,
+    /// Identifiers that are the same in both environments.
+    #[serde(default)]
+    pub shared: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mappings: Vec<Mapping>,
+    /// `mappings` is cut off at a few hundred; this is how many there are.
+    #[serde(default)]
+    pub mappings_total: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous: Vec<Ambiguity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<Conflict>,
+    /// Lookups that could not be made or used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// Resources seen during discovery in one environment with no counterpart in the other.
+    #[serde(default)]
+    pub only_in_baseline: usize,
+    #[serde(default)]
+    pub only_in_candidate: usize,
+    /// Scenarios left inconclusive because an identifier could not be paired.
+    #[serde(default)]
+    pub unresolved_scenarios: usize,
+}
+
+const REPORTED_MAPPINGS: usize = 400;
+const MAX_MAPPINGS: usize = 20_000;
+
+#[derive(Debug, Default)]
+pub struct IdentityMap {
+    mappings: Vec<Mapping>,
+    uses: Vec<AtomicUsize>,
+    /// Baseline value → mapping, and candidate value → mapping. An identifier that is the same
+    /// on both sides is in both, pointing at `SHARED`.
+    forward: HashMap<String, usize>,
+    backward: HashMap<String, usize>,
+    /// Values in a conflict. They correspond to nothing.
+    blocked_b: HashSet<String>,
+    blocked_c: HashSet<String>,
+    shared: usize,
+    pub independent: bool,
+    pub basis: String,
+    pub requests: usize,
+    pub ambiguous: Vec<Ambiguity>,
+    pub conflicts: Vec<Conflict>,
+    pub problems: Vec<String>,
+    pub only_in_baseline: usize,
+    pub only_in_candidate: usize,
+    fields: Vec<String>,
+}
+
+const SHARED: usize = usize::MAX;
+
+/// What the map says about two values that differ.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Judgement {
+    /// They are an established pair (or become equal once established pairs are substituted).
+    Same,
+    /// At least one of them is established as corresponding to something else.
+    Different(String),
+    /// Both look like identifiers, nothing is established about either, and the environments
+    /// are independent.
+    Unresolved,
+    /// The map has nothing to say.
+    Unknown,
+}
+
+impl IdentityMap {
+    pub fn fields(&self) -> &[String] {
+        &self.fields
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.mappings.is_empty() && self.shared == 0 && !self.independent
+    }
+
+    fn label(&self, index: usize) -> &str {
+        if index == SHARED {
+            "the same in both environments"
+        } else {
+            &self.mappings[index].label
+        }
+    }
+
+    fn whole(&self, baseline: &Value, candidate: &Value) -> (Judgement, Option<usize>) {
+        let (Some(kb), Some(kc)) = (key_of(baseline), key_of(candidate)) else {
+            return (Judgement::Unknown, None);
+        };
+        let show = |v: &Value| match v {
+            Value::String(s) => format!("`{s}`"),
+            other => other.to_string(),
+        };
+        if let Some(&index) = self.forward.get(&kb) {
+            let expected = if index == SHARED {
+                baseline
+            } else {
+                &self.mappings[index].candidate
+            };
+            if expected == candidate {
+                return (Judgement::Same, (index != SHARED).then_some(index));
+            }
+            let other = match self.backward.get(&kc) {
+                Some(&j) if j != SHARED => format!(", which is {}", self.mappings[j].label),
+                Some(_) => ", which is a different resource present in both environments".to_string(),
+                None => String::new(),
+            };
+            return (
+                Judgement::Different(format!(
+                    "the baseline's {} is {} ({} in the candidate), but the candidate has {}{other}",
+                    show(baseline),
+                    self.label(index),
+                    show(expected),
+                    show(candidate)
+                )),
+                None,
+            );
+        }
+        if let Some(&index) = self.backward.get(&kc) {
+            let expected = if index == SHARED {
+                candidate
+            } else {
+                &self.mappings[index].baseline
+            };
+            return (
+                Judgement::Different(format!(
+                    "the candidate's {} is {} ({} in the baseline), but the baseline has {}",
+                    show(candidate),
+                    self.label(index),
+                    show(expected),
+                    show(baseline)
+                )),
+                None,
+            );
+        }
+        (Judgement::Unknown, None)
+    }
+
+    fn count(&self, used: &[usize]) {
+        for &index in used {
+            if let Some(counter) = self.uses.get(index) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Judges two scalars that differ. `named` says the member holding them is named as an
+    /// identifier, which is what lets a number be treated as one. `count` records the use.
+    pub fn judge(&self, baseline: &Value, candidate: &Value, named: bool, count: bool) -> Judgement {
+        match (baseline, candidate) {
+            (Value::String(b), Value::String(c)) => self.judge_text(b, c, named, count),
+            (Value::Number(_), Value::Number(_)) if named => {
+                let (judgement, used) = self.whole(baseline, candidate);
+                match judgement {
+                    Judgement::Same => {
+                        if count {
+                            self.count(&used.into_iter().collect::<Vec<_>>());
+                        }
+                        Judgement::Same
+                    }
+                    Judgement::Unknown if self.independent => Judgement::Unresolved,
+                    other => other,
+                }
+            }
+            _ => Judgement::Unknown,
+        }
+    }
+
+    /// Two strings: as whole values first, then piece by piece, so that `/users/7c1f…/avatar`
+    /// and `/users/e09a…/avatar` are the same address when `7c1f…` and `e09a…` are a pair.
+    pub fn judge_text(&self, baseline: &str, candidate: &str, named: bool, count: bool) -> Judgement {
+        let (b, c) = (Value::String(baseline.to_string()), Value::String(candidate.to_string()));
+        let blocked = self.blocked_b.contains(&format!("s:{baseline}")) || self.blocked_c.contains(&format!("s:{candidate}"));
+        let unresolved = |x: &str, y: &str, named: bool| {
+            self.independent
+                && match (shape(x), shape(y)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => named && !x.is_empty() && !y.is_empty() && !x.contains(char::is_whitespace) && !y.contains(char::is_whitespace),
+                }
+        };
+        if !blocked {
+            match self.whole(&b, &c) {
+                (Judgement::Same, used) => {
+                    if count {
+                        self.count(&used.into_iter().collect::<Vec<_>>());
+                    }
+                    return Judgement::Same;
+                }
+                (Judgement::Different(why), _) => return Judgement::Different(why),
+                _ => {}
+            }
+        }
+        if blocked || unresolved(baseline, candidate, named) {
+            return if self.independent || blocked {
+                Judgement::Unresolved
+            } else {
+                Judgement::Unknown
+            };
+        }
+        // Piece by piece.
+        let (pieces_b, pieces_c) = (pieces(baseline), pieces(candidate));
+        if pieces_b.len() != pieces_c.len() || pieces_b.len() < 2 {
+            return Judgement::Unknown;
+        }
+        let mut used = Vec::new();
+        let (mut same, mut open) = (0usize, 0usize);
+        for (x, y) in pieces_b.iter().zip(&pieces_c) {
+            if x == y {
+                continue;
+            }
+            if !word(x) || !word(y) {
+                return Judgement::Unknown;
+            }
+            let (xv, yv) = (Value::String(x.to_string()), Value::String(y.to_string()));
+            if self.blocked_b.contains(&format!("s:{x}")) || self.blocked_c.contains(&format!("s:{y}")) {
+                open += 1;
+                continue;
+            }
+            match self.whole(&xv, &yv) {
+                (Judgement::Same, index) => {
+                    same += 1;
+                    used.extend(index);
+                }
+                (Judgement::Different(why), _) => return Judgement::Different(why),
+                _ if unresolved(x, y, false) => open += 1,
+                _ => return Judgement::Unknown,
+            }
+        }
+        if open > 0 {
+            Judgement::Unresolved
+        } else if same > 0 {
+            if count {
+                self.count(&used);
+            }
+            Judgement::Same
+        } else {
+            Judgement::Unknown
+        }
+    }
+
+    /// The candidate's form of a baseline identifier, for matching list elements by key.
+    pub fn counterpart(&self, baseline: &Value) -> Option<&Value> {
+        let index = *self.forward.get(&key_of(baseline)?)?;
+        (index != SHARED).then(|| &self.mappings[index].candidate)
+    }
+
+    pub fn report(&self) -> IdentityReport {
+        let mut mappings: Vec<Mapping> = self
+            .mappings
+            .iter()
+            .zip(&self.uses)
+            .map(|(m, uses)| Mapping {
+                applied: uses.load(Ordering::Relaxed),
+                ..m.clone()
+            })
+            .collect();
+        let total = mappings.len();
+        // The ones that decided something first.
+        mappings.sort_by_key(|m| std::cmp::Reverse(m.applied > 0));
+        mappings.truncate(REPORTED_MAPPINGS);
+        IdentityReport {
+            environments: if self.independent { "independent" } else { "shared" }.to_string(),
+            basis: self.basis.clone(),
+            requests: self.requests,
+            shared: self.shared,
+            mappings,
+            mappings_total: total,
+            ambiguous: self.ambiguous.clone(),
+            conflicts: self.conflicts.clone(),
+            problems: self.problems.clone(),
+            only_in_baseline: self.only_in_baseline,
+            only_in_candidate: self.only_in_candidate,
+            unresolved_scenarios: 0,
+        }
+    }
+}
+
+fn word(piece: &str) -> bool {
+    piece.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Splits a string into runs of identifier characters and runs of everything else.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut previous: Option<bool> = None;
+    for (at, c) in text.char_indices() {
+        let kind = c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if previous.is_some_and(|p| p != kind) {
+            out.push(&text[start..at]);
+            start = at;
+        }
+        previous = Some(kind);
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+// ───────────────────────────── building it ─────────────────────────────
+
+/// One place where the same kind of resource was seen in both environments: a list, or a
+/// single object, at the same location in the answers to the same request.
+#[derive(Debug, Clone)]
+struct Collection {
+    source: String,
+    path: String,
+    id_field: String,
+    baseline: Vec<Map<String, Value>>,
+    candidate: Vec<Map<String, Value>>,
+    /// The declared natural key, when this came from `identity.resources`.
+    key: Option<Vec<String>>,
+    name: Option<String>,
+}
+
+/// Members that identify a resource by meaning. `name` and `title` are deliberately absent:
+/// a name is content, and identifies only when the whole content is unique.
+const SEMANTIC_KEYS: [&str; 8] = ["email", "username", "login", "slug", "handle", "code", "sku", "key"];
+
+pub struct Builder {
+    config: Identity,
+    map: IdentityMap,
+    collections: Vec<Collection>,
+    labels: HashSet<String>,
+    addresses: (String, String),
+}
+
+impl Builder {
+    pub fn new(config: &Identity, baseline_url: &str, candidate_url: &str) -> Self {
+        let mut builder = Builder {
+            config: config.clone(),
+            map: IdentityMap {
+                fields: config.fields.clone(),
+                ..IdentityMap::default()
+            },
+            collections: Vec::new(),
+            labels: HashSet::new(),
+            addresses: (
+                baseline_url.trim_end_matches('/').to_string(),
+                candidate_url.trim_end_matches('/').to_string(),
+            ),
+        };
+        for (index, entry) in config.map.iter().enumerate() {
+            let label = entry.name.clone().unwrap_or_else(|| format!("mapping {}", index + 1));
+            builder.pair(
+                &entry.baseline,
+                &entry.candidate,
+                label,
+                Evidence::Explicit,
+                "stated in `identity.map`".to_string(),
+                None,
+            );
+        }
+        builder
+    }
+
+    /// Environment variables of the same name: each environment's own value for the same thing.
+    pub fn variables(&mut self, baseline: &IndexMap<String, Value>, candidate: &IndexMap<String, Value>, sensitive: &dyn Fn(&str) -> bool) {
+        if !self.config.variables {
+            return;
+        }
+        for (name, b) in baseline {
+            let Some(c) = candidate.get(name) else { continue };
+            if b == c || !scalar(b) || !scalar(c) || sensitive(name) {
+                continue;
+            }
+            self.pair(
+                b,
+                c,
+                format!("variable {name}"),
+                Evidence::Variable,
+                format!("each environment's value of the variable `{name}`"),
+                None,
+            );
+        }
+    }
+
+    pub fn note_request(&mut self) {
+        self.map.requests += 1;
+    }
+
+    pub fn problem(&mut self, text: String) {
+        if self.map.problems.len() < 20 {
+            self.map.problems.push(text);
+        }
+    }
+
+    fn unique_label(&mut self, wanted: String) -> String {
+        let mut label = wanted.clone();
+        let mut n = 2;
+        while !self.labels.insert(label.clone()) {
+            label = format!("{wanted} ({n})");
+            n += 1;
+        }
+        label
+    }
+
+    /// Records a pair, unless it contradicts one already recorded: then neither stands.
+    fn pair(
+        &mut self,
+        baseline: &Value,
+        candidate: &Value,
+        label: String,
+        evidence: Evidence,
+        basis: String,
+        source: Option<String>,
+    ) -> bool {
+        let (Some(kb), Some(kc)) = (key_of(baseline), key_of(candidate)) else {
+            return false;
+        };
+        if self.map.blocked_b.contains(&kb) || self.map.blocked_c.contains(&kc) {
+            return false;
+        }
+        let existing_b = self.map.forward.get(&kb).copied();
+        let existing_c = self.map.backward.get(&kc).copied();
+        let agrees = |index: Option<usize>| match index {
+            None => true,
+            Some(SHARED) => baseline == candidate,
+            Some(i) => self.map.mappings[i].baseline == *baseline && self.map.mappings[i].candidate == *candidate,
+        };
+        if !agrees(existing_b) || !agrees(existing_c) {
+            self.conflict(baseline, candidate, existing_b, existing_c, &label);
+            return false;
+        }
+        if existing_b.is_some() || existing_c.is_some() {
+            return false; // already known, by the same pairing
+        }
+        if baseline == candidate {
+            self.map.forward.insert(kb, SHARED);
+            self.map.backward.insert(kc, SHARED);
+            self.map.shared += 1;
+            return true;
+        }
+        if self.map.mappings.len() >= MAX_MAPPINGS {
+            return false;
+        }
+        let label = self.unique_label(label);
+        let index = self.map.mappings.len();
+        self.map.mappings.push(Mapping {
+            label,
+            baseline: baseline.clone(),
+            candidate: candidate.clone(),
+            evidence,
+            basis,
+            source,
+            applied: 0,
+        });
+        self.map.uses.push(AtomicUsize::new(0));
+        self.map.forward.insert(kb, index);
+        self.map.backward.insert(kc, index);
+        true
+    }
+
+    fn conflict(&mut self, baseline: &Value, candidate: &Value, existing_b: Option<usize>, existing_c: Option<usize>, label: &str) {
+        let mut retire = Vec::new();
+        if let Some(index) = existing_b {
+            let claimed = if index == SHARED {
+                baseline.clone()
+            } else {
+                self.map.mappings[index].candidate.clone()
+            };
+            if claimed != *candidate {
+                self.map.conflicts.push(Conflict {
+                    value: baseline.clone(),
+                    side: "baseline".to_string(),
+                    claims: vec![claimed, candidate.clone()],
+                    explanation: format!(
+                        "{} and {label} both claim this baseline identifier; it is paired with neither",
+                        self.map.label(index)
+                    ),
+                });
+                retire.push(index);
+            }
+        }
+        if let Some(index) = existing_c {
+            let claimed = if index == SHARED {
+                candidate.clone()
+            } else {
+                self.map.mappings[index].baseline.clone()
+            };
+            if claimed != *baseline {
+                self.map.conflicts.push(Conflict {
+                    value: candidate.clone(),
+                    side: "candidate".to_string(),
+                    claims: vec![claimed, baseline.clone()],
+                    explanation: format!(
+                        "{} and {label} both claim this candidate identifier; it is paired with neither",
+                        self.map.label(index)
+                    ),
+                });
+                retire.push(index);
+            }
+        }
+        for value in [key_of(baseline)].into_iter().flatten() {
+            self.map.blocked_b.insert(value);
+        }
+        for value in [key_of(candidate)].into_iter().flatten() {
+            self.map.blocked_c.insert(value);
+        }
+        for index in retire {
+            // The earlier pairing no longer stands either.
+            let gone: Vec<String> = self
+                .map
+                .forward
+                .iter()
+                .filter(|(_, i)| **i == index)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in gone {
+                if index != SHARED || key_of(baseline).as_deref() == Some(&key) || key_of(candidate).as_deref() == Some(&key) {
+                    self.map.forward.remove(&key);
+                    self.map.blocked_b.insert(key);
+                }
+            }
+            let gone: Vec<String> = self
+                .map
+                .backward
+                .iter()
+                .filter(|(_, i)| **i == index)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in gone {
+                if index != SHARED || key_of(baseline).as_deref() == Some(&key) || key_of(candidate).as_deref() == Some(&key) {
+                    self.map.backward.remove(&key);
+                    self.map.blocked_c.insert(key);
+                }
+            }
+            if index != SHARED {
+                self.map.mappings[index].basis = format!("withdrawn: {}", self.map.mappings[index].basis);
+            }
+        }
+    }
+
+    /// Takes the two answers to one read-only request and remembers every place in them where
+    /// resources with identifiers appear on both sides.
+    pub fn observe(&mut self, source: &str, baseline: &Value, candidate: &Value) {
+        let fields = self.config.fields.clone();
+        let mut found = Vec::new();
+        collect(source, &mut String::from("$"), baseline, candidate, &fields, 0, &mut found);
+        self.collections.extend(found);
+    }
+
+    /// The same, for a resource with a declared natural key.
+    pub fn observe_rule(&mut self, rule: &ResourceRule, baseline: &Value, candidate: &Value) -> Result<(), String> {
+        let source = rule.request.clone();
+        let locate = |doc: &Value| -> Option<Vec<Map<String, Value>>> {
+            let at = match &rule.items {
+                Some(path) => lookup(doc, path.trim_start_matches('$').trim_start_matches('.'))?,
+                None => first_list(doc)?,
+            };
+            match at {
+                Value::Array(items) => Some(items.iter().filter_map(|v| v.as_object().cloned()).collect()),
+                Value::Object(one) => Some(vec![one.clone()]),
+                _ => None,
+            }
+        };
+        let (Some(b), Some(c)) = (locate(baseline), locate(candidate)) else {
+            return Err(format!(
+                "`identity.resources` entry `{}`: no list of resources was found in the answer to `{}`{}",
+                rule.name,
+                rule.request,
+                rule.items.as_ref().map(|p| format!(" at `{p}`")).unwrap_or_default()
+            ));
+        };
+        let id_field = match &rule.id {
+            Some(field) => field.clone(),
+            None => match self
+                .config
+                .fields
+                .iter()
+                .find(|f| b.iter().chain(&c).any(|item| item.get(*f).is_some_and(scalar)))
+            {
+                Some(field) => field.clone(),
+                None => {
+                    return Err(format!(
+                        "`identity.resources` entry `{}`: the resources have none of the identifier members {:?}; name it with `id`",
+                        rule.name, self.config.fields
+                    ))
+                }
+            },
+        };
+        self.collections.push(Collection {
+            source,
+            path: rule.items.clone().unwrap_or_else(|| "$".to_string()),
+            id_field,
+            baseline: b,
+            candidate: c,
+            key: Some(rule.key.clone()),
+            name: Some(rule.name.clone()),
+        });
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> IdentityMap {
+        let collections = std::mem::take(&mut self.collections);
+        let id = |item: &Map<String, Value>, field: &str| item.get(field).filter(|v| scalar(v)).cloned();
+
+        // Identifiers that are literally the same string on both sides are the same resource.
+        // Numbers are not assumed to be: `1` is the first row of anything.
+        for collection in &collections {
+            let theirs: HashSet<String> = collection
+                .candidate
+                .iter()
+                .filter_map(|item| id(item, &collection.id_field))
+                .filter(Value::is_string)
+                .filter_map(|v| key_of(&v))
+                .collect();
+            for item in &collection.baseline {
+                if let Some(value) = id(item, &collection.id_field).filter(Value::is_string) {
+                    if key_of(&value).is_some_and(|k| theirs.contains(&k)) {
+                        self.pair(&value, &value, String::new(), Evidence::Content, String::new(), None);
+                    }
+                }
+            }
+        }
+
+        // Declared natural keys.
+        for collection in collections.iter().filter(|c| c.key.is_some()) {
+            let key = collection.key.clone().unwrap_or_default();
+            let name = collection.name.clone().unwrap_or_default();
+            let tuple = |item: &Map<String, Value>| -> Option<String> {
+                let parts: Option<Vec<String>> = key
+                    .iter()
+                    .map(|member| {
+                        lookup(&Value::Object(item.clone()), member)
+                            .filter(|v| !v.is_null())
+                            .map(|v| match v {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            })
+                    })
+                    .collect();
+                parts.map(|p| p.join("\u{1f}"))
+            };
+            let index = |items: &[Map<String, Value>]| {
+                let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (i, item) in items.iter().enumerate() {
+                    if let Some(k) = tuple(item) {
+                        by_key.entry(k).or_default().push(i);
+                    }
+                }
+                by_key
+            };
+            let (by_b, by_c) = (index(&collection.baseline), index(&collection.candidate));
+            for (k, at_b) in &by_b {
+                let Some(at_c) = by_c.get(k) else { continue };
+                let shown = k.replace('\u{1f}', ", ");
+                if at_b.len() > 1 || at_c.len() > 1 {
+                    self.map.ambiguous.push(Ambiguity {
+                        source: collection.source.clone(),
+                        path: collection.path.clone(),
+                        shared: format!("the natural key {} = {shown}", key.join(", ")),
+                        baseline: at_b.len(),
+                        candidate: at_c.len(),
+                    });
+                    continue;
+                }
+                let (Some(b), Some(c)) = (
+                    id(&collection.baseline[at_b[0]], &collection.id_field),
+                    id(&collection.candidate[at_c[0]], &collection.id_field),
+                ) else {
+                    continue;
+                };
+                self.pair(
+                    &b,
+                    &c,
+                    format!("{name}[{}={shown}]", key.join(",")),
+                    Evidence::NaturalKey,
+                    format!("natural key {} = {shown}", key.join(", ")),
+                    Some(collection.source.clone()),
+                );
+            }
+        }
+
+        // Everything else, until a round establishes nothing new: what was paired in one round
+        // tells apart, in the next, the resources that refer to it.
+        let automatic: Vec<&Collection> = collections.iter().filter(|c| c.key.is_none()).collect();
+        for _round in 0..8 {
+            let before = self.map.mappings.len() + self.map.shared;
+            for collection in &automatic {
+                self.pair_by_meaning(collection);
+                self.pair_by_content(collection, false);
+            }
+            if self.map.mappings.len() + self.map.shared == before {
+                break;
+            }
+        }
+        for collection in &automatic {
+            self.pair_by_content(collection, true);
+        }
+
+        // Independent or shared?
+        let established = self
+            .map
+            .mappings
+            .iter()
+            .filter(|m| m.evidence != Evidence::Variable && !m.basis.starts_with("withdrawn"))
+            .count();
+        let differing = collections.iter().any(|collection| {
+            let unpaired = |items: &[Map<String, Value>], known: &HashMap<String, usize>| {
+                items
+                    .iter()
+                    .filter_map(|item| id(item, &collection.id_field))
+                    .filter(|v| v.as_str().is_some_and(|s| shape(s).is_some()))
+                    .any(|v| key_of(&v).is_some_and(|k| !known.contains_key(&k)))
+            };
+            unpaired(&collection.baseline, &self.map.forward) && unpaired(&collection.candidate, &self.map.backward)
+        });
+        let (independent, basis) = match self.config.environments {
+            IdentitySpaces::Independent => (true, "set by `identity.environments: independent`".to_string()),
+            IdentitySpaces::Shared => (false, "set by `identity.environments: shared`".to_string()),
+            IdentitySpaces::Auto if established > 0 => (
+                true,
+                format!(
+                    "{established} {} found under a different identifier in each environment",
+                    if established == 1 { "resource was" } else { "resources were" }
+                ),
+            ),
+            IdentitySpaces::Auto if differing && self.map.shared == 0 => (
+                true,
+                "the resources found in the two environments have no identifier in common".to_string(),
+            ),
+            IdentitySpaces::Auto if self.map.requests == 0 => (
+                false,
+                "nothing was looked up, so identifiers are compared as plain values".to_string(),
+            ),
+            IdentitySpaces::Auto => (
+                false,
+                format!(
+                    "no resource was found under a different identifier in each environment ({} identical in both)",
+                    self.map.shared
+                ),
+            ),
+        };
+        self.map.independent = independent;
+        self.map.basis = basis;
+        self.map
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn unpaired<'a>(&self, collection: &'a Collection) -> (Vec<&'a Map<String, Value>>, Vec<&'a Map<String, Value>>) {
+        let open = |items: &'a [Map<String, Value>], known: &HashMap<String, usize>, blocked: &HashSet<String>| {
+            items
+                .iter()
+                .filter(|item| {
+                    item.get(&collection.id_field)
+                        .and_then(key_of)
+                        .is_some_and(|k| !known.contains_key(&k) && !blocked.contains(&k))
+                })
+                .collect::<Vec<_>>()
+        };
+        (
+            open(&collection.baseline, &self.map.forward, &self.map.blocked_b),
+            open(&collection.candidate, &self.map.backward, &self.map.blocked_c),
+        )
+    }
+
+    fn resource_name(collection: &Collection) -> String {
+        if let Some(name) = &collection.name {
+            return name.clone();
+        }
+        let path = collection.source.split_whitespace().last().unwrap_or_default();
+        let path = path.split('?').next().unwrap_or_default();
+        let segment = path
+            .split('/')
+            .rfind(|s| !s.is_empty() && shape(s).is_none() && !s.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or("resource");
+        let inner = collection
+            .path
+            .rsplit('.')
+            .next()
+            .filter(|p| *p != "$" && *p != "data" && *p != "items" && *p != "results");
+        match inner {
+            Some(member) if collection.path.matches('.').count() > 1 || !collection.path.ends_with("data") => {
+                format!("{segment}.{}", member.trim_end_matches("[*]"))
+            }
+            _ => segment.to_string(),
+        }
+    }
+
+    /// A member that identifies by meaning, present on every unpaired resource and unique in
+    /// the whole collection on both sides.
+    fn pair_by_meaning(&mut self, collection: &Collection) {
+        if collection.baseline.is_empty() || collection.candidate.is_empty() {
+            return;
+        }
+        let text = |item: &Map<String, Value>, field: &str| {
+            item.get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && shape(s).is_none())
+                .map(str::to_string)
+        };
+        let unique = |items: &[Map<String, Value>], field: &str| {
+            let mut seen = HashSet::new();
+            items.iter().all(|item| text(item, field).is_some_and(|v| seen.insert(v)))
+        };
+        let Some(field) = SEMANTIC_KEYS
+            .iter()
+            .copied()
+            .find(|field| unique(&collection.baseline, field) && unique(&collection.candidate, field))
+        else {
+            return;
+        };
+        let name = Self::resource_name(collection);
+        // Every resource, not only the ones still unpaired: a pair established some other way
+        // that this evidence contradicts is a conflict, and has to be seen to be one.
+        let mut found = Vec::new();
+        for b in &collection.baseline {
+            let value = text(b, field);
+            if let Some(c) = collection.candidate.iter().find(|c| text(c, field) == value) {
+                if let (Some(x), Some(y), Some(value)) = (b.get(&collection.id_field), c.get(&collection.id_field), value) {
+                    if scalar(x) && scalar(y) && (x != y || x.is_string()) {
+                        found.push((x.clone(), y.clone(), value));
+                    }
+                }
+            }
+        }
+        for (x, y, value) in found {
+            self.pair(
+                &x,
+                &y,
+                format!("{name}[{field}={value}]"),
+                Evidence::SemanticKey,
+                format!("`{field}` = {value}, which no other resource in the list has, in either environment"),
+                Some(collection.source.clone()),
+            );
+        }
+    }
+
+    /// The whole content, with generated values set aside and paired identifiers replaced by
+    /// their pair. Paired only when exactly one resource on each side has it. With `report`,
+    /// nothing is paired: what could not be told apart is written down.
+    fn pair_by_content(&mut self, collection: &Collection, report: bool) {
+        let (open_b, open_c) = self.unpaired(collection);
+        if report {
+            let (b_only, c_only) = (open_b.len(), open_c.len());
+            let common = b_only.min(c_only);
+            self.map.only_in_baseline += b_only - common;
+            self.map.only_in_candidate += c_only - common;
+        }
+        if open_b.is_empty() || open_c.is_empty() {
+            return;
+        }
+        let sign = |items: &[&Map<String, Value>], baseline_side: bool| {
+            let mut by_signature: BTreeMap<String, Vec<(Value, String, usize)>> = BTreeMap::new();
+            for item in items {
+                let mut out = String::new();
+                let mut literals = Vec::new();
+                self.signature(item, &collection.id_field, baseline_side, true, &mut out, &mut literals);
+                let Some(value) = item.get(&collection.id_field) else { continue };
+                let hint = literals.first().cloned().unwrap_or_default();
+                by_signature.entry(out).or_default().push((value.clone(), hint, literals.len()));
+            }
+            by_signature
+        };
+        let (by_b, by_c) = (sign(&open_b, true), sign(&open_c, false));
+        let name = Self::resource_name(collection);
+        let mut found = Vec::new();
+        for (signature, at_b) in &by_b {
+            let Some(at_c) = by_c.get(signature) else { continue };
+            let (_, hint, literals) = &at_b[0];
+            if at_b.len() > 1 || at_c.len() > 1 {
+                if report {
+                    self.map.ambiguous.push(Ambiguity {
+                        source: collection.source.clone(),
+                        path: collection.path.clone(),
+                        shared: if hint.is_empty() {
+                            "no content that tells them apart".to_string()
+                        } else {
+                            format!("the same content ({hint}, …)")
+                        },
+                        baseline: at_b.len(),
+                        candidate: at_c.len(),
+                    });
+                }
+                continue;
+            }
+            // Something has to have matched. Two resources that share nothing but the absence
+            // of content are not thereby the same resource.
+            if *literals == 0 {
+                if report {
+                    self.map.ambiguous.push(Ambiguity {
+                        source: collection.source.clone(),
+                        path: collection.path.clone(),
+                        shared: "nothing but generated values, so there is no content to match on".to_string(),
+                        baseline: 1,
+                        candidate: 1,
+                    });
+                }
+                continue;
+            }
+            found.push((at_b[0].0.clone(), at_c[0].0.clone(), hint.clone(), *literals));
+        }
+        if report {
+            return;
+        }
+        for (x, y, hint, literals) in found {
+            self.pair(
+                &x,
+                &y,
+                format!("{name}[{hint}]"),
+                Evidence::Content,
+                format!(
+                    "every other member is equal ({literals} with content, starting with {hint}), and no other resource in the list matches, in either environment"
+                ),
+                Some(collection.source.clone()),
+            );
+        }
+    }
+
+    /// A canonical rendering of a resource for matching. Its own identifier is left out;
+    /// identifiers already paired are written as their pair; values that are generated per
+    /// environment (unpaired identifiers, timestamps, secrets, the environment's own address)
+    /// are written as what they are, not as their value.
+    fn signature(
+        &self,
+        item: &Map<String, Value>,
+        id_field: &str,
+        baseline_side: bool,
+        top: bool,
+        out: &mut String,
+        literals: &mut Vec<String>,
+    ) {
+        let mut keys: Vec<&String> = item.keys().collect();
+        keys.sort();
+        out.push('{');
+        for key in keys {
+            if top && key == id_field {
+                continue;
+            }
+            out.push_str(key);
+            out.push(':');
+            self.signature_value(key, &item[key], baseline_side, out, literals);
+            out.push(',');
+        }
+        out.push('}');
+    }
+
+    fn signature_value(&self, key: &str, value: &Value, baseline_side: bool, out: &mut String, literals: &mut Vec<String>) {
+        let known = |v: &Value| -> Option<String> {
+            let k = key_of(v)?;
+            let table = if baseline_side { &self.map.forward } else { &self.map.backward };
+            let index = *table.get(&k)?;
+            Some(if index == SHARED {
+                format!("\u{27E8}={k}\u{27E9}")
+            } else {
+                format!("\u{27E8}{index}\u{27E9}")
+            })
+        };
+        match value {
+            Value::Object(inner) => self.signature(inner, "", baseline_side, false, out, literals),
+            Value::Array(items) => {
+                // References are a set as far as identity goes: the order of a list of generated
+                // identifiers is itself generated.
+                let mut parts: Vec<String> = items
+                    .iter()
+                    .map(|v| {
+                        let mut part = String::new();
+                        self.signature_value(key, v, baseline_side, &mut part, literals);
+                        part
+                    })
+                    .collect();
+                if items.iter().all(|v| v.as_str().is_some_and(|s| shape(s).is_some())) {
+                    parts.sort();
+                }
+                out.push('[');
+                out.push_str(&parts.join(","));
+                out.push(']');
+            }
+            Value::String(text) => {
+                if crate::redact::is_default_sensitive_field(key) {
+                    out.push_str("\u{27E8}secret\u{27E9}");
+                } else if let Some(pair) = known(value) {
+                    out.push_str(&pair);
+                } else if shape(text).is_some() {
+                    out.push_str("\u{27E8}id\u{27E9}");
+                } else if is_timestamp(text) {
+                    out.push_str("\u{27E8}time\u{27E9}");
+                } else {
+                    let own = if baseline_side { &self.addresses.0 } else { &self.addresses.1 };
+                    let shown = if !own.is_empty() && text.contains(own.as_str()) {
+                        text.replace(own.as_str(), "\u{27E8}self\u{27E9}")
+                    } else {
+                        text.clone()
+                    };
+                    // Pieces of the text that are paired identifiers (`/users/7c1f…`).
+                    let shown: String = pieces(&shown)
+                        .into_iter()
+                        .map(|piece| {
+                            known(&Value::String(piece.to_string()))
+                                .or_else(|| shape(piece).map(|_| "\u{27E8}id\u{27E9}".to_string()))
+                                .unwrap_or_else(|| piece.to_string())
+                        })
+                        .collect();
+                    if !text.is_empty() {
+                        literals.push(format!("{key}={}", shown.chars().take(60).collect::<String>()));
+                    }
+                    out.push_str(&Value::String(shown).to_string());
+                }
+            }
+            Value::Number(number) => {
+                if identifier_named(key, &self.config.fields) {
+                    out.push_str(&known(value).unwrap_or_else(|| "\u{27E8}id\u{27E9}".to_string()));
+                } else {
+                    literals.push(format!("{key}={number}"));
+                    out.push_str(&number.to_string());
+                }
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+}
+
+fn lookup<'a>(doc: &'a Value, dotted: &str) -> Option<&'a Value> {
+    if dotted.is_empty() {
+        return Some(doc);
+    }
+    dotted.split('.').try_fold(doc, |at, member| at.get(member.trim_end_matches("[*]")))
+}
+
+fn first_list(doc: &Value) -> Option<&Value> {
+    match doc {
+        Value::Array(items) if items.iter().any(Value::is_object) => Some(doc),
+        Value::Object(members) => members
+            .values()
+            .find(|v| matches!(v, Value::Array(items) if items.iter().any(Value::is_object))),
+        _ => None,
+    }
+}
+
+fn collect(
+    source: &str,
+    path: &mut String,
+    baseline: &Value,
+    candidate: &Value,
+    fields: &[String],
+    depth: usize,
+    out: &mut Vec<Collection>,
+) {
+    if depth > 6 {
+        return;
+    }
+    match (baseline, candidate) {
+        (Value::Array(b), Value::Array(c)) => {
+            let objects = |items: &[Value]| -> Vec<Map<String, Value>> { items.iter().filter_map(|v| v.as_object().cloned()).collect() };
+            let (b, c) = (objects(b), objects(c));
+            if let Some(field) = fields
+                .iter()
+                .find(|f| b.iter().chain(&c).any(|item| item.get(*f).is_some_and(scalar)))
+            {
+                out.push(Collection {
+                    source: source.to_string(),
+                    path: path.clone(),
+                    id_field: field.clone(),
+                    baseline: b,
+                    candidate: c,
+                    key: None,
+                    name: None,
+                });
+            }
+        }
+        (Value::Object(b), Value::Object(c)) => {
+            if let Some(field) = fields
+                .iter()
+                .find(|f| b.get(*f).is_some_and(scalar) && c.get(*f).is_some_and(scalar))
+            {
+                out.push(Collection {
+                    source: source.to_string(),
+                    path: path.clone(),
+                    id_field: field.clone(),
+                    baseline: vec![b.clone()],
+                    candidate: vec![c.clone()],
+                    key: None,
+                    name: None,
+                });
+            }
+            for (key, bv) in b {
+                if let Some(cv) = c.get(key) {
+                    let length = path.len();
+                    path.push('.');
+                    path.push_str(key);
+                    collect(source, path, bv, cv, fields, depth + 1, out);
+                    path.truncate(length);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn built(config: &Identity, answers: &[(&str, Value, Value)]) -> IdentityMap {
+        let mut builder = Builder::new(config, "http://a.test", "http://b.test");
+        for (source, b, c) in answers {
+            builder.note_request();
+            builder.observe(source, b, c);
+        }
+        builder.finish()
+    }
+
+    const A1: &str = "0b0e7c1f-1111-4a6b-9c1d-000000000001";
+    const A2: &str = "0b0e7c1f-1111-4a6b-9c1d-000000000002";
+    const B1: &str = "9f8e7d6c-2222-4a6b-9c1d-00000000000a";
+    const B2: &str = "9f8e7d6c-2222-4a6b-9c1d-00000000000b";
+
+    #[test]
+    fn shapes_are_narrow() {
+        assert_eq!(shape(A1), Some(Shape::Uuid));
+        assert_eq!(shape("01ARZ3NDEKTSV4RRFFQ69G5FAV"), Some(Shape::Ulid));
+        assert_eq!(shape("507f1f77bcf86cd799439011"), Some(Shape::ObjectId));
+        assert_eq!(shape("usr_2bX9kQ7LmN4p"), Some(Shape::Prefixed));
+        for plain in [
+            "",
+            "admin",
+            "2024-01-01",
+            "d41d8cd98f00b204e9800998ecf8427e",
+            "hello_world",
+            "1234567890",
+        ] {
+            assert_eq!(shape(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn identifier_names() {
+        let fields = default_fields();
+        for name in ["id", "ID", "_id", "uuid", "user_id", "userId", "ownerID", "role_ids", "roleIds"] {
+            assert!(identifier_named(name, &fields), "{name}");
+        }
+        for name in ["paid", "valid", "width", "Id3", "grid", "android"] {
+            assert!(!identifier_named(name, &fields), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_unique_email_pairs_two_users() {
+        let map = built(
+            &Identity::default(),
+            &[(
+                "GET /users",
+                json!({"data": [{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]}),
+                json!({"data": [{"id": B2, "email": "bob@example.com"}, {"id": B1, "email": "ada@example.com"}]}),
+            )],
+        );
+        assert!(map.independent);
+        assert_eq!(map.judge(&json!(A1), &json!(B1), false, false), Judgement::Same);
+        assert!(matches!(map.judge(&json!(A1), &json!(B2), false, false), Judgement::Different(_)));
+    }
+
+    #[test]
+    fn a_name_shared_by_two_resources_pairs_neither() {
+        let map = built(
+            &Identity::default(),
+            &[(
+                "GET /roles",
+                json!([{"id": A1, "name": "Editor"}, {"id": A2, "name": "Editor"}]),
+                json!([{"id": B1, "name": "Editor"}, {"id": B2, "name": "Editor"}]),
+            )],
+        );
+        assert!(map.report().mappings.is_empty());
+        assert_eq!(map.ambiguous.len(), 1);
+        assert_eq!(map.judge(&json!(A1), &json!(B1), false, false), Judgement::Unresolved);
+    }
+
+    #[test]
+    fn what_a_resource_refers_to_tells_it_apart() {
+        // Two policies with the same name, told apart only by the role each belongs to.
+        let map = built(
+            &Identity::default(),
+            &[
+                (
+                    "GET /roles",
+                    json!([{"id": A1, "name": "Admin"}, {"id": A2, "name": "Guest"}]),
+                    json!([{"id": B1, "name": "Admin"}, {"id": B2, "name": "Guest"}]),
+                ),
+                (
+                    "GET /policies",
+                    json!([{"id": "0b0e7c1f-1111-4a6b-9c1d-0000000000f1", "name": "Default", "role": A1},
+                           {"id": "0b0e7c1f-1111-4a6b-9c1d-0000000000f2", "name": "Default", "role": A2}]),
+                    json!([{"id": "9f8e7d6c-2222-4a6b-9c1d-0000000000e2", "name": "Default", "role": B2},
+                           {"id": "9f8e7d6c-2222-4a6b-9c1d-0000000000e1", "name": "Default", "role": B1}]),
+                ),
+            ],
+        );
+        assert_eq!(
+            map.judge(
+                &json!("0b0e7c1f-1111-4a6b-9c1d-0000000000f1"),
+                &json!("9f8e7d6c-2222-4a6b-9c1d-0000000000e1"),
+                false,
+                false
+            ),
+            Judgement::Same
+        );
+        assert!(map.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn two_claims_on_one_identifier_leave_it_unpaired() {
+        let mut config = Identity::default();
+        config.map.push(ExplicitMapping {
+            name: Some("stated".into()),
+            baseline: json!(A1),
+            candidate: json!(B2),
+        });
+        let map = built(
+            &config,
+            &[(
+                "GET /users",
+                json!([{"id": A1, "email": "ada@example.com"}]),
+                json!([{"id": B1, "email": "ada@example.com"}]),
+            )],
+        );
+        assert_eq!(map.conflicts.len(), 1, "{:?}", map.conflicts);
+        assert_eq!(map.judge(&json!(A1), &json!(B2), false, false), Judgement::Unresolved);
+        assert_eq!(map.judge(&json!(A1), &json!(B1), false, false), Judgement::Unresolved);
+    }
+
+    #[test]
+    fn identical_identifiers_mean_shared_environments() {
+        let map = built(
+            &Identity::default(),
+            &[(
+                "GET /users",
+                json!([{"id": A1, "email": "ada@example.com"}]),
+                json!([{"id": A1, "email": "ada@example.com"}]),
+            )],
+        );
+        assert!(!map.independent);
+        // A different identifier where a known one is expected is a different resource.
+        assert!(matches!(map.judge(&json!(A1), &json!(A2), false, false), Judgement::Different(_)));
+        assert_eq!(map.judge(&json!(B1), &json!(B2), false, false), Judgement::Unknown);
+    }
+
+    #[test]
+    fn identifiers_inside_longer_strings() {
+        let map = built(
+            &Identity::default(),
+            &[(
+                "GET /users",
+                json!([{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]),
+                json!([{"id": B1, "email": "ada@example.com"}, {"id": B2, "email": "bob@example.com"}]),
+            )],
+        );
+        let path = |id: &str| format!("/users/{id}/avatar?size=2");
+        assert_eq!(map.judge_text(&path(A1), &path(B1), false, false), Judgement::Same);
+        assert!(matches!(
+            map.judge_text(&path(A1), &path(B2), false, false),
+            Judgement::Different(_)
+        ));
+        assert_eq!(
+            map.judge_text("/users/x/avatar", "/users/y/avatar", false, false),
+            Judgement::Unknown
+        );
+    }
+
+    #[test]
+    fn numbers_are_identifiers_only_where_named_as_such() {
+        let mut config = Identity::default();
+        config.resources.push(ResourceRule {
+            name: "users".into(),
+            request: "GET /users".into(),
+            items: None,
+            id: None,
+            key: vec!["email".into()],
+        });
+        let mut builder = Builder::new(&config, "http://a.test", "http://b.test");
+        builder
+            .observe_rule(
+                &config.resources[0],
+                &json!([{"id": 1, "email": "ada@example.com"}, {"id": 2, "email": "bob@example.com"}]),
+                &json!([{"id": 7, "email": "bob@example.com"}, {"id": 9, "email": "ada@example.com"}]),
+            )
+            .unwrap();
+        let map = builder.finish();
+        assert_eq!(map.judge(&json!(1), &json!(9), true, false), Judgement::Same);
+        assert!(matches!(map.judge(&json!(1), &json!(7), true, false), Judgement::Different(_)));
+        // A count that happens to be 1 against 9 is not an identifier.
+        assert_eq!(map.judge(&json!(1), &json!(9), false, false), Judgement::Unknown);
+    }
+}

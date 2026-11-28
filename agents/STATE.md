@@ -29,9 +29,12 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   engine was changed because of it); `scripts/eval-heldout.mjs` is held out. **Never change the
   engine in response to the held-out set in the same piece of work.** If you fix something it
   showed, retire that application from the set and add a new one.
-- Held-out results (2026-11-28) are in `REMEDIATION.md`. Worst finding, **not fixed**: two
-  identical Directus installations are reported as changed on every run, because pre-existing
-  per-instance random ids are not paired. httpbin was never completed.
+- Held-out results (2026-11-28) are in `REMEDIATION.md`. Their worst finding (identical Directus
+  installations reported as changed on every run) is **fixed** by resource identity
+  (`crates/parity-engine/src/identity.rs`, `docs/identity.md`, `tests/identity.rs`). Directus,
+  PostgREST and httpbin are therefore development examples now; the held-out set was replaced.
+- `scripts/eval-heldout.mjs` runs `target/release/parity` unless `PARITY_BIN` is set. A stale
+  release binary silently measures the old engine: build it first, or set `PARITY_BIN`.
 - Phase 6: specification only. **`docs/reference/entitlements.md` is the authoritative commercial
   model** (owner, 2026-11-28): Free (no general-purpose managed execution, time-limited CI trial),
   Pro $9.99/month for one user, Team $19.99/seat (proposed), managed execution billed per

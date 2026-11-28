@@ -6,6 +6,7 @@
 //! scenarios and the responses observed.
 pub mod config;
 pub mod diff;
+pub mod identity;
 pub mod jsonpath;
 pub mod propose;
 pub mod redact;

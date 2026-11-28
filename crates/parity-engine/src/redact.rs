@@ -570,6 +570,7 @@ mod tests {
             nondeterministic: false,
             candidate_varies: false,
             redacted: false,
+            unresolved_identity: false,
         };
         r.difference(&mut d);
         assert!(d.redacted);
@@ -588,6 +589,7 @@ mod tests {
             nondeterministic: false,
             candidate_varies: false,
             redacted: false,
+            unresolved_identity: false,
         };
         r.difference(&mut d);
         assert!(!d.redacted);
@@ -648,6 +650,7 @@ mod tests {
             nondeterministic: false,
             candidate_varies: false,
             redacted: false,
+            unresolved_identity: false,
         };
         r.difference(&mut d);
         assert!(d.redacted);

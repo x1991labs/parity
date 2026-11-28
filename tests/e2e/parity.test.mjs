@@ -858,3 +858,80 @@ test('propose: a model provider is sent a digest without secrets, and its answer
   assert.equal(requests.length, 1);
   assert.equal(readFileSync(path.join(dir, '.parity/replayed/order-paid-twice.yaml'), 'utf8').split('\n').slice(1).join('\n'), first.split('\n').slice(1).join('\n'));
 });
+
+// ───────────────────────────── discovery: the root address, and descriptions behind credentials ─────────────────────────────
+
+import { createServer } from 'node:http';
+
+/** A server whose description depends on who asks, as many products' do. */
+function describing({ at = '/openapi.json', anonymous = 2, signedIn = 5, token = 'disc-token-0123456789abcdef', gate = false } = {}) {
+  const description = (count) => ({
+    openapi: '3.0.3',
+    info: { title: 'Described', version: '1' },
+    components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } },
+    paths: Object.fromEntries(Array.from({ length: count }, (_, i) => [`/things${i}`, { get: { responses: { 200: { description: 'ok' } } } }])),
+  });
+  return createServer((req, res) => {
+    const authed = req.headers.authorization === `Bearer ${token}`;
+    const send = (status, body, type = 'application/json') => {
+      res.writeHead(status, { 'content-type': type });
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
+    if (req.url === at) {
+      if (gate && !authed) return send(401, { error: 'sign in' });
+      return send(200, description(authed ? signedIn : anonymous));
+    }
+    if (req.url === '/') return send(200, '<h1>Welcome</h1>', 'text/html');
+    return send(404, { error: 'not found' });
+  });
+}
+
+test('discovery: a description served at the root address is found', async () => {
+  const b = await serve(describing({ at: '/', anonymous: 3 }));
+  const dir = scratch({});
+  const init = await parity(['init', '--baseline', b, '--candidate', b], { cwd: dir });
+  assert.equal(init.code, 0, init.stdout + init.stderr);
+  assert.match(init.stdout, /Found the OpenAPI description at http:\/\/127\.0\.0\.1:\d+\/ \(3 operations\)/);
+});
+
+test('discovery: a description read without credentials is never presented as the whole API', async () => {
+  const token = 'disc-token-0123456789abcdef';
+  const b = await serve(describing({ token }));
+  const dir = scratch({});
+  const anonymous = await parity(['init', '--baseline', b, '--candidate', b], { cwd: dir });
+  assert.match(anonymous.stdout, /\(2 operations\)/);
+  assert.match(anonymous.stdout, /uses authentication, and its description was read without credentials/);
+  assert.match(anonymous.stdout, /a signed-in caller may be shown more/);
+  assert.match(anonymous.stdout, /cannot tell whether they are the whole API/);
+
+  const signedIn = await parity(['init', '--baseline', b, '--candidate', b, '--bearer-env', 'DISC_TOKEN', '--force'], { cwd: dir, env: { DISC_TOKEN: token } });
+  assert.equal(signedIn.code, 0, signedIn.stdout + signedIn.stderr);
+  assert.match(signedIn.stdout, /\(5 operations\)/);
+  assert.match(signedIn.stdout, /Without credentials the server lists 2 operations; with them, 5 operations/);
+  const config = readFileSync(path.join(dir, 'parity.yaml'), 'utf8');
+  assert.match(config, /bearer: \$\{DISC_TOKEN\}/, 'the configuration names the variable');
+  assert.ok(!(config + signedIn.stdout + signedIn.stderr).includes(token), 'and never holds the value');
+  assert.equal(Object.keys(JSON.parse(readFileSync(path.join(dir, 'openapi.json'), 'utf8')).paths).length, 5);
+  // The configuration it wrote is the one that runs.
+  const validate = await parity(['validate'], { cwd: dir, env: { DISC_TOKEN: token } });
+  assert.equal(validate.code, 0, validate.stdout + validate.stderr);
+
+  const unset = await parity(['init', '--baseline', b, '--candidate', b, '--bearer-env', 'NOT_SET_ANYWHERE', '--force'], { cwd: dir });
+  assert.equal(unset.code, 3);
+  assert.match(unset.stderr, /NOT_SET_ANYWHERE.* is not set/);
+});
+
+test('discovery: a server that asks for credentials is reported as such, not as having no description', async () => {
+  const token = 'disc-token-0123456789abcdef';
+  const b = await serve(describing({ gate: true, token }));
+  const dir = scratch({});
+  const init = await parity(['init', '--baseline', b, '--candidate', b], { cwd: dir });
+  assert.match(init.stdout, /asked for credentials at \/openapi\.json/);
+  assert.match(init.stdout, /--bearer-env NAME/);
+  const withHeader = await parity(['init', '--baseline', b, '--candidate', b, '--header-env', 'Authorization=DISC_HEADER', '--force'], {
+    cwd: dir,
+    env: { DISC_HEADER: `Bearer ${token}` },
+  });
+  assert.match(withHeader.stdout, /gives its description only to a caller with credentials \(5 operations\)/);
+  assert.match(readFileSync(path.join(dir, 'parity.yaml'), 'utf8'), /header: \{ name: Authorization, value: "\$\{DISC_HEADER\}" \}/);
+});

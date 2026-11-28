@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// Conventional locations, most common first. Each is where some widely used framework or
 /// product publishes its description by default.
-pub const LOCATIONS: [&str; 30] = [
+pub const LOCATIONS: [&str; 33] = [
     "/openapi.json",
     "/openapi.yaml",
     "/openapi.yml",
@@ -45,6 +45,11 @@ pub const LOCATIONS: [&str; 30] = [
     "/api/openapi.yaml",
     "/api/openapi",
     "/server/specs/oas",
+    "/spec.json",
+    "/api/spec.json",
+    // Servers whose whole surface is generated (PostgREST and the like) describe themselves
+    // at their root. Last, because for everything else the root is a welcome page.
+    "/",
 ];
 
 /// Pages that document an API for people. When no conventional location answers, each is
@@ -108,6 +113,36 @@ pub struct Discovered {
     pub operations: usize,
     /// `json` or `yaml`, for the file it is saved to.
     pub extension: &'static str,
+    /// The description says the API has authentication (a security scheme, or a security
+    /// requirement). Fetched without credentials, such a description may list only what an
+    /// anonymous caller is allowed to see.
+    pub secured: bool,
+}
+
+/// What asking a server for its description turned up.
+#[derive(Debug, Clone, Default)]
+pub struct Survey {
+    pub found: Option<Discovered>,
+    /// Conventional locations that answered 401 or 403: something is there, for a caller with
+    /// credentials.
+    pub gated: Vec<String>,
+    /// How many locations were asked.
+    pub asked: usize,
+}
+
+/// Whether a description declares authentication.
+pub fn declares_security(text: &str) -> bool {
+    let Ok(value) = serde_yaml_ng::from_str::<Value>(text) else {
+        return false;
+    };
+    let non_empty = |v: Option<&Value>| match v {
+        Some(Value::Object(o)) => !o.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        _ => false,
+    };
+    non_empty(value.pointer("/components/securitySchemes"))
+        || non_empty(value.get("securityDefinitions"))
+        || non_empty(value.get("security"))
 }
 
 /// Whether a body is an API description, and how many operations it lists.
@@ -140,6 +175,11 @@ pub fn recognise(text: &str) -> Option<(bool, usize)> {
 /// environment's own (credentials included), because many APIs only describe themselves
 /// to authenticated callers. Returns `Ok(None)` when none of the locations has one.
 pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duration) -> Result<Option<Discovered>, ConfigError> {
+    Ok(survey(base, headers, timeout).await?.found)
+}
+
+/// [`discover`], also saying where the server asked for credentials.
+pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration) -> Result<Survey, ConfigError> {
     let parsed = url::Url::parse(base).map_err(|e| ConfigError::new(format!("`{base}` is not a URL: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ConfigError::new(format!("`{base}` must be an http or https URL")));
@@ -171,15 +211,22 @@ pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duratio
         .map_err(|e| ConfigError::new(format!("cannot create an HTTP client: {e}")))?;
     let root = base.trim_end_matches('/');
     let reachable = std::cell::Cell::new(false);
+    let gated: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+    let asked = std::cell::Cell::new(0usize);
     let fetch = |target: String, accept: &'static str| {
+        let shown = target[root.len().min(target.len())..].to_string();
         let mut request = client.get(target).header("accept", accept);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        let reachable = &reachable;
+        let (reachable, gated, asked) = (&reachable, &gated, &asked);
         async move {
+            asked.set(asked.get() + 1);
             let response = request.send().await.ok()?;
             reachable.set(true);
+            if matches!(response.status().as_u16(), 401 | 403) {
+                gated.borrow_mut().push(shown);
+            }
             if !response.status().is_success() {
                 return None;
             }
@@ -194,17 +241,23 @@ pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duratio
         recognise(&text).map(|(swagger2, operations)| Discovered {
             location,
             extension: if text.trim_start().starts_with('{') { "json" } else { "yaml" },
+            secured: declares_security(&text),
             text,
             swagger2,
             operations,
         })
+    };
+    let finish = |found: Option<Discovered>| Survey {
+        found,
+        gated: gated.borrow().clone(),
+        asked: asked.get(),
     };
     for location in LOCATIONS {
         let Some(text) = fetch(format!("{root}{location}"), "application/json, application/yaml, text/yaml, */*").await else {
             continue;
         };
         if let Some(found) = describe(location.to_string(), text) {
-            return Ok(Some(found));
+            return Ok(finish(Some(found)));
         }
     }
     // Nothing at a conventional address: ask the pages people read where the description is.
@@ -221,14 +274,14 @@ pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duratio
             };
             let location = link[url::Position::BeforePath..].to_string();
             if let Some(found) = describe(location, text) {
-                return Ok(Some(found));
+                return Ok(finish(Some(found)));
             }
         }
     }
     if !reachable.get() {
         return Err(ConfigError::new(format!("{base} did not answer")).hint("start the baseline first, or pass --no-discover"));
     }
-    Ok(None)
+    Ok(finish(None))
 }
 
 #[cfg(test)]
@@ -244,6 +297,21 @@ mod tests {
         assert_eq!(recognise("{\"swagger\":\"2.0\",\"paths\":{\"/a\":{\"get\":{}}}}"), Some((true, 1)));
         assert_eq!(recognise("<!doctype html><title>Swagger UI</title>"), None);
         assert_eq!(recognise("{\"status\":\"ok\"}"), None);
+    }
+
+    #[test]
+    fn a_description_that_declares_authentication_is_noticed() {
+        assert!(declares_security(
+            "openapi: 3.0.0\ncomponents:\n  securitySchemes:\n    token: { type: http, scheme: bearer }\npaths: {}\n"
+        ));
+        assert!(declares_security(
+            "{\"swagger\":\"2.0\",\"securityDefinitions\":{\"k\":{\"type\":\"apiKey\"}},\"paths\":{}}"
+        ));
+        assert!(declares_security("openapi: 3.0.0\nsecurity: [{ token: [] }]\npaths: {}\n"));
+        assert!(!declares_security(
+            "openapi: 3.0.0\ncomponents: { securitySchemes: {} }\npaths: {}\n"
+        ));
+        assert!(!declares_security("openapi: 3.0.0\npaths: {}\n"));
     }
 
     #[test]

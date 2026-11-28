@@ -81,6 +81,11 @@ var M=S.matched||{success:S.unchanged||0,expected_error:0,unexpected_error:0};
 var extra=[];
 if(M.expected_error||M.unexpected_error)extra.push(["unchanged",M.success+" on success, "+M.expected_error+" on expected errors, "+M.unexpected_error+" on unexpected errors (not exercised)"]);
 if(R.state&&R.state.status!=="not_needed")extra.push(["starting state",String(R.state.status).replace(/_/g," ")+(R.state.message?" — "+R.state.message:"")]);
+var N=S.normalized||{},eq=[];
+if(N.identity)eq.push(N.identity+" identifiers of paired resources");if(N.identity_order)eq.push(N.identity_order+" lists in generated order");if(N.resource_times)eq.push(N.resource_times+" creation-time records");if(N.address)eq.push(N.address+" own addresses");if(N.clock)eq.push(N.clock+" timestamps within clock skew");if(N.secrets)eq.push(N.secrets+" secrets");
+if(eq.length)extra.push(["treated as equal",eq.join(", ")]);
+var ID=R.identity;
+if(ID&&(ID.mappings_total||ID.unresolved_scenarios||(ID.ambiguous||[]).length||(ID.conflicts||[]).length)){var idp=[ID.environments+" identifiers ("+ID.basis+")"];if(ID.mappings_total)idp.push(ID.mappings_total+" resources paired: "+(ID.mappings||[]).filter(function(m){return m.applied}).slice(0,12).map(function(m){return m.label+" ["+String(m.evidence).replace(/_/g," ")+"]"}).join("; ")+(ID.mappings_total>12?"; … (all pairs are under `identity` in the JSON report)":""));if((ID.ambiguous||[]).length)idp.push(ID.ambiguous.length+" groups could not be told apart");if((ID.conflicts||[]).length)idp.push(ID.conflicts.length+" conflicts");if(ID.unresolved_scenarios)idp.push(ID.unresolved_scenarios+" scenarios inconclusive: identifiers not paired");extra.push(["identity",idp.join(" — ")])}
 [["baseline",rev(R.run.baseline)],["candidate",rev(R.run.candidate)],["seed",R.run.seed],["duration",(R.run.duration_ms/1000).toFixed(1)+"s"],["run",R.run.id]].concat(extra).forEach(function(p){var s=el("span");s.appendChild(el("span","k",p[0]+" "));s.appendChild(el("span","mono",p[1]));meta.appendChild(s)});
 var filters=document.getElementById("filters");
 [["all","All",S.total],["changed","Changed",S.changed],["error","Errors",S.errors],["inconclusive","Inconclusive",S.inconclusive],["unchanged","Unchanged",S.unchanged],["skipped","Skipped",S.skipped]].forEach(function(f){

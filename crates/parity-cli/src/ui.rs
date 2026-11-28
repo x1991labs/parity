@@ -439,6 +439,9 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     if let Some(normalized) = render::normalized_line(report) {
         style.line(&format!("  {}", style.dim(&format!("treated as equal: {normalized}"))));
     }
+    for line in render::identity_lines(report) {
+        style.line(&format!("  {}", style.dim(&format!("identity: {line}"))));
+    }
     if let Some(state) = render::state_line(report) {
         style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
     }

@@ -5,6 +5,7 @@
 //! same order, with the same wording.
 
 use crate::config::{ArrayMode, BodyMode, CompiledComparison, NullMode, StatusMode};
+use crate::identity::Judgement;
 use crate::jsonpath::{render, PathElem};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,6 +97,11 @@ pub struct Difference {
     pub candidate_varies: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub redacted: bool,
+    /// The two values are identifiers and nothing establishes whether they name the same
+    /// resource. Not a change and not a match: the scenario is inconclusive unless something
+    /// else in it changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unresolved_identity: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -130,6 +136,7 @@ impl Difference {
             nondeterministic: false,
             candidate_varies: false,
             redacted: false,
+            unresolved_identity: false,
         }
     }
 }
@@ -269,6 +276,16 @@ pub struct Normalized {
     /// Strings that differ only by each environment's own address.
     #[serde(default)]
     pub address: usize,
+    /// Identifiers that differ and are an established pair: the same resource under each
+    /// environment's own identifier. The pairs are listed under `identity` in the report.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub identity: usize,
+    /// Lists holding the same resources, each in the order of its own environment's identifiers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub identity_order: usize,
+    /// Timestamps in the past inside a resource that was created separately in each environment.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resource_times: usize,
     /// Places where the two answers are *identical* and contain the baseline's address: the
     /// candidate is pointing at the baseline. Equal strings are not a difference, so this is
     /// reported as a warning rather than concealed.
@@ -276,11 +293,24 @@ pub struct Normalized {
     pub points_at_baseline: Vec<String>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Normalized {
     pub fn is_empty(&self) -> bool {
-        self.clock == 0 && self.secrets == 0 && self.address == 0 && self.points_at_baseline.is_empty()
+        self.clock == 0
+            && self.secrets == 0
+            && self.address == 0
+            && self.identity == 0
+            && self.identity_order == 0
+            && self.resource_times == 0
+            && self.points_at_baseline.is_empty()
     }
     pub fn add(&mut self, other: &Normalized) {
+        self.identity += other.identity;
+        self.identity_order += other.identity_order;
+        self.resource_times += other.resource_times;
         self.clock += other.clock;
         self.secrets += other.secrets;
         self.address += other.address;
@@ -296,6 +326,12 @@ thread_local! {
     /// The tally of the comparison in progress on this thread. A comparison is one synchronous
     /// call, so nothing else can run on the thread while it is set.
     static TALLY: std::cell::RefCell<Option<Normalized>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the comparison in progress is one whose result is reported (as opposed to a probe,
+/// or a replay made to check for nondeterminism).
+fn tallying() -> bool {
+    TALLY.with(|cell| cell.borrow().is_some())
 }
 
 fn tally(update: impl FnOnce(&mut Normalized)) {
@@ -388,6 +424,9 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
                 }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) => tally(|t| t.address += 1),
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && identity_judgement(rules, b, c, false, true) == Judgement::Same => {
+                tally(|t| t.identity += 1)
+            }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
                 DifferenceKind::HeaderChanged,
                 Location::Header,
@@ -435,6 +474,8 @@ fn compare_bodies(
                 rules,
                 corr,
                 probe: false,
+                separate: 0,
+                unsettled: 0,
                 out,
             };
             let mut path = Vec::new();
@@ -511,6 +552,22 @@ fn compare_bodies(
     }
 }
 
+/// What the identity map says about two strings that differ, with the baseline's own address
+/// first rewritten as the candidate's (a link is both an address and an identifier).
+fn identity_judgement(rules: &CompiledComparison, baseline: &str, candidate: &str, named: bool, count: bool) -> Judgement {
+    let Some(identity) = &rules.identity else {
+        return Judgement::Unknown;
+    };
+    let count = count && tallying();
+    match identity.judge_text(baseline, candidate, named, count) {
+        Judgement::Unknown => match rules.in_candidate_terms(baseline) {
+            Some(rewritten) if rewritten != baseline => identity.judge_text(&rewritten, candidate, named, count),
+            _ => Judgement::Unknown,
+        },
+        other => other,
+    }
+}
+
 /// Compares two JSON documents (used directly by tests and by the nondeterminism check).
 pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
     let mut out = Vec::new();
@@ -518,6 +575,8 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
         rules,
         corr,
         probe: false,
+        separate: 0,
+        unsettled: 0,
         out: &mut out,
     };
     walker.value(&mut Vec::new(), baseline, candidate);
@@ -531,6 +590,10 @@ struct Walker<'a> {
     corr: &'a Correlation,
     /// Probe mode stops at the first difference (used for equality tests).
     probe: bool,
+    /// How many enclosing objects are one resource under a different identifier on each side.
+    separate: usize,
+    /// How many enclosing objects are resources whose identifiers differ and are not paired.
+    unsettled: usize,
     out: &'a mut Vec<Difference>,
 }
 
@@ -558,6 +621,8 @@ impl Walker<'_> {
             rules: self.rules,
             corr: self.corr,
             probe: true,
+            separate: self.separate,
+            unsettled: self.unsettled,
             out: &mut scratch,
         };
         probe.value(path, b, c);
@@ -603,9 +668,39 @@ impl Walker<'_> {
                     if !self.probe {
                         tally(|t| t.address += 1);
                     }
+                } else if self.separate > 0 && self.rules.resource_times && both_past(x, y) {
+                    if !self.probe {
+                        tally(|t| t.resource_times += 1);
+                    }
+                } else if self.unsettled > 0 && self.rules.resource_times && both_past(x, y) {
+                    // Each environment's own record of when, on a resource that could not be
+                    // paired: as unsettled as the resource is.
+                    self.unresolved(path, b, c);
+                    if let Some(last) = self.out.last_mut() {
+                        last.message = format!(
+                            "`{}` is a past time that differs ({} / {}) on a resource whose identifiers differ and could not be paired, so it cannot be said whether it should match.",
+                            render(path),
+                            quote(x),
+                            quote(y)
+                        );
+                    }
                 } else {
-                    let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
-                    self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                    match identity_judgement(self.rules, x, y, self.identifier_named(path), !self.probe) {
+                        Judgement::Same => {
+                            if !self.probe {
+                                tally(|t| t.identity += 1);
+                            }
+                        }
+                        Judgement::Different(why) => {
+                            let message = format!("`{}` refers to a different resource: {why}.", render(path));
+                            self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                        }
+                        Judgement::Unresolved => self.unresolved(path, b, c),
+                        Judgement::Unknown => {
+                            let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
+                            self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                        }
+                    }
                 }
             }
             (Value::Array(x), Value::Array(y)) => self.array(path, x, y),
@@ -656,6 +751,26 @@ impl Walker<'_> {
         if self.corr.scalars_paired(b, c) {
             return;
         }
+        if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
+            match identity.judge(b, c, true, tallying() && !self.probe) {
+                Judgement::Same => {
+                    if !self.probe {
+                        tally(|t| t.identity += 1);
+                    }
+                    return;
+                }
+                Judgement::Different(why) => {
+                    let message = format!("`{}` refers to a different resource: {why}.", render(path));
+                    self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+                    return;
+                }
+                Judgement::Unresolved => {
+                    self.unresolved(path, b, c);
+                    return;
+                }
+                Judgement::Unknown => {}
+            }
+        }
         let mut message = if representable {
             format!("`{}` changed from {x} to {y} (Δ {}).", render(path), format_delta(delta))
         } else {
@@ -688,6 +803,33 @@ impl Walker<'_> {
         self.out.push(diff);
     }
 
+    /// Whether the member at `path` is named as holding an identifier (`id`, `owner_id`, an
+    /// element of `role_ids`).
+    fn identifier_named(&self, path: &[PathElem]) -> bool {
+        let Some(identity) = &self.rules.identity else { return false };
+        path.iter()
+            .rev()
+            .find_map(|elem| match elem {
+                PathElem::Key(key) => Some(key),
+                PathElem::Index(_) => None,
+            })
+            .is_some_and(|key| crate::identity::identifier_named(key, identity.fields()))
+    }
+
+    /// Two identifiers that differ, with nothing established about either.
+    fn unresolved(&mut self, path: &[PathElem], b: &Value, c: &Value) {
+        let message = format!(
+            "`{}` holds a different identifier in each environment ({} / {}), and nothing establishes whether they name the same resource.",
+            render(path),
+            preview(b),
+            preview(c)
+        );
+        self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+        if let Some(last) = self.out.last_mut() {
+            last.unresolved_identity = true;
+        }
+    }
+
     /// Two servers handling the same request stamp it with their own clocks. Timestamps
     /// that are both valid and no further apart than the configured skew are the same moment.
     fn same_moment(&self, x: &str, y: &str) -> bool {
@@ -699,7 +841,34 @@ impl Walker<'_> {
         }
     }
 
+    /// What is established about two objects whose identifiers differ: the same resource, made
+    /// separately by each environment (`Same`); or nothing (`Unresolved`).
+    fn resource(&self, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) -> Option<Judgement> {
+        let identity = self.rules.identity.as_ref()?;
+        identity.fields().iter().find_map(|field| match (b.get(field), c.get(field)) {
+            (Some(x), Some(y)) if x != y => {
+                Some(identity.judge(x, y, true, false)).filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
+            }
+            _ => None,
+        })
+    }
+
     fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
+        let resource = self.resource(b, c);
+        match resource {
+            Some(Judgement::Same) => self.separate += 1,
+            Some(_) => self.unsettled += 1,
+            None => {}
+        }
+        self.members(path, b, c);
+        match resource {
+            Some(Judgement::Same) => self.separate -= 1,
+            Some(_) => self.unsettled -= 1,
+            None => {}
+        }
+    }
+
+    fn members(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
         for (key, bv) in b {
             if self.done() {
                 return;
@@ -751,8 +920,158 @@ impl Walker<'_> {
         match (mode, key) {
             (_, Some(key)) => self.array_keyed(path, b, c, key),
             (ArrayMode::Unordered, None) => self.array_unordered(path, b, c),
-            (ArrayMode::Ordered, None) => self.array_ordered(path, b, c),
+            (ArrayMode::Ordered, None) => {
+                if !self.array_by_identity(path, b, c) {
+                    self.array_ordered(path, b, c)
+                }
+            }
         }
+    }
+
+    /// A list of resources of which at least one is known under a different identifier in each
+    /// environment is aligned by identity, not by position: the same resource is compared with
+    /// itself wherever each side happens to list it. Order is then judged on its own. Returns
+    /// `false` when the list is not such a list.
+    fn array_by_identity(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) -> bool {
+        let Some(identity) = self.rules.identity.clone() else {
+            return false;
+        };
+        if b.is_empty() || c.is_empty() {
+            return false;
+        }
+        let id_of = |item: &Value, field: &str| {
+            item.as_object()
+                .and_then(|o| o.get(field))
+                .filter(|v| v.is_string() || v.is_number())
+                .cloned()
+        };
+        let Some(field) = identity
+            .fields()
+            .iter()
+            .find(|field| b.iter().chain(c).all(|item| id_of(item, field).is_some()))
+        else {
+            return false;
+        };
+        let ids = |items: &[Value]| -> Vec<Value> { items.iter().filter_map(|item| id_of(item, field)).collect() };
+        let (ids_b, ids_c) = (ids(b), ids(c));
+        if !ids_b.iter().any(|id| identity.counterpart(id).is_some()) {
+            return false;
+        }
+        let mut at_c: HashMap<String, usize> = HashMap::new();
+        for (j, id) in ids_c.iter().enumerate() {
+            at_c.entry(id.to_string()).or_insert(j);
+        }
+        let mut taken = vec![false; c.len()];
+        let mut matched: Vec<(usize, usize)> = Vec::new();
+        let mut left_b: Vec<usize> = Vec::new();
+        for (i, id) in ids_b.iter().enumerate() {
+            let wanted = identity.counterpart(id).unwrap_or(id);
+            match at_c.get(&wanted.to_string()).copied().filter(|j| !taken[*j]) {
+                // An identifier that is merely equal on both sides is only the same resource
+                // when it is known to be shared, or is not a bare number.
+                Some(j) if identity.counterpart(id).is_some() || id.is_string() || ids_c[j] == *id => {
+                    taken[j] = true;
+                    matched.push((i, j));
+                }
+                _ => left_b.push(i),
+            }
+        }
+        let left_c: Vec<usize> = (0..c.len()).filter(|j| !taken[*j]).collect();
+        if left_b.is_empty() && left_c.is_empty() && matched.windows(2).any(|w| w[0].1 > w[1].1) {
+            // The same resources, in a different order.
+            match self.order_explained(b, c, &matched) {
+                Some(_) if b.len() >= 4 => {
+                    if !self.probe {
+                        tally(|t| t.identity_order += 1);
+                    }
+                }
+                Some(member) => {
+                    let message = format!(
+                        "`{}` lists the same {} resources in a different order. Each side is in the order of its own `{member}`, which each environment generated for itself; that would explain it, but {} elements are too few to tell it from a change of order. If order is not part of the contract, compare this array as unordered.",
+                        render(path),
+                        b.len(),
+                        b.len()
+                    );
+                    self.push(
+                        DifferenceKind::OrderChanged,
+                        path,
+                        Some(&Value::Array(b.to_vec())),
+                        Some(&Value::Array(c.to_vec())),
+                        message,
+                    );
+                    if let Some(last) = self.out.last_mut() {
+                        last.unresolved_identity = true;
+                    }
+                }
+                None => {
+                    let message = format!(
+                        "`{}` lists the same {} resources in a different order. If order is not part of the contract, compare this array as unordered.",
+                        render(path),
+                        b.len()
+                    );
+                    self.push(
+                        DifferenceKind::OrderChanged,
+                        path,
+                        Some(&Value::Array(b.to_vec())),
+                        Some(&Value::Array(c.to_vec())),
+                        message,
+                    );
+                }
+            }
+        }
+        for (i, j) in matched {
+            if self.done() {
+                return true;
+            }
+            self.pair(path, i, &b[i], &c[j]);
+        }
+        // What identity did not align is compared in the order it appears.
+        let common = left_b.len().min(left_c.len());
+        for k in 0..common {
+            self.pair(path, left_b[k], &b[left_b[k]], &c[left_c[k]]);
+        }
+        for &i in &left_b[common..] {
+            self.removed(path, i, &b[i]);
+        }
+        for &j in &left_c[common..] {
+            self.added(path, j, &c[j]);
+        }
+        true
+    }
+
+    /// Whether two lists of the same resources are each in the order of a member that every
+    /// environment generates for itself: an identifier, or a time recorded when the resource
+    /// was made. Returns that member. Lists sorted by anything the two environments have in
+    /// common are not explained this way.
+    fn order_explained(&self, b: &[Value], c: &[Value], matched: &[(usize, usize)]) -> Option<String> {
+        let identity = self.rules.identity.as_ref()?;
+        let first = b.first()?.as_object()?;
+        let scalar = |item: &Value, member: &str| -> Option<String> {
+            match item.get(member)? {
+                Value::String(s) => Some(format!("s{s}")),
+                Value::Number(n) => n.as_f64().map(|f| format!("n{:024.6}", f + 1e15)),
+                _ => None,
+            }
+        };
+        first.keys().find_map(|member| {
+            let column = |items: &[Value]| -> Option<Vec<String>> { items.iter().map(|item| scalar(item, member)).collect() };
+            let (col_b, col_c) = (column(b)?, column(c)?);
+            let ascending = |v: &[String]| v.windows(2).all(|w| w[0] < w[1]);
+            let descending = |v: &[String]| v.windows(2).all(|w| w[0] > w[1]);
+            if !((ascending(&col_b) && ascending(&col_c)) || (descending(&col_b) && descending(&col_c))) {
+                return None;
+            }
+            // Generated per environment: an identity member, or a past timestamp, that differs
+            // between the two sides of at least one resource.
+            let generated = identity.fields().iter().any(|f| f == member)
+                || (self.rules.resource_times
+                    && matched.iter().all(|(i, j)| match (b[*i].get(member), c[*j].get(member)) {
+                        (Some(Value::String(x)), Some(Value::String(y))) => x == y || both_past(x, y),
+                        _ => false,
+                    }));
+            let differs = matched.iter().any(|(i, j)| b[*i].get(member) != c[*j].get(member));
+            (generated && differs).then(|| member.clone())
+        })
     }
 
     fn removed(&mut self, path: &mut Vec<PathElem>, index: usize, value: &Value) {
@@ -961,9 +1280,16 @@ impl Walker<'_> {
 
     fn array_keyed(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value], key: &str) {
         let key_of = |v: &Value, baseline_side: bool| -> Option<String> {
-            v.as_object()
-                .and_then(|o| o.get(key))
-                .map(|k| self.corr.key_string(k, baseline_side))
+            v.as_object().and_then(|o| o.get(key)).map(|k| {
+                // A baseline element is looked up under its candidate identifier.
+                let paired = baseline_side
+                    .then(|| self.rules.identity.as_ref().and_then(|identity| identity.counterpart(k)))
+                    .flatten();
+                match paired {
+                    Some(counterpart) => self.corr.key_string(counterpart, false),
+                    None => self.corr.key_string(k, baseline_side),
+                }
+            })
         };
         let mut c_by_key: HashMap<String, Vec<usize>> = HashMap::new();
         let mut c_unkeyed = Vec::new();
@@ -1008,6 +1334,13 @@ impl Walker<'_> {
             self.added(path, j, &c[j]);
         }
     }
+}
+
+/// Two valid timestamps, both before now.
+fn both_past(x: &str, y: &str) -> bool {
+    let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
+    let now = time::OffsetDateTime::now_utc();
+    matches!((parse(x), parse(y)), (Some(a), Some(b)) if a <= now && b <= now)
 }
 
 // ───────────────────────────── wording helpers ─────────────────────────────

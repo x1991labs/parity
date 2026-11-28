@@ -65,8 +65,11 @@ impl Transport for Scripted {
     }
 }
 
+/// These tests script what each environment answers by counting requests. Looking for existing
+/// resources (`identity`, tested in `tests/identity.rs`) sends reads of its own before the
+/// scenarios run, so it is switched off here to keep every count what the test says it is.
 fn config(extra: &str) -> Config {
-    let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\n{extra}");
+    let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nidentity: {{ discover: 0 }}\n{extra}");
     Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
 }
 
@@ -1091,5 +1094,8 @@ async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
     let report = execute(&config(""), &workflow("name: Read\nsteps:\n  - request: GET /me\n"), &transport).await;
     assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
     // What was applied is recorded in the report.
-    assert_eq!(as_json(&report)["comparison"]["normalize"], json!(["clock", "secrets", "address"]));
+    assert_eq!(
+        as_json(&report)["comparison"]["normalize"],
+        json!(["clock", "secrets", "address", "resource_times"])
+    );
 }
