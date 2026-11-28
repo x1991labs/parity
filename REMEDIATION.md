@@ -99,10 +99,45 @@ The benchmark now compares each identical pair repeatedly (`PARITY_MEASURE_REPEA
 | D2 | OpenAPI discovery | `parity init` finds a document on disk or at the usual addresses of a running baseline | e2e "init discovers a description from the running baseline" | Verified |
 | D3 | Resource-aware generation | Create → extract identifier → act on it, inferred from path shape and schemas; measured rise in scenarios matched on success | `openapi::requests_act_on_resources_that_exist`, `openapi::chaining_does_not_guess`; benchmark | Verified |
 | D4 | Measurement | A repeatable benchmark over independently shaped APIs reports operations reached, match breakdown, false positives and seeded regressions found | `scripts/measure-discovery.mjs` | Verified |
-| D5 | AI-assisted proposal (investigation) | Written design; if built: proposals are files the user reviews, never executed unapproved, never part of a verdict | — | Open (design only; not started) |
+| D5 | AI-assisted proposal (investigation) | Written design; if built: proposals are files the user reviews, never executed unapproved, never part of a verdict | Design below; nothing built | Done (design); build not started, **needs owner** |
 | D6 | Sensible, visible normalisation defaults | Clock skew and secrets-by-presence are on by default, named in the report, and can be switched off | `audit::normalisation_defaults_*` | Done |
 
 Phase 2 evidence: see "Phase 2 measurements" at the end of this file.
+
+### D5 — AI-assisted scenario proposal: design, not built
+
+What the deterministic generator cannot do, measured: on the Shop API it reaches 10 of 14 operations
+and misses `duplicate_payments`, because paying for an order is a three-step chain (customer → order
+→ payment) whose third link is a body member (`order_id`) on a different collection, and because
+whether a second identical payment should be refused is a business rule no schema states. Those
+are the two things a language model is plausibly good for: multi-step chains that need domain
+sense, and assertions about intent.
+
+- **Where it sits.** `parity propose` (CLI) and, later, a button in the review step of managed
+  execution. It is a separate command, never part of `compare`. No model is called unless the user
+  runs it, and the engine has no dependency on one.
+- **Input.** The API description or imported requests, and the *list of what generation did not
+  reach* from a previous report (operations not matched on success). Never response bodies, never
+  credentials, never anything from a run unless the user passes `--with-report`, in which case the
+  report is reduced to `outline` first (no returned values).
+- **Output.** Ordinary workflow YAML in `tests/parity/proposed/`, each file headed by a comment
+  saying it was proposed by a model and has not been run. The files are inert: `sources` does not
+  include that directory.
+- **Gate.** Each proposed file is validated by the existing parser (`parity validate`): unknown
+  variables, undefined steps and malformed requests are rejected mechanically. To use one, the
+  user moves it into `tests/parity/` — a reviewed commit. Mutating requests still need the
+  environment's mutation authorisation; a proposal cannot grant it.
+- **Reproducibility.** Once accepted, a proposed workflow is a file like any other: same input,
+  same requests, same comparison. The model's nondeterminism ends at the file.
+- **Verdict.** Unchanged: the engine compares, the policy decides. A model never sees a result in
+  order to judge it and has no way to mark anything as passing.
+- **How it would be judged.** The existing benchmark: operations reached on success, seeded
+  regressions found, and identical runs reporting a change (which must stay at zero), with and
+  without accepted proposals. A proposal that does not validate, or that reports a change between
+  identical versions, counts against it.
+- **Cost and data.** Each proposal sends the API description to a model provider. That is a
+  data-handling decision for the customer and a spending decision for us; it needs the owner's
+  approval and an explicit opt-in before it exists in any hosted form.
 
 ## Phase 3 — distribution
 
@@ -111,13 +146,23 @@ download, no formula, no Marketplace listing.
 
 | ID | Item | Acceptance criteria | Evidence | Status |
 |---|---|---|---|---|
-| R1 | Binaries for macOS, Linux and Windows with signed checksums | Built by CI from a tag for five targets; `SHA256SUMS` signed (ECDSA P-256); the workflow verifies its own signature and installs the result on Linux, macOS and Windows runners before any release exists | `.github/workflows/release.yml`; rehearsal run recorded below | In progress (see rehearsal) |
+| R1 | Binaries for macOS, Linux and Windows with signed checksums | Built by CI from a tag for five targets; `SHA256SUMS` signed (ECDSA P-256); the workflow verifies its own signature and installs the result on Linux, macOS and Windows runners before any release exists | `.github/workflows/release.yml`; rehearsal run 46186116071 on commit `6fa44ea`, all jobs green | Verified in rehearsal (throwaway key; no release created) |
 | R2 | Install path | One command on a clean machine with no repository access; the installer verifies the signature, then the checksum, and installs nothing if either fails; no option to skip | `scripts/release/test-install.sh`: 24 of 24 on macOS (system LibreSSL, empty environment), Alpine, Debian, PowerShell 7 | Done locally; **Needs owner** to publish |
 | R3 | Public action wrapper | `x1991labs/parity-action` tree assembled by `scripts/release/stage.mjs` with a scan that refuses private paths, links to the private repository, unfilled placeholders and private keys; the action runs the exact version it was released with and refuses `latest` | Same test: action install step, refusal of `latest`, refusal of a tampered release | Done locally; **Needs owner** to create the repository and publish |
 | R4 | Homebrew | Formula generated from the signed checksums | `distribution/homebrew/parity.rb.tmpl`; not installed with `brew` (needs published assets) | Prepared, untested end to end |
 | R5 | Clean-environment first comparison | In a fresh container: install, unpack the public Shop API example, compare; identical versions exit 0, seeded regressions exit 1 | `test-install.sh` "A first comparison in a fresh container" | Verified locally |
 | R6 | Operating-system warnings documented accurately | The public README says the binaries are not notarised and not code-signed, what macOS and Windows do as a result, and that the release signature replaces neither | `distribution/public/README.md` | Written; statements about Gatekeeper, SmartScreen and Smart App Control are from documentation, **not observed on those systems** |
 | R7 | Marketplace materials | Listing text, icon, examples | — | Open |
+
+Rehearsal of the release workflow (run by hand in the private repository, 28 November 2026)
+
+- Five targets built on GitHub's runners: `x86_64-` and `aarch64-unknown-linux-musl` (checked to be statically linked), `aarch64-` and `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`.
+- `SHA256SUMS` written for six files, signed, and the signature verified against the public key in a separate step.
+- The staged installers were then run with no checkout of this repository on `ubuntu-latest` (x86-64), `ubuntu-24.04-arm`, `macos-latest` (Apple silicon) and `windows-latest`: `install.sh`; `install.ps1` under **Windows PowerShell 5.1 and PowerShell 7**; and the GitHub Action's own install step, including under Git Bash on Windows. Each installed `parity 0.1.0` and ran it.
+- On every system a modified archive was refused ("checksum mismatch"); on Windows a modified checksum list was also refused ("not signed by an x1991 Labs release key"). Nothing was installed in either case.
+- The staged tree was marked NOT PUBLISHABLE (throwaway key, draft licence), as intended.
+
+Not covered by the rehearsal: the Intel macOS binary was built but not run (GitHub's macOS runners are Apple silicon); Homebrew; a download through a browser on macOS or Windows, which is where Gatekeeper and SmartScreen act.
 
 Needs owner before anything is published
 

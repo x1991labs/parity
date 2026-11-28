@@ -42,4 +42,4 @@ Until `distribution/release.pub.pem` exists, `stage.mjs` only works with `--test
 
 - No Apple notarisation and no Windows code signing (no certificates have been bought). The public README says what users will see as a result.
 - No package for apt, dnf, winget, Scoop or npm.
-- The Windows installer has been run with PowerShell 7 on Linux only; see `REMEDIATION.md`.
+- The Intel macOS binary is built and never run (no Intel runner). The Homebrew formula has not been installed with `brew`. Nothing has been downloaded through a browser on macOS or Windows, which is where Gatekeeper and SmartScreen act; what the README says about them comes from their documentation.

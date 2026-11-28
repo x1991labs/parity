@@ -3,6 +3,38 @@
 Last updated: 2026-11-28. Update this file whenever you finish, start or abandon work.
 A line here is a claim; the "check" column is how to verify it. Do not trust it blindly.
 
+## Now: the remediation programme (owner, 2026-11-28)
+
+**`REMEDIATION.md` is the source of truth** for what is done, with the test that proves each
+row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting anything.
+
+- Phase 1 (correctness and trust): accepted by the owner.
+- Phase 2 (scenario discovery): done; measurements at the end of `REMEDIATION.md`. Awaiting the
+  owner's acceptance.
+- Phase 3 (distribution): **prepared, nothing published.** `distribution/`, `scripts/release/`,
+  `.github/workflows/release.yml`. Blocked on the owner for the release key, the licence text
+  and creating the public repository `x1991labs/parity-action`.
+- Phase 5 (managed execution): **specification only**, `MANAGED_EXECUTION.md`, awaiting the
+  owner's review of the decisions in its §14. No code. Do not implement before approval.
+- Phases 4 and 6: not started. Commercial model, onboarding targets and distribution
+  architecture as decided by the owner are recorded in `REMEDIATION.md`.
+
+Things learned the hard way in this programme
+
+- One clean run proves nothing about false positives. `scripts/measure-discovery.mjs` compares
+  each identical pair repeatedly; two real defects (F1, F2) showed up in 1–2% of runs only.
+- `tests/e2e` runs `target/debug/parity`. Run `cargo build` before it, or you are testing an
+  old binary.
+- Before every commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
+  (MSRV 1.80: no `Option::is_none_or`), `cargo test --workspace`, `node --test tests/e2e/`,
+  `npm test -w @x1991/parity-web`, `npx tsc --noEmit -p apps/web`.
+- Docker on this machine resolves names unreliably; pass `--dns 1.1.1.1`
+  (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
+  with the Docker VM; mount paths under the home directory.
+- Migration `20261128190000_parity_run_coverage` is in the repository and **applied nowhere**.
+- The design is frozen. Text added to the workspace in this programme (run facts rows, the
+  "bodies were not uploaded" message) uses existing components and styles only.
+
 ## Deployed
 
 - **x1991labs.com (corporate site)** — source in `sites/labs/` (Astro 7 + TypeScript, static,
@@ -24,7 +56,8 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
 
 ## Paused (owner, 2026-11-28)
 
-- Managed cloud execution: design only, no code written. Not part of the first launch.
+- Managed cloud execution: specification written (`MANAGED_EXECUTION.md`), no code. Not part of
+  the first launch; implementation waits for the owner's review.
 - (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
   `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 
@@ -111,7 +144,7 @@ Not present: a Content-Security-Policy on the Parity site (the corporate site ha
 
 | Area | Status | Check |
 |---|---|---|
-| Engine + CLI | `init`, `compare`, `validate`, `report`, `upload`. Finds all seven seeded regressions and the intentional change in the example; nondeterministic endpoints come out inconclusive. | `cargo test` (64 tests), `node --test tests/e2e/` (27 tests) |
+| Engine + CLI | `init`, `import`, `compare`, `validate`, `report`, `upload`. See `REMEDIATION.md` for what is verified and how. | `cargo test --workspace` (98 tests), `node --test tests/e2e/` (38 tests), `node scripts/measure-discovery.mjs` |
 | GitHub Action | Written; simulated locally with a fake runner environment, including an argument-injection attempt. First real run on GitHub started with the initial push. | `gh run list --repo x1991labs/parity` |
 | Example API | Two behaviours, nine switchable differences, OpenAPI spec, five workflows, CI workflow to copy. | `examples/shop-api/README.md` |
 | Diff viewer and demo | `/demo` on seven real engine reports; light and dark; phone width; 5,000 scenarios keep ~50 rows in the DOM. | `npm run dev`, open `/demo`; `npx vitest run tests/ui` in `apps/web` |
@@ -143,7 +176,8 @@ Not present: a Content-Security-Policy on the Parity site (the corporate site ha
 - R2 bucket, Queue and Worker: nothing is provisioned.
 - A real test email through Resend from the application flow.
 - Stripe test-mode and PostHog connections (adapters only; no credentials yet).
-- Prebuilt CLI binaries (the release workflow exists; no tag has been pushed).
+- Publishing CLI binaries. The release workflow builds, signs and install-tests five targets
+  and has been rehearsed by hand; no tag has been pushed and nothing is published.
 - Watch workflow.
 - Licence file; the licence for `apps/web` is undecided.
 
@@ -158,5 +192,5 @@ Not present: a Content-Security-Policy on the Parity site (the corporate site ha
 - Generated scenarios are a bounded sample; stateless requests cannot reach state-dependent
   behaviour. Workflows cover that.
 - Dark-mode email rendering in Gmail and Outlook is designed from known behaviour, not observed.
-- The Action downloads release binaries that do not exist yet; this repository's CI builds from
-  source and passes `parity-path`.
+- The Action installs a pinned, signature-verified release that does not exist publicly yet;
+  this repository's CI builds from source and passes `parity-path`.
