@@ -1,8 +1,10 @@
 -- Parity managed execution: the control-plane side.
 -- Requires 20261128170100_parity_product and 20261128200000_x1991_usage_ledger.
 --
--- INERT until the managed execution gate (PARITY_MANAGED_EXECUTION=1) is opened: no code path
--- reads or writes these tables while it is shut. Nothing here stores a plaintext credential.
+-- INERT until the managed execution gate (PARITY_MANAGED_EXECUTION=1) is opened: while it is
+-- shut no route reads or writes these tables. The one exception is the periodic job, which
+-- closes runs whose lease or place in the queue ran out (so that shutting the gate cannot
+-- strand a reservation). Nothing here stores a plaintext credential.
 --
 --   parity.managed_destinations       an origin (scheme + host + port) a workspace asked to
 --                                     verify, its challenge, and the state of the verification.

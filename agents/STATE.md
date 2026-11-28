@@ -15,10 +15,11 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   (`distribution/KEYS.md`), legal review (`distribution/LEGAL-QUESTIONS.md`) and approval.
 - Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
   drill). Nothing provisioned.
-- Phase 5 (managed execution): specification revision 2, and **the executor is implemented and
-  tested locally** (see below). The owner ruled that read-only execution is not enough and
-  nothing customer-controlled is reachable until the outbound path is verified on the real host.
-  Not provisioned; the release gates are all still open.
+- Phase 5 (managed execution): specification revision 2; **the executor and the control-plane
+  side are both implemented and tested locally, gated off** (see below). The owner ruled that
+  read-only execution is not enough and nothing customer-controlled is reachable until the
+  outbound path is verified on the real host. Not provisioned; the release gates are all still
+  open.
   placeholder only. Nothing is published. Waiting on the founder for the signing key
   (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
 - Phase 4 (production workspace): procedures written and rehearsed locally; **nothing
@@ -28,9 +29,6 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   (`GET /api/health/ready`), rollback and forward-fix procedure, monitoring specification (no alert
   is configured anywhere), restore drill at 100,000 runs. Check: `scripts/rehearse-migrations.sh`
   and `scripts/restore-drill.sh --synthetic 100000` in `apps/web`, against a local PostgreSQL.
-- Phase 5 (managed execution): **specification revision 2 only.** The owner ruled that read-only
-  execution is not enough and nothing customer-controlled is reachable until the outbound path
-  is verified. Recommended path is an executor outside Cloudflare, which needs approval. No code.
 - Assisted proposals (`parity propose`): built, with an offline rule-based provider and a model
   provider tested against a local stand-in. Never measured with a real model (no credentials).
 - Third-party benchmark: `scripts/bench-external.sh` (Gitea, go-httpbin, json-server in local
@@ -39,11 +37,32 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   transport, Ed25519-signed jobs, sealed credentials, one process per run, limits, cancellation,
   outbound-only polling). 107 tests, all on loopback: `cargo test -p parity-executor`. Read
   `infra/executor/ARCHITECTURE.md` first: §6 says what is proven and what is not, §7 lists the
-  open decisions. **Nothing is provisioned or deployed.** Not built: the control plane side (host
-  verification, signing, queue, leases, metering); the stand-in under `tests/support/` is for
-  tests only. Not run anywhere: `infra/executor/nftables.conf` and `parity-executor.service`,
+  open decisions. **Nothing is provisioned or deployed.** The control-plane side now exists (next
+  item); the stand-in under `tests/support/` is for the crate's own tests. Not run anywhere: `infra/executor/nftables.conf` and `parity-executor.service`,
   the separate run user, anything on Linux. Tests reach loopback through the `test-hooks`
   feature; a build with it fails `parity-executor self-check` and must never be deployed.
+- **Managed-execution control plane: implemented locally, gated off** (2026-11-28), in
+  `apps/web/src/server/managed/` with migration `20261128210000_parity_managed_execution`
+  (**applied nowhere**): destination verification (DNS TXT, well-known HTTP token), admission with
+  an atomic ledger reservation, the executor's polling protocol (signed jobs and cancellations,
+  sealed credentials, leases, idempotent results), settlement, a kill switch. No UI. Read
+  `MANAGED_EXECUTION.md` §5.1, §12 (gate table: proven locally versus not) and §16, then
+  `docs/operations/managed-execution.md`. Check: in `apps/web`, the hosted suite on Postgres
+  (477 tests); for the end-to-end test build the binary first with
+  `cargo build -p parity-executor --features test-hooks`, otherwise `managed-e2e.test.ts` is
+  **skipped** (it says so) and proves nothing.
+  - With `PARITY_MANAGED_EXECUTION` shut every managed route answers 503. Keep it shut. A test
+    finds the managed routes by reading route sources for `@/server/managed/`: a new route that
+    imports from there is covered automatically, one that does not is not.
+  - Wire compatibility with the crate is pinned by `tests/fixtures/executor/vectors.json`,
+    generated from the crate (README beside it). If the crate's wire format changes, regenerate
+    and expect `managed-wire.test.ts` to fail first.
+  - Never verified: real DNS, a real verification request, anything on Workers, whether a Worker
+    may hold a poll for 25 s. Nine protocol observations for the executor's owner are in
+    `infra/executor/ARCHITECTURE.md` §8; the crate was not changed. Eight decisions wait for the
+    owner: `MANAGED_EXECUTION.md` §14, rows 11–18.
+  - New dependencies in `apps/web`: `@noble/curves`, `@noble/ciphers`, `@noble/hashes` (pure
+    JavaScript Ed25519, X25519, XSalsa20-Poly1305, BLAKE2b) and `tldts` (Public Suffix List).
 - Managed execution executor: the owner approved a dedicated Rust server **on Google Cloud**,
   $10 a month to start. Plan: `infra/executor/DEPLOYMENT_PLAN.md`. **Do not provision** until the
   owner approves the configuration (five questions at the end of the plan).
@@ -78,8 +97,9 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   identical Directus installations are reported as changed on every run, because pre-existing
   per-instance random ids are not paired. httpbin was never completed.
 - Phase 6: usage accounting for managed execution is built (`apps/web/src/server/usage-ledger.ts`,
-  migration `20261128200000_x1991_usage_ledger`, 62 tests) and **nothing calls it**: there is no
-  executor, the gate `PARITY_MANAGED_EXECUTION` is shut, and it has no Stripe dependency by design
+  migration `20261128200000_x1991_usage_ledger`, 62 tests). Its only caller is the managed
+  control plane (`server/managed/runs.ts`, `executor.ts`), which is gated off: the gate
+  `PARITY_MANAGED_EXECUTION` is shut, and it has no Stripe dependency by design
   (a test pins that — do not import billing code into it). Rate 50 micro-dollars per runner-second,
   provisional, not benchmarked. Plans in `server/entitlements.ts` follow the owner's definitions;
   `NAMED_ENTITLEMENTS` there says which named entitlements have nothing behind them (six). No live
@@ -118,8 +138,8 @@ Things learned the hard way in this programme
 - Docker on this machine resolves names unreliably; pass `--dns 1.1.1.1`
   (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
   with the Docker VM; mount paths under the home directory.
-- Migrations `20261128190000_parity_run_coverage` and `20261128200000_x1991_usage_ledger` are in
-  the repository and **applied nowhere**. Adding a migration: also add its name to
+- Migrations `20261128190000_parity_run_coverage`, `20261128200000_x1991_usage_ledger` and
+  `20261128210000_parity_managed_execution` are in the repository and **applied nowhere**. Adding a migration: also add its name to
   `apps/web/src/server/ops/schema.ts` (a test fails otherwise), and keep it additive.
 - The Docker VM on this machine has almost no free disk (about 220 MB on 28 November; 58 GB of
   other projects' images). A production-sized PostgreSQL does not fit in a container volume: put
@@ -129,6 +149,9 @@ Things learned the hard way in this programme
   the Team plan." still describe notifications as Team; in code they are Pro and Team since the
   owner's plan definitions. The design is frozen, so they were left: ask before changing.
 - amd64-only container images do not run on this machine (no emulation). Use multi-arch images.
+- A hosted test that fails half-way can leave a row in the test database's `schema_migrations`
+  (the readiness test deletes and re-inserts one); the next run then fails in `platform.test.ts`
+  with a count that is off by one. Use a throwaway database, or delete the stray row.
 - The hosted suite runs on real Postgres with `PARITY_TEST_DATABASE_URL=… npx vitest run
   --no-file-parallelism`. Without that flag it fails wholesale and means nothing. Port 55439 on
   this machine is another project's Postgres; use a different port.
@@ -157,8 +180,9 @@ Things learned the hard way in this programme
 
 ## Paused (owner, 2026-11-28)
 
-- Managed cloud execution: specification written (`MANAGED_EXECUTION.md`), no code. Not part of
-  the first launch; implementation waits for the owner's review.
+- Managed cloud execution: not part of the first launch. Since this note was written the
+  executor and the control plane were implemented locally and gated off (see the top of this
+  file); nothing is provisioned and the gate stays shut.
 - (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
   `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 

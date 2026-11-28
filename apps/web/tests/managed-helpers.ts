@@ -87,6 +87,8 @@ export interface ExecutorCallOptions {
   headers?: Record<string, string | null>;
   /** Sign this path instead of the one being requested. */
   signedPath?: string;
+  /** The connection: aborted when the executor goes away. */
+  signal?: AbortSignal;
 }
 
 /** POSTs `body` to an executor endpoint, signed over the protocol path and the exact bytes, as `control.rs` does. */
@@ -97,7 +99,7 @@ export async function executorPost(keys: TestKeys, path: string, body: string, o
     if (value === null) delete headers[name];
     else headers[name] = value;
   }
-  return call('POST', `${API_PREFIX}${path}`, { raw: body, headers, origin: null });
+  return call('POST', `${API_PREFIX}${path}`, { raw: body, headers, origin: null, signal: options.signal });
 }
 
 export interface PollOptions extends ExecutorCallOptions {

@@ -20,6 +20,7 @@ what was run locally and what can only be verified on the managed providers.
 | [Rollback](./rollback.md) | Rolling back the Worker; which migrations are reversible; the forward-fix procedure |
 | [Monitoring](./monitoring.md) | What is measured, thresholds, where alerts go; the health and readiness endpoints |
 | [Backup and restore](./backup-and-restore.md) | The restore drill, its timings on a production-sized synthetic dataset, and what it cannot show |
+| [Managed execution](./managed-execution.md) | The control plane of managed execution: the gate, keys, the kill switch, the periodic job, what to watch. **Off everywhere; no executor is provisioned** |
 
 ## Commands
 

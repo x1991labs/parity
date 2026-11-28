@@ -59,9 +59,10 @@ schema from the table below, without hurry.
 | `20261128180000_parity_usage_quotas` | **No**, in practice. | It added `runs.org_id` and `runs.scenario_rows`, the totals table, the counters and two triggers that every later run depends on. Dropping them loses the daily and monthly counters (not recomputable for past windows) and no released Worker runs without them. |
 | `20261128190000_parity_run_coverage` | **No**, once a run has been stored. | One nullable column. Dropping it destroys the coverage facts of every run uploaded since; they are not in any other column. The previous Worker ignores the column, so there is nothing to gain. |
 | `20261128200000_x1991_usage_ledger` | **Yes, while the ledger is empty.** After the first entry, **no.** | New tables only; nothing existing changes. `supabase/rollbacks/20261128200000_x1991_usage_ledger.down.sql` drops them and refuses, changing nothing, if the ledger holds an entry, a workspace has set a limit, or a rate was added. A ledger entry is a financial record. |
+| `20261128210000_parity_managed_execution` | **Yes, while no managed run exists.** After the first run, **no.** | New tables only; nothing existing changes. `supabase/rollbacks/20261128210000_parity_managed_execution.down.sql` drops them and refuses, changing nothing, if `parity.managed_runs` holds a row: a managed run is the subject of a reservation in the ledger. Destinations, challenges and the kill switch are configuration and go with the tables. Roll back in reverse order: this one before the ledger. |
 
-So: **four of five are not reversible, and the fifth stops being reversible the first time it
-is used.** The procedure that always exists is the forward fix.
+So: **four of six are not reversible, and the other two stop being reversible the first time
+they are used.** The procedure that always exists is the forward fix.
 
 Running a down script, where one exists:
 

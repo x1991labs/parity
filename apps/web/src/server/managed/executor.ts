@@ -27,6 +27,7 @@
  * it has no delay of its own. An empty answer is therefore only given after
  * holding the request for the `wait_s` the executor asked for (capped), while
  * looking for work every second. Answering at once would be a busy loop.
+ * A held poll whose client has disconnected stops looking: see handlePoll.
  *
  * RESULTS ARE IDEMPOTENT, keyed by job id and nonce. The first result for a
  * dispatched run stores the report, settles the ledger and ends the run in
@@ -251,6 +252,9 @@ export async function handlePoll(req: Request, now: () => number = Date.now): Pr
 
   const deadline = received + Math.min(poll.wait_s, config.managed.pollMaxHoldSeconds) * 1000;
   for (;;) {
+    // A poll whose connection has gone is given nothing: a job handed to it would reach nobody and,
+    // being handed out once, would only be noticed when its lease ran out.
+    if (req.signal.aborted) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     const work = await collectWork(keys, poll, now());
     if (work.jobs.length > 0 || work.cancels.length > 0) return json(work);
     const interval = config.managed.pollIntervalMs;

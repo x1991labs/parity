@@ -342,7 +342,7 @@ the test-by-test evidence: [`infra/executor/ARCHITECTURE.md`](./infra/executor/A
 | M4 | Redirects are compared, never followed; a follow-up request meets every check again | `guard::a_redirect_to_a_private_address_is_returned_as_a_response_and_not_followed`, `executor::a_redirect_to_the_metadata_address_is_compared_and_never_followed` | Done |
 | M5 | Address literals in every spelling, credentials in the URL, other schemes, unverified ports, foreign `Host` headers and environment proxies are refused | `destination::refuses_*`, `guard::an_address_literal_bypasses_no_check_because_it_is_never_sent`, `guard::a_host_header_naming_another_site_is_not_sent`, `guard::proxy_settings_in_the_environment_are_ignored` | Done |
 | M6 | Signed dispatch: Ed25519 envelopes, pinned keys, expiry, replay protection across restarts, signed cancellation | `job::*` (13), `executor::forged_replayed_and_misaddressed_jobs_start_nothing` | Done |
-| M7 | Outbound-only polling: no listening socket; executor requests signed; forged jobs rejected; lost control plane cancels runs | `polling::*` (6), against a local stand-in for the control plane | Done (the real control plane is not built) |
+| M7 | Outbound-only polling: no listening socket; executor requests signed; forged jobs rejected; lost control plane cancels runs | `polling::*` (6), against a local stand-in for the control plane; and the real binary against the real control-plane routes, locally (row P9) | Done |
 | M8 | Credentials sealed to the executor; one process per run with an empty environment and its own directory; nothing in arguments, environment, files, logs, result or report | `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else`, `executor::the_run_process_starts_with_an_empty_environment`, `executor::a_job_whose_credentials_were_sealed_for_another_job_is_refused`, `job::credentials_*` | Done |
 | M9 | Tenant isolation: two tenants at once share nothing; the result's tenant comes from the signed job only | `executor::two_tenants_running_at_once_share_nothing`, `executor::nothing_a_run_process_prints_can_change_the_tenant_of_its_result` | Done |
 | M10 | Limits: duration, requests, response size, total bytes, scenarios, concurrency, pacing; capped by the executor; each named when exceeded | `limits::*` (5), `executor::the_time_limit_…`, `executor::the_request_limit_…`, `executor::a_plan_over_the_scenario_limit_…`, `executor::an_oversized_response_…`, `executor::a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit` | Done |
@@ -352,7 +352,46 @@ the test-by-test evidence: [`infra/executor/ARCHITECTURE.md`](./infra/executor/A
 | M14 | A production build contains no test hook | `executor::a_production_build_has_no_test_hooks` (run on purpose against a build without the feature; see ARCHITECTURE.md §6) | Done |
 | M15 | Host firewall per user, service hardening, no inbound ports | `infra/executor/nftables.conf`, `infra/executor/parity-executor.service`: **design only, not run on any host** | Open |
 | M16 | Gates G1–G9 and tests T4, T8 on the deployed executor | Mapped in ARCHITECTURE.md §6.2–6.3. None can pass without a host | Needs owner (provisioning) |
-| M17 | Control plane: host verification, queue, signing and sealing, leases, kill switch, metering | Not built. The stand-in in `tests/support/control_plane.rs` is for tests only | Open |
+| M17 | Control plane: host verification, signing and sealing, leases, kill switch, metering | Built locally, gated off: the next table (P1–P10). There is no queue: dispatch is the executor's poll | Done locally; not deployed |
+
+### The control plane, implemented locally (28 November 2026)
+
+`apps/web/src/server/managed/`, migration `20261128210000_parity_managed_execution`, behind the
+managed execution gate (`PARITY_MANAGED_EXECUTION`, shut) and the `managed_execution` entitlement
+(never Free). **Nothing is deployed, no migration is applied to any remote database, no key
+exists for any deployment, and no gate of `MANAGED_EXECUTION.md` §12 has passed.** No screen was
+added: the design is frozen. "Done" means the code has the property and an executed test shows
+it, on a developer machine. Tests are in `apps/web/tests/`.
+
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| P1 | Destination verification by DNS TXT record and by well-known HTTP token, for an exact origin (scheme + host + port) and one workspace; no wildcards, no address literals, deny-list including our own domains, localhost, internal names and public suffixes | `managed-verification.test.ts` (36), `managed-address-policy.test.ts` (20). The HTTP token is in the response body, not the URL, so an echoing page cannot pass | Done. **No real DNS query or HTTP request was ever made**: resolver and probe are local substitutes in tests, and their real implementations are tested against stand-ins only |
+| P2 | Expiry and re-checks: 30 days after the last successful check; a definite negative re-check revokes at once; one that could not get an answer changes nothing; the periodic job re-checks after 7 days | `managed-verification.test.ts`, "expiry and re-checks" (10) | Done. The periods and the reading of "failed re-check" need the owner's confirmation |
+| P3 | Stronger verification where the threat model warrants it: plain-http origins and names under a shared-platform suffix (Public Suffix List, private section) need the DNS record | `managed-verification.test.ts`, "stronger verification…" (3); `managed-address-policy.test.ts`, "which origins need the stronger verification" (4) | Done as proposed; **owner to confirm** (most shared-platform names then cannot be destinations at all) |
+| P4 | The executor's address rules written once in TypeScript: every special-purpose IPv4 block, IPv4-mapped and -compatible IPv6, NAT64, 6to4, Teredo, metadata addresses, unique-local, link-local, CGNAT; a mixed answer refused whole; no request sent to a host that resolves to one | `managed-address-policy.test.ts` (the executor's own address lists, copied; its deny-list of names is read from the crate's source by the test) | Done. Connection-time enforcement stays the executor's; **the control plane's own verification GET is not protected against DNS rebinding** (`MANAGED_EXECUTION.md` §5.1) |
+| P5 | Abuse bound on verification: attempts per hour per destination, per workspace and per host across workspaces, counted in the database; a limited attempt sends nothing | `managed-verification.test.ts`, "a workspace cannot make this service send many requests…" (2) | Done |
+| P6 | Admission: gate, entitlement, verification freshness, an atomic spending reservation sized from the maximum duration, concurrency and daily ceilings; a refusal leaves nothing behind | `managed-dispatch.test.ts`, "admission" (10): 12 simultaneous runs with room for 3 → exactly 3; 6 racing for one place → 1 | Done |
+| P7 | Credentials: sealed to the executor's X25519 key before anything is stored; plaintext only in the memory of the request that supplied it; names only in the database and the audit log; deleted with the run | `managed-dispatch.test.ts` "credentials never reach the database, the audit log, the response or an error"; `managed-e2e.test.ts` (the real executor opens the box; each token reaches only its own server; database and executor log searched) | Done. Stored credentials (`MANAGED_EXECUTION.md` §7) are not built |
+| P8 | The executor's protocol: requests authenticated by Ed25519 signature, timestamp and nonce; jobs signed at hand-out with expiry, limits and the verified destinations; one hand-out; leases; signed cancellation; results idempotent by job id and nonce; a kill switch | `managed-wire.test.ts` (14: byte-identical to the crate, from vectors generated from the crate); `managed-dispatch.test.ts`, "executor requests are authenticated…" (4), "hand-out" (9), "the kill switch" (4), "cancellation" (3) | Done |
+| P9 | End to end, locally: the real `parity-executor` binary polls the control-plane routes, runs a job against two stub servers, the report is stored through ingestion and the ledger is settled; a cancellation signed here stops it; a job it does not trust is rejected; a plan naming an unverified host sends nothing | `managed-e2e.test.ts` (5). The binary is a `test-hooks` build reaching loopback; the routes are served by a small HTTP server in the test process, not by `next start` or a Worker | Done locally. **Skipped, and reported as skipped, when the binary is not built** |
+| P10 | Settlement: from the reported runner time, whole seconds rounded up, never more than the time since hand-out or the reservation; queue time recorded and not billed; executor fault, lease expiry, a rejected dispatch and an operator's cancellation at zero with the reason | `managed-dispatch.test.ts`, "results are settled into the ledger…" (16) | Done. Who pays in each case is a table in `MANAGED_EXECUTION.md` §16.3 for the owner to confirm |
+| P11 | The gate: with `PARITY_MANAGED_EXECUTION` shut, every route this work added answers `503 managed_execution_disabled` to a fully authorised caller and writes nothing | `managed-dispatch.test.ts`, "managed execution stays off" (5): all 10 route files and 13 handlers, found by reading the source | Done |
+| P12 | Tenant isolation on every managed route and query | `tenancy.test.ts` (the sweep now covers the eight organisation-scoped managed routes); `managed-dispatch.test.ts` "two tenants…", "a result is matched to exactly one dispatch" | Done |
+| P13 | Not built: the browser flow; stored credentials; mutation authorisations (jobs are always read-only); per-host request limits across workspaces; "differences only" storage for managed reports; verification probes through the executor; discovery | — | Open. The last three need changes to the executor's protocol: `infra/executor/ARCHITECTURE.md` §8 |
+
+Evidence (28 November 2026, macOS, Node 26.13, PostgreSQL 17 in a local container): in `apps/web`,
+`PARITY_TEST_DATABASE_URL=… PARITY_DB_SSL=disable npx vitest run --no-file-parallelism`:
+**477 tests, all passing** (351 before this work, 126 added), with the executor binary built
+(`cargo build -p parity-executor --features test-hooks`); `npx tsc --noEmit -p apps/web` clean;
+`npx next build` succeeds and lists the ten new routes; the same suite also passes on the embedded
+database (`npx vitest run`, 477). Not run: anything on Workers (`cf:build`,
+the Workers preview), anything against a remote service.
+
+Found while building it, in the specification: the well-known token was in the URL (an echoing
+page would have verified a host); fixed. In the executor's protocol, nine observations, none of
+them changed in the crate: `infra/executor/ARCHITECTURE.md` §8. The first matters most: the
+executor polls again the moment a poll returns, so a control plane that answers an empty poll at
+once is hammered; this one holds the poll.
 
 Evidence (28 November 2026, macOS, Rust 1.100.1): `cargo test -p parity-executor` 107 passed, 1
 ignored (M14, then run on purpose: passed); `cargo test --workspace`, `cargo fmt --all -- --check`

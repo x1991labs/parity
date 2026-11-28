@@ -81,6 +81,8 @@ export interface CallOptions {
   headers?: Record<string, string>;
   /** Origin header; null omits it. Defaults to the app origin on non-GET requests. */
   origin?: string | null;
+  /** Aborted when the client goes away (a held request can see that). */
+  signal?: AbortSignal;
 }
 
 export interface Result<T = any> {
@@ -107,7 +109,7 @@ export async function call<T = any>(method: string, path: string, options: CallO
     body = JSON.stringify(options.body);
     headers.set('content-type', 'application/json');
   }
-  const req = new Request(url, { method, headers, body, ...(body ? { duplex: 'half' } : {}) } as RequestInit);
+  const req = new Request(url, { method, headers, body, ...(options.signal ? { signal: options.signal } : {}), ...(body ? { duplex: 'half' } : {}) } as RequestInit);
   const params = Object.fromEntries(match.r.names.map((n, i) => [n, decodeURIComponent(match.m![i + 1]!)]));
   const res = await handler(req, { params: Promise.resolve(params) });
   const text = await res.text();

@@ -617,6 +617,22 @@ describe('hand-out', () => {
     expect(Date.now() - capped).toBeLessThan(700);
   });
 
+  test('a held poll whose executor has gone away is handed nothing; the job waits for a poll that can receive it', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_POLL_INTERVAL_MS = '100';
+    const connection = new AbortController();
+    const started = Date.now();
+    const abandoned = poll(KEYS, { waitS: 20, signal: connection.signal });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    connection.abort();
+    const run = await admitted(s);
+    const res = await abandoned;
+    expect(res.status).toBe(204);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect((await runRow(run.id)).status).toBe('queued');
+    expect(openJob(KEYS, (await poll(KEYS)).body.jobs[0]).job_id).toBe(run.id);
+  });
+
   test('a held poll returns as soon as a run is admitted', async () => {
     const s = await scene();
     process.env.PARITY_MANAGED_POLL_INTERVAL_MS = '100';

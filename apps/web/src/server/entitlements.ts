@@ -37,7 +37,8 @@ export const CAPABILITIES = [
   /**
    * May reserve managed (cloud) execution. This is the plan half of the gate;
    * the deployment half is PARITY_MANAGED_EXECUTION (gates.ts). Managed
-   * execution itself is not built: this only decides who could spend.
+   * execution is built and tested locally and is not available anywhere:
+   * no executor is provisioned and the gate is shut.
    */
   'managed_execution',
 ] as const;
@@ -212,7 +213,7 @@ export const NAMED_ENTITLEMENTS: readonly NamedEntitlement[] = [
   { id: 'limited_history', name: 'Limited history', plans: ['free'], implemented: true, basis: 'limits.max_retention_days = 7, enforced by the retention purge.' },
   { id: 'ci_trial', name: 'Time-limited CI integration trial', plans: ['free'], implemented: false, basis: 'limits.ci_trial_days = 14 is configuration only. Free workspaces ingest from CI with no time limit today (capability ingest); nothing starts, counts or ends a trial.' },
   { id: 'continuous_ci', name: 'Continuous CI integration', plans: ['pro', 'team'], implemented: true, basis: 'Capability ingest plus the Pro and Team run quotas. (Free also has ingest until the trial is enforced.)' },
-  { id: 'managed_execution', name: 'Managed execution access', plans: ['pro', 'team'], implemented: false, basis: 'Capability managed_execution gates reservations in the usage ledger, and the ledger meters and prices runs. There is no executor: nothing can be run, so the access leads nowhere yet.' },
+  { id: 'managed_execution', name: 'Managed execution access', plans: ['pro', 'team'], implemented: false, basis: 'Capability managed_execution gates destination verification, admission and reservations; the control plane (server/managed) and the executor (crates/parity-executor) exist and are tested locally. No executor is provisioned and the deployment gate is shut, so nothing can be run: the access leads nowhere yet.' },
   { id: 'scheduled_comparisons', name: 'Scheduled comparisons', plans: ['pro', 'team'], implemented: false, basis: 'No scheduler, no capability, no data model.' },
   { id: 'extended_history', name: 'Extended history', plans: ['pro', 'team'], implemented: true, basis: 'limits.default_retention_days = 90, configurable up to 365 (capability configurable_retention).' },
   { id: 'notifications', name: 'Notifications', plans: ['pro', 'team'], implemented: true, basis: 'Capability run_notifications: email to subscribers when a run fails. That one event only.' },

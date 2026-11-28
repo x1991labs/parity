@@ -1,7 +1,9 @@
 # Managed-execution executor: architecture and evidence
 
 Status, 28 November 2026: **implemented and tested locally. Nothing is provisioned, deployed or
-reachable.** The code is `crates/parity-executor`. Everything below that says "proven" names a
+reachable.** The code is `crates/parity-executor`. The control-plane side of the protocol below is
+implemented too, locally and gated off, in `apps/web/src/server/managed/` (§8); the two were run
+against each other on one machine (`apps/web/tests/managed-e2e.test.ts`). Everything below that says "proven" names a
 test that was executed on a developer machine (macOS, loopback only). Everything that needs a real
 host, a real network or the control plane is listed as **not verified** and stays that way until
 it has a recorded result.
@@ -12,7 +14,7 @@ Read with [`MANAGED_EXECUTION.md`](../../MANAGED_EXECUTION.md) (the specificatio
 ## 1. Shape
 
 ```
-Cloudflare control plane (not built; a local stand-in exists for tests)
+Cloudflare control plane (apps/web: built locally, gated off, not deployed; see §8)
         ▲  HTTPS, opened by the executor: poll for work, post progress, post results
         │  every request signed by the executor; every job and cancellation signed by the control plane
         │
@@ -52,9 +54,9 @@ for an outbound-only design to be evaluated. It was, it is sound, and it is what
 | Dispatch latency | Immediate | Immediate while a poll is held open, which is the steady state. After an error, at most the back-off (250 ms doubling to 15 s) |
 | Cancellation delivery | Immediate push | In the response to the poll that is already open: the executor keeps one poll in flight while runs are active. Measured locally at under 2.5 s from cancel to delivered result, most of it the run's own teardown (`polling::a_cancellation_is_delivered_by_the_poll_that_is_already_open`) |
 | Control plane unreachable | Runs continue; nobody can stop them | Running jobs are cancelled after `PARITY_EXECUTOR_CONTROL_LOSS_S` (default 120 s) and reported as the executor's fault, not billable. Results wait and are retried for 15 minutes. Proven: `polling::losing_the_control_plane_cancels_the_run_and_the_result_is_delivered_when_it_returns` |
-| Executor dies mid-run | Same | Same: the control plane must give each dispatched job a lease and treat a job with no result after `limits.max_duration_ms` plus a margin as failed and not billable. **Control-plane work, not built** |
-| Result delivered twice | Possible | Possible (a retry after a lost response). Results carry the job id and the job's nonce; the control plane must store them idempotently. **Control-plane work, not built** |
-| Cost on the Cloudflare side | Tunnel is free | One request per poll: about 104,000 a month at a 25 s hold, 2.6 million at a 1 s short poll. Holding a request open needs a Durable Object (or similar) to wake it. **Whether a Worker may hold a request for 25 s on the current plan was not verified**; short polling is the fallback and changes nothing in the executor (`PARITY_EXECUTOR_POLL_WAIT_S`) |
+| Executor dies mid-run | Same | Same: the control plane gives each dispatched job a lease (job validity + `limits.max_duration_ms` + 30 s + a 300 s margin) and treats a job with no result by then as failed, ours and not billable. Built: `apps/web/tests/managed-dispatch.test.ts`, "a lease that runs out is ours" |
+| Result delivered twice | Possible | Possible (a retry after a lost response). Results carry the job id and the job's nonce; the control plane stores the first and acknowledges the rest without changing anything. Built: same file, "a result delivered twice, or five times at once, is settled once" |
+| Cost on the Cloudflare side | Tunnel is free | One request per poll: about 104,000 a month at a 25 s hold, 2.6 million at a 1 s short poll. Holding a request open needs a Durable Object (or similar) to wake it. The control plane holds the request by looking in Postgres once a second (no Durable Object). **Whether a Worker may hold a request for 25 s on the current plan was not verified**; a shorter hold is the fallback and changes nothing in the executor (`PARITY_EXECUTOR_POLL_WAIT_S`). The hold is not optional: see §8, point 1 |
 | Does it protect outbound traffic? | No. A tunnel is an inbound path | No, and it does not claim to. Outbound security is §3 below, in code, plus the host firewall |
 
 Consequence for the deployment plan: question 4 of its §8 (a tunnel, an Access application and a
@@ -105,8 +107,8 @@ job. Scope is exact: no sub-domains, no other port, no other scheme. A request m
 origin of the environment it belongs to, and that origin must be an unexpired entry of the list.
 Expiry is checked on every request, so a verification that lapses mid-run stops the run's
 requests. Verifying that a workspace controls a host (DNS TXT or well-known HTTP token, §5.1 of the
-specification) is the control plane's job and is **not built**; the executor enforces what the
-signed list says.
+specification) is the control plane's job (`apps/web/src/server/managed/verification.ts`, tested
+locally, never against real DNS); the executor enforces what the signed list says.
 
 **Connection-time validation.** The client is given our resolver. For each new connection it
 resolves once, checks every address, and hands the client only those addresses; the client
@@ -211,18 +213,18 @@ tests under `src/`.
 
 | Requirement | Proven locally by | Not verified |
 |---|---|---|
-| Authorised destinations | `lib destination::*` (13 tests), `guard::requests_outside_the_authorised_scope_are_not_sent`, `guard::a_verification_that_expires_during_a_run_stops_requests`, `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `executor::an_expired_verification_refuses_the_job` | Host verification itself (DNS TXT, well-known token): control plane, not built |
+| Authorised destinations | `lib destination::*` (13 tests), `guard::requests_outside_the_authorised_scope_are_not_sent`, `guard::a_verification_that_expires_during_a_run_stops_requests`, `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `executor::an_expired_verification_refuses_the_job` | Host verification itself is built and tested with a local resolver and probe (`apps/web/tests/managed-verification.test.ts`, 36 tests); **never against real DNS or a real host** |
 | Connection-time validation and IP enforcement | `guard::a_request_goes_to_the_validated_address_with_the_original_host_name`, `guard::a_public_name_resolving_to_each_forbidden_range_sends_nothing`, `guard::an_address_literal_bypasses_no_check_because_it_is_never_sent`, `guard::https_connects_to_the_validated_address_and_speaks_tls_for_the_original_name`, `lib netpolicy::*`, `lib resolve::*` | Against real DNS and real routable private ranges on a host |
 | DNS rebinding | `guard::dns_rebinding_public_first_then_private_never_reaches_the_private_address`, `…_over_ipv6_never_reaches_the_private_ipv4_address`, `…_private_first_is_refused_and_a_later_public_answer_is_used`, `…_over_https_never_reaches_the_private_address`, `guard::a_name_with_a_public_and_a_private_address_is_refused_whole`, `executor::dns_rebinding_through_the_whole_executor_never_reaches_the_private_address` | With an authoritative DNS server at TTL 0 on the internet (the fixture of §5.6) |
 | Redirect validation | `guard::a_redirect_to_a_private_address_is_returned_as_a_response_and_not_followed`, `guard::a_redirect_within_the_same_origin_can_be_requested_and_is_checked_again`, `executor::a_redirect_to_the_metadata_address_is_compared_and_never_followed` | — |
 | Network isolation | `polling::…_with_no_listening_socket`; `guard::proxy_settings_in_the_environment_are_ignored` | The host firewall, the cgroup filter and the VPC rules: design only (`nftables.conf`, `parity-executor.service`) |
 | Restricted outbound traffic | In code: all of the above | Below the code: design only. **Not verified** |
 | Per-run credential isolation | `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else` (job on the wire, process arguments and environments, run directory, result and report), `executor::the_run_process_starts_with_an_empty_environment`, `guard::one_environments_requests_and_credentials_never_reach_the_other`, `lib job::credentials_*`, `executor::a_job_whose_credentials_were_sealed_for_another_job_is_refused`, the log assertions in `polling::jobs_arrive…` | Logs on a real host and in Cloudflare; swap and core dumps; the separate run user |
-| Signed and authenticated dispatch | `lib job::*` (13 tests), `executor::forged_replayed_and_misaddressed_jobs_start_nothing`, the `polling` tests | The control plane's side: it does not exist yet |
-| Resource and spending limits | `executor::the_time_limit_…`, `…the_request_limit_…`, `…a_plan_over_the_scenario_limit_…`, `…an_oversized_response_…`, `…a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit`, `guard::an_oversized_response_is_refused_and_the_total_limit_stops_the_run`, `guard::a_slow_response_times_out`, `lib limits::*`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | Runs per day, runs per workspace, per-host limits across workspaces, the deployment budget, the kill switch: control plane. Memory and CPU ceilings: unit file, design only |
+| Signed and authenticated dispatch | `lib job::*` (13 tests), `executor::forged_replayed_and_misaddressed_jobs_start_nothing`, the `polling` tests | The control plane's side exists and the two were run together locally (`apps/web/tests/managed-wire.test.ts` for the bytes, `managed-e2e.test.ts` for the real binary). On two real hosts: not verified |
+| Resource and spending limits | `executor::the_time_limit_…`, `…the_request_limit_…`, `…a_plan_over_the_scenario_limit_…`, `…an_oversized_response_…`, `…a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit`, `guard::an_oversized_response_is_refused_and_the_total_limit_stops_the_run`, `guard::a_slow_response_times_out`, `lib limits::*`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | Runs at once and per day per workspace, the deployment's daily ceiling and the kill switch are built on the control plane and tested locally. **Per-host request limits across workspaces are not built.** Memory and CPU ceilings: unit file, design only |
 | Cancellation | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `…a_cancellation_that_arrives_before_its_job_…`, `…a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `…a_run_process_that_overruns_its_deadline_is_killed`, `polling::a_cancellation_is_delivered…`, `polling::losing_the_control_plane…`, `polling::stopping_the_service…` | — |
 | Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing`, `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
-| Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed` | Metering and invoicing: control plane |
+| Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
 
 ### 6.2 Tests T1–T9 of the specification, §5.6
 
@@ -238,16 +240,19 @@ tests under `src/`.
 
 ### 6.3 Release gates of the specification, §12
 
+This table is the executor's part. The combined table, with the control plane's tests, is §12 of
+`MANAGED_EXECUTION.md`; where the two differ, that one is current.
+
 | Gate | Locally | Still needed before the gate can be called passed |
 |---|---|---|
 | G1 Conformance | Partial: `executor::the_executor_reaches_the_same_verdicts_as_the_engine_run_directly` (four requests) | The conformance suite of §4 through the executor |
 | G2 Destination safety | The code layer: every range by name and by redirect fails (§6.1) | From the deployed VM: firewall alone with the code check disabled, code alone with the firewall disabled |
 | G2b Connection-time enforcement | Proven in code, IPv4, IPv6, HTTPS, first requests and after redirects (§6.1) | The same from a real network with a real rebinding DNS server |
-| G3 Authorisation | All four cases refused: unverified host, expired verification, another workspace's host, a verified host now resolving privately (`executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`) | The verification flow that produces the signed list |
+| G3 Authorisation | All four cases refused: unverified host, expired verification, another workspace's host, a verified host now resolving privately (`executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`) | The verification flow exists (specification §5.1, §12); what is missing is real DNS and a real host |
 | G4 Credentials | The executor's part (§6.1) | Queue messages, Workflow parameters, API responses, analytics; a traced run on the real host |
-| G5 Limits | Every limit the executor owns | The control plane's limits and the kill switch |
+| G5 Limits | Every limit the executor owns | The control plane's limits and kill switch exist and are tested locally (specification §12, G5); per-host limits across workspaces do not |
 | G6 Cancellation | Proven (§6.1) | — beyond the control plane's own cancel endpoint |
-| G7 Abuse | A refused request sends nothing and resolves nothing for an unlisted host | Bounds on verification and discovery probes: control plane |
+| G7 Abuse | A refused request sends nothing and resolves nothing for an unlisted host | Bounds on verification probes exist (specification §12, G7); discovery does not exist |
 | G8 Cost | Not measured | A week of synthetic load |
 | G9 Mutation | The executor sends writes only when the signed job says so: `guard::writing_methods_are_sent_only_when_the_job_allows_them`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | The three authorisations of §6, which decide what the control plane signs |
 
@@ -294,6 +299,81 @@ tests under `src/`.
     time used; a cancellation caused by a lost control plane or a shutdown is not. **Owner decision.**
 12. **Clocks.** Jobs are refused when dated more than 60 s ahead, when expired, or when issued
     before the executor started. The control plane must sign at hand-out and its clock must be
-    within a minute of the executor's.
+    within a minute of the executor's. How the control plane does it: §8, point 4.
 13. **The `active` list in a poll lags by one poll**: a job handed out in one response appears as
     active from the poll after next. The control plane should rely on its own lease, not on this.
+
+## 8. The control plane's side, and what it found in the protocol
+
+Implemented in `apps/web/src/server/managed/` (`wire.ts`, `executor.ts`, `runs.ts`), locally, gated
+off. The specification's §16 describes it; this section is about the wire.
+
+**Byte-level compatibility.** `apps/web/tests/fixtures/executor/vectors.json` was generated once by
+a small program that links this crate unchanged (`…/generator`, not a workspace member). The
+TypeScript side reproduces the crate's job payload, key ids and signatures byte for byte, verifies
+the crate's signed requests and results, and opens a box the crate sealed
+(`apps/web/tests/managed-wire.test.ts`, 14 tests). In the other direction, the crate's own
+`JobVerifier` admits a job signed in TypeScript and opens a box sealed in TypeScript
+(`generator check`), and the real binary does the same in `managed-e2e.test.ts`. Pure JavaScript
+(`@noble/curves`, `@noble/ciphers`, `@noble/hashes`); no native module, no WebCrypto algorithm.
+
+**Paths.** The executor signs `/v1/executor/poll`. The application serves it at
+`/api/v1/executor/poll`, so `PARITY_EXECUTOR_CONTROL_URL` ends in `/api` and the control plane
+verifies the signature over the protocol path, not over its own route path.
+
+Nothing in the crate was changed. These are the places where the protocol, as it is, pushes work
+or risk onto the control plane, or cannot do what the specification asks. Each would be a change to
+`crates/parity-executor`; none was made.
+
+1. **The executor has no delay between polls.** `control::serve` sends the next poll the moment
+   one returns. A control plane that answers an empty poll at once is therefore hammered in a
+   tight loop. The control plane here holds every empty poll for `wait_s` (capped at 25 s),
+   looking for work once a second. That works, but it makes correctness of the executor's load
+   depend on the server's behaviour. *Suggested:* a minimum interval between polls in the
+   executor (for example 1 s after an empty answer), so that a server which answers at once, or a
+   proxy that cuts the hold short, costs one request a second and not thousands.
+2. **A result can be larger than the control plane accepts.** The report travels inside the result
+   envelope, base64-encoded, in one request. The executor allows a run process 256 MiB of output;
+   a Worker cannot take that (memory), and the control plane caps a result at the size of an
+   upload (8 MiB of report by default). A larger result gets `413`, which the executor retries for
+   15 minutes and then drops; the lease then expires and the run is recorded as our failure,
+   unbilled. *Suggested:* the control plane states its limit in the job (or the poll response),
+   and the executor either caps the report or delivers result and report separately.
+3. **A hand-out is not acknowledged.** If the poll response that carries a job is lost, the
+   control plane cannot tell: `active` in later polls lags, and its absence also describes a job
+   that has finished and whose result is still being delivered. So a job is handed out once, and
+   a lost hand-out is only noticed when the lease ends (maximum duration + 6.5 minutes).
+   This is not hypothetical: it happened in the local end-to-end test, where a poll still being
+   held for an executor that had been killed took the next job and answered into a closed
+   connection. The control plane now stops a held poll as soon as it can see its client is gone
+   (`request.signal`), which removes that case where the platform reports disconnects — **whether
+   a Worker's request signal fires on client disconnect in this deployment was not verified** —
+   and leaves the narrow one where the connection dies between hand-out and delivery.
+   *Suggested:* an explicit acknowledgement (job ids accepted, in the next poll), after which a
+   hand-out without one could be repeated safely within a minute.
+4. **`issued_before_start` depends on two clocks.** A job issued by a control plane whose clock is
+   even one second behind the executor's is refused for the first second after the executor
+   starts, and, with one hand-out per job, that run is lost. The control plane avoids it by
+   setting `issued_at` to the later of its own clock and the poll's `sent_at` (which the executor
+   wrote after it started). It also refuses polls more than 60 s from its clock, records the skew
+   of every poll, and names both clocks in the refusal. No change is needed; the rule is worth
+   writing into the protocol.
+5. **A result carries no timestamp or nonce of its own** (polls and progress do). Replay protection
+   for results is therefore idempotency by job id and job nonce, which is sufficient: a replayed
+   result changes nothing. Noted because the request-level rule is not uniform.
+6. **The job has no field for how much of the responses to return.** The specification's default
+   is "differences and metadata, not full bodies" (§9, decision 6); reducing a report is the
+   engine's job; the executor returns the full report. *Needed:* a `share` field in the job
+   (`full` / `differences` / `outline`), applied by the engine before the result leaves.
+7. **There is no job kind for a verification probe.** The well-known HTTP check is made by the
+   control plane's `fetch`, which cannot connect to the address it validated (specification §5.1,
+   residual risk). The executor can. *Needed, if the owner wants that gap closed:* a probe job
+   (one GET, fixed path, tiny body, no credentials) with its own result kind.
+8. **`billable` is the executor's opinion of a cancellation it cannot classify.** A signed
+   cancellation always reads as "requested" (`fault: none`, billable), whether the customer or
+   the operator's kill switch asked for it. The control plane remembers who asked and does not
+   bill an operator's cancellation. No change needed; a `reason` in the cancellation would let
+   the result say it.
+9. **A rejection names a dispatch only by the SHA-256 of the payload text**, and the control plane
+   stores that hash at hand-out to find the run. It works. `replayed` rejections are ignored (the
+   job is already running); every other rejection fails the run as ours.
