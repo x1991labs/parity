@@ -1,0 +1,40 @@
+/*
+ * x1991 Labs design tokens — corporate theme.
+ *
+ * Variable names follow the shared token contract in packages/ui/src/tokens.css
+ * (--x-bg, --x-fg, --x-fg-2, --x-line …), so components written against the
+ * contract work here unchanged. The values are the corporate palette.
+ * Dark mode follows the system preference; there is no toggle and no script.
+ */
+:root {
+  color-scheme: light dark;
+
+  --x-bg: #f7f7f2;
+  --x-fg: #191919;
+  --x-fg-2: #686868;
+  --x-line: rgb(25 25 25 / 0.1);
+  --x-underline: rgb(25 25 25 / 0.28);
+  --x-focus: #191919;
+  --x-selection: rgb(25 25 25 / 0.1);
+
+  --x-font: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+
+  --x-ease: cubic-bezier(0.2, 0, 0, 1);
+  --x-fast: 120ms;
+
+  /* Layout */
+  --x-column: 720px;
+  --x-gutter: 24px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --x-bg: #121211;
+    --x-fg: #ecece6;
+    --x-fg-2: #9b9b95;
+    --x-line: rgb(236 236 230 / 0.11);
+    --x-underline: rgb(236 236 230 / 0.32);
+    --x-focus: #ecece6;
+    --x-selection: rgb(236 236 230 / 0.16);
+  }
+}

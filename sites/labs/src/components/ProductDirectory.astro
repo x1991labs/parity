@@ -1,0 +1,33 @@
+---
+import { products, statusLabel } from '../config/site';
+---
+
+<section class="directory" aria-labelledby="products-heading">
+  <h2 class="label" id="products-heading">Products</h2>
+  <ul class="products">
+    {
+      products.map((product) =>
+        product.status === 'available' ? (
+          <li class="product">
+            <a class="product-name" href={`https://${product.domain}`} rel="noopener">
+              {product.name}
+            </a>
+            <p class="product-description">{product.description}</p>
+            <a class="product-meta quiet" href={`https://${product.domain}`} rel="noopener" tabindex="-1" aria-hidden="true">
+              {product.domain}
+              <svg class="arrow" viewBox="0 0 10 10" focusable="false">
+                <path d="M1.5 8.5l7-7M3 1.5h5.5V7" />
+              </svg>
+            </a>
+          </li>
+        ) : (
+          <li class="product">
+            <span class="product-name">{product.name}</span>
+            <p class="product-description">{product.description}</p>
+            <span class="product-meta">{statusLabel[product.status]}</span>
+          </li>
+        ),
+      )
+    }
+  </ul>
+</section>

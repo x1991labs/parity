@@ -1,0 +1,90 @@
+---
+import '../styles/global.css';
+import geistLatin from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
+import { company, policies } from '../config/site';
+
+interface Props {
+  title?: string;
+  description?: string;
+  /** Path of this page, used for the canonical URL. */
+  path?: string;
+  noindex?: boolean;
+}
+
+const { title = company.title, description = company.description, path = '/', noindex = false } = Astro.props;
+
+const canonical = new URL(path, company.url).href;
+const image = new URL('/og.png', company.url).href;
+
+const organization = {
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  name: company.name,
+  ...(company.legalName ? { legalName: company.legalName } : {}),
+  url: `${company.url}/`,
+  logo: new URL('/icon-512.png', company.url).href,
+  email: company.email,
+  description: company.description,
+};
+
+const footerLinks = [
+  policies.privacy ? { href: policies.privacy, label: 'Privacy' } : null,
+  policies.terms ? { href: policies.terms, label: 'Terms' } : null,
+].filter((link) => link !== null);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
+
+    <link rel="preload" href={geistLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#f7f7f2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={company.name} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={company.statement} />
+    <meta property="og:locale" content="en_GB" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={image} />
+
+    {!noindex && <script type="application/ld+json" is:inline set:html={JSON.stringify(organization)} />}
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="page">
+      <header class="header">
+        <a class="wordmark" href="/" aria-label={`${company.name}, home`}>{company.wordmark}</a>
+        <a class="quiet" href={`mailto:${company.email}`}>Contact</a>
+      </header>
+
+      <main id="main">
+        <slot />
+      </main>
+
+      <footer class="footer">
+        <span>© {company.copyrightYear} {company.legalName ?? company.name}</span>
+        <span class="footer-links">
+          {footerLinks.map((link) => <a class="quiet" href={link.href}>{link.label}</a>)}
+          <a class="quiet" href={`mailto:${company.email}`}>{company.email}</a>
+        </span>
+      </footer>
+    </div>
+  </body>
+</html>

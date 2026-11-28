@@ -1,0 +1,20 @@
+---
+import Base from '../layouts/Base.astro';
+import ProductDirectory from '../components/ProductDirectory.astro';
+import { company } from '../config/site';
+---
+
+<Base>
+  <section class="intro">
+    <h1 class="statement">{company.statement}</h1>
+    <div class="prose">
+      <p>We believe good software should be simple, reliable, and remarkably useful.</p>
+      <p>
+        We’re building a collection of thoughtfully designed developer tools that make sophisticated engineering
+        practices accessible to everyone, from independent developers to small engineering teams.
+      </p>
+    </div>
+  </section>
+
+  <ProductDirectory />
+</Base>

@@ -1,0 +1,21 @@
+// x1991labs.com — the corporate website. Static assets only: no Worker code, no
+// bindings, no secrets. Static asset requests are free on every Workers plan.
+// The account is selected by `wrangler login` or CLOUDFLARE_ACCOUNT_ID at deploy
+// time and is deliberately not written here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "x1991labs-site",
+  "compatibility_date": "2026-11-16",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  // Custom domains: Cloudflare creates the DNS records and certificates for these.
+  "routes": [
+    { "pattern": "x1991labs.com", "custom_domain": true },
+    { "pattern": "www.x1991labs.com", "custom_domain": true }
+  ]
+}
