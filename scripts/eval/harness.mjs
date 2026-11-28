@@ -399,7 +399,10 @@ export async function evaluate({ set, targets, names, network }) {
         const hits = (r?.scenarios ?? []).filter((s) => s.outcome === 'changed' && !noisy.has(s.name) && made(s));
         const inconclusive = (r?.scenarios ?? []).filter((s) => s.outcome === 'inconclusive' && made(s)).length;
         const unchanged = (r?.scenarios ?? []).filter((s) => s.outcome === 'unchanged' && made(s)).length;
-        trials.push({ ...fault, field: stateB.appliedPath, applied: stateB.applied, detected: hits.length > 0, inconclusive, unchanged });
+        // Reported as changed, but by a scenario that reports a change between identical copies
+        // too: the fault cannot be told from the false change that was already there.
+        const masked = (r?.scenarios ?? []).filter((s) => s.outcome === 'changed' && noisy.has(s.name) && made(s)).length;
+        trials.push({ ...fault, field: stateB.appliedPath, applied: stateB.applied, detected: hits.length > 0, inconclusive, unchanged, masked });
       }
       stateB.fault = null;
       const applied = trials.filter((t) => t.applied > 0);
@@ -411,12 +414,14 @@ export async function evaluate({ set, targets, names, network }) {
         // could not tell: the fault was not confirmed, and not hidden either.
         inconclusive: list.filter((t) => !t.detected && t.inconclusive > 0).length,
         // Every scenario that made the request called it unchanged: the fault was concealed.
-        concealed: list.filter((t) => !t.detected && t.inconclusive === 0).length,
+        concealed: list.filter((t) => !t.detected && t.inconclusive === 0 && t.masked === 0).length,
+        // Lost in a scenario that already reports a change between identical copies.
+        masked: list.filter((t) => !t.detected && t.inconclusive === 0 && t.masked > 0).length,
       });
       row.faults = {
         ...tally(applied),
         not_applicable: trials.length - applied.length,
-        missed: missed.map((t) => ({ route: t.route, kind: t.kind, field: t.field, inconclusive: t.inconclusive })),
+        missed: missed.map((t) => ({ route: t.route, kind: t.kind, field: t.field, inconclusive: t.inconclusive, masked: t.masked })),
         distinct_routes: new Set(applied.map((t) => t.route)).size,
         by_kind: Object.fromEntries(FAULT_KINDS.map((kind) => [kind, `${applied.filter((t) => t.kind === kind && t.detected).length} of ${applied.filter((t) => t.kind === kind).length}`])),
         aimed_at_identity: tally(applied.filter((t) => IDENTITY_KINDS.includes(t.kind))),
@@ -435,7 +440,7 @@ export async function evaluate({ set, targets, names, network }) {
 
   if (option('--json')) writeFileSync(option('--json'), JSON.stringify(results, null, 2));
   writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(results, null, 2));
-  console.log('| Application | Description found · of reference | Commands · lines by hand | Scenarios | Operations reached on success | Unchanged: success / expected error / edge-case error / not exercised | Inconclusive | Identical runs reporting a change | Faults: detected / inconclusive / concealed of injected | Run: median · max · peak memory |');
+  console.log('| Application | Description found · of reference | Commands · lines by hand | Scenarios | Operations reached on success | Unchanged: success / expected error / edge-case error / not exercised | Inconclusive | Identical runs reporting a change | Faults: detected / inconclusive / masked by a false change / concealed, of injected | Run: median · max · peak memory |');
   console.log('|---|---|---|---:|---|---|---:|---|---|---|');
   for (const r of results) {
     if (r.error && !r.scenarios) {
@@ -443,9 +448,9 @@ export async function evaluate({ set, targets, names, network }) {
       continue;
     }
     const m = r.matched;
-    const f = r.faults ?? { detected: 0, inconclusive: 0, concealed: 0, injected: 0, distinct_routes: 0 };
+    const f = r.faults ?? { detected: 0, inconclusive: 0, concealed: 0, masked: 0, injected: 0, distinct_routes: 0 };
     console.log(
-      `| ${r.name} | ${r.discovered} · ${r.discovery.reference_operations ?? 'n/a'} | ${r.commands.length} · ${r.lines_by_hand} | ${r.scenarios} | ${r.operations_reached_on_success} of ${r.operations_with_scenarios} | ${m.success} / ${m.expected_error} / ${m.unsettled_error ?? 0} / ${m.unexpected_error} | ${r.inconclusive} | ${r.identical_runs_reporting_a_change} of ${r.identical_runs} | ${f.detected} / ${f.inconclusive} / ${f.concealed} of ${f.injected} (on ${f.distinct_routes} of ${r.routes_answering_json ?? 0} routes) | ${r.seconds_per_run_median} s · ${r.seconds_per_run_max} s · ${r.peak_memory_mb ?? '?'} MB |`,
+      `| ${r.name} | ${r.discovered} · ${r.discovery.reference_operations ?? 'n/a'} | ${r.commands.length} · ${r.lines_by_hand} | ${r.scenarios} | ${r.operations_reached_on_success} of ${r.operations_with_scenarios} | ${m.success} / ${m.expected_error} / ${m.unsettled_error ?? 0} / ${m.unexpected_error} | ${r.inconclusive} | ${r.identical_runs_reporting_a_change} of ${r.identical_runs} | ${f.detected} / ${f.inconclusive} / ${f.masked} / ${f.concealed} of ${f.injected} (on ${f.distinct_routes} of ${r.routes_answering_json ?? 0} routes) | ${r.seconds_per_run_median} s · ${r.seconds_per_run_max} s · ${r.peak_memory_mb ?? '?'} MB |`,
     );
   }
   for (const r of results.filter((r) => r.faults)) {
@@ -460,8 +465,8 @@ export async function evaluate({ set, targets, names, network }) {
     }
     console.log(`  faults by kind: ${Object.entries(r.faults.by_kind).map(([k, v]) => `${k} ${v}`).join(' · ')}; ${r.faults.not_applicable} draws had nothing to act on`);
     const i = r.faults.aimed_at_identity;
-    console.log(`  faults aimed at identifiers and times: ${i.detected} detected, ${i.inconclusive} inconclusive, ${i.concealed} concealed, of ${i.injected}`);
-    for (const miss of r.faults.missed) console.log(`  not detected: ${miss.kind} on ${miss.route}${miss.field ? ` at ${miss.field}` : ''}${miss.inconclusive ? ' (inconclusive)' : ' (CONCEALED: reported unchanged)'}`);
+    console.log(`  faults aimed at identifiers and times: ${i.detected} detected, ${i.inconclusive} inconclusive, ${i.masked} masked, ${i.concealed} concealed, of ${i.injected}`);
+    for (const miss of r.faults.missed) console.log(`  not detected: ${miss.kind} on ${miss.route}${miss.field ? ` at ${miss.field}` : ''}${miss.inconclusive ? ' (inconclusive)' : miss.masked ? ' (masked: the scenario reports a change between identical copies too)' : ' (CONCEALED: reported unchanged)'}`);
     const flaky = Object.entries(r.reported_as_changed_when_identical);
     if (flaky.length) console.log(`  reported as changed between identical copies: ${flaky.slice(0, 12).map(([name, n]) => `${name} (${n} of ${r.identical_runs})`).join('; ')}${flaky.length > 12 ? `; and ${flaky.length - 12} more` : ''}`);
     const n = r.normalized;

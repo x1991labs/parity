@@ -1,0 +1,426 @@
+[
+  {
+    "name": "mealie",
+    "what": "Mealie (Python/FastAPI, OpenAPI 3.1 at /openapi.json, a different bearer token per installation, UUIDs generated per installation). Read-only",
+    "binary_built": "2026-11-28T22:07:42.355Z",
+    "discovered": "OpenAPI at /openapi.json, 285 operations",
+    "init_said": [
+      "Found the OpenAPI description at http://127.0.0.1:61358/openapi.json (285 operations).",
+      "This API uses authentication, and its description was read without credentials. It lists 285 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 3,
+    "notes": [
+      "each installation issues its own token, so the credential is written per environment by hand; reads only"
+    ],
+    "discovery": {
+      "found_operations": 285,
+      "reference_operations": 285
+    },
+    "scenarios": 500,
+    "requests": 1649,
+    "matched": {
+      "success": 163,
+      "expected_error": 30,
+      "unsettled_error": 124,
+      "unexpected_error": 152
+    },
+    "inconclusive": 13,
+    "inconclusive_by_reason": {
+      "identity_unresolved": 12,
+      "auth_rejected": 1
+    },
+    "inconclusive_varies": true,
+    "errors": 10,
+    "normalized": {
+      "clock": 101,
+      "secrets": 0,
+      "address": 0,
+      "identity": 260
+    },
+    "operations_with_scenarios": 126,
+    "operations_reached_on_success": 53,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 10,
+    "reported_as_changed_when_identical": {
+      "GET /api/admin/maintenance · valid request": 9,
+      "GET /api/admin/maintenance · valid request with every optional parameter": 9,
+      "GET /api/admin/maintenance · valid request, seeded sample 1": 9,
+      "GET /api/admin/maintenance · header parameter `accept-language` is an empty string": 9,
+      "GET /api/admin/maintenance/storage · valid request": 10,
+      "GET /api/admin/maintenance/storage · valid request with every optional parameter": 10,
+      "GET /api/admin/maintenance/storage · valid request, seeded sample 1": 10,
+      "GET /api/admin/maintenance/storage · header parameter `accept-language` is an empty string": 10
+    },
+    "seconds_per_run_median": 7.5,
+    "seconds_per_run_max": 8.1,
+    "peak_memory_mb": 37.7,
+    "identity": {
+      "environments": "independent",
+      "basis": "21 resources were found under a different identifier in each environment",
+      "discovery_requests": 60,
+      "mappings": 21,
+      "ambiguous": 2,
+      "conflicts": 0,
+      "unresolved_scenarios": 12
+    },
+    "identity_accuracy": {
+      "known_pairs": 20,
+      "paired_correctly": 20,
+      "paired_wrongly": 0,
+      "not_paired": 0,
+      "paired_beyond_what_the_rig_knows": 1
+    },
+    "faults": {
+      "injected": 21,
+      "detected": 18,
+      "inconclusive": 2,
+      "concealed": 1,
+      "not_applicable": 3,
+      "missed": [
+        {
+          "route": "GET /api/recipes/suggestions",
+          "kind": "shift_time",
+          "field": "$.items[2].recipe.createdAt",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /api/admin/households",
+          "kind": "swap_reference",
+          "field": "$.items[0].id",
+          "inconclusive": 3
+        },
+        {
+          "route": "GET /api/admin/households",
+          "kind": "swap_reference",
+          "field": "$.items[0].id",
+          "inconclusive": 3
+        }
+      ],
+      "distinct_routes": 16,
+      "by_kind": {
+        "drop_field": "4 of 4",
+        "type_change": "6 of 6",
+        "value_change": "2 of 2",
+        "null_field": "1 of 1",
+        "array_truncate": "0 of 0",
+        "status_change": "2 of 2",
+        "swap_reference": "2 of 4",
+        "fresh_identifier": "1 of 1",
+        "shift_time": "0 of 1"
+      },
+      "aimed_at_identity": {
+        "injected": 6,
+        "detected": 3,
+        "inconclusive": 2,
+        "concealed": 1
+      }
+    },
+    "routes_answering_json": 47
+  },
+  {
+    "name": "vikunja",
+    "what": "Vikunja (Go/Echo, Swagger 2 with a base path at /api/v1/docs.json, sign-in returns a JWT, numeric identifiers, nested resources). Read-only",
+    "binary_built": "2026-11-28T22:07:42.355Z",
+    "discovered": "OpenAPI at /api/v2/openapi.json, 214 operations",
+    "init_said": [
+      "Found the OpenAPI description at http://127.0.0.1:51756/api/v2/openapi.json (214 operations).",
+      "This API uses authentication, and its description was read without credentials. It lists 214 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 3,
+    "notes": [
+      "a token per installation, written by hand; reads only"
+    ],
+    "discovery": {
+      "found_operations": 214,
+      "reference_operations": 172
+    },
+    "scenarios": 500,
+    "requests": 1620,
+    "matched": {
+      "success": 487,
+      "expected_error": 0,
+      "unsettled_error": 3,
+      "unexpected_error": 10
+    },
+    "inconclusive": 0,
+    "inconclusive_by_reason": {},
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {
+      "clock": 0,
+      "secrets": 0,
+      "address": 486
+    },
+    "operations_with_scenarios": 74,
+    "operations_reached_on_success": 74,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 0.2,
+    "seconds_per_run_max": 0.3,
+    "peak_memory_mb": 36.4,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (0 identical in both)",
+      "discovery_requests": 60,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "faults": {
+      "injected": 0,
+      "detected": 0,
+      "inconclusive": 0,
+      "concealed": 0,
+      "not_applicable": 0,
+      "missed": [],
+      "distinct_routes": 0,
+      "by_kind": {
+        "drop_field": "0 of 0",
+        "type_change": "0 of 0",
+        "value_change": "0 of 0",
+        "null_field": "0 of 0",
+        "array_truncate": "0 of 0",
+        "status_change": "0 of 0",
+        "swap_reference": "0 of 0",
+        "fresh_identifier": "0 of 0",
+        "shift_time": "0 of 0"
+      },
+      "aimed_at_identity": {
+        "injected": 0,
+        "detected": 0,
+        "inconclusive": 0,
+        "concealed": 0
+      }
+    },
+    "routes_answering_json": 0
+  },
+  {
+    "name": "gotify",
+    "what": "Gotify (Go/Gin, Swagger 2 served at /swagger as text/plain, HTTP Basic, secrets generated per installation). Reads and writes, as `parity init` leaves it",
+    "binary_built": "2026-11-28T22:07:42.355Z",
+    "discovered": "Swagger 2 at /swagger, 42 operations",
+    "init_said": [
+      "Found the Swagger 2 description at http://127.0.0.1:51950/swagger (42 operations).",
+      "This API uses authentication, and its description was read without credentials. It lists 42 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 2,
+    "notes": [],
+    "discovery": {
+      "found_operations": 42,
+      "reference_operations": 42
+    },
+    "scenarios": 324,
+    "requests": 840,
+    "matched": {
+      "success": 34,
+      "expected_error": 58,
+      "unsettled_error": 93,
+      "unexpected_error": 12
+    },
+    "inconclusive": 127,
+    "inconclusive_by_reason": {
+      "expectation_unmet": 43,
+      "auth_rejected": 84
+    },
+    "inconclusive_varies": true,
+    "errors": 0,
+    "normalized": {
+      "clock": 21,
+      "secrets": 11,
+      "address": 0
+    },
+    "operations_with_scenarios": 42,
+    "operations_reached_on_success": 16,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 14.1,
+    "seconds_per_run_max": 19.4,
+    "peak_memory_mb": 23.6,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (4 identical in both)",
+      "discovery_requests": 19,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "faults": {
+      "injected": 4,
+      "detected": 4,
+      "inconclusive": 0,
+      "concealed": 0,
+      "not_applicable": 20,
+      "missed": [],
+      "distinct_routes": 3,
+      "by_kind": {
+        "drop_field": "1 of 1",
+        "type_change": "1 of 1",
+        "value_change": "2 of 2",
+        "null_field": "0 of 0",
+        "array_truncate": "0 of 0",
+        "status_change": "0 of 0",
+        "swap_reference": "0 of 0",
+        "fresh_identifier": "0 of 0",
+        "shift_time": "0 of 0"
+      },
+      "aimed_at_identity": {
+        "injected": 0,
+        "detected": 0,
+        "inconclusive": 0,
+        "concealed": 0
+      }
+    },
+    "routes_answering_json": 16
+  },
+  {
+    "name": "meilisearch",
+    "what": "Meilisearch (Rust/Actix, no description served, bearer key, asynchronous tasks and moving statistics). Ten requests written by hand as curl commands",
+    "binary_built": "2026-11-28T22:07:42.355Z",
+    "after": [
+      "+ tests/parity/requests/calls.yaml",
+      "10 scenarios from cURL commands: 10 stand-alone, 0 chained into workflows",
+      "note: credentials were not imported (authorization); set `auth` for each environment instead",
+      "~ parity.yaml  - requests: ./tests/parity/requests/calls.yaml",
+      "0.00 real         0.00 user         0.00 sys",
+      "8273920  maximum resident set size",
+      "0  average shared memory size",
+      "0  average unshared data size"
+    ],
+    "discovered": "not discovered",
+    "init_said": [],
+    "commands": [
+      "parity init --no-discover",
+      "parity import calls.sh",
+      "parity compare"
+    ],
+    "lines_by_hand": 12,
+    "notes": [
+      "no description exists; ten curl commands and the credential were written by hand"
+    ],
+    "discovery": {
+      "found_operations": 0,
+      "reference_operations": null
+    },
+    "scenarios": 10,
+    "requests": 51,
+    "matched": {
+      "success": 8,
+      "expected_error": 0,
+      "unsettled_error": 0,
+      "unexpected_error": 0
+    },
+    "inconclusive": 0,
+    "inconclusive_by_reason": {},
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {
+      "clock": 12,
+      "secrets": 0,
+      "address": 0
+    },
+    "operations_with_scenarios": 10,
+    "operations_reached_on_success": 8,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 10,
+    "reported_as_changed_when_identical": {
+      "GET /tasks": 10,
+      "GET /keys": 10
+    },
+    "seconds_per_run_median": 0,
+    "seconds_per_run_max": 0,
+    "peak_memory_mb": 12.5,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (4 identical in both)",
+      "discovery_requests": 9,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "identity_accuracy": {
+      "known_pairs": 2,
+      "paired_correctly": 0,
+      "paired_wrongly": 0,
+      "not_paired": 2,
+      "paired_beyond_what_the_rig_knows": 0
+    },
+    "faults": {
+      "injected": 19,
+      "detected": 14,
+      "inconclusive": 0,
+      "concealed": 5,
+      "not_applicable": 5,
+      "missed": [
+        {
+          "route": "GET /indexes/movies/documents/2",
+          "kind": "fresh_identifier",
+          "field": "$.id",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /keys",
+          "kind": "drop_field",
+          "field": "$.results[0].updatedAt",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /stats",
+          "kind": "fresh_identifier",
+          "field": "$.indexes.movies.fieldDistribution.id",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /keys",
+          "kind": "type_change",
+          "field": "$.results[0].indexes[0]",
+          "inconclusive": 0
+        },
+        {
+          "route": "GET /keys",
+          "kind": "swap_reference",
+          "field": "$.results[1].uid",
+          "inconclusive": 0
+        }
+      ],
+      "distinct_routes": 7,
+      "by_kind": {
+        "drop_field": "3 of 4",
+        "type_change": "2 of 3",
+        "value_change": "3 of 3",
+        "null_field": "2 of 2",
+        "array_truncate": "2 of 2",
+        "status_change": "0 of 0",
+        "swap_reference": "0 of 1",
+        "fresh_identifier": "1 of 3",
+        "shift_time": "1 of 1"
+      },
+      "aimed_at_identity": {
+        "injected": 5,
+        "detected": 2,
+        "inconclusive": 0,
+        "concealed": 3
+      }
+    },
+    "routes_answering_json": 10
+  }
+]
