@@ -177,7 +177,9 @@ pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], aut
             text.push_str(&format!("    auth:\n      bearer: ${{{token}}}\n"));
         }
     }
-    text.push_str("execution:\n  nondeterminism_check: \"off\"\n  concurrency: 1\nsources:\n  - requests:\n");
+    // Replays and the reads made to establish identity are switched off so that the number of
+    // requests in a test is exactly the number of requests it lists.
+    text.push_str("identity:\n  discover: 0\nexecution:\n  nondeterminism_check: \"off\"\n  concurrency: 1\nsources:\n  - requests:\n");
     for (index, path) in paths.iter().enumerate() {
         text.push_str(&format!("      - {{name: request-{index}, path: {path}}}\n"));
     }
