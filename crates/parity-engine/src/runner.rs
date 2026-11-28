@@ -242,6 +242,17 @@ pub async fn run<T: Transport>(
     let cancelled = cancel.is_cancelled();
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
+    let mut policy = policy;
+    let pages = scenarios
+        .iter()
+        .filter(|s| s.reason_code == Some(ReasonCode::NotTheOperation))
+        .count();
+    if pages > 0 {
+        policy.warnings.push(format!(
+            "{pages} of {} scenarios were answered with a web page where the description says JSON, by both environments: those operations were not reached. The API is probably served under a different path than the requests were sent to",
+            scenarios.len()
+        ));
+    }
     let report = Report {
         schema: REPORT_SCHEMA.to_string(),
         run: RunInfo {
@@ -363,6 +374,7 @@ async fn discover_identity<T: Transport>(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
+        promises_json: false,
     };
     for (index, rule) in settings.resources.iter().enumerate() {
         let context = format!("identity.resources[{index}]");
@@ -1037,6 +1049,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                 comparison: None,
                 expect_status: None,
                 assertions: Vec::new(),
+                promises_json: false,
             };
             let mut observed: [Option<Observed>; 2] = [None, None];
             for (slot, (side, env, transport_side)) in [
@@ -1720,6 +1733,33 @@ async fn execute_step<T: Transport>(
             Some(Abort {
                 outcome: Outcome::Inconclusive,
                 code: ReasonCode::CredentialsRejected,
+                message,
+            }),
+        );
+    }
+
+    // A page where the description says JSON. Servers that also host a web application answer
+    // any address they do not know with its front page and a 200, so two identical pages say
+    // that the address is wrong (a base path, usually), and nothing about the operation.
+    let page = |observed: &Observed| {
+        (200..300).contains(&observed.status)
+            && matches!(observed.body, ObservedBody::Text(_))
+            && observed
+                .header("content-type")
+                .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+    };
+    if step.promises_json && step.expect_status.is_none() && page(&observed_b) && page(&observed_c) {
+        let message = format!(
+            "Step `{}` was answered by both environments with a web page (`text/html`), where the description says this operation returns JSON. That is what a server does with an address it has no operation for, so the operation was not exercised. Check that the environment URLs and the description's base path (`base_path` on the source) lead to the API.",
+            step.name
+        );
+        result.outcome = Outcome::Inconclusive;
+        result.reason = Some(message.clone());
+        return done(
+            result,
+            Some(Abort {
+                outcome: Outcome::Inconclusive,
+                code: ReasonCode::NotTheOperation,
                 message,
             }),
         );

@@ -3,13 +3,46 @@
 // descriptions at the root address and behind credentials) was then fixed, so they can no
 // longer say anything about applications nobody has tuned against. They stay as regression
 // examples: a change that makes them worse is a regression.
+//
+// Vikunja joined them on 28 November 2026, hours after entering the second held-out set. It
+// publishes `servers: [{ url: /api/v2 }]`; the engine ignored that, every request went to an
+// address the API does not have, the server answered each with its web application's front
+// page, and 487 scenarios were reported as unchanged on success. Both halves were fixed (the
+// base path, and a web page where JSON was promised), so Vikunja is retired from the held-out
+// set and Homebox replaced it there.
 import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { docker, sleep, waitFor, insertAfter, DNS } from './harness.mjs';
 
+const json = async (url, { method = 'GET', headers = {}, body } = {}) => {
+  const res = await fetch(url, { method, headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+
+// ───────────────────────────── vikunja ─────────────────────────────
+
+const vikunja = {
+  tokens: {},
+  async prepare(base) {
+    await json(`${base}/api/v1/register`, { method: 'POST', body: { username: 'ada', email: 'ada@example.com', password: 'Heldout-pass-12345' } });
+    const { token } = await json(`${base}/api/v1/login`, { method: 'POST', body: { username: 'ada', password: 'Heldout-pass-12345' } });
+    if (!token) throw new Error(`${base} did not sign in`);
+    const auth = { authorization: `Bearer ${token}` };
+    const project = await json(`${base}/api/v1/projects`, { method: 'PUT', headers: auth, body: { title: 'Launch', description: 'Things to do before launch' } });
+    for (const title of ['Write the docs', 'Sign the release', 'Invite a tester', 'Publish']) await json(`${base}/api/v1/projects/${project.id}/tasks`, { method: 'PUT', headers: auth, body: { title } });
+    for (const title of ['urgent', 'blocked']) await json(`${base}/api/v1/labels`, { method: 'PUT', headers: auth, body: { title, hex_color: 'e8e8e8' } });
+    return token;
+  },
+};
+
 // ───────────────────────────── the applications ─────────────────────────────
 
-export const NAMES = ['pho-directus-a', 'pho-directus-b', 'pho-pg', 'pho-pgrst-a', 'pho-pgrst-b', 'pho-httpbin-a', 'pho-httpbin-b'];
+export const NAMES = ['pho-directus-a', 'pho-directus-b', 'pho-pg', 'pho-pgrst-a', 'pho-pgrst-b', 'pho-httpbin-a', 'pho-httpbin-b', 'ph2-vikunja-a', 'ph2-vikunja-b'];
 export const NETWORK = 'pho-net';
 export const TARGETS = [
   {
@@ -176,6 +209,42 @@ export const TARGETS = [
         steps.notes.push('description not discovered (/spec.json is not a location it tries)');
       }
       steps.commands.push('parity compare');
+      return steps;
+    },
+  },
+  {
+    name: 'vikunja',
+    what: 'Vikunja (Go/Echo, Swagger 2 with a base path at /api/v1/docs.json, sign-in returns a JWT, numeric identifiers, nested resources). Read-only',
+    async start() {
+      const run = (name, port) =>
+        docker('run', '-d', ...DNS, '--name', name, '--user', '0', '-p', `127.0.0.1:${port}:3456`, '-e', 'VIKUNJA_SERVICE_SECRET=heldout-secret-0123456789', '-e', `VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:${port}`,
+          '-e', 'VIKUNJA_DATABASE_TYPE=sqlite', '-e', 'VIKUNJA_DATABASE_PATH=/tmp/vikunja.db', '-e', 'VIKUNJA_FILES_BASEPATH=/tmp/files', 'vikunja/vikunja:latest');
+      run('ph2-vikunja-a', 18911);
+      run('ph2-vikunja-b', 18912);
+      const bases = ['http://127.0.0.1:18911', 'http://127.0.0.1:18912'];
+      for (const base of bases) await waitFor(`${base}/api/v1/info`);
+      for (const [i, base] of bases.entries()) vikunja.tokens[i === 0 ? 'VIKUNJA_TOKEN_BASELINE' : 'VIKUNJA_TOKEN_CANDIDATE'] = await vikunja.prepare(base);
+      return bases;
+    },
+    credentials: () => vikunja.tokens,
+    reference: async (base) => (await fetch(`${base}/api/v2/openapi.json`)).text(),
+    async onboard(dir, urls, init) {
+      const steps = { commands: ['parity init'], lines: 0, notes: [] };
+      const file = path.join(dir, 'parity.yaml');
+      insertAfter(file, `    url: ${urls.baseline}\n`, '    auth: { bearer: "${VIKUNJA_TOKEN_BASELINE}" }\n');
+      insertAfter(file, `    url: ${urls.candidate}\n`, '    auth: { bearer: "${VIKUNJA_TOKEN_CANDIDATE}" }\n');
+      steps.lines += 2;
+      if (!/Found the/.test(init.out)) {
+        writeFileSync(path.join(dir, 'openapi.json'), await (await fetch(`${urls.baseline}/api/v1/docs.json`)).text());
+        steps.commands.push('curl $BASELINE/api/v1/docs.json > openapi.json');
+        insertAfter(file, 'sources:\n', '  - openapi: ./openapi.json\n');
+        steps.lines += 1;
+        steps.notes.push('description not discovered (/api/v1/docs.json)');
+      }
+      insertAfter(file, 'generation:\n', '  methods: [GET]\n');
+      steps.lines += 1;
+      steps.commands.push('parity compare');
+      steps.notes.push('a token per installation, written by hand; reads only');
       return steps;
     },
   },

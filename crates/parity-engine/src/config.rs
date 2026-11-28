@@ -240,6 +240,11 @@ pub struct SourceSpec {
     /// Comparison rules for every scenario from this source (scenario rules still apply on top).
     #[serde(default)]
     pub compare: Option<ComparisonOverride>,
+    /// For an OpenAPI or Swagger description: the path every operation is served under
+    /// (`/api/v2`). Taken from the description's `servers` or `basePath` when absent; set it
+    /// to `""` to send the paths exactly as the description writes them.
+    #[serde(default)]
+    pub base_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

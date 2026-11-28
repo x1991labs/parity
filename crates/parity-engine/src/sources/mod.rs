@@ -93,6 +93,41 @@ pub fn workflow_roots(config: &Config) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+fn normalise_base_path(raw: &str) -> String {
+    let path = if raw.starts_with('/') || raw.is_empty() {
+        raw.to_string()
+    } else {
+        match url::Url::parse(raw) {
+            Ok(parsed) => parsed.path().to_string(),
+            Err(_) => format!("/{raw}"),
+        }
+    };
+    path.trim_end_matches('/').to_string()
+}
+
+/// The path an OpenAPI 3 description says its operations are served under: the path of the
+/// first entry of `servers`, with its variables at their defaults.
+/// `None` when it declares none, or one that cannot be resolved.
+pub fn declared_base_path(document: &Value) -> Option<String> {
+    // Swagger 2's `basePath` is already folded into the paths when the document is converted.
+    if document.get("swagger").is_some() {
+        return None;
+    }
+    let server = document.get("servers")?.as_array()?.first()?;
+    let mut url = server.get("url")?.as_str()?.to_string();
+    if let Some(variables) = server.get("variables").and_then(Value::as_object) {
+        for (name, variable) in variables {
+            if let Some(default) = variable.get("default").and_then(Value::as_str) {
+                url = url.replace(&format!("{{{name}}}"), default);
+            }
+        }
+    }
+    if url.contains('{') {
+        return None;
+    }
+    Some(normalise_base_path(&url)).filter(|b| !b.is_empty())
+}
+
 fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String, Vec<Scenario>, Vec<String>), ConfigError> {
     let filter = openapi::Filter {
         include: spec.include.clone(),
@@ -103,18 +138,64 @@ fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String
         let path = config.resolve_path(file);
         let label = display(config, &path);
         let mut document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        let declared = declared_base_path(&document);
         if document.get("swagger").is_some() {
             // Swagger 2 is read through the same generator, after conversion.
             document = import::swagger2_to_openapi3(document).map_err(|e| e.in_file(&path))?;
         }
         let document = openapi::bundle(document, &path).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
-        let scenarios = openapi::generate(&document, &label, &config.generation, &filter, &spec.tags).map_err(|e| {
+        let mut scenarios = openapi::generate(&document, &label, &config.generation, &filter, &spec.tags).map_err(|e| {
             if e.file.is_none() {
                 e.in_file(&path)
             } else {
                 e
             }
         })?;
+        // A description's paths are relative to the address it says the API is served at.
+        // `/projects` under `servers: [{ url: /api/v2 }]` is `/api/v2/projects`.
+        let base = match &spec.base_path {
+            Some(explicit) => normalise_base_path(explicit),
+            None => declared.clone().unwrap_or_default(),
+        };
+        if !base.is_empty() {
+            let included = |url: &str| {
+                url::Url::parse(url)
+                    .map(|u| u.path().trim_end_matches('/').ends_with(base.as_str()))
+                    .unwrap_or(false)
+            };
+            let (in_baseline, in_candidate) = (
+                included(&config.environments.baseline.url),
+                included(&config.environments.candidate.url),
+            );
+            if in_baseline != in_candidate {
+                warnings.push(format!(
+                    "{label}: the description is served under `{base}`, which one environment URL ends with and the other does not; requests are sent {} it, as the baseline needs",
+                    if in_baseline { "without adding" } else { "under" }
+                ));
+            }
+            if !in_baseline {
+                for scenario in &mut scenarios {
+                    for step in scenario
+                        .setup
+                        .iter_mut()
+                        .chain(scenario.steps.iter_mut())
+                        .chain(scenario.teardown.iter_mut())
+                    {
+                        step.request.path = format!("{base}{}", step.request.path);
+                    }
+                    for binding in &mut scenario.bindings {
+                        if let Some((method, path)) = binding.collection.split_once(' ') {
+                            binding.collection = format!("{method} {base}{path}");
+                        }
+                    }
+                }
+                if spec.base_path.is_none() {
+                    warnings.push(format!(
+                        "{label}: requests are sent under `{base}`, the base path the description declares. If the API is served elsewhere, set `base_path` on this source (`\"\"` sends the paths as written)"
+                    ));
+                }
+            }
+        }
         if scenarios.is_empty() {
             warnings.push(format!(
                 "{label}: no scenarios were generated (check `include`/`exclude`, `generation.methods` and `generation.variations`)"

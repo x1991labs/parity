@@ -1099,3 +1099,143 @@ async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
         json!(["clock", "secrets", "address", "resource_times"])
     );
 }
+
+// ───────────────────────────── found by the second held-out set (Vikunja) ─────────────────────────────
+
+/// A description's paths are relative to where it says the API is served. Vikunja publishes
+/// `servers: [{ url: /api/v2 }]`; every request was sent without the prefix, the server answered
+/// each with its web application's front page and a 200, and 487 scenarios were reported as
+/// unchanged on success.
+#[test]
+fn a_descriptions_base_path_is_part_of_every_request() {
+    let load = |document: &str, baseline: &str, source_extra: &str| {
+        let dir = scratch(&format!("base-{}", document.len() + baseline.len() + source_extra.len()));
+        std::fs::write(dir.join("openapi.yaml"), document).unwrap();
+        let raw = format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"{baseline}\" }}\n  candidate: {{ url: \"{baseline}\" }}\ngeneration: {{ variations: [valid], random_valid: 0 }}\nsources:\n  - openapi: ./openapi.yaml\n{source_extra}"
+        );
+        let config = Config::parse(&raw, &dir.join("parity.yaml"), dir.clone(), &|_| None).unwrap();
+        parity_engine::sources::load(&config).unwrap()
+    };
+    let paths = |loaded: &parity_engine::sources::Loaded| -> Vec<String> {
+        loaded
+            .scenarios
+            .iter()
+            .flat_map(|s| s.setup.iter().chain(&s.steps).chain(&s.teardown))
+            .map(|step| step.request.path.clone())
+            .collect()
+    };
+    let operations = "paths:\n  /projects:\n    get: { responses: { '200': { description: ok } } }\n    post:\n      requestBody: { content: { application/json: { schema: { type: object, properties: { title: { type: string } } } } } }\n      responses: { '201': { description: created, content: { application/json: { schema: { type: object, properties: { id: { type: integer } } } } } } }\n  /projects/{id}:\n    get:\n      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]\n      responses: { '200': { description: ok } }\n";
+    let three = format!("openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\nservers: [{{ url: /api/v2 }}, {{ url: 'http://elsewhere.test/api/v2' }}]\n{operations}");
+
+    let loaded = load(&three, "http://baseline.test", "");
+    let sent = paths(&loaded);
+    assert!(
+        !sent.is_empty() && sent.iter().all(|p| p.starts_with("/api/v2/projects")),
+        "{sent:?}"
+    );
+    // Including the steps that create a resource first and read it back.
+    assert!(sent.iter().any(|p| p.starts_with("/api/v2/projects/{{")), "{sent:?}");
+    assert!(
+        loaded.warnings.iter().any(|w| w.contains("sent under `/api/v2`")),
+        "it says so: {:?}",
+        loaded.warnings
+    );
+    // Names are still the description's.
+    assert!(loaded
+        .scenarios
+        .iter()
+        .all(|s| s.source.operation.as_deref().is_some_and(|o| !o.contains("/api/v2"))));
+
+    // An environment URL that already includes the base path is not given it twice.
+    let included = paths(&load(&three, "http://baseline.test/api/v2", ""));
+    assert!(included.iter().all(|p| p.starts_with("/projects")), "{included:?}");
+
+    // An absolute server URL, with a variable; and Swagger 2's `basePath`.
+    let absolute = format!(
+        "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\nservers:\n  - url: 'https://{{region}}.example.com/v1/'\n    variables: {{ region: {{ default: eu }} }}\n{operations}"
+    );
+    assert!(paths(&load(&absolute, "http://baseline.test", ""))
+        .iter()
+        .all(|p| p.starts_with("/v1/projects")));
+    let two = "swagger: '2.0'\ninfo: { title: t, version: '1' }\nbasePath: /api/v1\npaths:\n  /projects:\n    get: { responses: { '200': { description: ok } } }\n";
+    assert_eq!(paths(&load(two, "http://baseline.test", "")), ["/api/v1/projects"]);
+
+    // The source can say otherwise.
+    assert!(paths(&load(&three, "http://baseline.test", "    base_path: \"\"\n"))
+        .iter()
+        .all(|p| p.starts_with("/projects")));
+    assert!(paths(&load(&three, "http://baseline.test", "    base_path: /gateway/tasks\n"))
+        .iter()
+        .all(|p| p.starts_with("/gateway/tasks/projects")));
+}
+
+/// Two identical web pages are not two matching API responses. An operation the description
+/// says returns JSON, answered by both sides with `text/html` and a 200, was not exercised.
+#[tokio::test]
+async fn a_web_page_in_place_of_json_is_not_a_match() {
+    struct Pages;
+    impl Transport for Pages {
+        async fn send(&self, _: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+            let (kind, body) = if request.url.ends_with("/health") {
+                ("application/json", "{\"ok\":true}".to_string())
+            } else if request.url.ends_with("/page") {
+                ("text/html", "<html>a real page</html>".to_string())
+            } else {
+                (
+                    "text/html; charset=utf-8",
+                    "<!doctype html><title>App</title><div id=app></div>".to_string(),
+                )
+            };
+            Ok(RawResponse {
+                status: 200,
+                headers: vec![("content-type".into(), kind.into())],
+                body: body.into_bytes(),
+                duration: Duration::from_millis(1),
+            })
+        }
+    }
+    let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+    let json_response = "responses: { '200': { description: ok, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean } } } } } } }";
+    let document = format!(
+        "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /projects:\n    get:\n      {json_response}\n  /tasks:\n    get:\n      {json_response}\n  /health:\n    get:\n      {json_response}\n  /page:\n    get:\n      responses: {{ '200': {{ description: a page, content: {{ text/html: {{ schema: {{ type: string }} }} }} }} }}\n"
+    );
+    let scenarios = generated(&document, &config);
+    let report = run(
+        &config,
+        &scenarios,
+        &Pages,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    let by = |name: &str| report.scenarios.iter().find(|s| s.name.starts_with(name)).unwrap();
+    for name in ["GET /projects", "GET /tasks"] {
+        assert_eq!(by(name).outcome, Outcome::Inconclusive, "{name}");
+        assert_eq!(
+            as_json(&report)["scenarios"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"].as_str().unwrap().starts_with(name))
+                .unwrap()["reason_code"],
+            "not_the_operation"
+        );
+        assert!(by(name).reason.as_deref().unwrap().contains("web page"));
+    }
+    // JSON is JSON, and an operation described as returning a page may return one.
+    assert_eq!(by("GET /health").outcome, Outcome::Unchanged);
+    assert_eq!(by("GET /page").outcome, Outcome::Unchanged);
+    assert_eq!(report.summary.matched.success, 2);
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.contains("2 of 4 scenarios were answered with a web page")),
+        "{:?}",
+        report.policy.warnings
+    );
+}

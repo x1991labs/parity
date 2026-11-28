@@ -782,6 +782,7 @@ fn build_scenario(
     candidate: &Candidate,
     chain: Option<&Chain>,
     existing: Option<&str>,
+    promises_json: bool,
 ) -> Scenario {
     // A request that deliberately breaks the very value a chain would supply keeps its own value.
     let varies = |what: &str| candidate.category != Variation::Valid && candidate.label.contains(what);
@@ -920,6 +921,7 @@ fn build_scenario(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
+        promises_json,
     }];
     steps.extend(after);
     Scenario {
@@ -1015,6 +1017,7 @@ fn plain_step(id: &str, method: &str, path: &str) -> Step {
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
+        promises_json: false,
     }
 }
 
@@ -1146,6 +1149,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
+        promises_json: false,
     });
     if plan_at(plans, "DELETE", &format!("{collection}/{{{param}}}")).is_some() {
         out.teardown.insert(
@@ -1731,6 +1735,7 @@ pub fn generate(
                 candidate,
                 chain.as_ref(),
                 existing.as_deref(),
+                plan.response.is_some(),
             ));
         }
     }

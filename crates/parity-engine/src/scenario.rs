@@ -89,6 +89,9 @@ pub struct Step {
     /// produces one, the scenario is inconclusive rather than "unchanged".
     pub expect_status: Option<Vec<u16>>,
     pub assertions: Vec<Assertion>,
+    /// The description this step was generated from says the operation answers with JSON. A
+    /// web page in its place is not that operation.
+    pub promises_json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -541,6 +544,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
             RawStatusList::Many(v) => v,
         }),
         assertions: build_assertions(raw.assert, &ctx)?,
+        promises_json: false,
     })
 }
 
@@ -651,6 +655,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
                 RawStatusList::Many(v) => v,
             }),
             assertions: build_assertions(raw.assert, &context)?,
+            promises_json: false,
         }],
         teardown: Vec::new(),
         comparison: raw.compare,

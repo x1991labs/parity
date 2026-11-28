@@ -59,6 +59,8 @@ pub enum ReasonCode {
     StatePreparationFailed,
     /// Identifiers differ between the environments and could not be paired.
     IdentityUnresolved,
+    /// Both environments answered with a web page where the description says JSON.
+    NotTheOperation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
