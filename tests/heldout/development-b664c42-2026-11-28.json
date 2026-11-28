@@ -1,0 +1,410 @@
+[
+  {
+    "name": "directus-signed-in",
+    "what": "Directus 11, as a person would now start: `parity init --bearer-env`, which fetches the description with the token. Read-only",
+    "engine_revision": "5db35af",
+    "binary_built": "2026-11-28T22:39:43.696Z",
+    "discovered": "OpenAPI at /server/specs/oas, 126 operations",
+    "init_said": [
+      "Found the OpenAPI description at http://127.0.0.1:64828/server/specs/oas (126 operations).",
+      "Without credentials the server lists 10 operations; with them, 126 operations. The fuller description was saved.",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init --bearer-env DIRECTUS_TOKEN",
+      "parity compare"
+    ],
+    "lines_by_hand": 1,
+    "notes": [
+      "reads only"
+    ],
+    "discovery": {
+      "found_operations": 126,
+      "reference_operations": 126
+    },
+    "scenarios": 392,
+    "requests": 1268,
+    "matched": {
+      "success": 0,
+      "expected_error": 109,
+      "unsettled_error": 208,
+      "unexpected_error": 75
+    },
+    "inconclusive": 0,
+    "inconclusive_by_reason": {},
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 43,
+    "operations_reached_on_success": 0,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 1,
+    "seconds_per_run_max": 1.2,
+    "peak_memory_mb": 26.3,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (0 identical in both)",
+      "discovery_requests": 46,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "identity_accuracy": {
+      "known_pairs": 3,
+      "paired_correctly": 0,
+      "paired_wrongly": 0,
+      "not_paired": 3,
+      "paired_beyond_what_the_rig_knows": 0
+    },
+    "faults": {
+      "injected": 0,
+      "detected": 0,
+      "inconclusive": 0,
+      "concealed": 0,
+      "masked": 0,
+      "not_applicable": 0,
+      "missed": [],
+      "distinct_routes": 0,
+      "by_kind": {
+        "drop_field": "0 of 0",
+        "type_change": "0 of 0",
+        "value_change": "0 of 0",
+        "null_field": "0 of 0",
+        "array_truncate": "0 of 0",
+        "status_change": "0 of 0",
+        "swap_reference": "0 of 0",
+        "fresh_identifier": "0 of 0",
+        "shift_time": "0 of 0"
+      },
+      "aimed_at_identity": {
+        "injected": 0,
+        "detected": 0,
+        "inconclusive": 0,
+        "concealed": 0,
+        "masked": 0
+      }
+    },
+    "routes_answering_json": 0
+  },
+  {
+    "name": "postgrest",
+    "what": "PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes",
+    "engine_revision": "5db35af",
+    "binary_built": "2026-11-28T22:39:43.696Z",
+    "discovered": "Swagger 2 at /, 11 operations",
+    "init_said": [
+      "Found the Swagger 2 description at http://127.0.0.1:65016/ (11 operations).",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 0,
+    "notes": [],
+    "discovery": {
+      "found_operations": 11,
+      "reference_operations": 11
+    },
+    "scenarios": 134,
+    "requests": 334,
+    "matched": {
+      "success": 35,
+      "expected_error": 47,
+      "unsettled_error": 39,
+      "unexpected_error": 13
+    },
+    "inconclusive": 0,
+    "inconclusive_by_reason": {},
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {},
+    "operations_with_scenarios": 11,
+    "operations_reached_on_success": 6,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 0,
+    "reported_as_changed_when_identical": {},
+    "seconds_per_run_median": 0.1,
+    "seconds_per_run_max": 0.1,
+    "peak_memory_mb": 16.4,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (5 identical in both)",
+      "discovery_requests": 6,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "faults": {
+      "injected": 10,
+      "detected": 10,
+      "inconclusive": 0,
+      "concealed": 0,
+      "masked": 0,
+      "not_applicable": 14,
+      "missed": [],
+      "distinct_routes": 2,
+      "by_kind": {
+        "drop_field": "1 of 1",
+        "type_change": "1 of 1",
+        "value_change": "2 of 2",
+        "null_field": "3 of 3",
+        "array_truncate": "0 of 0",
+        "status_change": "3 of 3",
+        "swap_reference": "0 of 0",
+        "fresh_identifier": "0 of 0",
+        "shift_time": "0 of 0"
+      },
+      "aimed_at_identity": {
+        "injected": 0,
+        "detected": 0,
+        "inconclusive": 0,
+        "concealed": 0,
+        "masked": 0
+      }
+    },
+    "routes_answering_json": 3
+  },
+  {
+    "name": "vikunja",
+    "what": "Vikunja (Go/Echo, Swagger 2 with a base path at /api/v1/docs.json, sign-in returns a JWT, numeric identifiers, nested resources). Read-only",
+    "engine_revision": "5db35af",
+    "binary_built": "2026-11-28T22:39:43.696Z",
+    "discovered": "OpenAPI at /api/v2/openapi.json, 214 operations",
+    "init_said": [
+      "Found the OpenAPI description at http://127.0.0.1:49206/api/v2/openapi.json (214 operations).",
+      "This API uses authentication, and its description was read without credentials. It lists 214 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).",
+      "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+    ],
+    "commands": [
+      "parity init",
+      "parity compare"
+    ],
+    "lines_by_hand": 3,
+    "notes": [
+      "a token per installation, written by hand; reads only"
+    ],
+    "discovery": {
+      "found_operations": 214,
+      "reference_operations": 214
+    },
+    "scenarios": 500,
+    "requests": 1625,
+    "matched": {
+      "success": 196,
+      "expected_error": 134,
+      "unsettled_error": 107,
+      "unexpected_error": 46
+    },
+    "inconclusive": 10,
+    "inconclusive_by_reason": {
+      "auth_rejected": 9,
+      "nondeterministic": 1
+    },
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {
+      "clock": 31,
+      "secrets": 0,
+      "address": 440
+    },
+    "operations_with_scenarios": 74,
+    "operations_reached_on_success": 51,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 10,
+    "reported_as_changed_when_identical": {
+      "GET /user/sessions · valid request": 10,
+      "GET /user/sessions · valid request with every optional parameter": 10,
+      "GET /user/sessions · valid request, seeded sample 1": 10,
+      "GET /user/sessions · query parameter `page` at its minimum (1)": 10,
+      "GET /user/sessions · query parameter `per_page` is very large": 10,
+      "GET /user/sessions · query parameter `q` is an empty string": 10,
+      "GET /user/sessions · query parameter `q` sent as a number": 10
+    },
+    "seconds_per_run_median": 0.3,
+    "seconds_per_run_max": 0.3,
+    "peak_memory_mb": 38.5,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (6 identical in both)",
+      "discovery_requests": 60,
+      "mappings": 0,
+      "ambiguous": 2,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "faults": {
+      "injected": 18,
+      "detected": 16,
+      "inconclusive": 0,
+      "concealed": 0,
+      "masked": 2,
+      "not_applicable": 6,
+      "missed": [
+        {
+          "route": "GET /api/v2/user/sessions",
+          "kind": "fresh_identifier",
+          "field": "$.items[0].id",
+          "inconclusive": 0,
+          "masked": 7
+        },
+        {
+          "route": "GET /api/v2/user/sessions",
+          "kind": "status_change",
+          "inconclusive": 0,
+          "masked": 7
+        }
+      ],
+      "distinct_routes": 16,
+      "by_kind": {
+        "drop_field": "2 of 2",
+        "type_change": "2 of 2",
+        "value_change": "4 of 4",
+        "null_field": "5 of 5",
+        "array_truncate": "0 of 0",
+        "status_change": "2 of 3",
+        "swap_reference": "0 of 0",
+        "fresh_identifier": "1 of 2",
+        "shift_time": "0 of 0"
+      },
+      "aimed_at_identity": {
+        "injected": 2,
+        "detected": 1,
+        "inconclusive": 0,
+        "concealed": 0,
+        "masked": 1
+      }
+    },
+    "routes_answering_json": 53
+  },
+  {
+    "name": "meilisearch",
+    "what": "Meilisearch (Rust/Actix, no description served, bearer key, asynchronous tasks and moving statistics). Ten requests written by hand as curl commands",
+    "engine_revision": "5db35af",
+    "binary_built": "2026-11-28T22:39:43.696Z",
+    "after": [
+      "+ tests/parity/requests/calls.yaml",
+      "10 scenarios from cURL commands: 10 stand-alone, 0 chained into workflows",
+      "note: credentials were not imported (authorization); set `auth` for each environment instead",
+      "~ parity.yaml  - requests: ./tests/parity/requests/calls.yaml",
+      "0.00 real         0.00 user         0.00 sys",
+      "8339456  maximum resident set size",
+      "0  average shared memory size",
+      "0  average unshared data size"
+    ],
+    "discovered": "not discovered",
+    "init_said": [],
+    "commands": [
+      "parity init --no-discover",
+      "parity import calls.sh",
+      "parity compare"
+    ],
+    "lines_by_hand": 12,
+    "notes": [
+      "no description exists; ten curl commands and the credential were written by hand"
+    ],
+    "discovery": {
+      "found_operations": 0,
+      "reference_operations": null
+    },
+    "scenarios": 10,
+    "requests": 51,
+    "matched": {
+      "success": 8,
+      "expected_error": 0,
+      "unsettled_error": 0,
+      "unexpected_error": 0
+    },
+    "inconclusive": 0,
+    "inconclusive_by_reason": {},
+    "inconclusive_varies": false,
+    "errors": 0,
+    "normalized": {
+      "clock": 12,
+      "secrets": 0,
+      "address": 0
+    },
+    "operations_with_scenarios": 10,
+    "operations_reached_on_success": 8,
+    "identical_runs": 10,
+    "identical_runs_reporting_a_change": 10,
+    "reported_as_changed_when_identical": {
+      "GET /tasks": 10,
+      "GET /keys": 10
+    },
+    "seconds_per_run_median": 0,
+    "seconds_per_run_max": 0,
+    "peak_memory_mb": 12.5,
+    "identity": {
+      "environments": "shared",
+      "basis": "no resource was found under a different identifier in each environment (4 identical in both)",
+      "discovery_requests": 9,
+      "mappings": 0,
+      "ambiguous": 0,
+      "conflicts": 0,
+      "unresolved_scenarios": 0
+    },
+    "identity_accuracy": {
+      "known_pairs": 2,
+      "paired_correctly": 0,
+      "paired_wrongly": 0,
+      "not_paired": 2,
+      "paired_beyond_what_the_rig_knows": 0
+    },
+    "faults": {
+      "injected": 19,
+      "detected": 16,
+      "inconclusive": 0,
+      "concealed": 0,
+      "masked": 3,
+      "not_applicable": 5,
+      "missed": [
+        {
+          "route": "GET /keys",
+          "kind": "drop_field",
+          "field": "$.results[0].updatedAt",
+          "inconclusive": 0,
+          "masked": 1
+        },
+        {
+          "route": "GET /keys",
+          "kind": "type_change",
+          "field": "$.results[0].indexes[0]",
+          "inconclusive": 0,
+          "masked": 1
+        },
+        {
+          "route": "GET /keys",
+          "kind": "swap_reference",
+          "field": "$.results[1].uid",
+          "inconclusive": 0,
+          "masked": 1
+        }
+      ],
+      "distinct_routes": 7,
+      "by_kind": {
+        "drop_field": "3 of 4",
+        "type_change": "2 of 3",
+        "value_change": "3 of 3",
+        "null_field": "2 of 2",
+        "array_truncate": "2 of 2",
+        "status_change": "0 of 0",
+        "swap_reference": "0 of 1",
+        "fresh_identifier": "3 of 3",
+        "shift_time": "1 of 1"
+      },
+      "aimed_at_identity": {
+        "injected": 5,
+        "detected": 4,
+        "inconclusive": 0,
+        "concealed": 0,
+        "masked": 1
+      }
+    },
+    "routes_answering_json": 10
+  }
+]
