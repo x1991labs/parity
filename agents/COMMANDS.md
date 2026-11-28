@@ -18,6 +18,25 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+## Managed-execution executor
+
+```bash
+cargo test -p parity-executor                 # unit, egress guard, whole runs, outbound polling
+```
+
+Local only: every server is on loopback, IPv4 and IPv6 (`::1` must exist), and `lsof` and `ps`
+are used by two tests. The polling tests take about ten seconds. To check that a build without
+the test hooks ignores them (makes one DNS query for a name that does not exist):
+
+```bash
+cargo build -p parity-executor --target-dir target/prod-check
+PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
+  cargo test -p parity-executor --test executor -- --ignored a_production_build
+```
+
+Settings: `crates/parity-executor/.env.example`. Do not run `parity-executor serve` against
+anything but a local stand-in; nothing is provisioned.
+
 ## End to end (real binary against the example API)
 
 ```bash

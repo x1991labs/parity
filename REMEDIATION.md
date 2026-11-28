@@ -309,7 +309,47 @@ that documentation cannot replace; §14 is the decision summary; §15 is the bro
 Finding that decides the shape: nothing on Cloudflare is documented to connect to the address that
 was validated, and the runtime rejects a caller-chosen TLS server name. The recommended path is the
 native engine in a small hardened executor outside Cloudflare (about $6–10 a month), which **needs
-approval to provision**. No code has been written. No customer-controlled destination is reachable.
+approval to provision**. No customer-controlled destination is reachable.
+
+### The executor, implemented locally (28 November 2026)
+
+`crates/parity-executor`, a library and a binary. **Nothing is provisioned, deployed or reachable;**
+every test below ran on a developer machine against servers on loopback. Design, wire format and
+the test-by-test evidence: [`infra/executor/ARCHITECTURE.md`](./infra/executor/ARCHITECTURE.md).
+"Done" here means the executor's code has the property and an executed test shows it. No row is
+"Verified": that needs the deployed host, and the gates of `MANAGED_EXECUTION.md` §12 remain open.
+
+| ID | Item | Evidence (tests in `crates/parity-executor`) | Status |
+|---|---|---|---|
+| M1 | Authorised destinations: exact scheme, host and port from the signed job, with expiry, per environment | `destination::*` (13), `guard::requests_outside_the_authorised_scope_are_not_sent`, `guard::a_verification_that_expires_during_a_run_stops_requests`, `executor::a_tenant_cannot_target_a_host_its_job_does_not_list` | Done |
+| M2 | The address validated is the address connected to; forbidden ranges refused in IPv4 and IPv6, including mapped, NAT64, 6to4 and Teredo forms; a mixed answer is refused whole | `netpolicy::*` (8), `resolve::*` (6), `guard::a_request_goes_to_the_validated_address_with_the_original_host_name`, `guard::a_public_name_resolving_to_each_forbidden_range_sends_nothing`, `guard::a_name_with_a_public_and_a_private_address_is_refused_whole`, `guard::https_connects_to_the_validated_address_and_speaks_tls_for_the_original_name` | Done |
+| M3 | DNS rebinding: a name that answers public then private never causes a connection to the private address | `guard::dns_rebinding_*` (four: IPv4, IPv6, private first, HTTPS), `executor::dns_rebinding_through_the_whole_executor_never_reaches_the_private_address`. With the address policy removed the tests fail (checked once by hand) | Done |
+| M4 | Redirects are compared, never followed; a follow-up request meets every check again | `guard::a_redirect_to_a_private_address_is_returned_as_a_response_and_not_followed`, `executor::a_redirect_to_the_metadata_address_is_compared_and_never_followed` | Done |
+| M5 | Address literals in every spelling, credentials in the URL, other schemes, unverified ports, foreign `Host` headers and environment proxies are refused | `destination::refuses_*`, `guard::an_address_literal_bypasses_no_check_because_it_is_never_sent`, `guard::a_host_header_naming_another_site_is_not_sent`, `guard::proxy_settings_in_the_environment_are_ignored` | Done |
+| M6 | Signed dispatch: Ed25519 envelopes, pinned keys, expiry, replay protection across restarts, signed cancellation | `job::*` (13), `executor::forged_replayed_and_misaddressed_jobs_start_nothing` | Done |
+| M7 | Outbound-only polling: no listening socket; executor requests signed; forged jobs rejected; lost control plane cancels runs | `polling::*` (6), against a local stand-in for the control plane | Done (the real control plane is not built) |
+| M8 | Credentials sealed to the executor; one process per run with an empty environment and its own directory; nothing in arguments, environment, files, logs, result or report | `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else`, `executor::the_run_process_starts_with_an_empty_environment`, `executor::a_job_whose_credentials_were_sealed_for_another_job_is_refused`, `job::credentials_*` | Done |
+| M9 | Tenant isolation: two tenants at once share nothing; the result's tenant comes from the signed job only | `executor::two_tenants_running_at_once_share_nothing`, `executor::nothing_a_run_process_prints_can_change_the_tenant_of_its_result` | Done |
+| M10 | Limits: duration, requests, response size, total bytes, scenarios, concurrency, pacing; capped by the executor; each named when exceeded | `limits::*` (5), `executor::the_time_limit_…`, `executor::the_request_limit_…`, `executor::a_plan_over_the_scenario_limit_…`, `executor::an_oversized_response_…`, `executor::a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit` | Done |
+| M11 | Cancellation stops the run process promptly, with a partial report; a process that ignores it is killed | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `executor::a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `polling::a_cancellation_is_delivered_by_the_poll_that_is_already_open` | Done |
+| M12 | Runner time measured from process start to exit, queue time excluded; executor faults flagged and not billable | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `executor::a_run_process_that_dies_is_the_executors_fault_and_is_not_billed` | Done |
+| M13 | A managed plan cannot run commands, read files outside the job, read the environment, raise its limits or allow its own writes | `child::*` (7) | Done |
+| M14 | A production build contains no test hook | `executor::a_production_build_has_no_test_hooks` (run on purpose against a build without the feature; see ARCHITECTURE.md §6) | Done |
+| M15 | Host firewall per user, service hardening, no inbound ports | `infra/executor/nftables.conf`, `infra/executor/parity-executor.service`: **design only, not run on any host** | Open |
+| M16 | Gates G1–G9 and tests T4, T8 on the deployed executor | Mapped in ARCHITECTURE.md §6.2–6.3. None can pass without a host | Needs owner (provisioning) |
+| M17 | Control plane: host verification, queue, signing and sealing, leases, kill switch, metering | Not built. The stand-in in `tests/support/control_plane.rs` is for tests only | Open |
+
+Evidence (28 November 2026, macOS, Rust 1.100.1): `cargo test -p parity-executor` 107 passed, 1
+ignored (M14, then run on purpose: passed); `cargo test --workspace`, `cargo fmt --all -- --check`
+and `cargo clippy --workspace --all-targets -- -D warnings` clean. Not run: anything on Linux, the
+firewall, the service unit, the separate run user, the conformance suite through the executor,
+load, a build with Rust 1.80.
+
+Found while building it: the engine classified a TLS certificate-name failure as "host name could
+not be resolved" (its message contains `DnsName`); fixed in `transport.rs` and covered by
+`guard::https_connects_to_the_validated_address_and_speaks_tls_for_the_original_name`. Thirteen
+places where the implementation departs from, or needs a decision on, the specification are listed
+in ARCHITECTURE.md §7.
 
 Commercial update (28 November 2026): §8, §10 and §14 of the specification now follow
 `docs/reference/entitlements.md`. Free has no general-purpose managed execution; usage is billed

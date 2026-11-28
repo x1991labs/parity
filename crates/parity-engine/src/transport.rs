@@ -69,9 +69,14 @@ pub struct HttpOptions {
     pub connect_retries: u32,
 }
 
+/// Called with the peer address of the connection a response arrived on, before the
+/// response is read. Returning an error discards the response.
+pub type ConnectionCheck = dyn Fn(Option<std::net::SocketAddr>) -> Result<(), TransportError> + Send + Sync;
+
 pub struct HttpTransport {
     client: reqwest::Client,
     options: HttpOptions,
+    connection_check: Option<Box<ConnectionCheck>>,
 }
 
 impl HttpTransport {
@@ -83,7 +88,23 @@ impl HttpTransport {
             .user_agent(concat!("parity/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("cannot initialise the HTTP client: {e}"))?;
-        Ok(HttpTransport { client, options })
+        Ok(Self::with_client(client, options))
+    }
+
+    /// The same request handling over a client the caller configured (its own resolver, for
+    /// instance). The caller is responsible for disabling redirects on it.
+    pub fn with_client(client: reqwest::Client, options: HttpOptions) -> Self {
+        HttpTransport {
+            client,
+            options,
+            connection_check: None,
+        }
+    }
+
+    /// Verifies the peer address of every response's connection before the response is used.
+    pub fn with_connection_check(mut self, check: Box<ConnectionCheck>) -> Self {
+        self.connection_check = Some(check);
+        self
     }
 
     async fn attempt(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
@@ -104,6 +125,9 @@ impl HttpTransport {
         let started = Instant::now();
         let exchange = async {
             let mut response = builder.send().await.map_err(classify)?;
+            if let Some(check) = &self.connection_check {
+                check(response.remote_addr())?;
+            }
             let status = response.status().as_u16();
             let headers: Vec<(String, String)> = response
                 .headers()
@@ -159,7 +183,9 @@ fn classify(error: reqwest::Error) -> TransportError {
     let all = chain.join(": ").to_ascii_lowercase();
     let (kind, message) = if error.is_timeout() {
         (TransportErrorKind::Timeout, "timed out".to_string())
-    } else if all.contains("dns")
+    // "dns error" is the connector's own wording. A bare "dns" also matches a TLS failure,
+    // whose message names the certificate's `DnsName`.
+    } else if all.contains("dns error")
         || all.contains("failed to lookup")
         || all.contains("name or service not known")
         || all.contains("nodename nor servname")

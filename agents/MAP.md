@@ -6,6 +6,7 @@
 |---|---|
 | `crates/parity-engine/src/` | The engine (library). See below. |
 | `crates/parity-cli/src/` | `main.rs` (commands, flags, exit codes), `ui.rs` (terminal output), `init.rs`. |
+| `crates/parity-executor/` | Managed-execution executor (library + `parity-executor` binary): egress guard, signed jobs, one process per run, outbound polling. Local only, not deployed. Design and evidence: `infra/executor/ARCHITECTURE.md`. |
 | `action/` | `action.yml` (composite), `install.sh` (verified download or `parity-path`), `run.sh`. |
 | `examples/shop-api/` | `server.mjs` (two behaviours, `CHANGES` lists the seeded differences), `parity.yaml`, `openapi.yaml`, `tests/parity/*.yaml`, `tests/requests.yaml`. |
 | `tests/e2e/parity.test.mjs` | End-to-end tests driving the real binary. |

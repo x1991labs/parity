@@ -1,0 +1,46 @@
+[package]
+name = "parity-executor"
+description = "Managed-execution executor for Parity: runs the native engine for signed jobs behind an egress guard."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "parity-executor"
+path = "src/main.rs"
+
+[features]
+# Compiles in the hooks the local test-suite needs to reach servers on loopback (a static
+# resolver, addresses to treat as public, an extra TLS root). A build with this feature is NOT
+# a production build: `parity-executor self-check` fails on it, and the service unit runs
+# self-check before starting. Never enable it in a release build.
+test-hooks = []
+
+[dependencies]
+base64 = "0.23.1"
+crypto_box = { version = "0.9.1", features = ["seal"] }
+ed25519-dalek = "2.2.0"
+getrandom = "0.3.4"
+hex = "0.4.3"
+parity-engine = { path = "../parity-engine" }
+reqwest = { version = "0.13.3", default-features = false, features = ["rustls", "gzip"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.10.9"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "io-std", "process", "signal"] }
+tokio-util = "0.7.19"
+url = "2.5.9"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+parity-executor = { path = ".", features = ["test-hooks"] }
+rcgen = { version = "0.14.7", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }

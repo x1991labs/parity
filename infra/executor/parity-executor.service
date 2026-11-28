@@ -1,0 +1,91 @@
+# parity-executor: systemd unit. DESIGN ONLY.
+#
+#   NOT YET RUN ON A REAL HOST. Written on macOS. It has not been loaded by systemd, checked
+#   with `systemd-analyze verify` or `systemd-analyze security`, or run. Directives that turn
+#   out to break the service on the chosen image must be fixed there and recorded here.
+#
+# Assumes:
+#   /usr/local/bin/parity-executor       a build WITHOUT the test-hooks feature
+#   /etc/parity-executor/env             the variables of crates/parity-executor/.env.example
+#   /etc/parity-executor/*.key           0400, owned by parity-executor
+#   users parity-executor and parity-run; parity-executor is a member of group parity-run
+#   infra/executor/nftables.conf loaded before this unit starts
+#
+# There is no socket unit and no listening port: the executor only makes outbound connections.
+
+[Unit]
+Description=Parity managed-execution executor
+After=network-online.target nftables.service
+Wants=network-online.target
+Requires=nftables.service
+
+[Service]
+Type=exec
+User=parity-executor
+Group=parity-executor
+SupplementaryGroups=parity-run
+EnvironmentFile=/etc/parity-executor/env
+
+# Refuses to start a build that contains the loopback test hooks, an incomplete
+# configuration, or an empty list of the machine's own addresses.
+ExecStartPre=/usr/local/bin/parity-executor self-check
+ExecStart=/usr/local/bin/parity-executor serve
+Restart=on-failure
+RestartSec=5
+# SIGTERM: runs are cancelled, their results delivered, then the process exits.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+# Per-run directories live on a memory-backed file system and vanish with the service.
+RuntimeDirectory=parity-executor
+RuntimeDirectoryMode=0750
+Environment=PARITY_EXECUTOR_WORK_DIR=/run/parity-executor
+
+# Only what is needed to start run processes as parity-run.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+
+# Resources for the supervisor and at most two runs together (an e2-micro has 1 GB).
+MemoryMax=768M
+MemorySwapMax=0
+TasksMax=256
+CPUQuota=150%
+LimitNOFILE=4096
+# Credentials are held in memory: never write a core file.
+LimitCORE=0
+
+# A second egress filter, enforced by the kernel on this unit's control group, independent
+# of the code and of nftables. IPAddressAllow wins over IPAddressDeny, so only the local stub
+# resolver is allowed back in; use it (not 169.254.169.254) as the resolver with this unit.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/3 2001::/23 2001:db8::/32 2002::/16 3fff::/20 4000::/2 8000::/1
+IPAddressAllow=127.0.0.53
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# File system and kernel surface.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @setuid
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap
+SystemCallFilter=@setuid
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

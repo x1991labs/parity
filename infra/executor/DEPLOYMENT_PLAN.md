@@ -9,6 +9,16 @@ Prices were read on 28 November 2026 (Google's free-tier page directly; network 
 search summary of Google's pricing page). **Confirm every figure in Google's pricing calculator
 before approving**; the ones I could not read first-hand are marked †.
 
+> **Changed since this plan was written (28 November 2026).** The executor is now implemented
+> locally (`crates/parity-executor`) and takes its work by **outbound polling**: it opens every
+> connection to the control plane and listens on nothing. The Cloudflare Tunnel in the diagram
+> below, the Access application and the DNS record of question 4 in §8 are therefore not needed.
+> Credentials are opened by the supervisor and passed to the run process, not decrypted in it,
+> and the job carries the tenant id. [`ARCHITECTURE.md`](./ARCHITECTURE.md) has the design, the
+> evidence, and the full list of differences and open decisions (its §7). The firewall and the
+> service unit in this directory are designs that have **not been run on a real host**.
+> Everything else here, including "nothing has been provisioned", still stands.
+
 ## 1. What is being deployed
 
 One small Linux virtual machine that does exactly one thing: receive a signed comparison job from
