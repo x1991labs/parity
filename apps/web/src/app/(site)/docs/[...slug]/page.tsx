@@ -41,7 +41,7 @@ export default async function DocPage({ params }: { params: Promise<Params> }) {
   if (path.endsWith('.md')) {
     const target = getDoc(path.slice(0, -3));
     if (!target) notFound();
-    permanentRedirect(rawHref(target.slug));
+    permanentRedirect(`/docs/raw/${target.slug}.md`);
   }
   const doc = getDoc(path);
   if (!doc) notFound();

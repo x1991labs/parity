@@ -161,8 +161,13 @@ export function docHref(slug: string): string {
   return `/docs/${slug}`;
 }
 
+/**
+ * The Markdown source of a page. The natural address is used rather than the
+ * `/docs/raw/` route it rewrites to: on Workers only the rewritten form is
+ * served from the prerendered cache.
+ */
 export function rawHref(slug: string): string {
-  return `/docs/raw/${slug}.md`;
+  return `/docs/${slug}.md`;
 }
 
 

@@ -6,3 +6,7 @@
 
 /downloads/*.sha256
   Content-Type: text/plain; charset=utf-8
+
+# Build output is content-hashed, so it can be cached for good.
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
