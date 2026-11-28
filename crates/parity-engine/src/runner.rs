@@ -1161,8 +1161,22 @@ pub fn generalise(path: &str) -> String {
     out
 }
 
-/// Replays a read-only scenario against the baseline a second time and flags
-/// every difference whose location also differs between the two baseline runs.
+/// How many times a read-only scenario is replayed against the baseline at most.
+const MAX_REPLAYS: usize = 3;
+/// Pause before the second and third replay, so values derived from a
+/// millisecond clock have moved on.
+const REPLAY_PAUSE: Duration = Duration::from_millis(3);
+
+/// Replays a read-only scenario against the baseline and flags every difference
+/// whose location also differs between baseline runs.
+///
+/// One replay is not always enough: two baseline responses can agree by chance
+/// at a location that is in fact unstable (a random pick from a short list, a
+/// millisecond counter read twice within the same millisecond), which would
+/// report noise as a change. So while unflagged differences remain the scenario
+/// is replayed again: once more if no replay has shown any variation yet, and a
+/// third time only when the baseline has been seen to vary. A scenario whose
+/// differences are all explained stops after the first replay.
 async fn mark_nondeterministic<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
@@ -1170,6 +1184,32 @@ async fn mark_nondeterministic<T: Transport>(
     kept: &[Kept],
     steps: &mut [StepResult],
 ) {
+    let mut varied = false;
+    for pass in 0..MAX_REPLAYS {
+        if pass > 0 {
+            let unexplained = steps.iter().flat_map(|s| &s.differences).any(|d| !d.nondeterministic);
+            if !unexplained || (pass == 2 && !varied) || ctx.cancel.is_cancelled() {
+                return;
+            }
+            tokio::time::sleep(REPLAY_PAUSE).await;
+        }
+        match replay_baseline(ctx, scenario, rules, kept, steps).await {
+            Some(saw_variation) => varied |= saw_variation,
+            None => return,
+        }
+    }
+}
+
+/// One replay. Returns whether the baseline differed from its first run
+/// anywhere, or `None` when the replay could not be completed.
+async fn replay_baseline<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    rules: &CompiledComparison,
+    kept: &[Kept],
+    steps: &mut [StepResult],
+) -> Option<bool> {
+    let mut varied = false;
     let env = &ctx.config.environments.baseline;
     let mut vars = initial_vars(ctx, scenario, env);
     for (step_index, (phase, step)) in phases(scenario).enumerate() {
@@ -1177,10 +1217,10 @@ async fn mark_nondeterministic<T: Transport>(
             break;
         }
         let Ok(built) = build_request(ctx, scenario, step, env, &vars) else {
-            return;
+            return None;
         };
         let Ok(raw) = send(ctx, Side::Baseline, &built.prepared, false).await else {
-            return;
+            return None;
         };
         let replay = observe(&raw);
         for (name, spec) in &step.extract {
@@ -1208,6 +1248,7 @@ async fn mark_nondeterministic<T: Transport>(
         if self_diff.is_empty() {
             continue;
         }
+        varied = true;
         for difference in &mut steps[step_index].differences {
             // Compare locations with array indices generalised: if `items[1].score` varies
             // between baseline runs, `items[0].score` is the same unstable field.
@@ -1225,4 +1266,5 @@ async fn mark_nondeterministic<T: Transport>(
             }
         }
     }
+    Some(varied)
 }

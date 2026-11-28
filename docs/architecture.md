@@ -151,8 +151,10 @@ invitations are Clerk's. Sends go through an outbox table with a unique idempote
 4. **Status-class changes collapse body differences.** When a 422 becomes a 201 the two bodies
    are different documents; listing every field is noise, so the body is reported once.
 5. **Nondeterminism is detected, not assumed.** For read-only scenarios with differences, the
-   baseline is replayed once. Locations that also differ between the two baseline runs are
-   flagged, and a scenario whose differences are all flagged is inconclusive.
+   baseline is replayed. Locations that also differ between baseline runs are flagged, and a
+   scenario whose differences are all flagged is inconclusive. Two baseline responses can agree
+   by chance at an unstable location, so while differences remain unexplained the baseline is
+   replayed again, up to three times in total.
 6. **One Next.js app** for site, docs and workspace: one deployable, one design system.
 7. **Clerk Organizations is the organisation model.** Parity has no invitation flow of its own.
 8. **PostgreSQL through plain SQL migrations** in two schemas, with PGlite locally so the
