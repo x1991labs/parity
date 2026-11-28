@@ -50,7 +50,7 @@ export const PLANS: Plan[] = [
   },
 ];
 
-export const BILLING_NOTE = 'Billing is not live yet — it runs in test mode only, and nobody is charged. Prices may change before launch. The engine and CLI are open source under Apache-2.0 and stay free.';
+export const BILLING_NOTE = 'Billing is not live yet — it runs in test mode only, and nobody is charged. Prices may change before launch. The CLI and basic CI use stay free.';
 
 export const FAQ: Array<{ question: string; answer: string }> = [
   {

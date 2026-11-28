@@ -45,7 +45,10 @@ pub async fn upload(report: &Report, api_url: &str, token: &str) -> Result<Uploa
         return Err(match status.as_u16() {
             401 | 403 => format!("the project token was rejected ({status}): {message}"),
             402 => format!("the workspace plan does not allow this upload: {message}"),
-            413 => format!("the report is too large for the hosted service: {message}"),
+            413 => format!(
+                "the report is too large for the hosted service: {message}. The local report is unaffected. \
+                 To upload, compare fewer scenarios in one run (--filter or --tag)"
+            ),
             429 => "rate limited by the hosted service; try again shortly".to_string(),
             _ => format!("upload failed ({status}): {message}"),
         });

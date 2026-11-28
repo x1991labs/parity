@@ -256,11 +256,12 @@ export async function processOutbox(options: ProcessOutboxOptions = {}): Promise
   try {
     provider = getEmailProvider(email);
   } catch (err) {
-    // A deployment problem (unknown provider, missing key): release the claims, keep the attempts.
+    // A deployment problem (unknown provider, missing key): release the claims and give back the
+    // attempt the claim took, so an outage cannot push a message to its attempt limit unsent.
     console.error('[parity] email provider unavailable:', err instanceof Error ? err.message : 'unknown');
     const retryAt = now + 5 * 60_000;
     await exec(
-      `UPDATE x1991.email_outbox SET status = 'queued', next_attempt_at = $1, last_error = 'email provider not configured', updated_at = $2
+      `UPDATE x1991.email_outbox SET status = 'queued', attempts = GREATEST(0, attempts - 1), next_attempt_at = $1, last_error = 'email provider not configured', updated_at = $2
         WHERE id IN (${rows.map((_, i) => `$${i + 3}`).join(', ')}) AND status = 'sending'`,
       [retryAt, now, ...rows.map((r) => r.id)],
     );

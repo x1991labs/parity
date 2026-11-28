@@ -121,7 +121,7 @@ export async function encryptText(json: string, aad: string): Promise<{ bytes: U
   const { id, key } = dataKey();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   // node:zlib is native on Workers (nodejs_compat). Measured in workerd against CompressionStream: same output,
-  // same time within noise (51 vs 54 ms for 10 MB), so the synchronous call stays; see docs/cloudflare.md.
+  // same time within noise (51 vs 54 ms for 10 MB), so the synchronous call stays; see apps/web/CLOUDFLARE.md.
   const plain = gzipSync(encoder.encode(json));
   const sealed = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: encoder.encode(aad), tagLength: 128 },

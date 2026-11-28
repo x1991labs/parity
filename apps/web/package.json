@@ -22,7 +22,8 @@
     "bench:ingest": "node --expose-gc --experimental-strip-types --disable-warning=ExperimentalWarning scripts/bench-ingest.ts",
     "cf:size": "node scripts/cf-size.mjs",
     "perf:public": "lhci autorun --config=lighthouserc.cjs",
-    "perf:workspace": "node scripts/perf-workspace.mjs"
+    "perf:workspace": "node scripts/perf-workspace.mjs",
+    "cf:deploy": "node scripts/cf-build.mjs && wrangler deploy"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",

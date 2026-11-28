@@ -195,6 +195,8 @@ The order of work is: kill switch → token → rate limit → quota pre-check �
 | Other JSON bodies | 256 KB | `PARITY_JSON_MAX_BODY_BYTES` | `413` |
 | Page size | 50, at most 200 | — | `400` |
 
+The body limit is the one large runs meet first. A report with small JSON responses is about 1 KB per scenario, so 8 MiB holds roughly 7,000 scenarios, fewer with large bodies; the 10,000-scenario cap only applies to reports that are still under the size limit. An oversized upload is refused with `413` and the CLI says so; the local report is unaffected. Uploading a large run in parts is not supported yet.
+
 The default body limit was 20 MiB and is now 8 MiB: an 8 MiB report costs about 120 ms of CPU and about 57 MB of transient memory to ingest, a 20 MiB report about 335 ms and about 90 MB, against an isolate limit of 128 MB on Cloudflare Workers. Raise it (up to 20 MiB, the hard ceiling) only on a host with more memory, or accept that the largest reports run close to the limit.
 
 Rate limiting has two implementations behind one function (`src/server/adapters/ratelimit`). On Cloudflare Workers with the rate-limit bindings declared in `wrangler.jsonc`, the Workers Rate Limiting API decides; its budget and window are set in that file (`simple.limit`, `simple.period`), it is shared by all isolates in a Cloudflare location, and it is approximate by design. Everywhere else an in-memory token bucket decides, per process. `PARITY_INGEST_RATE_PER_MIN=0` disables the per-token limit in both. Neither is a quota.

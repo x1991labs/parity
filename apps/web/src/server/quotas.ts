@@ -88,24 +88,27 @@ export function quotaExceeded(refusal: QuotaRefusal): HttpError {
         ? ' Revoke a token you no longer use.'
         : '';
   const message = deployment
-    ? `This service has reached ${what}; the request was not processed.${when}`
+    ? `This service is at capacity for now; the request was not processed.${when}`
     : `This organisation has reached ${what}.${when}${how}`;
   const headers: Record<string, string> =
     refusal.resetsAt === null ? {} : { 'Retry-After': String(Math.max(1, Math.ceil((refusal.resetsAt - now) / 1000))) };
-  return new HttpError(
+  const error = new HttpError(
     deployment ? 503 : 402,
     'quota_exceeded',
     message,
     {
       quota: refusal.quota,
-      limit: refusal.limit,
-      used: refusal.used,
+      // A deployment-wide safeguard says nothing about the deployment's size to a tenant.
+      ...(deployment ? {} : { limit: refusal.limit, used: refusal.used }),
       resets_at: refusal.resetsAt === null ? null : new Date(refusal.resetsAt).toISOString(),
       scope: refusal.scope,
       ...(refusal.plan ? { current_plan: refusal.plan } : {}),
     },
     headers,
   );
+  // For the log line and the operator's audit entry only; never serialised.
+  Object.defineProperty(error, 'refusal', { value: { limit: refusal.limit, used: refusal.used }, enumerable: false });
+  return error;
 }
 
 export const isQuotaError = (err: unknown): err is HttpError => err instanceof HttpError && err.code === 'quota_exceeded';
@@ -290,20 +293,25 @@ export async function recordQuotaRefusal(err: HttpError, context: Omit<AuditInpu
   const now = context.now ?? Date.now();
   const quota = String(err.extra.quota ?? 'unknown');
   const deployment = err.extra.scope === 'deployment';
+  const internal = (err as HttpError & { refusal?: { limit: number; used: number } }).refusal;
+  const limit = internal?.limit ?? err.extra.limit ?? null;
+  const used = internal?.used ?? err.extra.used ?? null;
   try {
     await outsideTx(async () => {
       const scope = deployment ? GLOBAL_SCOPE : (context.orgId ?? GLOBAL_SCOPE);
       const seen = await reserve(scope, `rejected:${quota}`, dayPeriod(now), null, 1, now);
       if (seen.value !== 1) return;
       console.warn(
-        `[parity] quota reached: ${quota} (${deployment ? 'deployment' : `organisation ${context.orgId ?? '?'}`}), limit ${String(err.extra.limit)}, used ${String(err.extra.used)}`,
+        `[parity] quota reached: ${quota} (${deployment ? 'deployment' : `organisation ${context.orgId ?? '?'}`}), limit ${String(limit)}, used ${String(used)}`,
       );
       await recordAudit({
         ...context,
+        // A deployment-wide safeguard is the operator's event, not the tenant's that happened to trip it.
+        ...(deployment ? { orgId: null, projectId: null } : {}),
         action: deployment ? 'safeguard.triggered' : 'quota.exceeded',
         targetType: 'quota',
         targetId: quota,
-        metadata: { quota, limit: err.extra.limit ?? null, used: err.extra.used ?? null, resets_at: err.extra.resets_at ?? null, scope: err.extra.scope ?? null },
+        metadata: { quota, limit, used, resets_at: err.extra.resets_at ?? null, scope: err.extra.scope ?? null },
         at: now,
       });
     });

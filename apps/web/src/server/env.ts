@@ -41,7 +41,7 @@ function quota(name: string, fallback: number | null): number | null {
 
 /** Hard ceiling of the ingest body limit, whatever the environment says. */
 export const INGEST_BODY_BYTES_CEILING = 20 * 1024 * 1024;
-/** Default ingest body limit: sized for the Workers isolate (128 MB, 30 s CPU); see docs/cloudflare.md. */
+/** Default ingest body limit: sized for the Workers isolate (128 MB, 30 s CPU); see apps/web/CLOUDFLARE.md. */
 export const INGEST_BODY_BYTES_DEFAULT = 8 * 1024 * 1024;
 
 export const config = {

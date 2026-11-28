@@ -36,6 +36,8 @@ const BASE = option('--base', 'http://localhost:8799');
 const SCENARIOS = Number(option('--scenarios', '10000'));
 const JSON_OUT = option('--json', null);
 const KEEP = args.includes('--keep');
+/** Colour scheme the pages are audited in: light (default) or dark. Audit both before changing a colour. */
+const SCHEME = option('--scheme', 'light');
 // Interaction budgets assume a developer-class machine slowed 4×. A shared CI
 // runner is already several times slower, so CI passes --cpu-slowdown 1.
 const CPU_SLOWDOWN = Number(option('--cpu-slowdown', '4'));
@@ -383,7 +385,8 @@ try {
   edge = EDGE_COMPRESSION ? await startEdgeProxy(BASE) : null;
   const ORIGIN = edge?.url ?? BASE;
   results.edgeCompression = EDGE_COMPRESSION;
-  browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
+  // A headless Chrome follows the machine's colour scheme; pin it so a laptop and CI audit the same theme.
+  browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox', `--blink-settings=preferredColorScheme=${SCHEME === 'dark' ? 0 : 1}`] });
   const [name, value] = cookie.split(/=(.*)/s);
   await browser.setCookie({ name, value, domain: new URL(BASE).hostname, path: '/', httpOnly: true });
 

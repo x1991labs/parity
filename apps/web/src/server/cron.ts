@@ -23,7 +23,9 @@ export function assertCronAuthorized(req: Request): void {
 
 export async function runCron(req: Request): Promise<CronResult> {
   assertCronAuthorized(req);
-  const outbox = await processOutbox({ limit: 200 });
-  const purge = await purgeExpired();
-  return { outbox, purge };
+  // Independent jobs: email trouble must not stop retention, and the other way round.
+  const [outbox, purge] = await Promise.allSettled([processOutbox({ limit: 200 }), purgeExpired()]);
+  if (outbox.status === 'rejected') throw outbox.reason;
+  if (purge.status === 'rejected') throw purge.reason;
+  return { outbox: outbox.value, purge: purge.value };
 }

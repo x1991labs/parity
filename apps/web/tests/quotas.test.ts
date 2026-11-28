@@ -381,7 +381,10 @@ describe('deployment-wide safeguards', () => {
     expect((await ingest(b.token.secret, passingReport())).status).toBe(201);
     const refused = await ingest(a.token.secret, passingReport());
     expect(refused.status).toBe(503);
-    expect(refused.body.error).toMatchObject({ code: 'quota_exceeded', quota: 'global_ingest_per_day', limit: 2, used: 2, scope: 'deployment' });
+    expect(refused.body.error).toMatchObject({ code: 'quota_exceeded', quota: 'global_ingest_per_day', scope: 'deployment' });
+    // The deployment's own numbers are not a tenant's business.
+    expect(refused.body.error).not.toHaveProperty('limit');
+    expect(refused.body.error).not.toHaveProperty('used');
     expect(refused.body.error.current_plan).toBeUndefined();
     expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
     expect((await ingest(b.token.secret, passingReport())).status).toBe(503);

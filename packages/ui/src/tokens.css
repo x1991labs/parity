@@ -26,12 +26,12 @@
   --x-fg-inverse: #fbfaf7;
 
   /* Meaning */
-  --x-ok: #2f7d4f;
-  --x-ok-soft: rgb(47 125 79 / 0.1);
-  --x-bad: #b93a32;
-  --x-bad-soft: rgb(185 58 50 / 0.09);
-  --x-warn: #a66a00;
-  --x-warn-soft: rgb(166 106 0 / 0.1);
+  --x-ok: #2a7046;
+  --x-ok-soft: rgb(42 112 70 / 0.1);
+  --x-bad: #b0352e;
+  --x-bad-soft: rgb(176 53 46 / 0.09);
+  --x-warn: #875600;
+  --x-warn-soft: rgb(135 86 0 / 0.1);
 
   /* Interaction */
   --x-hover: rgb(26 25 23 / 0.045);

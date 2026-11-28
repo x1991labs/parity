@@ -38,7 +38,7 @@ export function SiteFooter() {
           <Link href="/" aria-label="Parity home" className="inline-flex rounded-[4px]">
             <Wordmark />
           </Link>
-          <p className="mt-3 max-w-[30ch] text-[12.5px] leading-relaxed text-fg-3">Behavioural regression testing for APIs. The engine and CLI are open source under Apache-2.0.</p>
+          <p className="mt-3 max-w-[30ch] text-[12.5px] leading-relaxed text-fg-3">Behavioural regression testing for APIs. The CLI is free to use.</p>
         </div>
         {COLUMNS.map((column) => (
           <nav key={column.title} aria-label={column.title}>

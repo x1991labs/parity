@@ -1,5 +1,5 @@
 // Cloudflare Workers target for the Parity web app (built by @opennextjs/cloudflare).
-// Read docs/cloudflare.md first: what each binding is for, the local preview,
+// Read apps/web/CLOUDFLARE.md first: what each binding is for, the local preview,
 // the deploy checklist and the cost model.
 //
 // NOTHING IN THIS FILE IS SECRET OR REAL. No account id, no resource id, no
@@ -114,7 +114,7 @@
 
     // ---- production ------------------------------------------------------------
     // Not deployed. Before the first deploy the owner creates the resources and
-    // replaces the placeholders (docs/cloudflare.md, "Deploy checklist").
+    // replaces the placeholders (apps/web/CLOUDFLARE.md, "Deploy checklist").
     "production": {
       "vars": {
         "PARITY_AUTH": "clerk",
@@ -125,7 +125,7 @@
         // "PARITY_APP_URL": "https://parity.example.com"
       },
       // A request that burns more CPU than this is killed. Ingesting the largest
-      // accepted report measures well under it; see docs/cloudflare.md.
+      // accepted report measures well under it; see apps/web/CLOUDFLARE.md.
       "limits": { "cpu_ms": 15000 },
       "hyperdrive": [
         {
