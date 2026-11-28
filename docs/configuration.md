@@ -172,7 +172,7 @@ comparison:
     - path: $.metrics.latency_p50
       relative: 0.1
 ```
-| `normalize` | list of `clock`, `secrets` | both | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
+| `normalize` | list of `clock`, `secrets`, `address` | all three | Differences that exist between any two environments by construction and are not reported. See [what is normalised by default](./comparison-rules.md#what-is-normalised-by-default). `[]` reports everything. |
 | `clock_skew_s` | integer | `60` | How far apart two timestamps may be and still count as the same moment. |
 
 ## `generation`

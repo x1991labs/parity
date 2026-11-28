@@ -207,6 +207,7 @@ Two kinds of difference exist between any two servers, whatever their code, and 
 |---|---|---|
 | `clock` | Two RFC 3339 timestamps no more than `clock_skew_s` (60 s) apart: each server stamped the same request with its own clock | Timestamps further apart; a value that stopped being a timestamp; a timestamp that appeared or disappeared |
 | `secrets` | Two values of the same type under a member whose name marks it as a secret (`api_key`, `token`, `password`, …): each environment issues its own | A secret that is present on one side and missing or `null` on the other, or that changed type |
+| `address` | Two strings that differ only by each environment's own address: `https://staging.example/orders/1` against `https://preview.example/orders/1`, in a JSON value, a compared header or a text body. An API that links to itself gives a different answer on every host it runs on | Anything else in the same string, and a link to a third place |
 
 Both are recorded in the report (`comparison.normalize`), so a reader can see what was applied. The cost is stated plainly: a regression that moves a timestamp by less than a minute, or changes the content of a secret without changing its type, is not detected while the rule is on. Turn either off:
 
@@ -229,6 +230,7 @@ Scenarios that make mutating requests are not replayed by default, because that 
 - If some differences remain, the scenario is **changed**; the nondeterministic ones stay in the report, marked.
 - If differences remain, the **candidate** is then asked once more. A location where the candidate disagrees with its own earlier answer, and the baseline did not, is marked `candidate_varies`. It is still a change — the candidate became unstable there — but the two values shown are one sample of it, and the next run will show others. A read-only scenario costs one extra candidate request for this; a mutating one is checked only when `execution.replay_mutating` is set.
 - What this cannot see: a candidate that varies but happened to agree with the baseline on this run. An unchanged scenario is not replayed.
+- When the candidate is seen to vary, the baseline is asked up to four more times before the candidate is held responsible, because an endpoint that answers at random on both sides will have agreed with itself a few times by luck. This lowers the chance of a wrong attribution; it cannot remove it. An endpoint that flips a coin (measured: a 50% failure endpoint was still reported as changed in about 7% of runs) needs an `ignore` rule or an `exclude`.
 
 ```text
   ? GET /health · valid request

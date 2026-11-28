@@ -115,6 +115,12 @@ pub async fn run<T: Transport>(
 ) -> Result<Report, crate::config::ConfigError> {
     let started = Instant::now();
     let started_at = now_rfc3339();
+    // Every comparison rule compiled during the run knows the two environments' own addresses.
+    let config = &{
+        let mut with_addresses = config.clone();
+        with_addresses.comparison.addresses = Some((config.environments.baseline.url.clone(), config.environments.candidate.url.clone()));
+        with_addresses
+    };
     let redactor = Redactor::new(&config.redaction, &config.secrets)?;
     let ctx = Ctx {
         config,
@@ -1736,8 +1742,36 @@ async fn candidate_self_check<T: Transport>(
     if already || !unexplained || scenario.is_mutating() || ctx.cancel.is_cancelled() {
         return;
     }
-    let _ = replay(ctx, scenario, Side::Candidate, rules, kept, Some(steps)).await;
+    if replay(ctx, scenario, Side::Candidate, rules, kept, Some(&mut *steps))
+        .await
+        .is_none()
+    {
+        return;
+    }
+    // The candidate disagreed with itself somewhere the baseline has so far been steady. Before
+    // that is reported as the candidate's doing, the baseline gets more chances to show the same
+    // instability: an endpoint that answers at random will have agreed with itself a few times
+    // by luck. Each extra sample halves, at worst, the chance of blaming the candidate for it.
+    for _ in 0..EXTRA_BASELINE_SAMPLES {
+        let suspect = steps
+            .iter()
+            .flat_map(|s| &s.differences)
+            .any(|d| d.candidate_varies && !d.nondeterministic);
+        if !suspect || ctx.cancel.is_cancelled() {
+            break;
+        }
+        tokio::time::sleep(REPLAY_PAUSE).await;
+        if replay(ctx, scenario, Side::Baseline, rules, kept, Some(&mut *steps))
+            .await
+            .is_none()
+        {
+            break;
+        }
+    }
 }
+
+/// Further baseline replays when the candidate has been seen to vary on its own.
+const EXTRA_BASELINE_SAMPLES: usize = 4;
 
 /// Whether a difference the baseline shows against itself explains a candidate difference.
 ///

@@ -182,6 +182,76 @@ async fn configured_credentials_win_over_generated_headers() {
     }
 }
 
+// ───────────────────────────── an API that links to itself ─────────────────────────────
+
+/// Found on the first third-party API tried (Gitea): two identical instances were reported as
+/// different in 424 of 500 scenarios, every difference being the instance's own address inside
+/// a link. A value that differs only by each environment's own address is the same value;
+/// anything else in the same string, or a link to a third place, is still compared.
+#[tokio::test]
+async fn an_environments_own_address_is_not_a_difference() {
+    let transport = Scripted::new(|side, _| {
+        let (own, port) = if side == Side::Baseline {
+            ("http://baseline.test", "baseline.test")
+        } else {
+            ("http://candidate.test", "candidate.test")
+        };
+        Ok((
+            200,
+            json!({
+                "url": format!("{own}/api/orders/1"),
+                "clone": format!("git@{port}:owner/repo.git"),
+                "docs": format!("See {own}/docs and {own}/help."),
+                "avatar": if side == Side::Baseline { "http://baseline.test/a/1.png" } else { "http://candidate.test/a/2.png" },
+                "elsewhere": if side == Side::Baseline { "https://cdn.one.example/x" } else { "https://cdn.two.example/x" },
+            }),
+        ))
+    });
+    let scenarios = workflow("name: Links\nsteps:\n  - request: GET /orders/1\n");
+    let paths = |report: &Report| -> Vec<String> { report.scenarios[0].steps[0].differences.iter().map(|d| d.path.clone()).collect() };
+
+    let report = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &transport).await;
+    assert_eq!(paths(&report), ["$.avatar", "$.elsewhere"], "only what differs beyond the address");
+    assert!(
+        as_json(&report)["comparison"]["normalize"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("address")),
+        "the report says the rule was on"
+    );
+
+    // The same holds for a body that is not JSON (found on go-httpbin's line-delimited stream).
+    let text = Scripted::new(|side, _| {
+        let own = if side == Side::Baseline {
+            "http://baseline.test"
+        } else {
+            "http://candidate.test"
+        };
+        Ok((
+            200,
+            json!(format!(
+                "text:{{\"url\": \"{own}/stream/2\", \"id\": 0}}\n{{\"url\": \"{own}/stream/2\", \"id\": 1}}\n"
+            )),
+        ))
+    });
+    let stream = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &text).await;
+    assert_eq!(
+        stream.scenarios[0].outcome,
+        Outcome::Unchanged,
+        "{:?}",
+        stream.scenarios[0].steps[0].differences
+    );
+
+    // Switched off, every one of them is reported.
+    let strict = execute(
+        &config("execution: { nondeterminism_check: off }\ncomparison: { normalize: [] }\n"),
+        &scenarios,
+        &transport,
+    )
+    .await;
+    assert_eq!(paths(&strict), ["$.url", "$.clone", "$.docs", "$.avatar", "$.elsewhere"]);
+}
+
 // ───────────────────────────── scheduling: scenarios must not see each other ─────────────────────────────
 
 /// A stateful API whose two copies answer at different speeds, as two real deployments do.
@@ -406,6 +476,38 @@ async fn candidate_only_nondeterminism_is_a_change_and_says_what_kind() {
             .filter(|d| d["candidate_varies"] == true)
             .count(),
         1
+    );
+}
+
+/// Found on go-httpbin's `/unstable`: an endpoint that answers at random on both sides. The
+/// baseline can agree with itself a few times by luck while the candidate does not; that must
+/// not be pinned on the candidate while more baseline samples would show the truth.
+#[tokio::test]
+async fn an_endpoint_that_is_random_on_both_sides_is_not_blamed_on_the_candidate() {
+    let (b, c) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (b2, c2) = (b.clone(), c.clone());
+    let transport = Scripted::new(move |side, _| {
+        // Baseline: steady for its first four answers, then shows it varies too.
+        // Candidate: differs on the first answer and varies straight away.
+        let n = if side == Side::Baseline {
+            b2.fetch_add(1, Ordering::SeqCst)
+        } else {
+            c2.fetch_add(1, Ordering::SeqCst)
+        };
+        let lucky = if side == Side::Baseline { n < 4 } else { n == 1 };
+        Ok((200, json!({"coin": if lucky { "heads" } else { "tails" }})))
+    });
+    let scenarios = workflow("name: Coin\nsteps:\n  - request: GET /coin\n");
+    let report = execute(&config(""), &scenarios, &transport).await;
+    let scenario = &report.scenarios[0];
+    assert_eq!(scenario.outcome, Outcome::Inconclusive, "{:?}", scenario.reason);
+    let coin = &scenario.steps[0].differences[0];
+    assert!(coin.nondeterministic && !coin.candidate_varies, "{coin:?}");
+    assert!(!coin.message.contains("asked twice"), "{}", coin.message);
+    assert!(
+        b.load(Ordering::SeqCst) <= 8,
+        "bounded: {} baseline requests",
+        b.load(Ordering::SeqCst)
     );
 }
 
@@ -780,5 +882,5 @@ async fn clocks_and_secrets_are_normalised_by_default_and_only_those() {
     let report = execute(&config(""), &workflow("name: Read\nsteps:\n  - request: GET /me\n"), &transport).await;
     assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
     // What was applied is recorded in the report.
-    assert_eq!(as_json(&report)["comparison"]["normalize"], json!(["clock", "secrets"]));
+    assert_eq!(as_json(&report)["comparison"]["normalize"], json!(["clock", "secrets", "address"]));
 }

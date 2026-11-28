@@ -332,6 +332,10 @@ pub struct Comparison {
     /// not reported. On by default; `normalize: []` reports everything.
     #[serde(default = "default_normalize")]
     pub normalize: Vec<Normalize>,
+    /// The two environments' own addresses, for `normalize: address`. Filled in by the runner
+    /// from `environments`; not something a configuration file sets.
+    #[serde(skip)]
+    pub addresses: Option<(String, String)>,
     /// How far apart two timestamps may be and still count as "the moment the request was handled".
     #[serde(default = "default_clock_skew_s")]
     pub clock_skew_s: u64,
@@ -347,10 +351,15 @@ pub enum Normalize {
     /// A member whose name marks it as a secret (`api_key`, `token`, `password`, …) is compared
     /// by presence and type only. Its value is redacted from reports in any case.
     Secrets,
+    /// Each environment's own address is the same thing. An API that returns links to itself
+    /// (`"url": "https://staging.example/orders/1"`) answers differently from every host it
+    /// runs on; two strings that differ only by the baseline's address against the
+    /// candidate's are equal.
+    Address,
 }
 
 fn default_normalize() -> Vec<Normalize> {
-    vec![Normalize::Clock, Normalize::Secrets]
+    vec![Normalize::Clock, Normalize::Secrets, Normalize::Address]
 }
 fn default_clock_skew_s() -> u64 {
     60
@@ -369,6 +378,7 @@ impl Default for Comparison {
             numeric_tolerance: 0.0,
             tolerances: Vec::new(),
             normalize: default_normalize(),
+            addresses: None,
             clock_skew_s: default_clock_skew_s(),
         }
     }
@@ -488,6 +498,11 @@ impl Comparison {
             tolerances,
             clock_skew: self.normalize.contains(&Normalize::Clock).then_some(self.clock_skew_s as f64),
             secrets_by_presence: self.normalize.contains(&Normalize::Secrets),
+            addresses: self
+                .normalize
+                .contains(&Normalize::Address)
+                .then(|| self.addresses.as_ref().and_then(|(b, c)| address_forms(b, c)))
+                .flatten(),
         })
     }
 }
@@ -507,6 +522,41 @@ pub struct CompiledComparison {
     pub clock_skew: Option<f64>,
     /// Compare members named like secrets by presence and type only.
     pub secrets_by_presence: bool,
+    /// Pairs of (baseline form, candidate form) of the environments' own addresses, longest
+    /// first: the full base URL, the origin, and the host with its port.
+    pub addresses: Option<Vec<(String, String)>>,
+}
+
+/// The ways an environment's own address appears in what it returns. `None` when the two
+/// environments have the same address or either is not a URL.
+fn address_forms(baseline: &str, candidate: &str) -> Option<Vec<(String, String)>> {
+    let (b, c) = (url::Url::parse(baseline).ok()?, url::Url::parse(candidate).ok()?);
+    let origin = |u: &url::Url| u.origin().ascii_serialization();
+    let authority = |u: &url::Url| match u.port() {
+        Some(port) => format!("{}:{port}", u.host_str().unwrap_or_default()),
+        None => u.host_str().unwrap_or_default().to_string(),
+    };
+    let mut forms = vec![
+        (
+            baseline.trim_end_matches('/').to_string(),
+            candidate.trim_end_matches('/').to_string(),
+        ),
+        (origin(&b), origin(&c)),
+        (authority(&b), authority(&c)),
+    ];
+    forms.retain(|(x, y)| x != y && !x.is_empty() && !y.is_empty());
+    forms.dedup();
+    (!forms.is_empty()).then_some(forms)
+}
+
+impl CompiledComparison {
+    /// Whether two strings differ only by each environment's own address.
+    pub fn same_but_for_address(&self, baseline: &str, candidate: &str) -> bool {
+        let Some(forms) = &self.addresses else { return false };
+        forms
+            .iter()
+            .any(|(b, c)| baseline.contains(b.as_str()) && baseline.replace(b.as_str(), c) == candidate)
+    }
 }
 
 impl CompiledComparison {

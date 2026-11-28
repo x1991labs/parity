@@ -308,7 +308,7 @@ fn compare_status(baseline: u16, candidate: u16, mode: StatusMode, out: &mut Vec
 fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation, out: &mut Vec<Difference>) {
     for name in &rules.headers {
         match (baseline.header(name), candidate.header(name)) {
-            (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && !rules.same_but_for_address(b, c) => out.push(Difference::new(
                 DifferenceKind::HeaderChanged,
                 Location::Header,
                 name.clone(),
@@ -375,7 +375,7 @@ fn compare_bodies(
             }
         }
         (Text(b), Text(c)) => {
-            if !corr.strings_equal(b, c) {
+            if !corr.strings_equal(b, c) && !rules.same_but_for_address(b, c) {
                 let at = first_difference(b, c);
                 out.push(Difference::new(
                     DifferenceKind::BodyChanged,
@@ -506,7 +506,7 @@ impl Walker<'_> {
             }
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
-                if !self.corr.strings_equal(x, y) && !self.same_moment(x, y) {
+                if !self.corr.strings_equal(x, y) && !self.same_moment(x, y) && !self.rules.same_but_for_address(x, y) {
                     let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
                     self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                 }
