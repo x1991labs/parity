@@ -39,6 +39,7 @@ import {
 
 interface Env {
   PARITY_APP_URL?: string;
+  PARITY_SITE_ONLY?: string;
   PARITY_LOCAL_PREVIEW?: string;
   [binding: string]: unknown;
 }
@@ -74,6 +75,16 @@ export default {
         headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
       });
     }
+    // Pre-launch, site-only deployment: the public pages only. There is no
+    // database, identity provider or storage behind this Worker, so nothing
+    // that needs one is reachable.
+    if (env.PARITY_SITE_ONLY === '1') {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
+        return Response.json({ error: { code: 'not_available', message: 'The hosted service is not open yet.' } }, { status: 503, headers: { 'cache-control': 'no-store' } });
+      }
+      if (/^\/(app|sign-in|sign-up)(\/|$)/.test(pathname)) return Response.redirect(new URL('/', request.url).href, 302);
+    }
     return app.fetch(request, env, ctx);
   },
 
@@ -96,6 +107,7 @@ export default {
 
   /** Cron Trigger: the sweep for anything a queue message did not finish, plus retention. */
   async scheduled(_controller: unknown, env: Env, ctx: Context): Promise<void> {
+    if (env.PARITY_SITE_ONLY === '1') return; // nothing to sweep without a backend
     const response = await internal('/api/internal/cron', env, ctx);
     const text = await response.text();
     if (!response.ok) throw new Error(`[parity] cron run failed: ${response.status}`);

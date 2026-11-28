@@ -23,7 +23,7 @@
  *
  *   --verify-only   scan an existing .open-next without building
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { APP_DIR, OUTPUT_DIR, bin, fileSize, run, walk } from './cf-lib.mjs';
 
@@ -128,6 +128,12 @@ if (!process.argv.includes('--verify-only')) {
     console.error(`\ncf:build: the OpenNext build failed (${err instanceof Error ? err.message : 'unknown'}). See the output above; .open-next may be incomplete.`);
     process.exit(1);
   }
+  // Prerendered pages are served from Workers static assets (open-next.config.ts).
+  // OpenNext copies them there only in its own deploy/preview commands, which this
+  // project does not use, so do the same copy here: .open-next/cache → assets/cdn-cgi/_next_cache
+  // (paths under cdn-cgi/ are readable by the Worker only, never by a browser).
+  const prerendered = path.join(OUTPUT_DIR, 'cache');
+  if (existsSync(prerendered)) cpSync(prerendered, path.join(OUTPUT_DIR, 'assets', 'cdn-cgi', '_next_cache'), { recursive: true });
   const { removed, hadValues } = strip();
   console.log(`\ncf:build: emptied .open-next/cloudflare/next-env.mjs${hadValues ? ' (OpenNext had compiled env-file values into it)' : ''}.`);
   for (const file of removed) console.log(`cf:build: removed ${file}`);

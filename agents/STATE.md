@@ -14,12 +14,17 @@ A line here is a claim; the "check" column is how to verify it. Do not trust it 
   `wrangler.jsonc`, so the deploy was done by copying `dist/` to a temp folder with an
   equivalent `cloudflare.config.ts` and running `cf deploy` there. After `wrangler login`,
   `npm run deploy` in `sites/labs` does the same thing.
+- **parity.x1991labs.com (pre-launch site)** — live since 2026-11-28 at the owner's request:
+  public pages only, Worker `parity-site` (wrangler env `site`), workspace and API switched
+  off, pre-release notice shown. Details and redeploy command in `apps/web/CLOUDFLARE.md`.
+  `wrangler` is now logged in on this machine. Launch scope decided: **without** managed cloud
+  execution.
 - **Sending domain `mail.x1991labs.com`** — verified in Resend, test email delivered
   2026-11-28. Replaces the temporary `mail.zharnikov.dev`, which is fully removed.
 
 ## Paused (owner, 2026-11-28)
 
-- Managed cloud execution: design only, no code written.
+- Managed cloud execution: design only, no code written. Not part of the first launch.
 - (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
   `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
 

@@ -61,11 +61,16 @@ export default function DocsIndex() {
       ))}
 
       <p className="mt-10 text-[13px] leading-relaxed text-fg-3">
-        The documentation source is Markdown in the{' '}
-        <a href={`${SITE.repository}/tree/main/docs`} rel="noopener noreferrer" className="x-link">
-          repository&apos;s docs directory
-        </a>
-        . A plain-text index for language models is at{' '}
+        {SITE.preLaunch ? null : (
+          <>
+            The documentation source is Markdown in the{' '}
+            <a href={`${SITE.repository}/tree/main/docs`} rel="noopener noreferrer" className="x-link">
+              repository&apos;s docs directory
+            </a>
+            .{' '}
+          </>
+        )}
+        A plain-text index for language models is at{' '}
         <Link href="/llms.txt" prefetch={false} className="x-link">
           /llms.txt
         </Link>

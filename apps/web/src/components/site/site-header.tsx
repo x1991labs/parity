@@ -77,15 +77,17 @@ export function SiteHeader() {
               {link.label}
             </Link>
           ))}
-          <a href={SITE.repository} rel="noopener noreferrer" className={linkClass(false)}>
+          <a href={SITE.repository} rel="noopener noreferrer" className={cn(linkClass(false), SITE.preLaunch && 'hidden')} hidden={SITE.preLaunch}>
             GitHub
           </a>
         </nav>
         <div className="ml-auto flex items-center gap-1">
           <ThemeToggle />
-          <Link href="/sign-in" prefetch={false} className={cn(buttonClass('ghost', 'md'), 'hidden md:inline-flex')}>
-            Sign in
-          </Link>
+          {SITE.preLaunch ? null : (
+            <Link href="/sign-in" prefetch={false} className={cn(buttonClass('ghost', 'md'), 'hidden md:inline-flex')}>
+              Sign in
+            </Link>
+          )}
           <Link href="/docs/quickstart" className={buttonClass('primary', 'md')}>
             Get started
           </Link>
@@ -103,12 +105,14 @@ export function SiteHeader() {
               {link.label}
             </Link>
           ))}
-          <a href={SITE.repository} rel="noopener noreferrer" className="flex h-10 items-center border-b border-line text-[14px] text-fg">
+          <a href={SITE.repository} rel="noopener noreferrer" hidden={SITE.preLaunch} className={cn('h-10 items-center border-b border-line text-[14px] text-fg', SITE.preLaunch ? 'hidden' : 'flex')}>
             GitHub
           </a>
-          <Link href="/sign-in" prefetch={false} className="flex h-10 items-center text-[14px] text-fg">
-            Sign in
-          </Link>
+          {SITE.preLaunch ? null : (
+            <Link href="/sign-in" prefetch={false} className="flex h-10 items-center text-[14px] text-fg">
+              Sign in
+            </Link>
+          )}
         </nav>
       ) : null}
     </header>

@@ -8,7 +8,7 @@ const COLUMNS: Array<{ title: string; links: Array<{ label: string; href: string
     links: [
       { label: 'Interactive demo', href: '/demo' },
       { label: 'Pricing', href: '/pricing' },
-      { label: 'Sign in', href: '/sign-in' },
+      ...(SITE.preLaunch ? [] : [{ label: 'Sign in', href: '/sign-in' }]),
     ],
   },
   {
@@ -23,7 +23,7 @@ const COLUMNS: Array<{ title: string; links: Array<{ label: string; href: string
   {
     title: 'Project',
     links: [
-      { label: 'GitHub', href: SITE.repository, external: true },
+      ...(SITE.preLaunch ? [] : [{ label: 'GitHub', href: SITE.repository, external: true }]),
       { label: 'Security and data handling', href: '/docs/security' },
       { label: 'llms.txt', href: '/llms.txt' },
     ],

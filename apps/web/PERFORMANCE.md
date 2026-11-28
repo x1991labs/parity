@@ -91,12 +91,9 @@ must show all 10,000 scenarios.
 
 ## Known gaps
 
-- **Compression in production is unverified.** OpenNext marks responses
-  `Content-Encoding: identity`. Whether the Cloudflare edge still compresses them has to be
-  checked on the first deployment (`curl -sI -H 'Accept-Encoding: br' …`). Without compression
-  the 10,000-scenario row list is 3.8 MB instead of roughly a tenth of that, and the run page
-  measures 80 on the desktop profile even though it is usable in under half a second. If the
-  edge does not compress, compress large JSON in the Worker.
+- **Compression in production** is verified for pages (the pre-launch site answers with Brotli).
+  It still has to be confirmed for the run API on the first full deployment; without it the
+  10,000-scenario row list is 3.8 MB and the run page measures 80 on the desktop profile.
 - **Mobile profile on the run page: 94** (LCP 3.0 s on simulated slow 4G with 4× CPU slowdown).
   The workspace is a desktop tool and the budget is on the desktop profile; the mobile figure
   is reported as a stress test.

@@ -1,7 +1,7 @@
 # Parity on Cloudflare Workers
 
 How the web app runs on Workers, how to try that locally, and what a first deployment needs.
-Nothing is deployed yet. Performance budgets are in `PERFORMANCE.md`.
+Only the pre-launch site is deployed (see below); the full app is not. Performance budgets are in `PERFORMANCE.md`.
 
 ## What runs where
 
@@ -16,6 +16,27 @@ Nothing is deployed yet. Performance budgets are in `PERFORMANCE.md`.
 
 The Workers Paid plan is required: the bundle is over the free plan's 3 MB limit and ingesting a
 large report needs more CPU time than the free plan allows.
+
+## Pre-launch site (deployed)
+
+`parity.x1991labs.com` serves the public pages only (landing, pricing, docs, demo) from the
+Worker `parity-site`, wrangler environment `site`: no database, storage, queue, cron or secrets.
+The Worker entry redirects `/app`, `/sign-in` and `/sign-up` to `/` and answers `/api/*` with
+503; the pages show a pre-release notice and hide sign-in and repository links.
+
+```bash
+NEXT_PUBLIC_PARITY_SITE_ONLY=1 NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY= npm run cf:build -w @x1991/parity-web
+cd apps/web && npx wrangler deploy --env site
+```
+
+At launch, build without `NEXT_PUBLIC_PARITY_SITE_ONLY`, deploy the `production` environment
+and move the custom domain to it; then delete `parity-site`.
+
+Verified on this deployment (2026-11-28): the edge compresses responses with Brotli even though
+OpenNext marks them `Content-Encoding: identity`; prerendered pages are served from static
+assets without starting the Next.js server (warm time to first byte about 0.3 s, occasional cold
+starts about 1 s); Lighthouse on the live landing page 100, 100 and 93 across three runs,
+pricing 100.
 
 ## Local preview
 
@@ -64,9 +85,8 @@ For each environment (`staging`, then `production`). Nothing here has been done 
    domain.
 6. **Verify on the deployed Worker:**
    - `npm run cf:smoke` pointed at it, where applicable, and a real CLI `--upload`.
-   - Responses are compressed: `curl -sI -H 'Accept-Encoding: br' https://…/pricing`. OpenNext
-     marks responses `Content-Encoding: identity`; if the edge does not compress them, large
-     run lists are ten times heavier than measured (see `PERFORMANCE.md`).
+   - API responses are compressed too (`curl -sI -H 'Accept-Encoding: br' …/api/…`); pages are,
+     as verified on the pre-launch site.
    - The queue consumer and the cron trigger appear in the dashboard and an email is delivered.
    - Webhook endpoints in Clerk, Resend and Stripe point at this origin.
 

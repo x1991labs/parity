@@ -427,7 +427,7 @@ export default function LandingPage() {
             <Link href="/docs/quickstart" className={buttonClass('primary', 'lg')}>
               Read the quickstart
             </Link>
-            <a href={SITE.repository} rel="noopener noreferrer" className={buttonClass('secondary', 'lg')}>
+            <a href={SITE.repository} rel="noopener noreferrer" hidden={SITE.preLaunch} className={cn(buttonClass('secondary', 'lg'), SITE.preLaunch && 'hidden')}>
               View on GitHub
             </a>
           </div>

@@ -160,7 +160,7 @@ invitations are Clerk's. Sends go through an outbox table with a unique idempote
 8. **PostgreSQL through plain SQL migrations** in two schemas, with PGlite locally so the
    product and its tests run without any account.
 9. **Proprietary freemium.** All of Parity is proprietary. The CLI and basic CI use are free of
-   charge and complete on their own; the hosted workspace and managed cloud execution are the
+   charge and complete on their own; the hosted workspace is the
    paid product.
 
 ## Assumptions worth revisiting

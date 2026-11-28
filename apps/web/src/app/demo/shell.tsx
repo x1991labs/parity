@@ -4,6 +4,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { buttonClass } from '@x1991/ui';
 import { AppShell } from '@/components/shell/app-shell';
+import { SITE } from '@/lib/site';
 
 export function DemoShell({ children }: { children: ReactNode }) {
   return (
@@ -16,9 +17,11 @@ export function DemoShell({ children }: { children: ReactNode }) {
       workspace={<div className="rounded-[5px] px-1 text-[12px] leading-relaxed text-fg-3">Demo workspace — no account needed</div>}
       account={
         <div className="flex flex-col gap-1.5">
-          <Link href="/sign-up" className={buttonClass('primary', 'sm', 'w-full')}>
-            Create a workspace
-          </Link>
+          {SITE.preLaunch ? null : (
+            <Link href="/sign-up" className={buttonClass('primary', 'sm', 'w-full')}>
+              Create a workspace
+            </Link>
+          )}
           <Link href="/docs/quickstart" className={buttonClass('ghost', 'sm', 'w-full')}>
             Run it locally instead
           </Link>

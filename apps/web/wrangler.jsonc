@@ -112,6 +112,21 @@
       ]
     },
 
+    // ---- site (pre-launch) -----------------------------------------------------
+    // The public pages only, on parity.x1991labs.com, until the backend is
+    // provisioned: no database, storage, queue, cron or secrets. The Worker
+    // entry refuses /app, /sign-in, /sign-up and /api in this mode.
+    // Build with NEXT_PUBLIC_PARITY_SITE_ONLY=1 (see CLOUDFLARE.md).
+    "site": {
+      "name": "parity-site",
+      "vars": { "PARITY_SITE_ONLY": "1", "PARITY_APP_URL": "https://parity.x1991labs.com" },
+      "workers_dev": false,
+      "preview_urls": false,
+      // Triggers are inherited from the top level unless overridden: no cron here.
+      "triggers": { "crons": [] },
+      "routes": [{ "pattern": "parity.x1991labs.com", "custom_domain": true }]
+    },
+
     // ---- production ------------------------------------------------------------
     // Not deployed. Before the first deploy the owner creates the resources and
     // replaces the placeholders (apps/web/CLOUDFLARE.md, "Deploy checklist").
