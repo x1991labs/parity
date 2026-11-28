@@ -201,7 +201,11 @@ sources:
 
 ## Nondeterminism detection
 
-Some fields differ on every call: timestamps, request IDs, uptime counters. When a scenario comes out changed and it is **read-only** (every request is GET, HEAD, OPTIONS or TRACE), Parity sends the scenario to the baseline once more and compares the baseline with itself. A difference at a location that also differs between the two baseline runs is marked nondeterministic.
+Some fields differ on every call: timestamps, request IDs, uptime counters. When a scenario comes out changed and it is **read-only** (every request is GET, HEAD, OPTIONS or TRACE), Parity sends the scenario to the baseline again — up to three times — and compares the baseline with itself. A difference at a location that also differs between baseline runs is marked nondeterministic.
+
+Only the same location counts. If a list gains or loses an element between baseline runs, that says nothing about the members of the elements that stayed: a changed `price` inside it is still reported as changed. A location *above* a difference explains it only when the baseline replaced that whole value (an object that is sometimes `null`, for example).
+
+Scenarios that make mutating requests are not replayed by default, because that would write to the baseline twice and to the candidate once. The report says so for each such scenario (`noise_check: not_run_mutating`). Set [`execution.replay_mutating`](./configuration.md#execution) to replay them against both environments. If a replay cannot be completed, the scenario records `noise_check: failed` rather than staying silent.
 
 - If **every** difference in the scenario is nondeterministic, the scenario is **inconclusive** with reason `nondeterministic`, and the message lists the paths to ignore.
 - If some differences remain, the scenario is **changed**; the nondeterministic ones stay in the report, marked.

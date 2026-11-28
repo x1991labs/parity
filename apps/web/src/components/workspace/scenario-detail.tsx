@@ -491,6 +491,14 @@ export function ScenarioDetailView({ run, detail, loading, error, canReview, rev
           <Message text={scenario.reason} />
         </p>
       ) : null}
+      {scenario.matched === 'unexpected_error' ? (
+        <p className="mt-3 rounded-[var(--x-radius)] bg-warn-soft px-3 py-2 text-[12.5px] leading-relaxed text-fg">Both environments returned the same error, and nothing declared an error as expected. The responses match, but the behaviour behind the error was not exercised.</p>
+      ) : null}
+      {scenario.noise_check === 'not_run_mutating' || scenario.noise_check === 'failed' ? (
+        <p className="mt-3 rounded-[var(--x-radius)] bg-hover px-3 py-2 text-[12.5px] leading-relaxed text-fg-2">
+          {scenario.noise_check === 'failed' ? 'The nondeterminism check could not be completed for this scenario.' : 'Not checked for nondeterminism: this scenario makes mutating requests.'}
+        </p>
+      ) : null}
       {scenario.state_verified === false ? (
         <p className="mt-3 rounded-[var(--x-radius)] bg-warn-soft px-3 py-2 text-[12.5px] leading-relaxed text-fg">No read follows the last mutation, so matching responses do not prove matching state.</p>
       ) : null}

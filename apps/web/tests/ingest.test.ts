@@ -261,6 +261,32 @@ describe('ingest', () => {
     expect((await ingest(second.secret, makeReport())).status).toBe(201);
   });
 
+  // REMEDIATION.md T2: a report from an older or modified CLI must not be able to store a secret
+  // inside a difference, whether in its values, its message or a recorded body.
+  test('sensitive members inside differences and bodies are redacted again on the server', async () => {
+    const { admin, token } = await workspace();
+    const secret = 'hunter2hunter2';
+    const leaky = step('get', [
+      difference('d-removed', { kind: 'field_removed', path: '$.user', baseline: { name: 'a', password: secret }, candidate: undefined, message: `\`$.user\` was removed (baseline had {"name":"a","password":"${secret}"}).` }),
+      difference('d-direct', { path: '$.account.api_key', baseline: secret, candidate: 'other-secret-value', message: `\`$.account.api_key\` changed from "${secret}" to "other-secret-value".` }),
+      difference('d-plain', { path: '$.total', baseline: 10, candidate: 12, message: '`$.total` changed from 10 to 12.' }),
+    ]);
+    leaky.baseline!.response!.body = { user: { name: 'a', password: secret }, cards: [{ card_number: '4242424242424242' }] };
+    leaky.baseline!.request!.body = { login: { token: secret } };
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('leaky', [leaky])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    for (const leaked of [secret, 'other-secret-value', '4242424242424242']) expect(detail.text).not.toContain(leaked);
+    const [removed, direct, plain] = detail.body.result.steps[0].differences;
+    expect(removed.baseline).toEqual({ name: 'a', password: '[REDACTED]' });
+    expect(removed.message).toContain('$.user');
+    expect(direct).toMatchObject({ baseline: '[REDACTED]', candidate: '[REDACTED]', redacted: true });
+    // A difference with nothing sensitive in it is stored exactly as it arrived.
+    expect(plain).toMatchObject({ baseline: 10, candidate: 12, message: '`$.total` changed from 10 to 12.' });
+    expect(detail.body.result.steps[0].baseline.response.body.user).toEqual({ name: 'a', password: '[REDACTED]' });
+  });
+
   test('sensitive headers are redacted again on the server, and URL credentials are stripped', async () => {
     const { admin, token } = await workspace();
     const leaky = step('get', [difference('h1', { location: 'header', path: 'Set-Cookie', baseline: 'sid=one', candidate: 'sid=two' }), difference('d1')]);

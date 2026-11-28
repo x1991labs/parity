@@ -55,7 +55,7 @@ Up to three kinds of valid scenario are produced:
 |---|---|
 | `#valid` | Required parameters only, examples preferred. |
 | `#valid:all_parameters` | Every optional parameter included (only when the operation has optional parameters). |
-| `#valid:random-N` | Seeded random choices: random enum members, random strings, optional parameters included by coin flip. `generation.random_valid` of these per operation (default 1). |
+| `#valid:random-N` | Seeded random choices: random enum members, random strings, optional parameters included by coin flip. `generation.random_valid` of these per operation (default 1). Random values replace examples, so these requests are often rejected by a real API; they are treated as edge cases, not as requests that are expected to succeed. |
 
 ## Variations
 
@@ -147,6 +147,8 @@ sources:
       example: ord_demo
   ```
 
+- **References to other files.** A `$ref` to a file beside the document (`./schemas/order.yaml#/Order`) is followed, up to 64 files of 4 MiB each. A reference to a URL, to an absolute path, to a file outside the document's directory, or to something that does not exist is an error that names the reference; nothing is substituted for it.
+- **A header or query parameter your environment configures is never generated.** If the description declares `X-API-Key` as a parameter and the environment sets it under `auth` or `headers`, the configured value is sent.
 - **Mutating requests are sent.** POST, PUT, PATCH and DELETE scenarios really do create and delete things. Parity only sends them to local addresses unless you [authorise mutations](./security.md#the-mutation-guard).
 - **Generated identifiers are not correlated.** A response containing a server-generated ID will differ between the two versions. Ignore the field for the source (`compare: { ignore: [$.id] }`) or use a workflow.
 - **Swagger 2.0 is not supported.** Convert the document to OpenAPI 3.x first.

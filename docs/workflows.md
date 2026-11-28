@@ -165,7 +165,7 @@ error: w/x.yaml: scenario `X`: step `step-1` uses `{{order_id}}`, which nothing 
 
 Built-ins have the **same value in both environments**, so the two versions always receive the same input. `$uuid` and `$unique` are derived from the seed, the run nonce and the step they appear in: different in every run, identical for baseline and candidate.
 
-To reproduce a run exactly, pass its nonce (from `run.nonce` in the report) back in:
+To send the same generated values again, pass a run's nonce (from `run.nonce` in the report) back in. `{{$now}}` is the time of the new run, and what the servers answer depends on their state, so this reproduces the requests, not necessarily the responses:
 
 ```bash
 parity compare --nonce d320cc44

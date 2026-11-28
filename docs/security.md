@@ -87,11 +87,11 @@ Scenarios that send POST, PUT, PATCH or DELETE change state. To make it hard to 
 
 An environment is authorised by default when its URL is a **local address**:
 
-- `localhost`, `host.docker.internal`, and names ending in `.localhost`, `.local`, `.test`, `.internal` or `.localdomain`;
-- loopback, private-range and link-local IP addresses;
+- `localhost`, `host.docker.internal`, and names ending in `.localhost` or `.test`;
+- loopback IP addresses;
 - single-label host names such as `api` (docker-compose services, CI service containers).
 
-Everything else is not. A mutating scenario aimed at an unauthorised environment is not sent — to either environment — and is reported as skipped with reason `mutation_blocked`:
+Everything else is not — including private address ranges (`10.x`, `192.168.x`) and names ending in `.internal` or `.local`, because a company's real services live there too. A mutating scenario aimed at an unauthorised environment is not sent — to either environment — and is reported as skipped with reason `mutation_blocked`:
 
 ```text
   – 1 skipped

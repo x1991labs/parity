@@ -129,7 +129,12 @@ export type ReasonCode =
   | 'cancelled'
   | 'mutation_blocked'
   | 'template_error'
-  | 'dry_run';
+  | 'dry_run'
+  /** One environment rejected the credentials and the other did not. */
+  | 'credentials_rejected'
+  /** The environments did not start from the same state, so nothing was compared. */
+  | 'state_differs'
+  | 'state_preparation_failed';
 
 export interface ScenarioSource {
   kind: 'openapi' | 'workflow' | 'request' | 'postman';
@@ -154,7 +159,36 @@ export interface ScenarioResult {
   mutating: boolean;
   /** A mutating scenario that reads state back after its last mutation. */
   state_verified?: boolean;
+  /** For an unchanged scenario: what the two environments agreed on. Absent in reports from older CLIs. */
+  matched?: Matched;
+  /** For a scenario with differences: whether they were checked against the baseline's own variation. */
+  noise_check?: NoiseCheck;
   steps: StepResult[];
+}
+
+/**
+ * What an unchanged scenario showed. Two identical error responses are equal,
+ * but they are not evidence that the behaviour behind them is the same.
+ */
+export type Matched =
+  /** Both environments answered successfully and identically. */
+  | 'success'
+  /** Both returned the same error, and an error is what the scenario asked for. */
+  | 'expected_error'
+  /** Both returned the same error where the request was meant to work: not exercised. */
+  | 'unexpected_error';
+
+export type NoiseCheck = 'checked' | 'not_run_mutating' | 'failed' | 'off';
+
+export type StateStatus = 'not_needed' | 'prepared' | 'equivalent' | 'differs' | 'failed' | 'not_verified';
+
+/** Whether the two environments started from the same state. */
+export interface StateReport {
+  status: StateStatus;
+  message?: string;
+  steps?: Array<{ phase: 'reset' | 'seed' | 'verify'; name: string; baseline?: string; candidate?: string; ok: boolean }>;
+  /** Where the `verify` probes differ. */
+  differences?: Difference[];
 }
 
 export interface EnvironmentInfo {
@@ -196,6 +230,8 @@ export interface Summary {
   skipped: number;
   differences: number;
   requests: number;
+  /** How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older CLIs. */
+  matched?: { success: number; expected_error: number; unexpected_error: number };
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';
@@ -204,6 +240,8 @@ export interface PolicyResult {
   unexpected_changes: PolicyAction;
   environment_errors: PolicyAction;
   inconclusive: PolicyAction;
+  /** Scenarios in which both environments returned the same undeclared error. */
+  unexpected_errors?: PolicyAction;
   verdict: 'pass' | 'fail';
   /** 0 pass · 1 behavioural changes · 2 environment errors · 4 inconclusive or nothing compared · 130 cancelled */
   exit_code: number;
@@ -229,6 +267,7 @@ export interface Report {
   summary: Summary;
   policy: PolicyResult;
   comparison: ComparisonConfig;
+  state?: StateReport;
   scenarios: ScenarioResult[];
 }
 

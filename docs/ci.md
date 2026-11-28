@@ -115,8 +115,9 @@ parity compare --ci --policy unexpected_changes=warn --policy inconclusive=fail
 | `1` | Behavioural changes | `unexpected_changes` is `fail` and at least one scenario changed. |
 | `2` | Environment errors | `environment_errors` is `fail`, at least one scenario could not be executed, and no failing behavioural change was found. Nothing can be concluded about behaviour. |
 | `3` | Invalid configuration or usage | The configuration, a scenario file or the command line is wrong; or a requested output file could not be written. No comparison result. |
-| `4` | Inconclusive, or nothing was compared | `inconclusive` is `fail` and a scenario was inconclusive; or no scenario at all produced a comparison. |
-| `130` | Cancelled | Interrupted with Ctrl-C, or `execution.max_duration_s` was reached. |
+| `2` | Environments could not be prepared | A [`state.reset` or `state.seed`](./configuration.md#state) step failed. No scenario was sent. |
+| `4` | Inconclusive, or nothing was verified | `inconclusive` is `fail` and a scenario was inconclusive; no scenario produced a comparison; nothing matched on a successful response while scenarios matched only on undeclared errors; `unexpected_errors` is `fail` and there are such scenarios; or the [`state.verify`](./configuration.md#state) probes show the environments did not start from the same state. |
+| `130` | Cancelled | Interrupted with Ctrl-C or SIGTERM (what a CI runner sends when a job is cancelled), or `execution.max_duration_s` was reached. Teardown still runs and the report is still written. |
 
 When more than one applies, the code names the most actionable problem: `1` before `2` before `4`.
 

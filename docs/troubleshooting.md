@@ -16,6 +16,26 @@ parity validate --list
 parity compare --dry-run
 ```
 
+## Identical code is reported as changed
+
+Typically a `POST` that answers `409 Conflict` on one side and `201 Created` on the other, or counts that differ. The two environments hold different data: one has been used before, or a previous run left records behind. The scenario's reason will say so when it sees a one-sided conflict.
+
+Give Parity a way to put both environments in the same state and to check it — see [`state`](./configuration.md#state):
+
+```yaml
+state:
+  reset:
+    - request: POST /__test/reset
+  verify:
+    - request: GET /admin/stats
+```
+
+With `verify` in place, unequal data is reported as "the environments did not start from the same state" (exit `4`) instead of as regressions.
+
+## Most scenarios are "matched only on an error response"
+
+The requests were generated from an OpenAPI document without knowing which resources exist, so `GET /orders/{id}` asked for an order that is not there and both versions said 404. That is an honest result, and it is not coverage. Add `example` values that exist in both environments, or cover the flow with a [workflow](./workflows.md) that creates the resource first. See [what unchanged means](./reports.md#what-unchanged-means).
+
 ## Everything is unchanged
 
 **Both environments are the same server.**

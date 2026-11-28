@@ -196,6 +196,38 @@ Controls scenario generation from OpenAPI sources.
 | `nondeterminism_check` | `auto` \| `off` | `auto` | Re-run the baseline for changed, read-only scenarios to find fields that vary on their own. |
 | `infrastructure_statuses` | list of integers | `[502, 503, 504]` | Statuses treated as environment errors rather than behaviour. |
 | `max_duration_s` | integer | none | Cancel the run after this many seconds. |
+| `replay_mutating` | boolean | `false` | Also check scenarios that make mutating requests for nondeterminism. They are run a second time against **both** environments, so their state stays in step; it doubles the writes those scenarios make. |
+
+## `state`
+
+A comparison only means something if both environments start from the same data. `state` puts them there and checks that they are.
+
+```yaml
+state:
+  reset:                          # first, on each environment
+    - request: POST /__test/reset
+    - command: ./scripts/restore-db.sh     # run on this machine, once per environment
+  seed:                           # then
+    - request: { method: POST, path: /customers, body: { name: Ada } }
+  verify:                         # read-only probes; the answers must be the same on both sides
+    - request: GET /admin/stats
+```
+
+| Key | Meaning |
+|---|---|
+| `reset`, `seed` | Steps run in order, on the baseline and then the candidate, before any scenario. A step is a `request` (the same forms a workflow step accepts, sent with the environment's own credentials) or a `command`. Add `only: baseline` or `only: candidate` to restrict one. |
+| `verify` | GET or HEAD requests sent to both environments and compared under the global comparison rules. |
+
+A `command` runs through the shell from the configuration's directory with `PARITY_ENVIRONMENT` (`baseline` or `candidate`) and `PARITY_URL` exported. Treat a `parity.yaml` from someone else like any other script.
+
+What happens:
+
+- A reset or seed step that fails (a status of 400 or above, a transport error, a non-zero exit) stops the run. No scenario is sent, and the exit code is `2`.
+- A mutating reset or seed request needs the same authorisation as a mutating scenario. If either environment is not authorised, **nothing is sent to either**, so one is never reset while the other is left alone.
+- If a `verify` probe differs, the run reports that the environments did not start from the same state, lists where they differ, sends no scenario and exits `4`. A difference found on unequal data cannot be attributed to the candidate.
+- With no `state` section and at least one mutating scenario, the report says the starting state was **not verified**, and the run carries a warning.
+
+The report records the result under `state` (`prepared`, `equivalent`, `differs`, `failed` or `not_verified`).
 
 ## `policy`
 
@@ -206,8 +238,11 @@ What each kind of result does to the verdict. Each key takes `fail`, `warn` or `
 | `unexpected_changes` | `fail` | `1` |
 | `environment_errors` | `fail` | `2` |
 | `inconclusive` | `warn` | `4` |
+| `unexpected_errors` | `warn` | `4` |
 
-When several policies fail, the exit code names the most actionable one: changes before environment errors before inconclusive results. A run that compared nothing at all exits `4` unless `inconclusive` is `ignore`. See [exit codes](./ci.md#exit-codes).
+`unexpected_errors` counts scenarios in which both environments returned the same error and nothing declared an error as expected (see [what unchanged means](./reports.md#what-unchanged-means)). They are equal; they are not evidence that the behaviour behind the error is the same.
+
+When several policies fail, the exit code names the most actionable one: changes before environment errors before inconclusive results. A run that compared nothing at all, or in which nothing matched on a successful response while some scenarios matched only on undeclared errors, exits `4` unless `inconclusive` is `ignore`. See [exit codes](./ci.md#exit-codes).
 
 ## `redaction`
 
@@ -231,7 +266,7 @@ redaction:
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `output` | path | `.parity/report.json` | Where `compare` writes the JSON report. `--output` overrides it. |
-| `max_body_bytes` | integer | `262144` (256 KiB) | Bodies larger than this are compared in full but left out of the report. |
+| `max_body_bytes` | integer | `262144` (256 KiB) | Bodies larger than this are compared in full but left out of the report. The same limit applies to each value a difference carries: a larger one is replaced by its size. |
 | `include_unchanged_bodies` | boolean | `false` | Keep response bodies for unchanged scenarios too. |
 
 ## Environment interpolation
@@ -280,6 +315,6 @@ parity compare --baseline http://localhost:8080 --candidate http://localhost:808
 
 ## Configuration fingerprint
 
-`parity validate` and every report carry a fingerprint such as `sha256:ebc8d505a4c8…`. It is the SHA-256 of the configuration version together with the `comparison` and `generation` sections — the settings that decide which scenarios exist and what counts as a difference. Environment URLs, credentials, execution settings and policy are not part of it.
+`parity validate` and every report carry a fingerprint such as `sha256:ebc8d505a4c8…`. It is the SHA-256 of the configuration version together with everything that decides which scenarios exist and what counts as a difference: the `sources` (with their filters and scoped `compare` rules), `comparison`, `generation`, `state` and `execution.replay_mutating`. Environment URLs, credentials, other execution settings and policy are not part of it. Rules written inside a workflow file are part of that file, not of the fingerprint.
 
 Two runs with the same fingerprint compared the same way. The [hosted workspace](./hosted-workspace.md) uses it to decide whether a review made on one run still applies to another.

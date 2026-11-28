@@ -122,6 +122,29 @@ A TypeScript description of the whole document is in [`packages/report/src/index
 
 `verdict` is `pass` when `violations` is empty. `exit_code` is the code `compare` exited with.
 
+`summary.matched` breaks `unchanged` down, and the top-level `state` object records whether both environments started from the same data (see [`state`](./configuration.md#state)):
+
+```json
+{
+  "summary": { "unchanged": 73, "matched": { "success": 9, "expected_error": 40, "unexpected_error": 24 } },
+  "state": { "status": "equivalent", "steps": [{ "phase": "verify", "name": "GET /admin/stats", "baseline": "200", "candidate": "200", "ok": true }] }
+}
+```
+
+### What unchanged means
+
+Two responses being equal is not the same as the behaviour being exercised. Every unchanged scenario is one of three things, recorded in its `matched` field:
+
+| `matched` | Both environments… | What it tells you |
+|---|---|---|
+| `success` | answered successfully (below 400) and identically | The behaviour is the same for this request. |
+| `expected_error` | returned the same error, and an error is what the scenario asked for — a step declares it with `expect: { status: … }`, or the generated request is deliberately invalid or an edge case the description does not settle (`null`, zero, an empty value) | The rejection is the same. |
+| `unexpected_error` | returned the same error where the request was meant to work | **Nothing about the behaviour behind the error.** A made-up identifier answered 404 twice; the endpoint was not exercised. |
+
+Scenarios matched on an unexpected error are listed in the terminal output and the job summary, appear as *skipped* in JUnit, and are governed by [`policy.unexpected_errors`](./configuration.md#policy) (default `warn`). A run in which nothing matched on a successful response is not a pass: it exits `4`.
+
+To turn an unexpected error into a real check, give the request something that exists (an `example` in the OpenAPI document, or a workflow that creates the resource first), or declare the error with `expect` if it is the behaviour you mean to compare.
+
 ### Scenarios
 
 ```json
@@ -147,6 +170,8 @@ A TypeScript description of the whole document is in [`packages/report/src/index
 | `reason`, `reason_code` | Present when the outcome needs explaining. See [reason codes](./comparison-rules.md#reason-codes). |
 | `mutating` | Whether any step uses a method other than GET, HEAD, OPTIONS or TRACE. |
 | `state_verified` | For mutating scenarios: whether a compared read follows the last mutation. Absent for read-only scenarios. |
+| `matched` | For unchanged scenarios: `success`, `expected_error` or `unexpected_error`. See [what unchanged means](#what-unchanged-means). |
+| `noise_check` | For scenarios with differences: `checked`, `not_run_mutating`, `failed` or `off`. See [nondeterminism detection](./comparison-rules.md#nondeterminism-detection). |
 
 ### Steps
 

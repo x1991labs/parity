@@ -201,8 +201,12 @@ export function runHeadline(summary: Summary, cancelled = false): string {
   if (summary.changed > 0) return `Behaviour changed in ${summary.changed} of ${summary.total} scenarios`;
   if (summary.errors > 0) return `${summary.errors} ${summary.errors === 1 ? 'scenario' : 'scenarios'} could not be executed`;
   if (summary.unchanged === 0) return 'Nothing was compared';
-  if (summary.inconclusive > 0) return `No behavioural changes; ${summary.inconclusive} inconclusive`;
-  return `No behavioural changes across ${summary.total} scenarios`;
+  // Equal errors are not a result worth the words "no changes" (same wording as the CLI).
+  const unexercised = summary.matched?.unexpected_error ?? 0;
+  if (unexercised > 0 && (summary.matched?.success ?? 0) === 0) return `Nothing was verified: ${unexercised} matched only on error responses`;
+  const suffix = unexercised > 0 ? `; ${unexercised} matched only on an unexpected error` : '';
+  if (summary.inconclusive > 0) return `No behavioural changes; ${summary.inconclusive} inconclusive${suffix}`;
+  return `No behavioural changes across ${summary.total} scenarios${suffix}`;
 }
 
 export function runTitle(run: Pick<RunMeta, 'pullRequest' | 'ref' | 'candidate'>): string {

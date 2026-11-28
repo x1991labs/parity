@@ -62,25 +62,102 @@ export function stripUrlCredentials(value: string): string {
   }
 }
 
+/**
+ * Member names that mark a value as sensitive, as in the engine
+ * (crates/parity-engine/src/redact.rs): compared lower-cased with `-` and `_`
+ * removed, as a suffix.
+ */
+const SENSITIVE_FIELDS = ['password', 'passwd', 'secret', 'token', 'apikey', 'accesskey', 'privatekey', 'authorization', 'cardnumber', 'cvv', 'cvc', 'ssn'];
+
+function isSensitiveField(name: string): boolean {
+  const normal = name.replace(/[-_]/g, '').toLowerCase();
+  return SENSITIVE_FIELDS.some((field) => normal.endsWith(field));
+}
+
+/** Replaces every sensitive member inside a JSON value. Returns whether anything changed. */
+function redactMembers(value: unknown, depth = 0): { value: unknown; changed: boolean } {
+  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
+  let changed = false;
+  if (Array.isArray(value)) {
+    const out = value.map((item) => {
+      const result = redactMembers(item, depth + 1);
+      changed ||= result.changed;
+      return result.value;
+    });
+    return { value: out, changed };
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, member] of Object.entries(value as Record<string, unknown>)) {
+    if (isSensitiveField(key) && member !== null && member !== REDACTED) {
+      out[key] = REDACTED;
+      changed = true;
+    } else {
+      const result = redactMembers(member, depth + 1);
+      changed ||= result.changed;
+      out[key] = result.value;
+    }
+  }
+  return { value: out, changed };
+}
+
+/** The last member name of a JSONPath such as `$.account.api_key` or `$['api key']`. */
+function lastMember(path: string): string | undefined {
+  const match = /(?:\.([A-Za-z_][\w-]*)|\['((?:[^'\\]|\\.)*)'\])(?:\[\d+\])*$/.exec(path);
+  return match ? (match[1] ?? match[2]) : undefined;
+}
+
 function sanitizeExchange(exchange: Exchange | undefined): void {
   if (!exchange) return;
   if (exchange.request) {
     redactHeaders(exchange.request.headers);
     exchange.request.url = stripUrlCredentials(exchange.request.url);
+    if (exchange.request.body !== undefined) exchange.request.body = redactMembers(exchange.request.body).value as never;
   }
-  if (exchange.response) redactHeaders(exchange.response.headers);
+  if (exchange.response) {
+    redactHeaders(exchange.response.headers);
+    if (exchange.response.body !== undefined) exchange.response.body = redactMembers(exchange.response.body).value as never;
+  }
 }
 
-/** Defence in depth: the CLI redacts already, the server does it again. */
+/**
+ * Defence in depth: the CLI redacts already, the server does it again. A
+ * report can come from an older CLI or from anything that holds a project
+ * token, so nothing here relies on the sender having done it.
+ */
 function sanitizeScenario(scenario: Scenario): void {
   for (const step of scenario.steps) {
     sanitizeExchange(step.baseline);
     sanitizeExchange(step.candidate);
     for (const difference of step.differences) {
-      if (difference.location === 'header' && SENSITIVE_HEADERS.has(difference.path.toLowerCase())) {
-        if ('baseline' in difference) difference.baseline = REDACTED;
-        if ('candidate' in difference) difference.candidate = REDACTED;
+      const sensitive =
+        (difference.location === 'header' && SENSITIVE_HEADERS.has(difference.path.toLowerCase())) ||
+        (difference.location === 'body' && isSensitiveField(lastMember(difference.path) ?? ''));
+      if (sensitive) {
+        if ('baseline' in difference && difference.baseline !== null) difference.baseline = REDACTED;
+        if ('candidate' in difference && difference.candidate !== null) difference.candidate = REDACTED;
+        delete difference.delta;
         difference.redacted = true;
+        difference.message = `\`${difference.path}\` differs (values redacted).`;
+        continue;
+      }
+      let changed = false;
+      for (const side of ['baseline', 'candidate'] as const) {
+        if (!(side in difference)) continue;
+        const result = redactMembers(difference[side]);
+        if (result.changed) {
+          difference[side] = result.value as never;
+          changed = true;
+        }
+      }
+      // The message was written from the original values and may quote them; it cannot be
+      // rebuilt here the way the engine does, so it says less.
+      if (changed) difference.message = `\`${difference.path}\` differs (some values redacted).`;
+    }
+    if (step.extracted) {
+      for (const side of ['baseline', 'candidate'] as const) {
+        for (const name of Object.keys(step.extracted[side] ?? {})) {
+          if (isSensitiveField(name)) step.extracted[side][name] = REDACTED;
+        }
       }
     }
   }
