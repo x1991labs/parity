@@ -130,54 +130,62 @@ Not measured, and not to be inferred from the above:
 - "Accepted unedited" is not review. The benchmark measures what proposals reach, not whether a
   person would have accepted them.
 
+## Owner decisions, 28 November 2026 (phase 2 accepted)
+
+- **Distribution.** `x1991labs/parity-action` and `x1991labs/homebrew-tap` created, **private**, until the public release is approved. The Action wrapper, install scripts and standalone examples are MIT; the compiled binaries carry a separate distribution licence; no engine, CLI or application source is disclosed. The founder holds the production signing identity; the private key is never in source control or configuration. Paid platform-signing certificates are deferred. Sigstore and provenance to be evaluated.
+- **Defaults approved.** Differences-only uploads; outline kept as the privacy option; redaction's limits disclosed. Mutating scenarios run one at a time; the default is not to be raised.
+- **Managed execution.** A primary commercial capability. Read-only execution is not sufficient SSRF protection. No customer-controlled destination is exposed publicly until the complete outbound path is verified. Browser onboarding is prepared in parallel.
+- **Assisted proposals.** Approved, with a provider abstraction and development substitutes until inference credentials exist. No credentials, raw payloads or repository content to an external model without authorisation and explicit controls. Never part of a verdict.
+- **Production workspace.** Phase 4 preparation proceeds; public registration, managed execution and live billing stay off until their gates pass; no new paid infrastructure without approval.
+- **Verification.** Beyond the internal fixtures: third-party APIs, repeated identical runs, human onboarding time when a fresh-user test is possible. Internal fixture results are not to be presented as general accuracy.
+- **Commercial.** Free; Pro at $9.99 a month for one user; Team per seat. Limits stay configurable. No live billing.
+- **Next milestone.** A real external developer installing Parity or running an authorised comparison in the browser, unaided.
+
 ## Phase 3 — distribution
 
-Prepared and tested locally. **Nothing is published**: no public repository, no release, no
-download, no formula, no Marketplace listing.
+Prepared, rehearsed and tested. **Nothing is published.** Both distribution repositories exist and are private, holding only a placeholder.
 
-| ID | Item | Acceptance criteria | Evidence | Status |
-|---|---|---|---|---|
-| R1 | Binaries for macOS, Linux and Windows with signed checksums | Built by CI from a tag for five targets; `SHA256SUMS` signed (ECDSA P-256); the workflow verifies its own signature and installs the result on Linux, macOS and Windows runners before any release exists | `.github/workflows/release.yml`; rehearsal run 46186116071 on commit `6fa44ea`, all jobs green | Verified in rehearsal (throwaway key; no release created) |
-| R2 | Install path | One command on a clean machine with no repository access; the installer verifies the signature, then the checksum, and installs nothing if either fails; no option to skip | `scripts/release/test-install.sh`: 24 of 24 on macOS (system LibreSSL, empty environment), Alpine, Debian, PowerShell 7 | Done locally; **Needs owner** to publish |
-| R3 | Public action wrapper | `x1991labs/parity-action` tree assembled by `scripts/release/stage.mjs` with a scan that refuses private paths, links to the private repository, unfilled placeholders and private keys; the action runs the exact version it was released with and refuses `latest` | Same test: action install step, refusal of `latest`, refusal of a tampered release | Done locally; **Needs owner** to create the repository and publish |
-| R4 | Homebrew | Formula generated from the signed checksums | `distribution/homebrew/parity.rb.tmpl`; not installed with `brew` (needs published assets) | Prepared, untested end to end |
-| R5 | Clean-environment first comparison | In a fresh container: install, unpack the public Shop API example, compare; identical versions exit 0, seeded regressions exit 1 | `test-install.sh` "A first comparison in a fresh container" | Verified locally |
-| R6 | Operating-system warnings documented accurately | The public README says the binaries are not notarised and not code-signed, what macOS and Windows do as a result, and that the release signature replaces neither | `distribution/public/README.md` | Written; statements about Gatekeeper, SmartScreen and Smart App Control are from documentation, **not observed on those systems** |
-| R7 | Marketplace materials | Listing text, icon, examples | — | Open |
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| R1 | Five targets built from a tag, checksums written, installers tested on real systems before any release exists | Release workflow, rehearsal run 46188003168, all jobs green | Verified in rehearsal |
+| R2 | Install path that verifies the release signature and then the checksum, with no way to skip | `scripts/release/test-install.sh` 24 of 24 locally; in the rehearsal on Ubuntu x86-64 and arm64, macOS arm64 **and Intel**, Windows PowerShell 5.1 and 7 | Verified; **needs owner** to publish |
+| R3 | Public repository tree assembled and scanned; the Action pinned to its own version, `latest` refused | `scripts/release/stage.mjs`; same tests | Verified; **needs owner** to publish |
+| R4 | Homebrew | In the rehearsal `brew install` and `brew test` passed on macOS arm64, macOS Intel and Linux from a local tap serving the staged formula and archives; a formula with a wrong checksum was refused | Verified against a local tap. **Not** verified from `x1991labs/homebrew-tap` itself, which is private and empty |
+| R5 | A first comparison on a machine that has never seen the repository | `test-install.sh`: fresh container, install, unpack the public example, compare; exit 0 for identical versions, 1 for seeded regressions | Verified locally |
+| R6 | Operating-system warnings documented from observation where possible | macOS 27: the binary is ad-hoc, linker-signed, and `spctl --assess` answers `rejected`; it runs from a terminal when installed by the script (no quarantine attribute). Windows Server runner: installed and ran from PowerShell without a prompt. **Not observed:** a browser download on macOS or Windows, SmartScreen, Smart App Control; the README's statements about those are from documentation | Partly observed |
+| R7 | The founder controls the signing key | The key never reaches CI: the workflow writes `SHA256SUMS` and an unsigned draft; `scripts/release/sign-release.sh` signs that exact list offline and refuses a key stored in the repository. Procedure for generation, storage, backup, rotation and revocation: `distribution/KEYS.md`. Key commands checked with OpenSSL 4.1 and LibreSSL 3.3 | Done; **needs the founder** to generate the key |
+| R8 | Licences | `LICENSE` (MIT) for the wrapper, scripts and examples; `BINARY-LICENSE.md` drafted; twelve open questions in `distribution/LEGAL-QUESTIONS.md`. Third-party notices (about 155 crates, no copyleft) generated per target and shipped in every archive | Draft; **needs owner and a lawyer** |
+| R9 | Sigstore and provenance | `distribution/SUPPLY-CHAIN.md`. Provenance made in a private repository is not verifiable by customers; keyless signing from it would publish the repository's name and commit hashes. Recommended: attest the publication step from the public repository once it is public | Evaluated; decision **needs owner** |
+| R10 | `security@x1991labs.com` | A test message was accepted by the mail provider on 28 November 2026 (subject contains `routing-test-mx0vfxu9`). The sending key cannot read delivery status | **Needs owner** to confirm it arrived |
+| R11 | Marketplace materials | — | Open |
 
-Rehearsal of the release workflow (run by hand in the private repository, 28 November 2026)
-
-- Five targets built on GitHub's runners: `x86_64-` and `aarch64-unknown-linux-musl` (checked to be statically linked), `aarch64-` and `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`.
-- `SHA256SUMS` written for six files, signed, and the signature verified against the public key in a separate step.
-- The staged installers were then run with no checkout of this repository on `ubuntu-latest` (x86-64), `ubuntu-24.04-arm`, `macos-latest` (Apple silicon) and `windows-latest`: `install.sh`; `install.ps1` under **Windows PowerShell 5.1 and PowerShell 7**; and the GitHub Action's own install step, including under Git Bash on Windows. Each installed `parity 0.1.0` and ran it.
-- On every system a modified archive was refused ("checksum mismatch"); on Windows a modified checksum list was also refused ("not signed by an x1991 Labs release key"). Nothing was installed in either case.
-- The staged tree was marked NOT PUBLISHABLE (throwaway key, draft licence), as intended.
-
-Not covered by the rehearsal: the Intel macOS binary was built but not run (GitHub's macOS runners are Apple silicon); Homebrew; a download through a browser on macOS or Windows, which is where Gatekeeper and SmartScreen act.
-
-Needs owner before anything is published
-
-1. **The release key.** Who creates and holds it (`distribution/README.md` has the command; the private half goes straight into a repository secret). Until `distribution/release.pub.pem` exists, only test-key trees can be staged and they are marked not publishable.
-2. **The licence text** for the public repository. `distribution/public/LICENSE.md` is a draft I wrote; it needs your approval, and ideally a lawyer's. Staging refuses to mark a tree publishable while it says DRAFT.
-3. **Creating `x1991labs/parity-action` and `x1991labs/homebrew-tap`**, and publishing to them.
-4. **`security@x1991labs.com`** is named as the vulnerability contact; confirm the mailbox exists.
+Still needed from the owner before anything is published: the key (R7), the licence (R8), the Sigstore decision (R9), confirmation of the mailbox (R10), and approval to make the repositories public.
 
 ## Phase 4 — production workspace
 
-| ID | Item | Status |
-|---|---|---|
-| W1 | Staging and production configuration separated | Open |
-| W2 | Clerk production instance | Needs owner |
-| W3 | Migrations verified on a production-shaped database | Open |
-| W4 | R2, queues, connection pooling provisioned | Needs owner (infrastructure) |
-| W5 | Monitoring, alerting, backups, restore drill, rollback rehearsal | Open |
-| W6 | Hardening list from audit §8 | Open |
+Preparation only. Nothing provisioned, nothing deployed, registration and billing off.
+
+| ID | Item | Evidence | Status |
+|---|---|---|---|
+| W3 | Migrations on a production-shaped database | The whole hosted-backend suite (223 tests, including tenant isolation, ingestion, quotas, billing substitutes and the new coverage migration) passes against PostgreSQL 17 through the real driver, run serially as the harness requires | Verified locally. **Not applied to the Supabase project** |
+| W5a | Backup and restore | `apps/web/scripts/restore-drill.sh`: logical backup, restore into a new database, identical row counts and content hashes for 24 tables, identical recorded migrations, migration runner reports nothing to do. Passed in 5 s on PostgreSQL 17 | Verified on a small local database (25 rows). **Not rehearsed on production-sized data or against the managed provider's own backups** |
+| W1 | Staging and production configuration separated | — | Open |
+| W2 | Clerk production instance | — | Needs owner |
+| W4 | R2, queues, connection pooling | — | Needs owner (infrastructure) |
+| W5b | Monitoring, alerting, rollback rehearsal | — | Open |
+| W6 | Hardening list from audit §8 | Discovery no longer follows a redirect to another origin (it could have carried a custom credential header) | Open otherwise |
 
 ## Phase 5 — managed cloud execution
 
-Specification written for review: [`MANAGED_EXECUTION.md`](./MANAGED_EXECUTION.md). **Needs owner**:
-the seven decisions in its §14. No implementation before approval; no public availability before
-its release gates G1–G9 pass.
+Specification, revision 2: [`MANAGED_EXECUTION.md`](./MANAGED_EXECUTION.md). Its §5.4 evaluates Workers
+`fetch`, Workers VPC egress through Gateway, Containers with outbound interception, raw sockets and an
+executor outside Cloudflare against the destination-security requirements; §5.6 lists the nine tests
+that documentation cannot replace; §14 is the decision summary; §15 is the browser flow.
+
+Finding that decides the shape: nothing on Cloudflare is documented to connect to the address that
+was validated, and the runtime rejects a caller-chosen TLS server name. The recommended path is the
+native engine in a small hardened executor outside Cloudflare (about $6–10 a month), which **needs
+approval to provision**. No code has been written. No customer-controlled destination is reachable.
 
 ## Phase 6 — commercial readiness
 

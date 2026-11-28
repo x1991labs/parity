@@ -1,0 +1,4 @@
+{ "posts": [ {"id": 1, "title": "First", "authorId": 1}, {"id": 2, "title": "Second", "authorId": 2}, {"id": 3, "title": "Third", "authorId": 1} ],
+  "comments": [ {"id": 1, "body": "nice", "postId": 1}, {"id": 2, "body": "agreed", "postId": 1}, {"id": 3, "body": "hm", "postId": 2} ],
+  "authors": [ {"id": 1, "name": "Ada"}, {"id": 2, "name": "Linus"} ],
+  "profile": { "name": "bench" } }

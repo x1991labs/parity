@@ -80,7 +80,7 @@ Release key fingerprint (SHA-256 of the public key): `__PARITY_KEY_ID__`
 
 - Installed with the script above or with Homebrew, Parity runs without a prompt. `curl` and Homebrew do not mark what they download as quarantined, so Gatekeeper does not assess it.
 - If you download an archive **with a browser**, macOS quarantines it and refuses the first run with a message that Apple could not verify the program. To allow it: System Settings → Privacy & Security → *Open Anyway*, or remove the mark with `xattr -d com.apple.quarantine ./parity`. Check the download against `SHA256SUMS` first.
-- On Apple silicon the binary carries the ad-hoc signature the linker adds to every arm64 program. It identifies no one.
+- On Apple silicon the binary carries the ad-hoc signature the linker adds to every arm64 program. It identifies no one, and macOS's own assessment says so: `spctl --assess --type execute parity` answers `rejected` (checked on macOS 27). That assessment is what a quarantined copy is subjected to.
 - A Mac managed by an organisation may block software that is not notarised. Nothing in the download can change that.
 
 ### Windows
