@@ -21,6 +21,7 @@ import {
   workspace,
   type Actor,
 } from './helpers.ts';
+import { enableManaged, newKeys, verified } from './managed-helpers.ts';
 
 beforeEach(resetDb);
 afterAll(shutdown);
@@ -38,7 +39,12 @@ async function fixture() {
   const reserved = await reserveUsage({ orgId: a.org, product: 'parity', meter: 'runner_second', subjectId: managedRun, maxUnits: 60 });
   if (!reserved.ok) throw new Error(reserved.message);
   await settleUsage({ orgId: a.org, product: 'parity', reservationId: reserved.reservation.id, startedAt: 1_000, endedAt: 31_000, outcome: 'completed' });
-  return { a, b, run, scenarioRow, member, managedRun };
+  // A verified destination and a queued managed run, in A (the gate has to be open for these routes to exist at all).
+  enableManaged(newKeys());
+  const destination = (await verified(a.admin, 'https://api.tenancy-a.org')).id as string;
+  const admitted = await call('POST', `/api/orgs/${a.org}/managed/runs`, { cookie: a.admin.cookie, body: { project: a.project.id, baseline: 'https://api.tenancy-a.org', candidate: 'https://api.tenancy-a.org', plan: { config: 'version: 1\n' }, max_duration_s: 5 } });
+  if (admitted.status !== 201) throw new Error(`managed run not admitted: ${JSON.stringify(admitted.body)}`);
+  return { a, b, run, scenarioRow, member, managedRun, destination, queuedRun: admitted.body.run.id as string };
 }
 
 /** Every (method, path) that names a resource of organisation A. */
@@ -64,6 +70,14 @@ function requestsAgainst(org: string, f: Awaited<ReturnType<typeof fixture>>): [
     ['PUT', `/api/orgs/${org}/managed-usage/limit`, { limit_micro_usd: 1_000_000 }],
     ['GET', `/api/orgs/${org}/managed-usage/runs/${f.managedRun}`],
     ['GET', `/api/orgs/${org}/managed-usage/statements/2026-11`],
+    ['GET', `/api/orgs/${org}/managed/destinations`],
+    ['POST', `/api/orgs/${org}/managed/destinations`, { url: 'https://api.intruder.org' }],
+    ['POST', `/api/orgs/${org}/managed/destinations/${f.destination}/check`],
+    ['DELETE', `/api/orgs/${org}/managed/destinations/${f.destination}`],
+    ['GET', `/api/orgs/${org}/managed/runs`],
+    ['POST', `/api/orgs/${org}/managed/runs`, { project: f.a.project.id, baseline: 'https://api.tenancy-a.org', candidate: 'https://api.tenancy-a.org', plan: { config: 'version: 1\n' } }],
+    ['GET', `/api/orgs/${org}/managed/runs/${f.queuedRun}`],
+    ['POST', `/api/orgs/${org}/managed/runs/${f.queuedRun}/cancel`],
     ['GET', p],
     ['PATCH', p, { name: 'renamed' }],
     ['DELETE', p],
@@ -112,7 +126,7 @@ describe('tenant isolation', () => {
 
   test("A's resource ids do not resolve under B's own organisation path", async () => {
     const f = await fixture();
-    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects', '/usage', '/managed-usage', '/managed-usage/limit', '/managed-usage/statements/2026-11']);
+    const own = new Set(['', '/members', '/audit', '/billing', '/billing/checkout', '/billing/portal', '/billing/dev-plan', '/projects', '/usage', '/managed-usage', '/managed-usage/limit', '/managed-usage/statements/2026-11', '/managed/destinations', '/managed/runs']);
     for (const [method, path, body] of requestsAgainst(f.b.org, f)) {
       const rest = path.slice(`/api/orgs/${f.b.org}`.length);
       if (own.has(rest)) continue; // B's own collection endpoints: legitimately theirs
@@ -125,6 +139,10 @@ describe('tenant isolation', () => {
     const still = await call('GET', `/api/orgs/${f.a.org}/projects/${f.a.project.id}`, { cookie: f.a.admin.cookie });
     expect(still.body.project.name).toBe('shop-api');
     expect((await call('GET', `/api/orgs/${f.a.org}/runs/${f.run}`, { cookie: f.a.admin.cookie })).status).toBe(200);
+    // A's verification was neither checked nor revoked, and A's managed run was neither read nor cancelled.
+    expect(await query('SELECT status FROM parity.managed_destinations WHERE id = $1', [f.destination])).toEqual([{ status: 'verified' }]);
+    expect(await query('SELECT status FROM parity.managed_runs WHERE id = $1', [f.queuedRun])).toEqual([{ status: 'queued' }]);
+    expect((await query('SELECT org_id FROM parity.managed_runs')).every((r: any) => r.org_id === f.a.org)).toBe(true);
   });
 
   test('a member of A whose ACTIVE organisation is another one gets 404 for A', async () => {

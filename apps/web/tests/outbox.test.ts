@@ -462,6 +462,7 @@ describe('cron endpoint', () => {
       outbox: { claimed: 1, sent: 1, retried: 0, failed: 0, deferred: 0, retry_at: null },
       purge: { runs_deleted: 0, orgs_purged: 0, blobs_purged: 0, audit_deleted: 0 },
       usage: { reservations_released: 0 },
+      managed: { leases_expired: 0, queue_expired: 0, nonces_purged: 0, destinations_rechecked: 0, destinations_revoked: 0 },
     });
     expect(sent).toHaveLength(1);
   });

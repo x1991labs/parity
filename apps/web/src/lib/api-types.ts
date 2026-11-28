@@ -669,3 +669,94 @@ export interface UsageStatementResponse {
   /** Periods with a statement, newest first. */
   periods: string[];
 }
+
+// ---- managed execution: destinations and runs (gated: PARITY_MANAGED_EXECUTION) ---------------
+
+export type DestinationStatus = 'pending' | 'verified' | 'expired' | 'revoked';
+export type DestinationMethod = 'dns' | 'http';
+
+export interface ManagedDestinationDto {
+  id: string;
+  /** `https://api.example.com` (default ports omitted). The whole scope of the verification. */
+  origin: string;
+  scheme: 'https' | 'http';
+  host: string;
+  port: number;
+  status: DestinationStatus;
+  /** The method the challenge is for; after verification, the method that proved control. */
+  method: DestinationMethod;
+  /** Methods that can verify this origin. DNS always can. */
+  methods_allowed: DestinationMethod[];
+  /** Why the well-known HTTP token is not accepted for this origin, when it is not. */
+  http_refusal: string | null;
+  /** What to publish. Null once revoked: ask for a new challenge. */
+  challenge: {
+    expires_at: string;
+    dns: { name: string; type: 'TXT'; value: string } | null;
+    /** Serve `body` as text/plain at `url`. The URL does not contain the body. */
+    http: { url: string; body: string; content_type: 'text/plain' } | null;
+  } | null;
+  verified_at: string | null;
+  /** The verification authorises runs until this moment unless it is re-checked first. */
+  verified_until: string | null;
+  last_check: { at: string; outcome: 'verified' | 'mismatch' | 'unavailable'; detail: string } | null;
+  revoked_at: string | null;
+  revoked_reason: string | null;
+  created_at: string;
+}
+
+/** `GET /api/orgs/:org/managed/destinations` */
+export interface ManagedDestinationsResponse {
+  destinations: ManagedDestinationDto[];
+  /** Days a verification lasts after its last successful check. */
+  verification_days: number;
+}
+
+/** `POST /api/orgs/:org/managed/destinations` and `…/:destination/check` */
+export interface ManagedDestinationResponse {
+  destination: ManagedDestinationDto;
+}
+
+export type ManagedRunStatus = 'queued' | 'dispatched' | 'completed' | 'cancelled' | 'limit_exceeded' | 'refused' | 'failed';
+
+export interface ManagedRunDto {
+  id: string;
+  project_id: string;
+  status: ManagedRunStatus;
+  baseline: string;
+  candidate: string;
+  /** Names of the credentials supplied for the run. Values are never stored readable and never returned. */
+  credential_names: string[];
+  max_duration_ms: number;
+  cancel_requested_at: string | null;
+  progress: { completed: number; total: number; at: string } | null;
+  /** How the run ended, in the executor's words. */
+  detail: string | null;
+  /** The limit that stopped the run, when one did. */
+  limit: string | null;
+  refusal: string | null;
+  /** `platform` = attributable to us and not billed. */
+  failure_class: 'none' | 'customer' | 'platform' | null;
+  failure_reason: string | null;
+  /** Execution time reported by the executor, and what was metered from it. Queue time is separate and never billed. */
+  usage: { runner_ms: number; metered_ms: number; executor_queued_ms: number; requests: number; response_bytes: number } | null;
+  /** The stored report (the ordinary run view), when there is one. */
+  run_id: string | null;
+  report_status: 'stored' | 'none' | 'rejected' | null;
+  report_detail: string | null;
+  created_at: string;
+  handed_out_at: string | null;
+  finished_at: string | null;
+}
+
+/** `GET /api/orgs/:org/managed/runs` */
+export interface ManagedRunsResponse {
+  runs: ManagedRunDto[];
+}
+
+/** `POST /api/orgs/:org/managed/runs`, `GET …/:run`, `POST …/:run/cancel` */
+export interface ManagedRunResponse {
+  run: ManagedRunDto;
+  /** What the run reserved and, once it ended, what it cost and why. */
+  cost: RunCostResponse | null;
+}

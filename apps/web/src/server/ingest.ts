@@ -381,7 +381,13 @@ export function runUrl(origin: string, projectSlug: string, runId: string): stri
   return `${origin}/app/projects/${encodeURIComponent(projectSlug)}/runs/${runId}`;
 }
 
-async function assertEntitled(auth: TokenAuth): Promise<void> {
+/**
+ * Who a report is stored for. An upload names its project token; a managed run's report
+ * comes from the executor and has none (`tokenId: null`).
+ */
+export type IngestAuth = Omit<TokenAuth, 'tokenId'> & { tokenId: string | null };
+
+async function assertEntitled(auth: IngestAuth): Promise<void> {
   requireCapability(auth.org, 'ingest');
   const max = limitsFor(auth.org).max_projects;
   if (max === null) return;
@@ -414,7 +420,7 @@ const MAX_BATCH_ROWS = 500;
  *     compressed, encrypted and measured;
  *   - with `consume`, each raw scenario is released as soon as it is validated.
  */
-export async function ingestReport(auth: TokenAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
+export async function ingestReport(auth: IngestAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
   try {
     return await ingestParsedReport(auth, raw, options);
   } catch (err) {
@@ -528,7 +534,7 @@ export async function prepareScenarios(rawScenarios: unknown[], target: { runId:
   return { packed, scenarioRows, differenceRows };
 }
 
-async function ingestParsedReport(auth: TokenAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
+async function ingestParsedReport(auth: IngestAuth, raw: unknown, options: IngestOptions): Promise<IngestResult> {
   await assertEntitled(auth);
   const { project, org } = auth;
   const mark = options.mark ?? (() => {});

@@ -22,8 +22,14 @@ export interface UserContext<P> {
   page(): { cursor: string | null; limit: number };
 }
 
-export function userRoute<P = Record<string, never>>(handler: (ctx: UserContext<P>) => Promise<unknown> | unknown) {
+export interface UserRouteOptions {
+  /** Runs before authentication: a feature that is switched off answers the same to everyone. */
+  before?: () => void;
+}
+
+export function userRoute<P = Record<string, never>>(handler: (ctx: UserContext<P>) => Promise<unknown> | unknown, options: UserRouteOptions = {}) {
   return route<P>(async (req, params) => {
+    options.before?.();
     const auth = await requireAuth(req);
     const query = new URL(req.url).searchParams;
     return handler({

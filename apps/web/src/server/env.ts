@@ -19,6 +19,14 @@ const str = (name: string): string | null => {
   return raw ? raw : null;
 };
 
+/** Comma-separated values, trimmed, empty entries dropped. */
+function list(name: string): string[] {
+  return (process.env[name] ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function choice<T extends string>(name: string, allowed: readonly T[]): T | null {
   const raw = str(name)?.toLowerCase();
   if (!raw) return null;
@@ -233,6 +241,129 @@ export const config = {
   /** Per-plan managed execution override: PARITY_MANAGED_<PLAN>_<NAME> (a non-negative integer). */
   managedOverride(plan: string, name: string, fallback: number): number {
     return int(`PARITY_MANAGED_${plan.toUpperCase()}_${name.toUpperCase()}`, fallback);
+  },
+
+  // ---- managed execution: the control plane (server/managed/) ----
+  /**
+   * Everything here is inert while the managed execution gate is shut. Keys are
+   * 32 bytes in standard base64, in the form `parity-executor keygen` writes.
+   */
+  managed: {
+    /** The one executor jobs are addressed to (its PARITY_EXECUTOR_ID). */
+    get executorId(): string | null {
+      return str('PARITY_MANAGED_EXECUTOR_ID');
+    },
+    /** Public halves of the executor's Ed25519 signing key (`signing.pub`); several allow rotation. */
+    get executorSigningPublicKeys(): string[] {
+      return list('PARITY_MANAGED_EXECUTOR_SIGNING_PUBLIC_KEYS');
+    },
+    /** Public half of the executor's X25519 sealing key (`sealing.pub`). */
+    get executorSealingPublicKey(): string | null {
+      return str('PARITY_MANAGED_EXECUTOR_SEALING_PUBLIC_KEY');
+    },
+    /** SECRET. The dispatch key (`dispatch.key`): signs jobs and cancellations. */
+    get dispatchSigningKey(): string | null {
+      return str('PARITY_MANAGED_DISPATCH_SIGNING_KEY');
+    },
+    /** The operator's switch in the environment: no job is handed out while it is 1. */
+    get dispatchPaused(): boolean {
+      return process.env.PARITY_MANAGED_DISPATCH_PAUSED === '1';
+    },
+    /** `doh` or `local`. Local answers from an in-memory zone and is refused in production. */
+    get dnsProvider(): 'doh' | 'local' {
+      const raw = choice('PARITY_MANAGED_DNS', ['doh', 'local'] as const);
+      const strict = process.env.NODE_ENV === 'production' && process.env.PARITY_LOCAL_PREVIEW !== '1';
+      if (raw === 'local' && strict) throw new Error('PARITY_MANAGED_DNS=local is not allowed in production');
+      return raw ?? (strict ? 'doh' : 'local');
+    },
+    get dohUrl(): string {
+      return str('PARITY_MANAGED_DOH_URL') ?? 'https://cloudflare-dns.com/dns-query';
+    },
+    /** `fetch` or `local`. Local answers from an in-memory table and is refused in production. */
+    get httpProbe(): 'fetch' | 'local' {
+      const raw = choice('PARITY_MANAGED_HTTP_PROBE', ['fetch', 'local'] as const);
+      const strict = process.env.NODE_ENV === 'production' && process.env.PARITY_LOCAL_PREVIEW !== '1';
+      if (raw === 'local' && strict) throw new Error('PARITY_MANAGED_HTTP_PROBE=local is not allowed in production');
+      return raw ?? (strict ? 'fetch' : 'local');
+    },
+    /** Host-name suffixes refused as destinations besides the built-in list and this application's own host. */
+    get denyHostSuffixes(): string[] {
+      return list('PARITY_MANAGED_DENY_HOST_SUFFIXES');
+    },
+    /** Suffixes treated as shared platforms (DNS verification only) besides the Public Suffix List's private section. */
+    get sharedPlatformSuffixes(): string[] {
+      return list('PARITY_MANAGED_SHARED_PLATFORM_SUFFIXES');
+    },
+    /** Address blocks refused at verification besides the built-in list (the executor's own addresses, a platform's ranges). */
+    get denyCidrs(): string[] {
+      return list('PARITY_MANAGED_DENY_CIDRS');
+    },
+    /** A verification lasts this long after its last successful check. */
+    get verificationDays(): number {
+      return Math.max(1, int('PARITY_MANAGED_VERIFICATION_DAYS', 30));
+    },
+    /** The periodic job re-checks a verification this long after its last successful check. */
+    get recheckDays(): number {
+      return Math.max(1, int('PARITY_MANAGED_RECHECK_DAYS', 7));
+    },
+    /** A challenge that was never met stops being accepted after this long. */
+    get challengeDays(): number {
+      return Math.max(1, int('PARITY_MANAGED_CHALLENGE_DAYS', 7));
+    },
+    /** Destinations (in any state) one workspace may hold. */
+    get maxDestinations(): number {
+      return int('PARITY_MANAGED_MAX_DESTINATIONS', 50);
+    },
+    /** Verification attempts per hour: per destination, per workspace, and per host name across ALL workspaces. */
+    get checksPerDestinationPerHour(): number {
+      return int('PARITY_MANAGED_CHECKS_PER_DESTINATION_PER_HOUR', 6);
+    },
+    get checksPerOrgPerHour(): number {
+      return int('PARITY_MANAGED_CHECKS_PER_ORG_PER_HOUR', 60);
+    },
+    get checksPerHostPerHour(): number {
+      return int('PARITY_MANAGED_CHECKS_PER_HOST_PER_HOUR', 30);
+    },
+    /** Runs one workspace may have queued or running at once. */
+    get concurrentRuns(): number {
+      return int('PARITY_MANAGED_CONCURRENT_RUNS', 3);
+    },
+    /** Abuse ceilings per UTC day: per workspace, and for the whole deployment (null = no cap). */
+    get runsPerDay(): number | null {
+      return quota('PARITY_MANAGED_RUNS_PER_DAY', 200);
+    },
+    get globalRunsPerDay(): number | null {
+      return quota('PARITY_MANAGED_GLOBAL_RUNS_PER_DAY', 2_000);
+    },
+    /** A run nobody collected within this time fails as ours and is not billed. */
+    get queueTtlSeconds(): number {
+      return Math.max(1, int('PARITY_MANAGED_QUEUE_TTL_S', 300));
+    },
+    /** How long a signed job stays valid after it is handed out (the executor allows at most 900). */
+    get jobTtlSeconds(): number {
+      return Math.min(900, Math.max(5, int('PARITY_MANAGED_JOB_TTL_S', 60)));
+    },
+    /** A lease ends this long after the job's validity plus its maximum duration. */
+    get leaseMarginSeconds(): number {
+      return Math.max(0, int('PARITY_MANAGED_LEASE_MARGIN_S', 300));
+    },
+    /** Longest a poll is held open, whatever the executor asks for. */
+    get pollMaxHoldSeconds(): number {
+      return Math.min(55, int('PARITY_MANAGED_POLL_MAX_HOLD_S', 25));
+    },
+    /** How often a held poll looks for work. */
+    get pollIntervalMs(): number {
+      return Math.max(50, int('PARITY_MANAGED_POLL_INTERVAL_MS', 1_000));
+    },
+    /** Jobs handed out in one poll response, whatever the executor says it has room for. */
+    get maxJobsPerPoll(): number {
+      return Math.max(1, int('PARITY_MANAGED_MAX_JOBS_PER_POLL', 4));
+    },
+    /** Per-run limit override: PARITY_MANAGED_LIMIT_<NAME> (a positive integer). */
+    limit(name: string, fallback: number): number {
+      const value = int(`PARITY_MANAGED_LIMIT_${name.toUpperCase()}`, fallback);
+      return value > 0 ? value : fallback;
+    },
   },
 
   // ---- billing ----

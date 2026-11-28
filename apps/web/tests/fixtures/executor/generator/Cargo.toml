@@ -1,0 +1,18 @@
+# Generates apps/web/tests/fixtures/executor/vectors.json from the executor crate AS IT IS.
+# Not a member of the repository's Cargo workspace (the empty [workspace] below) and it
+# changes nothing under crates/. Run once; the vectors are committed. See ../README.md.
+[package]
+name = "parity-executor-vectors"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+parity-executor = { path = "../../../../../../crates/parity-executor" }
+ed25519-dalek = "2.2.0"
+crypto_box = { version = "0.9.1", features = ["seal"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.10.9"
+hex = "0.4.3"

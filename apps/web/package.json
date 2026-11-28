@@ -32,6 +32,9 @@
   "dependencies": {
     "@clerk/nextjs": "^7.10.10",
     "@electric-sql/pglite": "^0.6.1",
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
     "@tanstack/react-virtual": "^3.14.28",
     "@x1991/email": "*",
     "@x1991/parity-report": "*",
@@ -45,6 +48,7 @@
     "react-dom": "^19.3.1",
     "shiki": "^4.6.0",
     "swr": "^2.5.1",
+    "tldts": "^7.6.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
