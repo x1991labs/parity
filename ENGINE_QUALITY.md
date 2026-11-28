@@ -1,7 +1,9 @@
 # Engine quality: acceptance criteria and stopping condition
 
-Status, 28 November 2026: **proposal, awaiting the owner's approval. Nothing in the next phase
-starts before it is approved or amended.**
+Status, 28 November 2026: **approved by the owner with amendments (section 7). The protocol is
+frozen as written here before the first acceptance round; the thresholds do not move after
+results are seen.** The engine evaluated in `EVALUATION.md` is tagged `engine-freeze-0`
+(`b664c42`) and is not modified; work continues after it.
 
 The objective, in the owner's words: trustworthy comparison within clearly documented
 boundaries, not perfect understanding of arbitrary APIs. This document says what "trustworthy"
@@ -120,12 +122,49 @@ Fresh evaluations continue at a fixed cadence (proposed: one application a month
 before each minor release), as monitoring. A finding from one of them is a bug report with a
 priority, not a reason to reopen the acceptance.
 
-## 6. Decisions needed before the next phase starts
+## 6. Decisions (owner, 28 November 2026)
 
-| # | Decision | Recommendation |
-|---|---|---|
-| D1 | Which of today's automatic rules remain automatic | Only the environment's own address, which is verified against the two configured URLs. The 60-second clock rule, secrets compared by presence, creation-time records, content pairing and generated order all become proposals. The first run of a new project will then show more unresolved differences and one command to accept the proposals |
-| D2 | Thresholds in section 3 | As written |
-| D3 | Two rounds, then stop | As written |
-| D4 | Six applications per round | As written. Fewer makes "5 of 6" meaningless; more costs days of rig work per round |
-| D5 | Whether a proposed rule may be accepted with `--all` in one step | Yes, with every accepted rule printed. Effortless matters more here than ceremony, because the rule is on record and scoped |
+| # | Decision |
+|---|---|
+| D1 | **Automatic:** the environment's own configured address; identifiers created by equivalent requests in the same scenario on each side; explicitly configured identity (stated mappings, declared natural keys, per-environment variables). **No longer automatic:** matching object contents, inferred natural keys, creation timestamps, clock values, array ordering, secret presence. These may be proposed as rules and never alter a verdict silently. Redaction stays mandatory and never establishes equivalence |
+| D2 | Thresholds: as in section 3, frozen |
+| D3 | Six fresh applications per round; at most two formal rounds |
+| D4 | No indiscriminate accept-all. Rules are accepted by naming them, each with its scope, semantics, evidence and effect shown |
+| D5 | After two rounds no further unrestricted research cycle. A nonessential capability that fails twice is disabled by default, the supported scope is narrowed and documented, and **the resulting release configuration is verified again against every hard criterion.** This does not permit releasing a known security vulnerability, fabricated success, concealed regression or other fundamental correctness defect |
+
+## 7. Amendments to how the criteria are counted (owner, 28 November 2026)
+
+1. **Inconclusive is not detection.** S3 counts only faults reported as a change by a reliable
+   scenario. Inconclusive, masked and concealed are each reported and none counts as detected.
+2. **Disabling a capability must not improve a statistic.** Denominators are fixed by what the
+   rig did, not by what the engine attempted: faults are counted over every fault injected on
+   a route the *default* run reached; coverage over every operation in the reference
+   description; scenarios over every scenario generated. A capability that is switched off
+   contributes zeros, not absences.
+3. **Original denominators.** Every figure is reported as a count over its denominator, as
+   well as any percentage.
+4. **Approved rules are tested for concealment.** After the proposed rules are accepted, the
+   same faults are injected again, plus faults planted independently at and next to every
+   location a rule covers. H1 applies to that run as well: zero concealed.
+5. **Instability is separated from stochastic behaviour.** H4 counts a scenario whose outcome
+   differs between identical runs *unless* every such run reports it as inconclusive for
+   varying, or the differing outcomes are "inconclusive for varying" against one other stable
+   outcome and the report names the varying location. A scenario that is unchanged in some
+   runs and changed in others fails H4 whatever the cause.
+6. **Credential preflight and mixed APIs.** H6 has a second half: on an application with public
+   and protected operations and *working* credentials, the preflight stops **0** runs. Both
+   halves are measured on every application of the round that has credentials.
+7. **Raw evidence** is committed per revision, unmodified.
+
+### The soft thresholds, exactly
+
+| # | Measure | Threshold | Counted over |
+|---|---|---|---|
+| S1 | Scenarios reported as **changed** between identical copies, default configuration, no rule accepted | ≤ 2.0% of generated scenarios, **and** 100% of them carry a proposed rule or fall under a limitation named in the documentation | all generated scenarios, first of 20 runs; any scenario changed in any of the 20 counts |
+| S2 | Identical runs reporting any change after accepting the proposed rules and nothing else | 0 of 20 | 20 runs |
+| S3 | Injected faults **detected** | ≥ 90.0% | faults injected on routes the default run reached, minimum 25 per application |
+| S4 | Read operations answered successfully by both sides | ≥ 50.0% | read operations in the reference description. Missing it is a documented limitation, not a failure, provided H2 holds |
+| S5 | Onboarding effort where a description is served | ≤ 3 commands and ≤ 4 hand-written lines | counted by the rig |
+| S6 | Run cost, up to 500 scenarios, local targets | median ≤ 30.0 s and peak resident memory ≤ 150 MB | 20 runs |
+
+A soft criterion is met by the round when it is met on at least 5 of the 6 applications.
