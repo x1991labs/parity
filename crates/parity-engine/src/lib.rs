@@ -7,6 +7,7 @@
 pub mod config;
 pub mod diff;
 pub mod jsonpath;
+pub mod propose;
 pub mod redact;
 pub mod render;
 pub mod report;

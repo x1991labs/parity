@@ -67,6 +67,32 @@ fn workflow_files(root: &Path) -> Result<Vec<PathBuf>, ConfigError> {
     Ok(files)
 }
 
+/// Every API description the configuration names, read and made self-contained, with the
+/// label it is known by. Swagger 2 documents are converted, as they are for generation.
+pub fn openapi_documents(config: &Config) -> Result<Vec<(String, serde_json::Value)>, ConfigError> {
+    let mut out = Vec::new();
+    for file in config.sources.iter().filter_map(|spec| spec.openapi.as_ref()) {
+        let path = config.resolve_path(file);
+        let mut document = parse_document(&read(&path, "OpenAPI document")?, &path)?;
+        if document.get("swagger").is_some() {
+            document = import::swagger2_to_openapi3(document).map_err(|e| e.in_file(&path))?;
+        }
+        let document = openapi::bundle(document, &path).map_err(|e| if e.file.is_none() { e.in_file(&path) } else { e })?;
+        out.push((display(config, &path), document));
+    }
+    Ok(out)
+}
+
+/// The directories and files the configuration reads workflows from.
+pub fn workflow_roots(config: &Config) -> Vec<std::path::PathBuf> {
+    config
+        .sources
+        .iter()
+        .filter_map(|spec| spec.workflows.as_ref())
+        .map(|dir| config.resolve_path(dir))
+        .collect()
+}
+
 fn load_source(config: &Config, spec: &SourceSpec) -> Result<(SourceKind, String, Vec<Scenario>, Vec<String>), ConfigError> {
     let filter = openapi::Filter {
         include: spec.include.clone(),

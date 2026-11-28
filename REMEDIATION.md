@@ -99,45 +99,36 @@ The benchmark now compares each identical pair repeatedly (`PARITY_MEASURE_REPEA
 | D2 | OpenAPI discovery | `parity init` finds a document on disk or at the usual addresses of a running baseline | e2e "init discovers a description from the running baseline" | Verified |
 | D3 | Resource-aware generation | Create → extract identifier → act on it, inferred from path shape and schemas; measured rise in scenarios matched on success | `openapi::requests_act_on_resources_that_exist`, `openapi::chaining_does_not_guess`; benchmark | Verified |
 | D4 | Measurement | A repeatable benchmark over independently shaped APIs reports operations reached, match breakdown, false positives and seeded regressions found | `scripts/measure-discovery.mjs` | Verified |
-| D5 | AI-assisted proposal (investigation) | Written design; if built: proposals are files the user reviews, never executed unapproved, never part of a verdict | Design below; nothing built | Done (design); build not started, **needs owner** |
+| D5 | Assisted scenario proposals | Optional; proposals are inert files outside the sources; every proposal is parsed and checked against the description before it is written; credentials, header values, recorded values and response data are never sent; an external provider needs an explicit flag; no provider sees a result or takes part in a verdict | `propose::*` (5 unit tests), e2e "propose: proposals are inert files…", e2e "propose: a model provider is sent a digest without secrets…" (against a local stand-in for the model API) | Done with the rule-based provider and the model provider's request path. **Not measured with a real model: no inference credentials** |
 | D6 | Sensible, visible normalisation defaults | Clock skew and secrets-by-presence are on by default, named in the report, and can be switched off | `audit::normalisation_defaults_*` | Done |
 
 Phase 2 evidence: see "Phase 2 measurements" at the end of this file.
 
-### D5 — AI-assisted scenario proposal: design, not built
+### D5 — assisted proposals: what was built and what was measured
 
-What the deterministic generator cannot do, measured: on the Shop API it reaches 10 of 14 operations
-and misses `duplicate_payments`, because paying for an order is a three-step chain (customer → order
-→ payment) whose third link is a body member (`order_id`) on a different collection, and because
-whether a second identical payment should be refused is a business rule no schema states. Those
-are the two things a language model is plausibly good for: multi-step chains that need domain
-sense, and assertions about intent.
+`parity propose` (docs: `docs/proposals.md`). A provider interface with three implementations: built-in
+rules (offline; the development substitute and the default), a recorded answer, and Anthropic's
+Messages API over HTTP (`claude-opus-5-5`, structured output, behind `--allow-external`).
 
-- **Where it sits.** `parity propose` (CLI) and, later, a button in the review step of managed
-  execution. It is a separate command, never part of `compare`. No model is called unless the user
-  runs it, and the engine has no dependency on one.
-- **Input.** The API description or imported requests, and the *list of what generation did not
-  reach* from a previous report (operations not matched on success). Never response bodies, never
-  credentials, never anything from a run unless the user passes `--with-report`, in which case the
-  report is reduced to `outline` first (no returned values).
-- **Output.** Ordinary workflow YAML in `tests/parity/proposed/`, each file headed by a comment
-  saying it was proposed by a model and has not been run. The files are inert: `sources` does not
-  include that directory.
-- **Gate.** Each proposed file is validated by the existing parser (`parity validate`): unknown
-  variables, undefined steps and malformed requests are rejected mechanically. To use one, the
-  user moves it into `tests/parity/` — a reviewed commit. Mutating requests still need the
-  environment's mutation authorisation; a proposal cannot grant it.
-- **Reproducibility.** Once accepted, a proposed workflow is a file like any other: same input,
-  same requests, same comparison. The model's nondeterminism ends at the file.
-- **Verdict.** Unchanged: the engine compares, the policy decides. A model never sees a result in
-  order to judge it and has no way to mark anything as passing.
-- **How it would be judged.** The existing benchmark: operations reached on success, seeded
-  regressions found, and identical runs reporting a change (which must stay at zero), with and
-  without accepted proposals. A proposal that does not validate, or that reports a change between
-  identical versions, counts against it.
-- **Cost and data.** Each proposal sends the API description to a model provider. That is a
-  data-handling decision for the customer and a spending decision for us; it needs the owner's
-  approval and an explicit opt-in before it exists in any hosted form.
+Measured with the rule-based provider, every proposal accepted unedited (`scripts/measure-discovery.mjs`,
+30 identical-version runs each):
+
+| API | Without proposals | With proposals | Identical runs reporting a change |
+|---|---|---|---|
+| Shop | 10 of 14 operations, 6 of 7 regressions | 11 of 14 operations, **7 of 7** regressions (`duplicate_payments` found by the proposed idempotency workflow) | 0 of 30 |
+| Inventory | 8 of 8, 5 of 5 | 8 of 8, 5 of 5; one of two proposals matched only on an error and is reported as not exercised | 0 of 30 |
+
+Not measured, and not to be inferred from the above:
+
+- **What a language model adds over the rules.** No inference credentials were available. The model
+  path is tested end to end against a local stand-in that returns a canned answer: the request
+  format, the absence of secrets in what is sent, the rejection of an invented endpoint and of a
+  credential header, the cost line. Whether a model's proposals are better than the rules' is unknown.
+- **Inference cost per proposal.** Unmeasured for the same reason. What is known: the digest for the
+  Shop API is 4,954 bytes; the price table in the code is the provider's list price ($4 and $20 per
+  million input and output tokens for the default model). A measured figure needs one real call.
+- "Accepted unedited" is not review. The benchmark measures what proposals reach, not whether a
+  person would have accepted them.
 
 ## Phase 3 — distribution
 

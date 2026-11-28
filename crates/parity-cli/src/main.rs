@@ -2,6 +2,7 @@
 
 mod import;
 mod init;
+mod propose;
 mod ui;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -61,6 +62,8 @@ enum Command {
     Report(ReportArgs),
     /// Send a report to a hosted Parity workspace (optional)
     Upload(UploadArgs),
+    /// Propose additional workflows for review (optional; nothing is run or enabled)
+    Propose(propose::ProposeArgs),
 }
 
 #[derive(Args, Clone, Default)]
@@ -306,6 +309,7 @@ fn main() -> ExitCode {
     let code = match cli.command {
         Command::Init(args) => runtime().block_on(init::run(args, &Style::detect(color, false, cli.quiet, false))),
         Command::Import(args) => import::run(args, &Style::detect(color, false, cli.quiet, false)),
+        Command::Propose(args) => runtime().block_on(propose::run(args, &Style::detect(color, false, cli.quiet, false))),
         Command::Validate(args) => validate(args, color, cli.quiet),
         Command::Report(args) => report(args, color, cli.quiet),
         Command::Compare(args) => runtime().block_on(compare(args, color, cli.quiet)),

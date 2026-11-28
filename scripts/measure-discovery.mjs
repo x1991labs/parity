@@ -22,7 +22,7 @@
 // tool behaves on APIs of these shapes; they are not a coverage guarantee for any other API,
 // and "operations reached" is not business-workflow coverage.
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +95,20 @@ const APIS = [
         const init = await parity(['init', '--baseline', urls.baseline, '--candidate', urls.candidate], dir);
         return { commands: ['parity init', 'parity compare'], manualLines: 0, ms: init.ms };
       },
+      // The offline rule-based provider, with every proposal accepted exactly as written. A
+      // real reviewer would read them first; this measures what the proposals reach, not review.
+      'parity init + proposals from built-in rules, accepted unedited': async (dir, urls) => {
+        cpSync(path.join(ROOT, 'examples/shop-api/openapi.yaml'), path.join(dir, 'openapi.yaml'));
+        const init = await parity(['init', '--baseline', urls.baseline, '--candidate', urls.candidate], dir);
+        const proposed = await parity(['propose'], dir);
+        const from = path.join(dir, '.parity/proposed');
+        mkdirSync(path.join(dir, 'tests/parity'), { recursive: true });
+        for (const name of readdirSync(from)) cpSync(path.join(from, name), path.join(dir, 'tests/parity', name));
+        const file = path.join(dir, 'parity.yaml');
+        const text = readFileSync(file, 'utf8');
+        if (!/workflows:/.test(text.replace(/^\s*#.*$/gm, ''))) writeFileSync(file, text.replace(/^sources:\n/m, 'sources:\n  - workflows: ./tests/parity/\n'));
+        return { commands: ['parity init', 'parity propose', 'mv .parity/proposed/*.yaml tests/parity/', 'parity compare'], manualLines: 1, ms: init.ms + proposed.ms, note: proposed.out };
+      },
     },
   },
   {
@@ -110,6 +124,18 @@ const APIS = [
         const init = await parity(['init', '--baseline', urls.baseline, '--candidate', urls.candidate], dir);
         const manualLines = addAuth(dir, 'auth: { basic: { username: stock, password: "${STOCK_PASSWORD}" } }');
         return { commands: ['parity init', 'parity compare'], manualLines, ms: init.ms, note: init.out };
+      },
+      'parity init + proposals from built-in rules, accepted unedited': async (dir, urls) => {
+        const init = await parity(['init', '--baseline', urls.baseline, '--candidate', urls.candidate], dir);
+        const manualLines = addAuth(dir, 'auth: { basic: { username: stock, password: "${STOCK_PASSWORD}" } }');
+        const proposed = await parity(['propose'], dir, { STOCK_PASSWORD: 'stock-demo-password' });
+        const from = path.join(dir, '.parity/proposed');
+        mkdirSync(path.join(dir, 'tests/parity'), { recursive: true });
+        for (const name of existsSync(from) ? readdirSync(from) : []) cpSync(path.join(from, name), path.join(dir, 'tests/parity', name));
+        const file = path.join(dir, 'parity.yaml');
+        const text = readFileSync(file, 'utf8');
+        if (!/workflows:/.test(text.replace(/^\s*#.*$/gm, ''))) writeFileSync(file, text.replace(/^sources:\n/m, 'sources:\n  - workflows: ./tests/parity/\n'));
+        return { commands: ['parity init', 'parity propose', 'mv .parity/proposed/*.yaml tests/parity/', 'parity compare'], manualLines: manualLines + 1, ms: init.ms + proposed.ms, note: proposed.out };
       },
     },
   },

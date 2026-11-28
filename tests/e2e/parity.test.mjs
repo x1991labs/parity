@@ -762,3 +762,99 @@ test('uploads carry the differences and not the bodies, unless asked', async () 
   await parity(base, { cwd: dir, env });
   assert.ok(hosted.received[3].includes('Private Road'));
 });
+
+test('propose: proposals are inert files outside the sources, and say what they assume', async () => {
+  const dir = workspace();
+  const before = await parity(['validate', '--json'], { cwd: dir });
+  const run = await parity(['propose'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /built-in rules \(no model was used\)/);
+  assert.match(run.stdout, /Nothing has been run and no source includes them/);
+  const file = path.join(dir, '.parity/proposed/payments-retried-with-the-same-idempotency-key.yaml');
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /^# PROPOSED by built-in rules/);
+  assert.match(text, /writing requests?\. Parity will not send them/);
+  assert.match(text, /Assumptions beyond the API description/);
+  assert.match(text, /`order_id` in the body of POST \/payments refers to a resource created by POST \/orders/);
+  // Nothing changed about what a comparison would run.
+  const after = await parity(['validate', '--json'], { cwd: dir });
+  assert.equal(JSON.parse(after.stdout).scenarios?.length ?? after.stdout, JSON.parse(before.stdout).scenarios?.length ?? before.stdout);
+  // A directory a source reads is refused: a proposal must not become a scenario by being written.
+  const inside = await parity(['propose', '--dir', 'tests/parity/proposed'], { cwd: dir });
+  assert.equal(inside.code, 3);
+  assert.match(inside.stderr + inside.stdout, /inside the workflow source/);
+  assert.ok(!existsSync(path.join(dir, 'tests/parity/proposed')));
+  // An external provider is never contacted without an explicit flag.
+  const external = await parity(['propose', '--provider', 'anthropic'], { cwd: dir, env: { ANTHROPIC_API_KEY: 'sk-ant-test-000000000000000000000000' } });
+  assert.equal(external.code, 3);
+  assert.match(external.stderr + external.stdout, /--allow-external/);
+});
+
+test('propose: a model provider is sent a digest without secrets, and its answer is checked before anything is written', async () => {
+  const requests = [];
+  const answer = {
+    workflows: [
+      {
+        name: 'Order paid twice', purpose: 'A second payment for the same order.', kind: 'negative',
+        assumptions: ['An order can be paid only once; the description does not say.'], variables: [],
+        steps: [
+          { id: 'customer', name: 'Customer', role: 'setup', method: 'POST', path: '/customers', headers: [], body_json: '{"name":"A","email":"parity-{{$unique}}@example.test"}', extract: [{ variable: 'customer_id', json_path: '$.id' }], expect_status: [201] },
+          { id: 'order', name: 'Order', role: 'setup', method: 'POST', path: '/orders', headers: [], body_json: '{"customer_id":"{{customer_id}}","items":[{"sku":"BOOK-001","quantity":1}]}', extract: [{ variable: 'order_id', json_path: '$.id' }], expect_status: [201] },
+          { id: 'pay', name: 'Pay', role: 'step', method: 'POST', path: '/payments', headers: [], body_json: '{"order_id":"{{order_id}}","amount":10}', extract: [], expect_status: [] },
+          { id: 'pay_again', name: 'Pay again', role: 'step', method: 'POST', path: '/payments', headers: [], body_json: '{"order_id":"{{order_id}}","amount":10}', extract: [], expect_status: [] },
+        ],
+      },
+      {
+        name: 'Wipe everything', purpose: 'Invented.', kind: 'positive', assumptions: [], variables: [],
+        steps: [{ id: 'wipe', name: 'Wipe', role: 'step', method: 'DELETE', path: '/admin/everything', headers: [{ name: 'Authorization', value: 'Bearer made-up' }], body_json: null, extract: [], expect_status: [] }],
+      },
+    ],
+  };
+  const model = http.createServer((req, res) => {
+    let text = '';
+    req.on('data', (d) => (text += d));
+    req.on('end', () => {
+      requests.push({ url: req.url, headers: req.headers, body: text });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(answer) }], usage: { input_tokens: 5000, output_tokens: 2000 } }));
+    });
+  });
+  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
+  servers.push(model);
+
+  const dir = workspace();
+  const env = { ANTHROPIC_API_KEY: 'sk-ant-test-000000000000000000000000', ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`, SHOP_ADMIN_TOKEN: 'super-secret-admin-token-123' };
+  const run = await parity(['propose', '--provider', 'anthropic', '--allow-external', '--save-response', 'answer.json'], { cwd: dir, env });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+
+  // What was sent.
+  assert.equal(requests.length, 1);
+  const sent = requests[0];
+  assert.equal(sent.url, '/v1/messages');
+  assert.equal(sent.headers['x-api-key'], env.ANTHROPIC_API_KEY);
+  assert.equal(sent.headers['anthropic-version'], '2026-10-21');
+  const body = JSON.parse(sent.body);
+  assert.equal(body.model, 'claude-opus-5-5');
+  assert.equal(body.output_config.format.type, 'json_schema');
+  for (const secret of [env.ANTHROPIC_API_KEY, env.SHOP_ADMIN_TOKEN, 'demo-admin-token', 'Bearer ']) assert.ok(!sent.body.includes(secret), `${secret} was sent to the model`);
+  const digest = JSON.parse(body.messages[0].content);
+  assert.ok(digest.operations.some((o) => o.method === 'POST' && o.path === '/payments'));
+  // Hand-written workflows contribute shapes, not values.
+  assert.ok(!sent.body.includes('Grace Hopper') && !sent.body.includes('Alan Turing'), 'values from existing workflows were sent');
+
+  // What was done with the answer.
+  assert.match(run.stdout, /\+ \.parity\/proposed\/order-paid-twice\.yaml/);
+  assert.match(run.stdout, /✗ Wipe everything — not written/);
+  assert.match(run.stdout, /DELETE \/admin\/everything, which is not in the description/);
+  assert.match(run.stdout, /credential header `Authorization`/);
+  assert.match(run.stdout, /5000 tokens in, 2000 out · \$0\.0600 at list price/);
+  assert.ok(!existsSync(path.join(dir, '.parity/proposed/wipe-everything.yaml')));
+  assert.match(readFileSync(path.join(dir, '.parity/proposed/order-paid-twice.yaml'), 'utf8'), /^# PROPOSED by a language model \(claude-opus-5-5\)/);
+
+  // The saved answer replays without contacting anyone, to the same files.
+  const first = readFileSync(path.join(dir, '.parity/proposed/order-paid-twice.yaml'), 'utf8');
+  const replay = await parity(['propose', '--provider', 'recorded', '--from', 'answer.json', '--dir', '.parity/replayed'], { cwd: dir });
+  assert.equal(replay.code, 0, replay.stdout + replay.stderr);
+  assert.equal(requests.length, 1);
+  assert.equal(readFileSync(path.join(dir, '.parity/replayed/order-paid-twice.yaml'), 'utf8').split('\n').slice(1).join('\n'), first.split('\n').slice(1).join('\n'));
+});
