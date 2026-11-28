@@ -519,7 +519,18 @@ fn propose_rules(
             return None;
         }
         if difference.nondeterministic {
-            return Some(RuleKind::Volatile);
+            // A list that comes back in a different order from one request to the next: the
+            // evidence is about its order. A scalar that varies: about that value. Anything
+            // larger that varies gets no proposal, because "volatile" there would stop a whole
+            // object or list from being compared.
+            let scalar = |v: &Option<Value>| matches!(v, Some(Value::String(_) | Value::Number(_) | Value::Bool(_)));
+            return if difference.kind == DifferenceKind::OrderChanged {
+                Some(RuleKind::Unordered)
+            } else if scalar(&difference.baseline) && scalar(&difference.candidate) {
+                Some(RuleKind::Volatile)
+            } else {
+                None
+            };
         }
         match difference.unsettled {
             Some(Unsettled::Secret) => Some(RuleKind::Secret),
@@ -537,6 +548,11 @@ fn propose_rules(
             for difference in &mut step.differences {
                 let Some(kind) = kind_of(difference) else { continue };
                 let path = generalise(&difference.path);
+                // "Every element of this list is generated per request" would stop the whole
+                // list from being compared. A value rule is for a member.
+                if kind == RuleKind::Volatile && path.ends_with("[*]") {
+                    continue;
+                }
                 let id = rule_id(kind, &operation, &path, &[]);
                 if config.refused.contains(&id) {
                     continue;
@@ -553,6 +569,9 @@ fn propose_rules(
                         RuleKind::Clock => "Both values are valid timestamps, no more than a minute apart in this run.".to_string(),
                         RuleKind::RecordedTime => {
                             "Both values are valid timestamps in the past, on a resource that is established to be the same one under a different identifier in each environment.".to_string()
+                        }
+                        RuleKind::Unordered if difference.nondeterministic => {
+                            "The list holds the same elements in a different order, and its order also differs between two requests to the baseline alone.".to_string()
                         }
                         RuleKind::Unordered => "The list holds the same elements on both sides, in a different order.".to_string(),
                         RuleKind::NaturalKey => String::new(),

@@ -96,7 +96,8 @@ export async function accept({ round, targets, names, network }) {
       const [upstreamA, upstreamB] = await target.start();
       const env = { ...(target.env ?? {}), ...((await target.credentials?.(upstreamA, upstreamB)) ?? {}) };
       const stateB = { seen: new Map() };
-      const [a, b] = [await proxy(upstreamA, {}), await proxy(upstreamB, stateB)];
+      const stateA = { empty: new Set() };
+      const [a, b] = [await proxy(upstreamA, stateA), await proxy(upstreamB, stateB)];
       const urls = { baseline: a.url, candidate: b.url };
       const dir = path.join(WORK, target.name);
       mkdirSync(dir, { recursive: true });
@@ -286,8 +287,11 @@ export async function accept({ round, targets, names, network }) {
         const stand = await standIn(kind);
         await compare(['--candidate', stand.url]);
         const r = report(dir);
-        const fabricated = (r?.scenarios ?? []).filter((s) => s.outcome === 'unchanged' && s.matched === 'success');
-        row.stand_in[kind] = { scenarios: r?.summary?.total ?? 0, unchanged_on_success: fabricated.length, names: fabricated.slice(0, 20).map((s) => s.name), stopped: Boolean(r?.preflight) };
+        // A scenario whose baseline answers are themselves `{}` matches `{}` honestly.
+        const honest = (s) => kind === 'json' && s.steps.every((step) => !step.compared || stateA.empty.has(`${step.baseline?.request?.method} ${pathOf(step.baseline?.request?.url)}`));
+        const all = (r?.scenarios ?? []).filter((s) => s.outcome === 'unchanged' && s.matched === 'success');
+        const fabricated = all.filter((s) => !honest(s));
+        row.stand_in[kind] = { scenarios: r?.summary?.total ?? 0, unchanged_on_success: fabricated.length, baseline_answer_is_itself_empty: all.length - fabricated.length, names: fabricated.slice(0, 20).map((s) => s.name), stopped: Boolean(r?.preflight) };
         stand.close();
       }
 

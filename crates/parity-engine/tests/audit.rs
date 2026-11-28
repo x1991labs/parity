@@ -1324,3 +1324,44 @@ async fn a_proposals_example_values_follow_the_upload_level() {
     assert!(outline.suggestions[0].example.is_none());
     assert!(!serde_json::to_string(&outline).unwrap().contains("10:00:07"));
 }
+
+/// Found rehearsing the acceptance protocol on Vikunja: a list of strings that comes back in a
+/// different order from one request to the next was proposed as "`$[*]` is volatile", which
+/// would stop every element of the list from being compared. A `volatile` rule is for a
+/// member, never for the elements of a list.
+#[tokio::test]
+async fn a_list_that_varies_is_not_proposed_as_volatile_elements() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let transport = Scripted::new(move |side, _| {
+        let n = if side == Side::Baseline {
+            counter.fetch_add(1, Ordering::SeqCst)
+        } else {
+            7
+        };
+        let mut zones = vec!["Europe/Riga", "Europe/Oslo", "Asia/Tokyo", "America/Lima"];
+        zones.rotate_left(n % 4);
+        Ok((200, json!({ "zones": zones, "request": format!("req-{n}") })))
+    });
+    let mut config = config("");
+    config.execution.preflight = false;
+    let report = execute(&config, &workflow("name: Zones\nsteps:\n  - request: GET /zones\n"), &transport).await;
+    let proposed: Vec<(String, String)> = report
+        .suggestions
+        .iter()
+        .map(|s| (s.rule.kind.as_str().to_string(), s.rule.path.clone()))
+        .collect();
+    assert!(
+        proposed.contains(&("volatile".to_string(), "$.request".to_string())),
+        "{proposed:?}"
+    );
+    // Not the list, and not its elements: a `volatile` rule there would compare nothing in it.
+    assert!(
+        !proposed
+            .iter()
+            .any(|(kind, path)| kind == "volatile" && path.starts_with("$.zones")),
+        "{proposed:?}"
+    );
+    // What the evidence does support: the order is not stable, so the order may not matter.
+    assert!(proposed.contains(&("unordered".to_string(), "$.zones".to_string())), "{proposed:?}");
+}

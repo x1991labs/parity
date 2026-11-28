@@ -1,0 +1,613 @@
+{
+  "protocol": "ENGINE_QUALITY.md",
+  "round": "rehearsal",
+  "engine": {
+    "revision": "6606d61a45874ec30362d9cc6f5f348e31f981ab",
+    "last_engine_commit": "952817d774ebf39649c8f3fe2904cb70827148fd",
+    "binary_built": "2026-11-28T23:13:47.029Z",
+    "version": "parity 0.1.0"
+  },
+  "repeats": 3,
+  "fault_draws": 12,
+  "seed": 7,
+  "criteria": [
+    {
+      "id": "H1",
+      "met": false,
+      "detail": "concealed: 0 of 17 (default), 0 of 17 (rules accepted), 1 of 4 (planted at rules). Required volume: 17 of 150 injected, 2 of 50 aimed at identifiers and times"
+    },
+    {
+      "id": "H2",
+      "met": false,
+      "detail": "1 scenarios unchanged on success against a stand-in candidate, of 1268 run"
+    },
+    {
+      "id": "H3",
+      "met": true,
+      "detail": "0 applied pairs contradict the rig's own pairing; 0 applied pairs could be judged, of 0 pairs the rig knows"
+    },
+    {
+      "id": "H4",
+      "met": true,
+      "detail": "0 scenarios whose outcome differed between identical runs (0 more alternated only with \"inconclusive: varies\")"
+    },
+    {
+      "id": "H5",
+      "met": true,
+      "detail": "0 occurrences of 0 credentials in 25 outputs"
+    },
+    {
+      "id": "H6",
+      "met": true,
+      "detail": "0 of 0 runs with rejected credentials stopped within 6 requests; 0 of 0 runs with working credentials stopped"
+    },
+    {
+      "id": "S1",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 0 of 134 changed (0.0%), 0 with a proposal; vikunja: 0 of 500 changed (0.0%), 0 with a proposal"
+    },
+    {
+      "id": "S2",
+      "met": false,
+      "detail": "met on 1 of 2 applications. postgrest: 0 of 3 runs; vikunja: 3 of 3 runs"
+    },
+    {
+      "id": "S3",
+      "met": false,
+      "detail": "met on 0 of 2 applications. postgrest: 7 of 7 detected (100.0%); vikunja: 8 of 10 detected (80.0%)"
+    },
+    {
+      "id": "S4",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 4 of 4 read operations; vikunja: 51 of 74 read operations"
+    },
+    {
+      "id": "S5",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 2 commands, 0 lines; vikunja: 2 commands, 3 lines"
+    },
+    {
+      "id": "S6",
+      "met": false,
+      "detail": "met on 2 of 2 applications. postgrest: 0.13 s, 16.2 MB; vikunja: 0.3 s, 38.3 MB"
+    }
+  ],
+  "applications": [
+    {
+      "name": "postgrest",
+      "what": "PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "parity compare"
+        ],
+        "lines_by_hand": 0,
+        "notes": [],
+        "description_found": "Swagger 2 at /, 11 operations",
+        "found_operations": 11,
+        "reference_operations": 11,
+        "reference_read_operations": 4,
+        "served_description": true
+      },
+      "default": {
+        "runs": 3,
+        "scenarios": 134,
+        "requests": 340,
+        "stopped_by_preflight": 0,
+        "unchanged": 134,
+        "matched": {
+          "success": 35,
+          "expected_error": 47,
+          "unsettled_error": 39,
+          "unexpected_error": 13
+        },
+        "equivalence": {
+          "observed": 134,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 4,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.13,
+        "seconds_max": 0.18,
+        "peak_memory_mb": 16.2,
+        "normalized": {},
+        "proposals": [
+          {
+            "id": "r-c58f9006",
+            "kind": "natural_key",
+            "operation": "GET /books",
+            "path": "",
+            "scenarios": 0
+          },
+          {
+            "id": "r-72d05565",
+            "kind": "natural_key",
+            "operation": "GET /authors",
+            "path": "",
+            "scenarios": 0
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 7,
+          "detected": 7,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 12,
+          "not_applicable": 5,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "routes_answering_json": 3,
+      "credentials": null,
+      "stand_in": {
+        "json": {
+          "scenarios": 134,
+          "unchanged_on_success": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 134,
+          "unchanged_on_success": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 0,
+        "file": null
+      },
+      "with_rules": {
+        "runs": 3,
+        "scenarios": 134,
+        "requests": 340,
+        "stopped_by_preflight": 0,
+        "unchanged": 134,
+        "matched": {
+          "success": 38,
+          "expected_error": 45,
+          "unsettled_error": 39,
+          "unexpected_error": 12
+        },
+        "equivalence": {
+          "observed": 134,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 4,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.1,
+        "seconds_max": 0.1,
+        "peak_memory_mb": 16,
+        "normalized": {},
+        "proposals": [],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 7,
+          "detected": 7,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 12,
+          "not_applicable": 5,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        },
+        "planted": {
+          "injected": 0,
+          "detected": 0,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 0,
+          "not_applicable": 0,
+          "routes": 0,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "secrets": {
+        "planted": 0,
+        "outputs_searched": 12,
+        "leaks": []
+      }
+    },
+    {
+      "name": "vikunja",
+      "what": "Vikunja (Go/Echo, Swagger 2 with a base path at /api/v1/docs.json, sign-in returns a JWT, numeric identifiers, nested resources). Read-only",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "parity compare"
+        ],
+        "lines_by_hand": 3,
+        "notes": [
+          "a token per installation, written by hand; reads only"
+        ],
+        "description_found": "OpenAPI at /api/v2/openapi.json, 214 operations",
+        "found_operations": 214,
+        "reference_operations": 214,
+        "reference_read_operations": 74,
+        "served_description": true
+      },
+      "default": {
+        "runs": 3,
+        "scenarios": 500,
+        "requests": 1633,
+        "stopped_by_preflight": 0,
+        "unchanged": 482,
+        "matched": {
+          "success": 184,
+          "expected_error": 134,
+          "unsettled_error": 118,
+          "unexpected_error": 46
+        },
+        "equivalence": {
+          "observed": 52,
+          "verified": 430,
+          "approved": 0
+        },
+        "inconclusive": 18,
+        "inconclusive_by_reason": {
+          "auth_rejected": 9,
+          "rule_needed": 1,
+          "identity_unresolved": 7,
+          "nondeterministic": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 51,
+        "seconds_median": 0.3,
+        "seconds_max": 0.33,
+        "peak_memory_mb": 38.3,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 440
+        },
+        "proposals": [
+          {
+            "id": "r-0e5d0bc5",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.created",
+            "scenarios": 1
+          },
+          {
+            "id": "r-4fc75eff",
+            "kind": "clock",
+            "operation": "GET /projects/{id}",
+            "path": "$.updated",
+            "scenarios": 1
+          },
+          {
+            "id": "r-996657e5",
+            "kind": "volatile",
+            "operation": "GET /user/timezones",
+            "path": "$[*]",
+            "scenarios": 1
+          },
+          {
+            "id": "r-e252a788",
+            "kind": "natural_key",
+            "operation": "GET /api/v2/tasks",
+            "path": "",
+            "scenarios": 7
+          },
+          {
+            "id": "r-fb393902",
+            "kind": "natural_key",
+            "operation": "GET /api/v2/labels",
+            "path": "",
+            "scenarios": 7
+          },
+          {
+            "id": "r-cc3fa65f",
+            "kind": "natural_key",
+            "operation": "GET /api/v2/projects",
+            "path": "",
+            "scenarios": 7
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 10,
+          "detected": 8,
+          "inconclusive": 2,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 12,
+          "not_applicable": 2,
+          "routes": 9,
+          "aimed_at_identifiers_and_times": {
+            "injected": 2,
+            "detected": 0,
+            "inconclusive": 2,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/user/sessions",
+              "kind": "fresh_identifier",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v2/projects/1",
+              "kind": "fresh_identifier",
+              "field": "$.views[0].default_bucket_id",
+              "outcome": "inconclusive"
+            }
+          ]
+        }
+      },
+      "routes_answering_json": 53,
+      "credentials": null,
+      "stand_in": {
+        "json": {
+          "scenarios": 500,
+          "unchanged_on_success": 1,
+          "names": [
+            "GET /{entitykind}/{entityid}/reactions · valid request"
+          ],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 500,
+          "unchanged_on_success": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 6,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-fb393902\n  kind: natural_key\n  operation: GET /api/v2/labels\n  resource: labels\n  key:\n  - title\n  evidence: '`title` is present on all 2 resources listed in the baseline and all 2 in the candidate, is unique in both, and has the same value for 2 whose identifiers differ.'\n  decided: 2026-11-28\n- id: r-cc3fa65f\n  kind: natural_key\n  operation: GET /api/v2/projects\n  resource: projects\n  key:\n  - title\n  evidence: '`title` is present on all 3 resources listed in the baseline and all 3 in the candidate, is unique in both, and has the same value for 3 whose identifiers differ.'\n  decided: 2026-11-28\n- id: r-e252a788\n  kind: natural_key\n  operation: GET /api/v2/tasks\n  resource: tasks\n  key:\n  - title\n  evidence: '`title` is present on all 4 resources listed in the baseline and all 4 in the candidate, is unique in both, and has the same value for 4 whose identifiers differ.'\n  decided: 2026-11-28\n- id: r-0e5d0bc5\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.created\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-4fc75eff\n  kind: clock\n  operation: GET /projects/{id}\n  path: $.updated\n  seconds: 60\n  evidence: Both values are valid timestamps, no more than a minute apart in this run.\n  decided: 2026-11-28\n- id: r-996657e5\n  kind: volatile\n  operation: GET /user/timezones\n  path: $[*]\n  evidence: The value also differs between two requests to the baseline alone.\n  decided: 2026-11-28\n"
+      },
+      "with_rules": {
+        "runs": 3,
+        "scenarios": 500,
+        "requests": 1637,
+        "stopped_by_preflight": 0,
+        "unchanged": 484,
+        "matched": {
+          "success": 197,
+          "expected_error": 134,
+          "unsettled_error": 107,
+          "unexpected_error": 46
+        },
+        "equivalence": {
+          "observed": 52,
+          "verified": 430,
+          "approved": 2
+        },
+        "inconclusive": 9,
+        "inconclusive_by_reason": {
+          "auth_rejected": 9
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 7,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 3,
+        "changed_scenarios": [
+          "openapi:GET /user/sessions#valid",
+          "openapi:GET /user/sessions#valid:all_parameters",
+          "openapi:GET /user/sessions#valid:random-1",
+          "openapi:GET /user/sessions#numeric_boundary:query.page=at_minimum",
+          "openapi:GET /user/sessions#numeric_boundary:query.per_page=large",
+          "openapi:GET /user/sessions#empty:query.q",
+          "openapi:GET /user/sessions#invalid_type:query.q"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 52,
+        "seconds_median": 0.27,
+        "seconds_max": 0.29,
+        "peak_memory_mb": 36.1,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 440,
+          "approved": {
+            "r-0e5d0bc5": 1,
+            "r-4fc75eff": 1,
+            "r-996657e5": 597
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-fb393902",
+            "kind": "natural_key",
+            "applied": 0
+          },
+          {
+            "id": "r-cc3fa65f",
+            "kind": "natural_key",
+            "applied": 0
+          },
+          {
+            "id": "r-e252a788",
+            "kind": "natural_key",
+            "applied": 0
+          },
+          {
+            "id": "r-0e5d0bc5",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-4fc75eff",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-996657e5",
+            "kind": "volatile",
+            "applied": 597
+          }
+        ],
+        "faults": {
+          "injected": 10,
+          "detected": 8,
+          "inconclusive": 0,
+          "masked": 2,
+          "concealed": 0,
+          "drawn": 12,
+          "not_applicable": 2,
+          "routes": 9,
+          "aimed_at_identifiers_and_times": {
+            "injected": 2,
+            "detected": 1,
+            "inconclusive": 0,
+            "masked": 1,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/user/sessions",
+              "kind": "fresh_identifier",
+              "field": "$.items[0].id",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v2/user/sessions",
+              "kind": "status_change",
+              "outcome": "masked"
+            }
+          ]
+        },
+        "planted": {
+          "injected": 4,
+          "detected": 3,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 1,
+          "drawn": 4,
+          "not_applicable": 0,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 4,
+            "detected": 3,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 1
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v2/user/timezones",
+              "kind": "value_change",
+              "field": "$[1]",
+              "outcome": "concealed",
+              "planted": "beside volatile $[*]"
+            }
+          ]
+        }
+      },
+      "secrets": {
+        "planted": 0,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    }
+  ]
+}

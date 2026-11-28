@@ -222,6 +222,8 @@ export function proxy(upstream, state) {
                   const parsed = JSON.parse(text);
                   if (parsed !== null && typeof parsed === 'object') {
                     // The richest answer seen on a route decides whether a fault has something to act on.
+                    // Routes whose own answer is an empty object: a stand-in that answers `{}` matches them honestly.
+                    if (state.empty && !Array.isArray(parsed) && Object.keys(parsed).length === 0) state.empty.add(route);
                     if (state.seen) state.seen.set(route, { leaves: Math.max(leaves(parsed).length, state.seen.get(route)?.leaves ?? 0) });
                     if (state.fault && state.fault.route === route) {
                       const altered = applyFault(state.fault, status, parsed);
