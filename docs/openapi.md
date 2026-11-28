@@ -71,7 +71,11 @@ A request for `GET /orders/{id}` only compares real behaviour if the order exist
 
 The identifiers each environment issues are paired, so they are not reported as differences. Members that are unique by convention (`email`, `username`, `slug`) get a value that differs per scenario and is the same in both environments.
 
-The inference uses only the shape of the paths and the names of the members. Where that does not say how a resource comes to exist — `GET /products/{sku}` with no `POST /products` — nothing is guessed and the request is sent with the documented example. It is a way to exercise more operations with a successful response; it is not a claim that every dependency of an API has been understood, and it does not replace a [workflow](./workflows.md) for a business flow.
+### Reading an item that already exists
+
+Where nothing can create the resource — the description has no `POST`, or generation is limited to reads with `generation.methods: [GET]` — a read of one item uses a resource that is already there. When the description has `GET /products` and `GET /products/{sku}` (or `GET /products/{sku}/reviews`), the list is read once while [identity is established](./identity.md#where-the-evidence-comes-from), and the item request is sent for the first product that is in **both** environments, each under its own identifier. This applies to read-only requests whose address has exactly one parameter; nothing that writes is ever pointed at existing data this way. If the list is empty, or no resource is found in both, the documented example is sent as before.
+
+The inference uses only the shape of the paths and the names of the members. Where that does not say how a resource comes to exist, and there is no list to take one from, nothing is guessed and the request is sent with the documented example. It is a way to exercise more operations with a successful response; it is not a claim that every dependency of an API has been understood, and it does not replace a [workflow](./workflows.md) for a business flow.
 
 Chained scenarios make mutating requests, so they need [authorisation](./security.md#the-mutation-guard) on non-local environments. Switch chaining off for one operation with `x-parity-chain: false`, or everywhere with [`generation.chain: false`](./configuration.md#generation).
 

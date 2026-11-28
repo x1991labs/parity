@@ -329,6 +329,9 @@ pub struct IdentityMap {
     pub only_in_baseline: usize,
     pub only_in_candidate: usize,
     fields: Vec<String>,
+    /// For each request that listed resources: the resources found in both environments, as
+    /// (baseline identifier, candidate identifier), in the baseline's order.
+    existing: HashMap<String, Vec<(Value, Value)>>,
 }
 
 const SHARED: usize = usize::MAX;
@@ -350,6 +353,12 @@ pub enum Judgement {
 impl IdentityMap {
     pub fn fields(&self) -> &[String] {
         &self.fields
+    }
+
+    /// One resource that the request `source` (`GET /users`) listed in both environments:
+    /// its identifier in the baseline and in the candidate.
+    pub fn existing(&self, source: &str) -> Option<&(Value, Value)> {
+        self.existing.get(source).and_then(|found| found.first())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1016,6 +1025,37 @@ impl Builder {
         };
         self.map.independent = independent;
         self.map.basis = basis;
+        // What each list holds in both environments, for requests that need an item that exists.
+        for collection in &collections {
+            // The list itself, not something nested in one of its members.
+            if collection.path.matches('.').count() > 1 || self.map.existing.contains_key(&collection.source) {
+                continue;
+            }
+            let theirs: HashSet<String> = collection
+                .candidate
+                .iter()
+                .filter_map(|item| id(item, &collection.id_field))
+                .filter_map(|v| key_of(&v))
+                .collect();
+            let found: Vec<(Value, Value)> = collection
+                .baseline
+                .iter()
+                .filter_map(|item| id(item, &collection.id_field))
+                .filter_map(|b| {
+                    let index = *self.map.forward.get(&key_of(&b)?)?;
+                    let c = if index == SHARED {
+                        b.clone()
+                    } else {
+                        self.map.mappings[index].candidate.clone()
+                    };
+                    key_of(&c).is_some_and(|k| theirs.contains(&k)).then_some((b, c))
+                })
+                .take(3)
+                .collect();
+            if !found.is_empty() {
+                self.map.existing.insert(collection.source.clone(), found);
+            }
+        }
         self.map
     }
 
@@ -1091,7 +1131,7 @@ impl Builder {
             let value = text(b, field);
             if let Some(c) = collection.candidate.iter().find(|c| text(c, field) == value) {
                 if let (Some(x), Some(y), Some(value)) = (b.get(&collection.id_field), c.get(&collection.id_field), value) {
-                    if scalar(x) && scalar(y) && (x != y || x.is_string()) {
+                    if scalar(x) && scalar(y) {
                         found.push((x.clone(), y.clone(), value));
                     }
                 }

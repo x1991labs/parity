@@ -165,6 +165,7 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
         comparison: None,
         serial: false,
         expects: crate::scenario::Expectation::Success,
+        bindings: Vec::new(),
     })
 }
 

@@ -353,6 +353,7 @@ async fn discover_identity<T: Transport>(
         comparison: None,
         serial: true,
         expects: crate::scenario::Expectation::Success,
+        bindings: Vec::new(),
     };
     let step_for = |request: crate::scenario::RequestSpec, index: usize| Step {
         id: format!("identity-{}", index + 1),
@@ -400,8 +401,15 @@ async fn discover_identity<T: Transport>(
         // before the things in them.
         let mut reads: Vec<(String, &Scenario, &Step)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        // Lists that some scenario needs an existing item of come first, whatever their length.
+        let wanted: std::collections::HashSet<&str> = scenarios.iter().flat_map(|s| &s.bindings).map(|b| b.collection.as_str()).collect();
         for scenario in scenarios {
-            if scenario.is_mutating() || scenario.expects != crate::scenario::Expectation::Success || !scenario.setup.is_empty() {
+            // A scenario that itself waits for an existing item has nothing to offer yet.
+            if scenario.is_mutating()
+                || scenario.expects != crate::scenario::Expectation::Success
+                || !scenario.setup.is_empty()
+                || !scenario.bindings.is_empty()
+            {
                 continue;
             }
             let Some(step) = scenario.steps.first() else { continue };
@@ -416,7 +424,8 @@ async fn discover_identity<T: Transport>(
                 reads.push((built.prepared.url, scenario, step));
             }
         }
-        reads.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then(a.0.cmp(&b.0)));
+        let needed = |step: &Step| !wanted.contains(format!("{} {}", step.request.method, step.request.path).as_str());
+        reads.sort_by(|a, b| needed(a.2).cmp(&needed(b.2)).then(a.0.len().cmp(&b.0.len())).then(a.0.cmp(&b.0)));
         reads.truncate(settings.discover);
         let answers: Vec<(String, Option<(Value, Value)>)> = futures::stream::iter(reads)
             .map(|(_, scenario, step)| async move {
@@ -905,6 +914,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
         comparison: None,
         serial: true,
         expects: crate::scenario::Expectation::Success,
+        bindings: Vec::new(),
     };
     let mut report = StateReport {
         status: StateStatus::Prepared,
@@ -1145,6 +1155,19 @@ async fn run_command(command: &str, environment: &str, url: &str, dir: &std::pat
 
 fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Environment) -> Vars {
     let mut vars: Vars = env.variables.clone();
+    // A resource that exists in both environments, under each one's own identifier; failing
+    // that, the value the description suggested.
+    let baseline_side = std::ptr::eq(env, &ctx.config.environments.baseline);
+    for binding in &scenario.bindings {
+        let found = ctx
+            .config
+            .comparison
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.0.existing(&binding.collection))
+            .map(|(b, c)| if baseline_side { b.clone() } else { c.clone() });
+        vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
+    }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.
     for (name, value) in &scenario.variables {
         let scope = format!("{}\u{1f}vars\u{1f}{name}", scenario.id);

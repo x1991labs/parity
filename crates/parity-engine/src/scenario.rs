@@ -59,6 +59,22 @@ pub struct Scenario {
     /// Run alone, before the concurrent scenarios (for workflows that reset shared state).
     pub serial: bool,
     pub expects: Expectation,
+    /// Variables to fill, once it is known what exists, with the identifier of a resource
+    /// that is present in both environments.
+    pub bindings: Vec<Binding>,
+}
+
+/// "Use a resource that already exists." A read of one item needs the identifier of an item,
+/// and a made-up one is answered with 404 by every version of every API. When the collection
+/// the item belongs to was read while establishing [identity](crate::identity), the variable
+/// gets the identifier of one resource found in both environments: each environment's own.
+/// When nothing was found it gets `fallback`, the value the description suggested.
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub var: String,
+    /// The read-only request that lists the collection, as `GET /path`.
+    pub collection: String,
+    pub fallback: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +189,7 @@ impl Scenario {
     pub fn undefined_variables(&self, environment_variables: &[&str]) -> Vec<(String, String)> {
         let mut defined: Vec<String> = self.variables.keys().cloned().collect();
         defined.extend(environment_variables.iter().map(|s| s.to_string()));
+        defined.extend(self.bindings.iter().map(|b| b.var.clone()));
         let mut problems = Vec::new();
         for step in self.all_steps() {
             let mut used = Vec::new();
@@ -562,6 +579,7 @@ fn build_workflow(raw: RawWorkflow, file_label: &str, file_stem: &str, single: b
         comparison: raw.compare,
         serial: raw.serial,
         expects: Expectation::Success,
+        bindings: Vec::new(),
     };
     let mut seen = Vec::new();
     for step in scenario.all_steps() {
@@ -638,6 +656,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
         comparison: raw.compare,
         serial: false,
         expects: Expectation::Success,
+        bindings: Vec::new(),
     })
 }
 

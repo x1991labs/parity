@@ -772,6 +772,7 @@ fn param_text(value: &Value) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_scenario(
     label: &str,
     method: &str,
@@ -780,12 +781,14 @@ fn build_scenario(
     extra_tags: &[String],
     candidate: &Candidate,
     chain: Option<&Chain>,
+    existing: Option<&str>,
 ) -> Scenario {
     // A request that deliberately breaks the very value a chain would supply keeps its own value.
     let varies = |what: &str| candidate.category != Variation::Valid && candidate.label.contains(what);
     let mut path = path_template.to_string();
     let mut query = Vec::new();
     let mut headers = Vec::new();
+    let mut bindings = Vec::new();
     for (name, param) in &candidate.params {
         let Some(value) = &param.value else { continue };
         match param.location.as_str() {
@@ -793,9 +796,19 @@ fn build_scenario(
                 let chained = chain
                     .and_then(|c| c.path_var.as_ref())
                     .filter(|(param, _)| param == name && !varies(&format!("path.{name}")));
-                let rendered = match chained {
-                    Some((_, var)) => format!("{{{{{var}}}}}"),
-                    None => utf8_percent_encode(&param_text(value), PATH_VALUE).to_string(),
+                // A read of one item, with nothing to create it first: ask for an item that exists.
+                let bound = existing.filter(|_| chained.is_none() && !varies(&format!("path.{name}")));
+                let rendered = match (chained, bound) {
+                    (Some((_, var)), _) => format!("{{{{{var}}}}}"),
+                    (None, Some(collection)) => {
+                        bindings.push(crate::scenario::Binding {
+                            var: "existing_id".to_string(),
+                            collection: format!("GET {collection}"),
+                            fallback: Value::String(param_text(value)),
+                        });
+                        "{{existing_id}}".to_string()
+                    }
+                    (None, None) => utf8_percent_encode(&param_text(value), PATH_VALUE).to_string(),
                 };
                 path = path.replace(&format!("{{{name}}}"), &rendered);
             }
@@ -927,7 +940,26 @@ fn build_scenario(
         comparison: None,
         serial: false,
         expects: expectation(candidate),
+        bindings,
     }
+}
+
+/// For a read whose address has exactly one parameter: the collection that parameter names an
+/// item of, when the description has a `GET` for it. `/users/{id}` and `/users/{id}/roles`
+/// both belong to `/users`.
+fn collection_of(plans: &Plans, method: &str, path: &str) -> Option<String> {
+    if !crate::scenario::is_safe_method(method) || path.matches('{').count() != 1 {
+        return None;
+    }
+    let prefix = &path[..path.find('{')?];
+    let collection = prefix.trim_end_matches('/');
+    if collection.is_empty() || !prefix.ends_with('/') {
+        return None;
+    }
+    plans
+        .iter()
+        .any(|(m, p, _)| m == "GET" && p == collection)
+        .then(|| collection.to_string())
 }
 
 // ───────────────────────────── chaining ─────────────────────────────
@@ -1688,6 +1720,7 @@ pub fn generate(
         } else {
             None
         };
+        let existing = collection_of(&plans, method, path_template);
         for candidate in kept {
             scenarios.push(build_scenario(
                 label,
@@ -1697,6 +1730,7 @@ pub fn generate(
                 extra_tags,
                 candidate,
                 chain.as_ref(),
+                existing.as_deref(),
             ));
         }
     }

@@ -793,3 +793,91 @@ async fn a_short_list_in_generated_order_is_inconclusive_not_matched() {
     assert_eq!(short.reason_code, Some(ReasonCode::IdentityUnresolved));
     assert!(short.steps[0].differences[0].message.contains("too few"));
 }
+
+// ───────────────────────────── reading an item that exists ─────────────────────────────
+
+/// A read of one item needs the identifier of an item. With nothing to create one, the
+/// request is made for a resource found in both environments, each under its own identifier,
+/// instead of for a made-up identifier that every version answers with 404.
+#[tokio::test]
+async fn an_item_read_asks_for_a_resource_that_exists_in_both_environments() {
+    struct Api(std::sync::Mutex<Vec<(Side, String)>>);
+    impl Transport for Api {
+        async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+            let path = request
+                .url
+                .split("://")
+                .nth(1)
+                .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+                .unwrap_or("/")
+                .to_string();
+            self.0.lock().unwrap().push((side, path.clone()));
+            let ids = if side == Side::Baseline {
+                ["0b0e7c1f-1111-4a6b-9c1d-000000000001", "0b0e7c1f-1111-4a6b-9c1d-000000000002"]
+            } else {
+                ["9f8e7d6c-2222-4a6b-9c1d-00000000000b", "9f8e7d6c-2222-4a6b-9c1d-00000000000a"]
+            };
+            // The candidate lists them the other way round.
+            let emails = if side == Side::Baseline {
+                ["ada@example.com", "bob@example.com"]
+            } else {
+                ["bob@example.com", "ada@example.com"]
+            };
+            let user = |i: usize| json!({"id": ids[i], "email": emails[i]});
+            let (status, body) = match path.as_str() {
+                "/users" => (200, json!([user(0), user(1)])),
+                p => match (0..2).find(|i| p == format!("/users/{}", ids[*i])) {
+                    Some(i) => (200, user(i)),
+                    None => (404, json!({"error": "no such user"})),
+                },
+            };
+            Ok(RawResponse {
+                status,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: serde_json::to_vec(&body).unwrap(),
+                duration: Duration::from_millis(1),
+            })
+        }
+    }
+    let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /users:\n    get: { responses: { '200': { description: ok } } }\n  /users/{id}:\n    get:\n      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]\n      responses: { '200': { description: ok } }\n";
+    let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+    let root: Value = serde_yaml_ng::from_str(document).unwrap();
+    let scenarios = parity_engine::sources::openapi::generate(
+        &root,
+        "openapi.yaml",
+        &config.generation,
+        &parity_engine::sources::openapi::Filter::default(),
+        &[],
+    )
+    .unwrap();
+    let api = Api(Default::default());
+    let report = run(
+        &config,
+        &scenarios,
+        &api,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    let item = report.scenarios.iter().find(|s| s.name.starts_with("GET /users/{id}")).unwrap();
+    assert_eq!(item.outcome, Outcome::Unchanged, "{}", summary(&report));
+    assert_eq!(
+        serde_json::to_value(item.matched).unwrap(),
+        "success",
+        "it reached the success path"
+    );
+    let sent = api.0.lock().unwrap().clone();
+    // Ada, in each environment: the first resource in the baseline's list, and her counterpart.
+    assert!(
+        sent.contains(&(Side::Baseline, "/users/0b0e7c1f-1111-4a6b-9c1d-000000000001".to_string())),
+        "{sent:?}"
+    );
+    assert!(
+        sent.contains(&(Side::Candidate, "/users/9f8e7d6c-2222-4a6b-9c1d-00000000000a".to_string())),
+        "{sent:?}"
+    );
+    // Nothing but reads was sent to find her.
+    assert!(report.identity.as_ref().unwrap().requests >= 1);
+}
