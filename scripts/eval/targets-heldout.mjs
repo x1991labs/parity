@@ -1,4 +1,4 @@
-// The held-out set, second edition (28 November 2026): four applications by four unrelated
+// The held-out set, second edition (28 November 2026): three applications by three unrelated
 // projects, none of which has been used to develop the engine.
 //
 //   mealie       Python / FastAPI. OpenAPI 3.1 served at /openapi.json. OAuth2 password sign-in,
@@ -14,9 +14,9 @@
 //   gotify       Go / Gin. Swagger 2 served at /swagger as text/plain. HTTP Basic. Applications
 //                and clients each hold a secret the installation generated. Reads and writes,
 //                exactly as `parity init` leaves it.
-//   meilisearch  Rust / Actix. Serves no description at all, so the scenarios are nine curl
-//                commands written by hand. Asynchronous tasks with timings, statistics that
-//                move, API keys derived per installation.
+//
+// Three, not four: Meilisearch was in this set and was retired on 28 November 2026, when what
+// it showed was fixed (see scripts/eval/targets-development.mjs). It has not been replaced yet.
 //
 // Seeding the two installations with the same data is preparing the environments, which the
 // product assumes is done; it is not counted as onboarding effort. Everything a person has to
@@ -25,7 +25,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { docker, sleep, waitFor, insertAfter, DNS } from './harness.mjs';
 
-export const NAMES = ['ph2-mealie-a', 'ph2-mealie-b', 'ph2-homebox-a', 'ph2-homebox-b', 'ph2-gotify-a', 'ph2-gotify-b', 'ph2-meili-a', 'ph2-meili-b'];
+export const NAMES = ['ph2-mealie-a', 'ph2-mealie-b', 'ph2-homebox-a', 'ph2-homebox-b', 'ph2-gotify-a', 'ph2-gotify-b'];
 export const NETWORK = 'ph2-net';
 
 const json = async (url, { method = 'GET', headers = {}, body, form } = {}) => {
@@ -106,41 +106,6 @@ async function seedGotify(base) {
   }
   await json(`${base}/client`, { method: 'POST', headers: gotifyAuth, body: { name: 'laptop' } });
 }
-
-// ───────────────────────────── meilisearch ─────────────────────────────
-
-const MEILI_KEY = 'heldout-master-key-0123456789';
-const meiliAuth = { authorization: `Bearer ${MEILI_KEY}` };
-async function seedMeili(base) {
-  await json(`${base}/indexes/movies/documents`, {
-    method: 'POST',
-    headers: meiliAuth,
-    body: [
-      { id: 1, title: 'Solaris', year: 1972, genres: ['sf'] },
-      { id: 2, title: 'Stalker', year: 1979, genres: ['sf', 'drama'] },
-      { id: 3, title: 'Ikiru', year: 1952, genres: ['drama'] },
-      { id: 4, title: 'Playtime', year: 1967, genres: ['comedy'] },
-    ],
-  });
-  for (let i = 0; i < 40; i++) {
-    const stats = await json(`${base}/indexes/movies/stats`, { headers: meiliAuth }).catch(() => null);
-    if (stats?.numberOfDocuments === 4 && stats.isIndexing === false) return;
-    await sleep(500);
-  }
-  throw new Error(`${base} did not finish indexing`);
-}
-const MEILI_CALLS = [
-  'curl "$BASE/version" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/indexes" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/indexes/movies" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/indexes/movies/documents?limit=10" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/indexes/movies/documents/2" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/indexes/movies/settings" -H "Authorization: Bearer $MEILI_KEY"',
-  `curl "$BASE/indexes/movies/search" -H "Authorization: Bearer $MEILI_KEY" -H "Content-Type: application/json" -d '{"q":"s"}'`,
-  'curl "$BASE/stats" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/tasks" -H "Authorization: Bearer $MEILI_KEY"',
-  'curl "$BASE/keys" -H "Authorization: Bearer $MEILI_KEY"',
-];
 
 export const TARGETS = [
   {
@@ -263,34 +228,6 @@ export const TARGETS = [
       }
       steps.commands.push('parity compare');
       return steps;
-    },
-  },
-  {
-    name: 'meilisearch',
-    what: 'Meilisearch (Rust/Actix, no description served, bearer key, asynchronous tasks and moving statistics). Ten requests written by hand as curl commands',
-    env: { MEILI_KEY },
-    initArgs: ['--no-discover'],
-    async start() {
-      const run = (name, port) => docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:7700`, '-e', `MEILI_MASTER_KEY=${MEILI_KEY}`, '-e', 'MEILI_NO_ANALYTICS=true', 'getmeili/meilisearch:v1.12');
-      run('ph2-meili-a', 18931);
-      run('ph2-meili-b', 18932);
-      const bases = ['http://127.0.0.1:18931', 'http://127.0.0.1:18932'];
-      for (const base of bases) {
-        await waitFor(`${base}/health`);
-        await seedMeili(base);
-      }
-      return bases;
-    },
-    async onboard(dir, urls) {
-      // What a person would type: the requests they already use, against the baseline.
-      writeFileSync(path.join(dir, 'calls.sh'), `${MEILI_CALLS.map((line) => line.replaceAll('$BASE', urls.baseline).replaceAll('$MEILI_KEY', MEILI_KEY)).join('\n')}\n`);
-      const file = path.join(dir, 'parity.yaml');
-      for (const url of [urls.baseline, urls.candidate]) insertAfter(file, `    url: ${url}\n`, '    auth: { bearer: "${MEILI_KEY}" }\n');
-      return { commands: ['parity init --no-discover', 'parity import calls.sh', 'parity compare'], lines: MEILI_CALLS.length + 2, notes: ['no description exists; ten curl commands and the credential were written by hand'], after: ['import', 'calls.sh'] };
-    },
-    async truth(a, b) {
-      const keys = async (base) => (await json(`${base}/keys`, { headers: meiliAuth })).results;
-      return pairBy(await keys(a), await keys(b), 'name', 'uid');
     },
   },
 ];

@@ -738,7 +738,7 @@ async fn times_are_set_aside_only_where_each_environment_recorded_its_own() {
                 "created_at": if b { "2026-01-01T10:00:00Z" } else { "2026-03-09T16:20:00Z" },
                 "expires_at": if b { "2999-01-01T00:00:00Z" } else { "2999-06-01T00:00:00Z" },
                 "rotated_at": if b { "2026-02-01T10:00:00Z" } else { "1 Feb 2026" },
-            }]),
+            }, {"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000002" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000b" }, "slug": "backup"}]),
             // The same resource under the same identifier: nothing was created separately.
             _ => json!({"id": "shared-settings", "updated_at": if b { "2026-01-01T10:00:00Z" } else { "2026-03-09T16:20:00Z" }}),
         }
@@ -947,4 +947,39 @@ async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
             );
         }
     }
+}
+
+/// Found by the second held-out set (Meilisearch): where the environments share identifiers,
+/// one object whose identifier changed in the candidate was taken for "the same resource under
+/// another identifier", because its other members matched, and the change was reported as
+/// unchanged. One object answering one request does not establish that; lists, declared keys
+/// and stated mappings do.
+#[tokio::test]
+async fn a_changed_identifier_on_a_single_object_is_not_explained_away() {
+    fn answer(side: Side, path: &str) -> Value {
+        let b = side == Side::Baseline;
+        match path {
+            // The same four documents under the same identifiers on both sides.
+            "/documents" => json!({"results": [{"id": 1, "title": "Solaris"}, {"id": 2, "title": "Stalker"}, {"id": 3, "title": "Ikiru"}]}),
+            "/documents/2" => json!({"id": if b { 2 } else { 1000005 }, "title": "Stalker", "year": 1979}),
+            "/stats" => json!({"indexes": {"movies": {"fieldDistribution": {"id": if b { 3 } else { 1000006 }, "title": 3}}}}),
+            _ => {
+                json!({"id": if b { "0b0e7c1f-1111-4a6b-9c1d-000000000001" } else { "9f8e7d6c-2222-4a6b-9c1d-00000000000a" }, "name": "Default key"})
+            }
+        }
+    }
+    let report = fixed(answer, &["/documents", "/documents/2", "/stats"], "").await;
+    assert_eq!(report.identity.as_ref().unwrap().environments, "shared", "{:?}", report.identity);
+    assert_eq!(outcome(&report, "/documents/2").outcome, Outcome::Changed, "{}", summary(&report));
+    assert_eq!(differences(&report, "/documents/2"), ["$.id"]);
+    assert_eq!(outcome(&report, "/stats").outcome, Outcome::Changed, "{}", summary(&report));
+    assert_eq!(report.summary.normalized.identity, 0);
+
+    // With nothing in common at all, the same single object is unresolved, not matched.
+    let alone = fixed(answer, &["/key"], "").await;
+    assert_eq!(outcome(&alone, "/key").outcome, Outcome::Inconclusive, "{}", summary(&alone));
+    assert_eq!(outcome(&alone, "/key").reason_code, Some(ReasonCode::IdentityUnresolved));
+    // Said to be independent, it is the same key under each environment's identifier.
+    let declared = fixed(answer, &["/key"], "identity: { environments: independent }\n").await;
+    assert_eq!(outcome(&declared, "/key").outcome, Outcome::Unchanged, "{}", summary(&declared));
 }

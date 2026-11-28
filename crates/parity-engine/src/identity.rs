@@ -612,6 +612,11 @@ pub struct Builder<'a> {
     /// Member names whose values are redacted from reports. They are not shown in a label
     /// or used as the visible reason for a pair either.
     sensitive: &'a (dyn Fn(&str) -> bool + Sync),
+    /// Whether one object answering one request may establish a pair of *different*
+    /// identifiers. Not until something stronger has shown that the environments generate
+    /// their own: otherwise an identifier that simply changed in the candidate would be taken
+    /// for the same resource under another name, and the change would disappear.
+    singles: bool,
     config: Identity,
     map: IdentityMap,
     collections: Vec<Collection>,
@@ -623,6 +628,7 @@ impl<'a> Builder<'a> {
     pub fn new(config: &Identity, baseline_url: &str, candidate_url: &str, sensitive: &'a (dyn Fn(&str) -> bool + Sync)) -> Self {
         let mut builder = Builder {
             sensitive,
+            singles: config.environments == IdentitySpaces::Independent,
             config: config.clone(),
             map: IdentityMap {
                 fields: config.fields.clone(),
@@ -978,15 +984,28 @@ impl<'a> Builder<'a> {
         // Everything else, until a round establishes nothing new: what was paired in one round
         // tells apart, in the next, the resources that refer to it.
         let automatic: Vec<&Collection> = collections.iter().filter(|c| c.key.is_none()).collect();
-        for _round in 0..8 {
-            let before = self.map.mappings.len() + self.map.shared;
-            for collection in &automatic {
-                self.pair_by_meaning(collection);
-                self.pair_by_content(collection, false);
+        for _phase in 0..2 {
+            for _round in 0..8 {
+                let before = self.map.mappings.len() + self.map.shared;
+                for collection in &automatic {
+                    self.pair_by_meaning(collection);
+                    self.pair_by_content(collection, false);
+                }
+                if self.map.mappings.len() + self.map.shared == before {
+                    break;
+                }
             }
-            if self.map.mappings.len() + self.map.shared == before {
+            // Lists, declared keys and stated mappings have had their say. If they showed the
+            // environments to have their own identifiers, single objects may be paired too.
+            let shown = self
+                .map
+                .mappings
+                .iter()
+                .any(|m| m.evidence != Evidence::Variable && !m.basis.starts_with("withdrawn"));
+            if self.singles || !shown || self.config.environments == IdentitySpaces::Shared {
                 break;
             }
+            self.singles = true;
         }
         for collection in &automatic {
             self.pair_by_content(collection, true);
@@ -1143,7 +1162,8 @@ impl<'a> Builder<'a> {
             let value = text(b, field);
             if let Some(c) = collection.candidate.iter().find(|c| text(c, field) == value) {
                 if let (Some(x), Some(y), Some(value)) = (b.get(&collection.id_field), c.get(&collection.id_field), value) {
-                    if scalar(x) && scalar(y) {
+                    let single = collection.baseline.len() == 1 && collection.candidate.len() == 1;
+                    if scalar(x) && scalar(y) && (x == y || self.singles || !single) {
                         found.push((x.clone(), y.clone(), value));
                     }
                 }
@@ -1222,6 +1242,19 @@ impl<'a> Builder<'a> {
                         source: collection.source.clone(),
                         path: collection.path.clone(),
                         shared: "nothing but generated values, so there is no content to match on".to_string(),
+                        baseline: 1,
+                        candidate: 1,
+                    });
+                }
+                continue;
+            }
+            let single = collection.baseline.len() == 1 && collection.candidate.len() == 1;
+            if single && !self.singles && at_b[0].0 != at_c[0].0 {
+                if report {
+                    self.map.ambiguous.push(Ambiguity {
+                        source: collection.source.clone(),
+                        path: collection.path.clone(),
+                        shared: "the same content under a different identifier, in a single object; with nothing else showing that the environments generate their own identifiers, that is a changed identifier as far as can be told".to_string(),
                         baseline: 1,
                         candidate: 1,
                     });
