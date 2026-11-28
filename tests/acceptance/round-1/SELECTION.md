@@ -125,4 +125,26 @@ of this file.
 
 ## Corrections and replacements
 
-None yet.
+Recorded on 28 November 2026, after the six were started and prepared by hand (`curl`, and
+`scripts/eval/verify-targets.mjs`, which does not run Parity). The selection above is as it
+was committed (`59f5472`); nothing in it was edited.
+
+**No application was replaced.** All six ran at the first attempt; the reserve list is unused.
+None of the four reserve images was pulled or started.
+
+What was found, against what was expected:
+
+| Application | Version found | Expected | Found |
+|---|---|---|---|
+| Mailpit | image as pinned | Swagger 2 under `/api/v1/` | `/api/v1/swagger.json`, 26 operations. It is behind the same HTTP Basic sign-in as the API (401 without). `/livez` and `/readyz` are public |
+| Grocy | 4.7.1 | OpenAPI 3 at `/api/openapi/specification` | OpenAPI 3.1, 87 operations, **behind the API key** (401 without). The key is created by signing in to the web interface as the built-in account. Stock entries and bookings carry identifiers the installation makes up (`stock_id`, `transaction_id`), so Grocy also counts under "own identifiers" |
+| Unleash | image as pinned | OpenAPI 3 at `/docs/openapi.json`; a project to seed | OpenAPI 3.0.3, 219 operations, public. The open-source edition cannot create projects, so everything is seeded in the built-in `default` project. Strategies get an identifier from the installation. The token is accepted with and without `Bearer` |
+| CTFd | 3.8.9 | Swagger 2 at `/api/v1/swagger.json`; `Authorization: Token …` | As expected, 137 operations, public. **The token is only looked at when the request also carries `Content-Type: application/json`**; without it protected routes answer 302 to the sign-in page. That costs two more hand-written lines. `/api/v1/users`, `/scoreboard` and `/notifications` are public |
+| Traccar | 6.17.0 | Not known whether a description is served | **None is served** (`/api/openapi.yaml`, `/api/openapi.json`, `/openapi.json`, `/api/swagger.json`: 404). The target is twelve curl commands. With Planka that makes two applications without a description and four with one |
+| Planka | 1.26.3 | No description | None (`/api-docs` and `/api/docs` answer with the web application's page). Identifiers differ between the copies for every resource, as expected |
+
+The six rules still hold with these facts: six frameworks, five languages; own identifiers in
+Mailpit, Planka, Grocy (stock) and Unleash (strategies); no description in Traccar and Planka;
+writes in Unleash; sign-in for a token in CTFd, Traccar and Planka.
+
+**Parity was not run against any of the ten applications, by hand or through the harness.**

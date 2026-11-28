@@ -103,6 +103,18 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   rerun on an application already seen is a regression check, never validation. Exposed so
   far: Directus, PostgREST, httpbin, Vikunja, Meilisearch (engine changed because of them) and
   Mealie, Gotify, Homebox (seen, not fixed against).
+- **Acceptance round 1: the rig is prepared and the applications are untouched (2026-11-28).**
+  Six applications and a reserve list of four were selected and committed before any was
+  started: `tests/acceptance/round-1/SELECTION.md` (Mailpit, Grocy, Unleash, CTFd, Traccar,
+  Planka; reserve Linkding, Shlink, Flipt, Pi-hole). Targets: `scripts/eval/targets-acceptance-1.mjs`;
+  runner: `scripts/eval-acceptance.mjs` (defaults to 20 repeats and 30 faults). **Parity has
+  never been run against any of the ten. Do not run `scripts/eval-acceptance.mjs`, or `parity`
+  by hand, against them before the frozen revision of the round: the first run is the result.**
+  To check that they still start and are seeded, use the script that does not touch Parity.
+  Check: `PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs --dry-onboard`
+  (106 checks, 0 failed; output kept in `tests/acceptance/round-1/`). Not done, because it
+  needs Parity: the targets' `onboard()` has only been exercised on a stand-in `parity.yaml`,
+  and the harness does not yet read `wrongCredentials`, `publicRoutes` or `secrets`.
 - The Docker VM disk on this machine fills up (it invalidated one evaluation pass). Check
   `docker run --rm alpine df -h /` before a long run.
 
