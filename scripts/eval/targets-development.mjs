@@ -1,0 +1,183 @@
+// Third-party applications the engine HAS been changed in response to. They were the held-out
+// set until 28 November 2026; what they showed (identifiers generated per installation,
+// descriptions at the root address and behind credentials) was then fixed, so they can no
+// longer say anything about applications nobody has tuned against. They stay as regression
+// examples: a change that makes them worse is a regression.
+import { writeFileSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { docker, sleep, waitFor, insertAfter, DNS } from './harness.mjs';
+
+// ───────────────────────────── the applications ─────────────────────────────
+
+export const NAMES = ['pho-directus-a', 'pho-directus-b', 'pho-pg', 'pho-pgrst-a', 'pho-pgrst-b', 'pho-httpbin-a', 'pho-httpbin-b'];
+export const NETWORK = 'pho-net';
+export const TARGETS = [
+  {
+    name: 'directus',
+    what: 'Directus 11 (Node, OpenAPI 3 behind authentication, static bearer token, relations and paging). Read-only',
+    env: { DIRECTUS_TOKEN: 'heldout-static-token-0123456789' },
+    async start() {
+      const run = (name, port) =>
+        docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:8055`, '-e', 'SECRET=heldout-secret-not-a-real-one', '-e', 'ADMIN_EMAIL=admin@example.com',
+          '-e', 'ADMIN_PASSWORD=Heldout-pass-12345', '-e', 'ADMIN_TOKEN=heldout-static-token-0123456789', '-e', 'DB_CLIENT=sqlite3', '-e', 'DB_FILENAME=/directus/database/data.db',
+          '-e', 'WEBSOCKETS_ENABLED=false', '-e', 'TELEMETRY=false', 'directus/directus:11');
+      run('pho-directus-a', 18811);
+      run('pho-directus-b', 18812);
+      await waitFor('http://127.0.0.1:18811/server/ping');
+      await waitFor('http://127.0.0.1:18812/server/ping');
+      // The admin account is created during bootstrap; wait until the token works.
+      for (const port of [18811, 18812]) {
+        for (let i = 0; i < 60; i++) {
+          const res = await fetch(`http://127.0.0.1:${port}/users/me`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } }).catch(() => null);
+          if (res?.status === 200) break;
+          await sleep(1500);
+        }
+      }
+      return ['http://127.0.0.1:18811', 'http://127.0.0.1:18812'];
+    },
+    reference: async (base) => (await fetch(`${base}/server/specs/oas`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } })).text(),
+    // What a person has to do beyond `parity init`, as commands and lines.
+    async onboard(dir, urls, init) {
+      const steps = { commands: ['parity init'], lines: 0, notes: [] };
+      const file = path.join(dir, 'parity.yaml');
+      for (const url of [urls.baseline, urls.candidate]) insertAfter(file, `    url: ${url}\n`, '    auth: { bearer: "${DIRECTUS_TOKEN}" }\n');
+      steps.lines += 2;
+      if (!/Found the/.test(init.out)) {
+        // The description needs the token, which `init` does not have yet: fetch it by hand.
+        const res = await fetch(`${urls.baseline}/server/specs/oas`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } });
+        writeFileSync(path.join(dir, 'openapi.json'), await res.text());
+        steps.commands.push('curl -H "Authorization: Bearer …" $BASELINE/server/specs/oas > openapi.json');
+        insertAfter(file, 'sources:\n', '  - openapi: ./openapi.json\n');
+        steps.lines += 1;
+        steps.notes.push('description not discovered (it requires the token)');
+      }
+      insertAfter(file, 'generation:\n', '  methods: [GET]\n');
+      steps.lines += 1;
+      steps.commands.push('parity compare');
+      return steps;
+    },
+  },
+  {
+    name: 'directus-signed-in',
+    what: 'Directus 11, as a person would now start: `parity init --bearer-env`, which fetches the description with the token. Read-only',
+    env: { DIRECTUS_TOKEN: 'heldout-static-token-0123456789' },
+    initArgs: ['--bearer-env', 'DIRECTUS_TOKEN'],
+    async start() {
+      return TARGETS.find((t) => t.name === 'directus').start();
+    },
+    reference: async (base) => (await fetch(`${base}/server/specs/oas`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } })).text(),
+    async onboard(dir) {
+      insertAfter(path.join(dir, 'parity.yaml'), 'generation:\n', '  methods: [GET]\n');
+      return { commands: ['parity init --bearer-env DIRECTUS_TOKEN', 'parity compare'], lines: 1, notes: ['reads only'] };
+    },
+    async truth(a, b) {
+      const get = async (base, route) => (await (await fetch(`${base}${route}`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } })).json()).data ?? [];
+      const pairs = [];
+      for (const [route, key] of [['/users', 'email'], ['/roles', 'name'], ['/policies', 'name']]) {
+        const [x, y] = [await get(a, route), await get(b, route)];
+        for (const item of x) {
+          const other = y.filter((o) => o[key] === item[key]);
+          if (other.length === 1 && x.filter((o) => o[key] === item[key]).length === 1) pairs.push([item.id, other[0].id]);
+        }
+      }
+      return pairs;
+    },
+  },
+  {
+    name: 'directus-full',
+    what: 'Directus 11 again, with the full description fetched by hand using the token (what an informed user would do). Read-only',
+    env: { DIRECTUS_TOKEN: 'heldout-static-token-0123456789' },
+    async start() {
+      return TARGETS.find((t) => t.name === 'directus').start();
+    },
+    async onboard(dir, urls) {
+      const steps = { commands: ['parity init --no-discover', 'curl -H "Authorization: Bearer …" $BASELINE/server/specs/oas > openapi.json', 'parity compare'], lines: 4, notes: ['full description fetched with the token'] };
+      const file = path.join(dir, 'parity.yaml');
+      for (const url of [urls.baseline, urls.candidate]) insertAfter(file, `    url: ${url}\n`, '    auth: { bearer: "${DIRECTUS_TOKEN}" }\n');
+      const res = await fetch(`${urls.baseline}/server/specs/oas`, { headers: { authorization: 'Bearer heldout-static-token-0123456789' } });
+      writeFileSync(path.join(dir, 'openapi.json'), await res.text());
+      const text = readFileSync(file, 'utf8');
+      if (!/^\s*- openapi:/m.test(text)) insertAfter(file, 'sources:\n', '  - openapi: ./openapi.json\n');
+      insertAfter(file, 'generation:\n', '  methods: [GET]\n');
+      return steps;
+    },
+    initArgs: ['--no-discover'],
+  },
+  {
+    name: 'postgrest',
+    what: 'PostgREST over PostgreSQL (Haskell, Swagger 2 at the root, no authentication, embedding and Range paging). Reads and writes',
+    env: {},
+    reference: async (base) => (await fetch(`${base}/`)).text(),
+    async start() {
+      try { docker('network', 'create', NETWORK); } catch {}
+      docker('run', '-d', '--name', 'pho-pg', '--network', NETWORK, '-e', 'POSTGRES_PASSWORD=heldout', 'postgres:17-alpine');
+      for (let i = 0; i < 60; i++) {
+        try { docker('exec', 'pho-pg', 'pg_isready', '-U', 'postgres'); break; } catch { await sleep(1000); }
+      }
+      await sleep(1500);
+      const schema = `
+        create role web_anon nologin;
+        create table authors (id serial primary key, name text not null, born int);
+        create table books (id serial primary key, title text not null, author_id int not null references authors(id), price numeric(8,2) not null default 9.99, in_print boolean not null default true, tags text[] not null default '{}');
+        insert into authors (name, born) values ('Ursula K. Le Guin', 1929), ('Stanislaw Lem', 1921), ('Octavia Butler', 1947);
+        insert into books (title, author_id, price, tags) values ('The Dispossessed', 1, 12.50, '{sf,classic}'), ('Solaris', 2, 10.00, '{sf}'), ('Kindred', 3, 11.25, '{sf,history}'), ('The Lathe of Heaven', 1, 9.75, '{sf}'), ('Fiasco', 2, 13.00, '{}');
+        create function book_count() returns integer language sql stable as 'select count(*)::int from books';
+        grant usage on schema public to web_anon;
+        grant all on all tables in schema public to web_anon;
+        grant all on all sequences in schema public to web_anon;
+        grant execute on function book_count() to web_anon;`;
+      for (const db of ['shop_a', 'shop_b']) {
+        docker('exec', 'pho-pg', 'psql', '-U', 'postgres', '-q', '-c', `create database ${db}`);
+        // Roles are shared by the server: create once, ignore the second attempt.
+        const sql = db === 'shop_a' ? schema : schema.replace('create role web_anon nologin;', '');
+        docker('exec', 'pho-pg', 'psql', '-U', 'postgres', '-q', '-v', 'ON_ERROR_STOP=1', '-d', db, '-c', sql);
+      }
+      const run = (name, port, db) =>
+        docker('run', '-d', '--name', name, '--network', NETWORK, '-p', `127.0.0.1:${port}:3000`, '-e', `PGRST_DB_URI=postgres://postgres:heldout@pho-pg:5432/${db}`,
+          '-e', 'PGRST_DB_SCHEMAS=public', '-e', 'PGRST_DB_ANON_ROLE=web_anon', 'postgrest/postgrest:latest');
+      run('pho-pgrst-a', 18821, 'shop_a');
+      run('pho-pgrst-b', 18822, 'shop_b');
+      await waitFor('http://127.0.0.1:18821/books');
+      await waitFor('http://127.0.0.1:18822/books');
+      return ['http://127.0.0.1:18821', 'http://127.0.0.1:18822'];
+    },
+    async onboard(dir, urls, init) {
+      const steps = { commands: ['parity init'], lines: 0, notes: [] };
+      if (!/Found the/.test(init.out)) {
+        writeFileSync(path.join(dir, 'openapi.json'), await (await fetch(`${urls.baseline}/`)).text());
+        steps.commands.push('curl $BASELINE/ > openapi.json');
+        insertAfter(path.join(dir, 'parity.yaml'), 'sources:\n', '  - openapi: ./openapi.json\n');
+        steps.lines += 1;
+        steps.notes.push('description not discovered (it is served at the root address)');
+      }
+      steps.commands.push('parity compare');
+      return steps;
+    },
+  },
+  {
+    name: 'httpbin',
+    what: "Kong's httpbin (Python, Swagger 2 at /spec.json, Basic and bearer endpoints, answers that are random by design). Reads and writes",
+    env: {},
+    reference: async (base) => (await fetch(`${base}/spec.json`)).text(),
+    async start() {
+      docker('run', '-d', '--name', 'pho-httpbin-a', '-p', '127.0.0.1:18831:80', 'kong/httpbin:latest');
+      docker('run', '-d', '--name', 'pho-httpbin-b', '-p', '127.0.0.1:18832:80', 'kong/httpbin:latest');
+      await waitFor('http://127.0.0.1:18831/get');
+      await waitFor('http://127.0.0.1:18832/get');
+      return ['http://127.0.0.1:18831', 'http://127.0.0.1:18832'];
+    },
+    async onboard(dir, urls, init) {
+      const steps = { commands: ['parity init'], lines: 0, notes: [] };
+      if (!/Found the/.test(init.out)) {
+        writeFileSync(path.join(dir, 'openapi.json'), await (await fetch(`${urls.baseline}/spec.json`)).text());
+        steps.commands.push('curl $BASELINE/spec.json > openapi.json');
+        insertAfter(path.join(dir, 'parity.yaml'), 'sources:\n', '  - openapi: ./openapi.json\n');
+        steps.lines += 1;
+        steps.notes.push('description not discovered (/spec.json is not a location it tries)');
+      }
+      steps.commands.push('parity compare');
+      return steps;
+    },
+  },
+];
+
