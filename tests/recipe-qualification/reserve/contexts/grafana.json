@@ -1,0 +1,1 @@
+{"complete_item_views": [{"collection_path": "/api/folders", "request": {"method": "GET", "path": "/api/folders", "query": [["limit", "1000"]]}, "items_pointer": "", "identity_pointer": "/uid", "completion": [{"pointer": "", "length_below": 1000}]}]}

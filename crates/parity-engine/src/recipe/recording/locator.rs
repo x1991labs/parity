@@ -84,13 +84,24 @@ impl Entity {
         if !candidates.is_empty() {
             return None;
         }
-        let Locator::Query { index } = self.locator else { return None };
-        let name = &self.read_query[index].0;
-        let fields = leaves(op.input.as_ref()?).ok()?;
+        let key_name = match self.locator {
+            Locator::Query { index } => self.read_query[index].0.as_str(),
+            Locator::Path { .. } => self.identity_pointer.rsplit('/').next()?,
+        };
+        let body = op.input.as_ref()?;
+        let fields = leaves(body).ok()?;
         let mut matching = fields
             .iter()
-            .filter(|(p, v)| p.rsplit('/').next() == Some(name.as_str()) && as_segment(v).as_ref() == Some(&self.key));
-        let (p, _) = matching.next()?;
-        matching.next().is_none().then(|| Target::Body(p.clone()))
+            .filter(|(p, v)| p.rsplit('/').next() == Some(key_name) && as_segment(v).as_ref() == Some(&self.key));
+        if let Some((p, _)) = matching.next() {
+            return matching.next().is_none().then(|| Target::Body(p.clone()));
+        }
+        // A captured singleton batch can address a caller-owned key through
+        // the same collection field as the creation envelope. A larger batch
+        // would require independent evidence for every member.
+        let envelope = self.supplied_key.as_ref()?.split('/').nth(1)?;
+        let ptr = format!("/{envelope}");
+        let items = body.pointer(&ptr)?.as_array()?;
+        (items.len() == 1 && as_segment(&items[0]).as_ref() == Some(&self.key)).then(|| Target::Body(format!("{ptr}/0")))
     }
 }

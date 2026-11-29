@@ -1,0 +1,41 @@
+{
+  "current": "ef9e3b50cf7439a2e32390e2172c70bd59cf43bb7eabad2657eece131dd28bed",
+  "results": [
+    {
+      "source": "guarded",
+      "sourceBinary": "4878aaf5d480f95c6366f645070d0a2dfe7c608977b71f399761e6518ec661b9",
+      "recipe": "48eed4418eb6c2fc285890381fc141070fa940995bbc7f9f15985bbc9840a207",
+      "tampered": false,
+      "exit": 0,
+      "error": "",
+      "baselineCalls": 10,
+      "candidateCalls": 12,
+      "baselineComplete": true,
+      "candidateComplete": true
+    },
+    {
+      "source": "guarded",
+      "sourceBinary": "4878aaf5d480f95c6366f645070d0a2dfe7c608977b71f399761e6518ec661b9",
+      "recipe": "48eed4418eb6c2fc285890381fc141070fa940995bbc7f9f15985bbc9840a207",
+      "tampered": true,
+      "exit": 3,
+      "error": "This preview lacks a valid exact-address proof. Relearn it from the recording on a restored baseline.",
+      "baselineCalls": 0,
+      "candidateCalls": 0,
+      "baselineComplete": false,
+      "candidateComplete": false
+    },
+    {
+      "source": "unsafe",
+      "sourceBinary": "5592d045634776cec1aeda04fbe02c80fe30aace9d47627d4d88889110c3ec06",
+      "recipe": "ee14631552b5ebde2d73816a9d7bab31a876839e22f57c78e554c0e550408f41",
+      "tampered": false,
+      "exit": 3,
+      "error": "This preview lacks a valid exact-address proof. Relearn it from the recording on a restored baseline.",
+      "baselineCalls": 0,
+      "candidateCalls": 0,
+      "baselineComplete": false,
+      "candidateComplete": false
+    }
+  ]
+}

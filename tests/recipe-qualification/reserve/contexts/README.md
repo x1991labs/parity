@@ -1,0 +1,5 @@
+# Exposed-cohort inventory declarations
+
+This Grafana declaration applies exclusively to the isolated two-folder fixture. The database is recreated locally, starts with one known folder, and admits at most one further folder through the fixed recorded write. The authorized anonymous administrator can list both. The data owner can attest that the 1,000-folder native page is exhaustive under those bounds. The API returns a bare array. The additional length-below-page-size check refuses a full page because another page could exist. This declaration is separate from the original HAR-only cohort.
+
+The native Node-RED `GET /flows` returns one array containing tabs and the individual nodes they own. The row type distinguishes tabs. The specific tab creation produces two distinct new IDs in this inventory (the tab and its comment). A claim that this unfiltered array contains only tab identities would be incorrect. The supplemental declaration explicitly selects rows with type matching tab before projecting the tab ID.

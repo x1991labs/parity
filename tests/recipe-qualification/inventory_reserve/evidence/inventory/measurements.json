@@ -1,0 +1,89 @@
+{
+  "cohort": "blind-transfer-3",
+  "arms": [
+    {
+      "arm": "replacement",
+      "app": "alertmanager",
+      "binarySHA256": "ef9e3b50cf7439a2e32390e2172c70bd59cf43bb7eabad2657eece131dd28bed",
+      "recordingSHA256": "c6111ed4d448af667157c5901f2bd38217e44964a334d80872cf4ac666cfa3e9",
+      "preparationExit": 4,
+      "preparationMs": 9.1,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 0,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {},
+      "cleanPairedOperations": [],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": null,
+      "medianHandlesPerCleanPair": null,
+      "faults": [
+        {
+          "fault": "retain_silence_comment",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "replace_matcher",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": []
+    },
+    {
+      "arm": "replacement",
+      "app": "qdrant",
+      "binarySHA256": "ef9e3b50cf7439a2e32390e2172c70bd59cf43bb7eabad2657eece131dd28bed",
+      "recordingSHA256": "9e6b0ece6e72d8d75dcc5cf75840e4947e6458539e82381da153619808e32a5b",
+      "preparationExit": 4,
+      "preparationMs": 8.1,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 0,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {},
+      "cleanPairedOperations": [],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": null,
+      "medianHandlesPerCleanPair": null,
+      "faults": [
+        {
+          "fault": "retain_state",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "replace_batch",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": []
+    }
+  ]
+}

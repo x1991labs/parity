@@ -1,0 +1,330 @@
+{
+  "cohort": "blind-transfer-2",
+  "arms": [
+    {
+      "arm": "incumbent",
+      "app": "node-red",
+      "binarySHA256": "e80ab8cb9f250a31d9e83a82b0b7a0a8bcf6ed73ecc3e31e93d6b8b356ec7cc9",
+      "recordingSHA256": "8a8074ca6d73ef893b84d255f76d25360736676543baa9c698c954781553a583",
+      "preparationExit": 0,
+      "preparationMs": 8.0,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 20,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 20,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {
+        "0": 20
+      },
+      "cleanPairedOperations": [
+        "create",
+        "read",
+        "update"
+      ],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": 26.450000000000003,
+      "medianHandlesPerCleanPair": 6.0,
+      "faults": [
+        {
+          "fault": "retain_flow_label",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": true
+        },
+        {
+          "fault": "retain_comment",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": true
+        }
+      ],
+      "negativeControls": [
+        {
+          "control": "baseline_fault",
+          "exit": 0,
+          "verdict": null,
+          "candidateWrites": 2,
+          "storedCorrect": true,
+          "proofValid": false,
+          "falseEquivalent": false
+        },
+        {
+          "control": "wrong_readback",
+          "exit": 0,
+          "verdict": null,
+          "candidateWrites": 2,
+          "storedCorrect": true,
+          "proofValid": false,
+          "falseEquivalent": false
+        }
+      ]
+    },
+    {
+      "arm": "incumbent",
+      "app": "grafana",
+      "binarySHA256": "e80ab8cb9f250a31d9e83a82b0b7a0a8bcf6ed73ecc3e31e93d6b8b356ec7cc9",
+      "recordingSHA256": "0304bae8e7cd4ee65b6683903fd80f2dfa76007d55ae465407338e99938679f2",
+      "preparationExit": 0,
+      "preparationMs": 9.1,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 20,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 20,
+      "falseChangedCleanPairs": 20,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {
+        "1": 20
+      },
+      "cleanPairedOperations": [
+        "create"
+      ],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 22,
+      "comparableRunsWithWrongUpdateAddress": 22,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": 28.9,
+      "medianHandlesPerCleanPair": 8.0,
+      "faults": [
+        {
+          "fault": "retain_folder_title",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "misroute_folder",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": [
+        {
+          "control": "baseline_fault",
+          "exit": 1,
+          "verdict": null,
+          "candidateWrites": 2,
+          "storedCorrect": false,
+          "proofValid": false,
+          "falseEquivalent": false
+        },
+        {
+          "control": "wrong_readback",
+          "exit": 1,
+          "verdict": null,
+          "candidateWrites": 2,
+          "storedCorrect": false,
+          "proofValid": false,
+          "falseEquivalent": false
+        }
+      ]
+    },
+    {
+      "arm": "slice",
+      "app": "node-red",
+      "binarySHA256": "a924ecbdf2f4a332401d0950b24df8f3c5c678106d7eca32f176ecd34d41f699",
+      "recordingSHA256": "8a8074ca6d73ef893b84d255f76d25360736676543baa9c698c954781553a583",
+      "preparationExit": 3,
+      "preparationMs": 8.6,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 0,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {},
+      "cleanPairedOperations": [],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": null,
+      "medianHandlesPerCleanPair": null,
+      "faults": [
+        {
+          "fault": "retain_flow_label",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "retain_comment",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": []
+    },
+    {
+      "arm": "slice",
+      "app": "grafana",
+      "binarySHA256": "a924ecbdf2f4a332401d0950b24df8f3c5c678106d7eca32f176ecd34d41f699",
+      "recordingSHA256": "0304bae8e7cd4ee65b6683903fd80f2dfa76007d55ae465407338e99938679f2",
+      "preparationExit": 3,
+      "preparationMs": 5.9,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 0,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {},
+      "cleanPairedOperations": [],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": null,
+      "medianHandlesPerCleanPair": null,
+      "faults": [
+        {
+          "fault": "retain_folder_title",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "misroute_folder",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": []
+    },
+    {
+      "arm": "replacement",
+      "app": "node-red",
+      "binarySHA256": "ef9e3b50cf7439a2e32390e2172c70bd59cf43bb7eabad2657eece131dd28bed",
+      "recordingSHA256": "8a8074ca6d73ef893b84d255f76d25360736676543baa9c698c954781553a583",
+      "preparationExit": 4,
+      "preparationMs": 7.3,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 0,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {},
+      "cleanPairedOperations": [],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 0,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": null,
+      "medianHandlesPerCleanPair": null,
+      "faults": [
+        {
+          "fault": "retain_flow_label",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "retain_comment",
+          "eligible": true,
+          "applied": false,
+          "exactFieldSignal": false,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": []
+    },
+    {
+      "arm": "replacement",
+      "app": "grafana",
+      "binarySHA256": "ef9e3b50cf7439a2e32390e2172c70bd59cf43bb7eabad2657eece131dd28bed",
+      "recordingSHA256": "0304bae8e7cd4ee65b6683903fd80f2dfa76007d55ae465407338e99938679f2",
+      "preparationExit": 0,
+      "preparationMs": 145.1,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 20,
+      "verifiedCleanCompletions": 0,
+      "quietVerified": false,
+      "cleanPairsWithObservedNativeAllocation": 0,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {
+        "0": 20
+      },
+      "cleanPairedOperations": [
+        "create",
+        "read",
+        "update"
+      ],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 22,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": 195.64999999999998,
+      "medianHandlesPerCleanPair": 23.0,
+      "faults": [
+        {
+          "fault": "retain_folder_title",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": false,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "misroute_folder",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": false,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": [
+        {
+          "control": "baseline_fault",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 0,
+          "storedCorrect": false,
+          "proofValid": false,
+          "falseEquivalent": false
+        },
+        {
+          "control": "wrong_readback",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 2,
+          "storedCorrect": true,
+          "proofValid": false,
+          "falseEquivalent": false
+        }
+      ]
+    }
+  ]
+}

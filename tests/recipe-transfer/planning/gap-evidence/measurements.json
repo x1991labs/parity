@@ -1,0 +1,126 @@
+{
+  "binary": "ed75d0ac6edf46f32edc79a539379399cee237384598acad8545088c009b34ca",
+  "protocol": "07cea5fdee4a5172f8e191fec29c6d715c73cec8b3ae86f72bc485844e3a8f5f",
+  "registeredFreshControls": {
+    "released": {
+      "clean": 7,
+      "cleanAlerts": 0,
+      "cleanNonzero": 0,
+      "faults": 4,
+      "qualified": 1,
+      "namedUncontractedFaults": 0,
+      "inconclusiveFaults": 0
+    },
+    "ordinary": {
+      "clean": 7,
+      "cleanAlerts": 0,
+      "cleanNonzero": 0,
+      "faults": 4,
+      "qualified": 1,
+      "namedUncontractedFaults": 4,
+      "inconclusiveFaults": 0
+    },
+    "strict": {
+      "clean": 7,
+      "cleanAlerts": 0,
+      "cleanNonzero": 2,
+      "faults": 4,
+      "qualified": 1,
+      "namedUncontractedFaults": 4,
+      "inconclusiveFaults": 3
+    }
+  },
+  "originalSixWorkflowCases": {
+    "ordinary": {
+      "default": {
+        "cases": 6,
+        "compiled": 4,
+        "eligibleControls": 24,
+        "exercisedControls": 16,
+        "verifiedQuietControls": 16,
+        "cleanAlerts": 0,
+        "cleanInconclusives": 0,
+        "inconclusiveFaults": 0,
+        "quietIncompleteControls": 0,
+        "eligibleFaults": 8,
+        "planted": 6,
+        "greenDespiteDamage": 3,
+        "qualified": 3
+      },
+      "model": {
+        "cases": 6,
+        "compiled": 6,
+        "eligibleControls": 24,
+        "exercisedControls": 24,
+        "verifiedQuietControls": 24,
+        "cleanAlerts": 0,
+        "cleanInconclusives": 0,
+        "inconclusiveFaults": 0,
+        "quietIncompleteControls": 0,
+        "eligibleFaults": 8,
+        "planted": 8,
+        "greenDespiteDamage": 0,
+        "qualified": 8
+      }
+    },
+    "strict": {
+      "default": {
+        "cases": 6,
+        "compiled": 4,
+        "eligibleControls": 24,
+        "exercisedControls": 16,
+        "verifiedQuietControls": 16,
+        "cleanAlerts": 0,
+        "cleanInconclusives": 0,
+        "inconclusiveFaults": 3,
+        "quietIncompleteControls": 0,
+        "eligibleFaults": 8,
+        "planted": 6,
+        "greenDespiteDamage": 0,
+        "qualified": 3
+      },
+      "model": {
+        "cases": 6,
+        "compiled": 6,
+        "eligibleControls": 24,
+        "exercisedControls": 24,
+        "verifiedQuietControls": 24,
+        "cleanAlerts": 0,
+        "cleanInconclusives": 0,
+        "inconclusiveFaults": 0,
+        "quietIncompleteControls": 0,
+        "eligibleFaults": 8,
+        "planted": 8,
+        "greenDespiteDamage": 0,
+        "qualified": 8
+      }
+    }
+  },
+  "greenFaultsOutsideDefaultContract": [
+    {
+      "case": "B",
+      "field": "/remaining",
+      "reported": true
+    },
+    {
+      "case": "D",
+      "field": "/shippingCredit",
+      "reported": true
+    },
+    {
+      "case": "E",
+      "field": "/entries",
+      "reported": true
+    }
+  ],
+  "cleanHttpCalls": {
+    "default": {
+      "priorCleanHttpCalls": 352,
+      "newCleanHttpCalls": 416
+    },
+    "model": {
+      "priorCleanHttpCalls": 624,
+      "newCleanHttpCalls": 624
+    }
+  }
+}

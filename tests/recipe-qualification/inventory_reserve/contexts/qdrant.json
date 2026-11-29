@@ -1,0 +1,1 @@
+{"complete_item_views":[{"collection_path":"/collections/qual/points","request":{"method":"POST","path":"/collections/qual/points/scroll","query":[],"body":{"limit":40,"with_payload":false,"with_vector":false}},"items_pointer":"/result/points","identity_pointer":"/id","completion":[{"pointer":"/result/next_page_offset","equals":null}]}]}

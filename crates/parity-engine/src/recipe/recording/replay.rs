@@ -1,8 +1,11 @@
+mod condition;
+mod creation;
 use super::*;
 use crate::config::{Config, Environment};
 use crate::report::exit;
 use crate::runner::{environment_headers, set_header, split_credentials};
 use crate::transport::{PreparedRequest, Side, Transport};
+use creation::BeforeCreation;
 use std::fmt;
 use url::Url;
 
@@ -15,6 +18,8 @@ pub(super) struct Observation {
     checked_fields: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) repeated_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) unverified: BTreeMap<String, hypotheses::GapRead>,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,11 +73,46 @@ pub struct Report {
     baseline: Evidence,
     candidate: Option<Evidence>,
     differences: Vec<Difference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unverified_observations: Option<Vec<hypotheses::ScopeObservation>>,
+    unlisted_observed_changes: usize,
 }
 
+impl Report {
+    pub fn require_consistent_observations(&mut self) -> Result<(), &'static str> {
+        let gaps = self
+            .unverified_observations
+            .as_ref()
+            .ok_or("Relearn this recipe to check observations outside the contract.")?;
+        if self.outcome == Outcome::Equivalent && gaps.iter().any(|g| g.status == hypotheses::ScopeStatus::CandidateEndpointDiverged) {
+            self.outcome = Outcome::Inconclusive;
+        }
+        Ok(())
+    }
+}
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{:?}  recorded workflow", self.outcome)?;
+        if self.outcome == Outcome::Equivalent && self.unverified_observations.as_ref().is_some_and(|g| !g.is_empty()) {
+            writeln!(f, "Verified contract matched for the recorded workflow.")?;
+        } else {
+            writeln!(f, "{:?}  recorded workflow", self.outcome)?;
+        }
+        if let Some(fields) = &self.unverified_observations {
+            for item in fields {
+                writeln!(
+                    f,
+                    "Outside the verified contract at step {} field {} ({})",
+                    item.step, item.field, item.status
+                )?;
+            }
+        }
+        if self.unlisted_observed_changes > 0 {
+            writeln!(
+                f,
+                "{} further changed fields fell outside the bounded field projection.",
+                self.unlisted_observed_changes
+            )?;
+        }
         for (name, side) in [("Baseline", Some(&self.baseline)), ("Candidate", self.candidate.as_ref())] {
             if let Some(e) = side {
                 if let Some(s) = &e.stopped {
@@ -104,25 +144,6 @@ struct Reply {
 fn get<'a>(b: &Source, history: &'a [Reply]) -> Option<&'a Value> {
     history.get(b.step)?.body.pointer(&b.pointer)
 }
-type Keys = std::collections::BTreeSet<String>;
-
-enum BeforeCreation {
-    Vacant(Vec<String>),
-    Complete(Keys),
-}
-
-fn projected_keys(body: &Value, view: &ItemView) -> Option<Keys> {
-    let rows = body.pointer(&view.items_pointer)?.as_array()?;
-    if rows.len() > 10000 {
-        return None;
-    }
-    let keys: Keys = rows
-        .iter()
-        .map(|r| r.pointer(&view.identity_pointer).and_then(as_segment))
-        .collect::<Option<_>>()?;
-    (keys.len() == rows.len()).then_some(keys)
-}
-
 struct Run<'a, T> {
     env: &'a Environment,
     config: &'a Config,
@@ -222,183 +243,7 @@ impl<T: Transport> Run<'_, T> {
         })
     }
 
-    async fn view_keys(&self, req: &PreparedRequest, view: &ItemView, i: usize) -> Result<Keys, Stop> {
-        let mut req = req.clone();
-        req.method = "GET".into();
-        req.body = None;
-        if let Some(inv) = &view.request {
-            let mut url = Url::parse(&req.url).map_err(|_| stop(Outcome::Inconclusive, i, "Invalid inventory address."))?;
-            url.set_path(&inv.path);
-            url.set_query(None);
-            if !inv.query.is_empty() {
-                url.query_pairs_mut().extend_pairs(&inv.query);
-            }
-            req.url = url.into();
-            req.method = inv.method.clone();
-            req.body = inv.body.as_ref().map(|v| serde_json::to_vec(v).unwrap());
-            if req.body.is_some() {
-                set_header(&mut req.headers, "content-type", "application/json".into());
-            }
-        }
-        let reply = self.send(&req, i).await?;
-        let complete = view.completion.iter().all(|c| match &c.expect {
-            CompletionValue::Equals(v) => reply.body.pointer(&c.pointer) == Some(v),
-            CompletionValue::Absent(yes) => *yes && reply.body.pointer(&c.pointer).is_none(),
-        });
-        if !complete {
-            return Err(stop(
-                Outcome::Inconclusive,
-                i,
-                "The declared inventory did not demonstrate a complete page. No membership assertion was made.",
-            ));
-        }
-        (reply.status == 200)
-            .then(|| projected_keys(&reply.body, view))
-            .flatten()
-            .ok_or_else(|| {
-                stop(
-                    Outcome::Inconclusive,
-                    i,
-                    "The declared complete collection did not supply distinct, usable item identities.",
-                )
-            })
-    }
-
-    // Compare only the scoped projection. Per-read clocks and other business
-    // values are not evidence that the environments share a store.
-    async fn visible_start(&self) -> Result<Vec<Keys>, Stop> {
-        let mut signals = vec![];
-        for g in self
-            .plan
-            .guards
-            .iter()
-            .filter(|g| self.plan.steps[g.write].path.iter().all(|p| matches!(p, Segment::Text(_))))
-        {
-            let op = &self.plan.steps[g.write];
-            let mut read = op.clone();
-            read.method = "GET".into();
-            read.body = None;
-            read.bindings.clear();
-            let req = self.request(&read, &[], g.write, None)?;
-            if let Some(view) = &g.complete_view {
-                signals.push(self.view_keys(&req, view, g.write).await?);
-            } else if !g.fixed {
-                let r = self.send(&req, g.write).await?;
-                if let Some(rows) = r.body.as_array() {
-                    signals.push(
-                        rows.iter()
-                            .filter_map(|row| row.pointer(&g.key_pointer).and_then(as_segment))
-                            .collect(),
-                    );
-                }
-            }
-        }
-        Ok(signals)
-    }
-
-    /// A collection can suggest prospective addresses. Only an item-level
-    /// absence response at the address actually acknowledged can prove newness.
-    async fn prepare_creation(&self, guard: &CreateGuard, history: &[Reply], req: &mut PreparedRequest) -> Result<BeforeCreation, Stop> {
-        let i = guard.write;
-        if let Some(view) = &guard.complete_view {
-            return self.view_keys(req, view, i).await.map(BeforeCreation::Complete);
-        }
-        let item = &self.plan.steps[guard.item_read];
-        let mut possibilities = vec![guard.recorded_key.clone()];
-        if !guard.fixed {
-            let mut list = req.clone();
-            list.method = "GET".into();
-            list.body = None;
-            let inventory = self.send(&list, i).await?;
-            if let Some(rows) = inventory.body.as_array() {
-                let mut keys: Vec<u64> = rows
-                    .iter()
-                    .filter_map(|r| r.pointer(&guard.key_pointer).and_then(as_segment)?.parse().ok())
-                    .collect();
-                keys.sort_unstable();
-                keys.dedup();
-                if let Some(&max) = keys.last() {
-                    for increment in [1, keys.iter().rev().nth(1).map_or(1, |n| max - n)] {
-                        if let Some(next) = max.checked_add(increment) {
-                            possibilities.push(next.to_string());
-                        }
-                    }
-                }
-            }
-            let own = reservation(guard, self.side);
-            let peer = reservation(
-                guard,
-                match self.side {
-                    Side::Baseline => Side::Candidate,
-                    Side::Candidate => Side::Baseline,
-                },
-            );
-            let probe = self.request(item, history, i, Some((&guard.locator, &peer)))?;
-            let other = self.send(&probe, i).await?;
-            if !(matches!(other.status, 404 | 410) || (other.status == 200 && !self.has_fixture_values(guard, &other.body))) {
-                return Err(stop(
-                    Outcome::PreconditionFailed,
-                    i,
-                    "The peer fixture address is occupied or its state cannot be checked. Restore independent copies.",
-                ));
-            }
-            let reserved = self.request(item, history, i, Some((&guard.locator, &own)))?;
-            if !matches!(self.send(&reserved, i).await?.status, 404 | 410) {
-                return Err(stop(
-                    Outcome::PreconditionFailed,
-                    i,
-                    "The selected fixture address is occupied or unobservable.",
-                ));
-            }
-            // Select the fixture address through the same JSON resource field.
-            // Services that ignore the hint must still return a proven vacant key.
-            if let Some(field) = guard.key_pointer.strip_prefix('/').filter(|p| !p.contains('/')) {
-                if let Some(mut object) = req.body.as_deref().and_then(|b| serde_json::from_slice::<Value>(b).ok()) {
-                    if let Some(map) = object.as_object_mut() {
-                        let field = field.replace("~1", "/").replace("~0", "~");
-                        if !map.contains_key(&field) {
-                            let value = if guard.numeric_value {
-                                serde_json::from_str(&own)
-                                    .map_err(|_| stop(Outcome::Inconclusive, i, "Unsupported numeric resource key."))?
-                            } else {
-                                Value::String(own.clone())
-                            };
-                            map.insert(field, value);
-                            req.body = Some(serde_json::to_vec(&object).unwrap());
-                        }
-                    }
-                }
-            }
-            possibilities.push(own);
-        }
-        possibilities.sort();
-        possibilities.dedup();
-        let mut vacant = Vec::new();
-        for key in possibilities {
-            let probe = self.request(item, history, i, Some((&guard.locator, &key)))?;
-            if matches!(self.send(&probe, i).await?.status, 404 | 410) {
-                vacant.push(key);
-            }
-        }
-        if vacant.is_empty() {
-            return Err(stop(
-                Outcome::PreconditionFailed,
-                i,
-                "No prospective item address was independently observed absent before creation.",
-            ));
-        }
-        Ok(BeforeCreation::Vacant(vacant))
-    }
-
-    fn has_fixture_values(&self, guard: &CreateGuard, body: &Value) -> bool {
-        self.plan.steps[guard.item_read].witness.as_ref().is_some_and(|w| {
-            w.fields
-                .iter()
-                .any(|(p, v)| matches!(v,Expected::Literal(h) if body.pointer(p).is_some_and(|v| value_hash(v)==*h)))
-        })
-    }
-
-    async fn observe(&self, e: &mut Evidence) -> Result<(), Stop> {
+    async fn observe(&self, e: &mut Evidence, learning: bool) -> Result<(), Stop> {
         let redact = Redactor::new(&self.config.redaction, &self.config.secrets)
             .map_err(|_| stop(Outcome::Inconclusive, 0, "Invalid redaction configuration."))?;
         let known_strings: std::collections::BTreeSet<String> = self
@@ -410,6 +255,7 @@ impl<T: Transport> Run<'_, T> {
             .flat_map(|m| m.into_values())
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
+        let mut known_neighbors: BTreeMap<usize, String> = BTreeMap::new();
         let mut history: Vec<Reply> = vec![];
         let mut conditional = vec![];
         for (i, op) in self.plan.steps.iter().enumerate() {
@@ -420,56 +266,7 @@ impl<T: Transport> Run<'_, T> {
             } else {
                 None
             };
-            if let Some(prior) = op
-                .if_match
-                .or_else(|| op.conditional_fields.first().and_then(|p| op.bindings.get(p)).map(|s| s.step))
-            {
-                // Invalidate exactly one observed condition at a time. The item
-                // must retain the previously witnessed state after rejection.
-                for field in op.conditional_fields.iter().map(Some).chain(op.if_match.map(|_| None)) {
-                    let mut invalid = req.clone();
-                    if let Some(p) = field {
-                        let mut body: Value = serde_json::from_slice(invalid.body.as_deref().unwrap_or_default())
-                            .map_err(|_| stop(Outcome::Inconclusive, i, "Conditional body unavailable."))?;
-                        let target = body
-                            .pointer_mut(p)
-                            .ok_or_else(|| stop(Outcome::Inconclusive, i, "Missing conditional field."))?;
-                        let token = target
-                            .as_str()
-                            .ok_or_else(|| stop(Outcome::Inconclusive, i, "Invalid conditional field."))?;
-                        *target = Value::String(neighbor(token));
-                        invalid.body = Some(serde_json::to_vec(&body).unwrap());
-                    } else if let Some(v) = invalid.headers.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("if-match")) {
-                        v.1 = format!("\"parity-{}\"", &digest(v.1.as_bytes())[..20]);
-                    }
-                    let rejection = self.send(&invalid, i).await?;
-                    if !matches!(rejection.status, 409 | 412) {
-                        if (200..300).contains(&rejection.status) {
-                            e.differences.push(Difference {
-                                baseline_value: None,
-                                candidate_value: None,
-                                step: i + 1,
-                                field: field.cloned().unwrap_or_else(|| "If-Match".into()),
-                                reason: "The service accepted a write with an invalid condition.",
-                            });
-                        }
-                        return Err(stop(
-                            Outcome::Inconclusive,
-                            i,
-                            "Invalid-condition challenge did not receive the required conflict response. Further writes withheld.",
-                        ));
-                    }
-                    let read = self.request(&self.plan.steps[prior], &history, i, None)?;
-                    let after = self.send(&read, i).await?;
-                    if !self.retained(prior, &history, &after) {
-                        return Err(stop(
-                            Outcome::Inconclusive,
-                            i,
-                            "The rejected request did not preserve the observed subject and state.",
-                        ));
-                    }
-                }
-            }
+            self.challenge_condition(i, &req, &history, e).await?;
             let reply = self.send(&req, i).await?;
             if reply.status == op.status {
                 if let Some(g) = guard {
@@ -477,6 +274,18 @@ impl<T: Transport> Run<'_, T> {
                         Some(b) => reply.body.pointer(&b.pointer).and_then(as_segment),
                         None => Some(g.recorded_key.clone()),
                     };
+                    if learning && !g.echoed_keys.is_empty() && actual.as_deref() == Some(&g.recorded_key) {
+                        return Err(stop(
+                            Outcome::Inconclusive,
+                            i,
+                            "A copied ownership field requires an independently issued key different from the recording.",
+                        ));
+                    }
+                    if let Some(BeforeCreation::Complete(keys)) = &before {
+                        if let Some(peer) = keys.iter().find(|k| Some(k.as_str()) != actual.as_deref()) {
+                            known_neighbors.insert(g.item_read, peer.clone());
+                        }
+                    }
                     let fresh = match (actual, before) {
                         (Some(key), Some(BeforeCreation::Vacant(keys))) => keys.contains(&key),
                         (Some(key), Some(BeforeCreation::Complete(mut expected))) => {
@@ -515,6 +324,7 @@ impl<T: Transport> Run<'_, T> {
                 identity_verified: false,
                 checked_fields: vec![],
                 repeated_fields: vec![],
+                unverified: BTreeMap::new(),
             };
             if reply.status != op.status {
                 e.observations.push(observation);
@@ -542,15 +352,46 @@ impl<T: Transport> Run<'_, T> {
                         "The readback did not identify the intended subject.",
                     ));
                 }
+                if let Some(g) = self.plan.guards.iter().find(|g| g.item_read == i) {
+                    // Negative control for a handler returning the same successful
+                    // object for arbitrary identifiers.
+                    let identity = w.identity.keys().next().unwrap();
+                    let current = reply.body.pointer(identity).and_then(as_segment).unwrap_or_default();
+                    let sibling = known_neighbors.remove(&i).unwrap_or_else(|| neighbor(&current));
+                    let other = self.request(op, &history, i, Some((&g.locator, &sibling)))?;
+                    let other = self.send(&other, i).await?;
+                    let distinguishable = matches!(other.status, 404 | 410)
+                        || (other.status == 200
+                            && other.body.pointer(identity).and_then(as_segment).as_ref() == Some(&sibling)
+                            && w.fields.keys().any(|p| {
+                                reply
+                                    .body
+                                    .pointer(p)
+                                    .zip(other.body.pointer(p))
+                                    .is_some_and(|(subject, peer)| subject != peer)
+                            }));
+                    if !distinguishable {
+                        e.observations.push(observation);
+                        return Err(stop(
+                            Outcome::Inconclusive,
+                            g.item_read,
+                            "A different item address did not establish a distinguishable subject.",
+                        ));
+                    }
+                }
                 observation.identity_verified = true;
-                if !w.nominated.is_empty() {
-                    let repeated = self.send(&req, i).await?;
-                    if repeated.status != reply.status
-                        || !w
-                            .identity
-                            .keys()
-                            .chain(&w.nominated)
-                            .all(|p| repeated.body.pointer(p) == reply.body.pointer(p))
+                let outside = self.plan.unverified.as_ref().map(|g| g.expected(i)).unwrap_or_default();
+                if !w.nominated.is_empty() || !outside.is_empty() {
+                    let response = self.send(&req, i).await;
+                    let repeated = match response {
+                        Err(s) if !w.nominated.is_empty() => return Err(s),
+                        other => other.ok(),
+                    };
+                    let same_subject = repeated.as_ref().filter(|again| {
+                        again.status == reply.status && w.identity.keys().all(|p| again.body.pointer(p) == reply.body.pointer(p))
+                    });
+                    if !w.nominated.is_empty()
+                        && !same_subject.is_some_and(|again| w.nominated.iter().all(|p| again.body.pointer(p) == reply.body.pointer(p)))
                     {
                         e.observations.push(observation);
                         return Err(stop(
@@ -560,6 +401,16 @@ impl<T: Transport> Run<'_, T> {
                         ));
                     }
                     observation.repeated_fields = w.nominated.clone();
+                    for (ptr, expected) in outside {
+                        let value = reply.body.pointer(ptr);
+                        observation.unverified.insert(
+                            ptr.to_owned(),
+                            hypotheses::GapRead {
+                                matches_recording: value.is_some_and(|v| value_hash(v) == expected),
+                                stable: same_subject.is_some_and(|again| again.body.pointer(ptr) == value),
+                            },
+                        );
+                    }
                 }
                 let display = redact.body(&reply.body);
                 for (ptr, expected) in &w.fields {
@@ -587,32 +438,13 @@ impl<T: Transport> Run<'_, T> {
                         });
                     }
                 }
-                if !w.after_mutation && !e.differences.is_empty() {
+                if !w.after_mutation && !e.differences.is_empty() && !self.plan.guards.iter().any(|g| g.item_read == i) {
                     e.observations.push(observation);
                     return Err(stop(
                         Outcome::PreconditionFailed,
                         i,
                         "Initial business state differs. Subsequent writes were withheld.",
                     ));
-                }
-                if let Some(g) = self.plan.guards.iter().find(|g| g.item_read == i) {
-                    // Negative control for a handler returning the same successful
-                    // object for arbitrary identifiers.
-                    let identity = w.identity.keys().next().unwrap();
-                    let current = reply.body.pointer(identity).and_then(as_segment).unwrap_or_default();
-                    let sibling = neighbor(&current);
-                    let other = self.request(op, &history, i, Some((&g.locator, &sibling)))?;
-                    let other = self.send(&other, i).await?;
-                    let distinguishable = matches!(other.status, 404 | 410)
-                        || (other.status == 200 && other.body.pointer(identity).and_then(as_segment).as_ref() == Some(&sibling));
-                    if !distinguishable {
-                        e.observations.push(observation);
-                        return Err(stop(
-                            Outcome::Inconclusive,
-                            g.item_read,
-                            "A different item address did not establish a distinguishable subject.",
-                        ));
-                    }
                 }
             }
             if !op.conditional_fields.is_empty() || op.if_match.is_some() {
@@ -628,41 +460,7 @@ impl<T: Transport> Run<'_, T> {
                 ));
             }
             if op.witness.as_ref().is_some_and(|w| w.after_mutation) {
-                let mut pending = Vec::new();
-                for (at, request) in conditional.drain(..) {
-                    let protected = &self.plan.steps[at];
-                    if op.path != protected.path {
-                        pending.push((at, request));
-                        continue;
-                    }
-                    let retry = self.send(&request, at).await?;
-                    if !matches!(retry.status, 409 | 412) {
-                        if (200..300).contains(&retry.status) {
-                            e.differences.push(Difference {
-                                baseline_value: None,
-                                candidate_value: None,
-                                step: at + 1,
-                                field: protected.conditional_fields.first().cloned().unwrap_or_else(|| "If-Match".into()),
-                                reason: "The service accepted a stale write that the baseline rejected.",
-                            });
-                        }
-                        return Err(stop(
-                            Outcome::Inconclusive,
-                            at,
-                            "The service did not reject the stale conditional request.",
-                        ));
-                    }
-                    let checked = self.send(&self.request(op, &history, i, None)?, i).await?;
-                    if !self.retained(i, &history, &checked) {
-                        return Err(stop(
-                            Outcome::Inconclusive,
-                            i,
-                            "The subject or its observed state changed after stale replay.",
-                        ));
-                    }
-                    e.rejected_stale_requests.push(at + 1);
-                }
-                conditional = pending;
+                self.challenge_stale(i, &history, e, &mut conditional).await?;
             }
         }
         if let Some((at, _)) = conditional.first() {
@@ -674,34 +472,17 @@ impl<T: Transport> Run<'_, T> {
         }
         Ok(())
     }
-
-    fn retained(&self, i: usize, history: &[Reply], after: &Reply) -> bool {
-        let original = &history[i];
-        let op = &self.plan.steps[i];
-        after.status == original.status
-            && after.etag == original.etag
-            && op.witness.as_ref().is_some_and(|w| {
-                w.identity
-                    .keys()
-                    .chain(w.fields.keys())
-                    .all(|p| after.body.pointer(p) == original.body.pointer(p))
-            })
-            && self
-                .plan
-                .steps
-                .iter()
-                .flat_map(|op| op.conditional_fields.iter().filter_map(|p| op.bindings.get(p)))
-                .filter(|s| s.step == i)
-                .all(|s| after.body.pointer(&s.pointer) == original.body.pointer(&s.pointer))
-    }
 }
 
 fn neighbor(key: &str) -> String {
+    let hex = key.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-');
     let mut bytes = key.as_bytes().to_vec();
     if let Some(c) = bytes.iter_mut().rev().find(|c| c.is_ascii_alphanumeric()) {
         *c = match *c {
             b'0'..=b'8' => *c + 1,
             b'9' => b'8',
+            b'f' if hex => b'e',
+            b'F' if hex => b'E',
             b'a'..=b'y' => *c + 1,
             b'z' => b'y',
             b'A'..=b'Y' => *c + 1,
@@ -711,29 +492,6 @@ fn neighbor(key: &str) -> String {
         bytes.push(b'x');
     }
     String::from_utf8(bytes).unwrap_or_default()
-}
-
-fn reservation(g: &CreateGuard, side: Side) -> String {
-    let seed = digest(format!("{}:{}:{}", side.as_str(), g.write, g.recorded_key).as_bytes());
-    let n = u32::from_str_radix(&seed[..8], 16).unwrap();
-    if g.recorded_key.bytes().all(|c| c.is_ascii_digit()) {
-        return (20000 + n % 24000).to_string();
-    }
-    let mut idx = 0;
-    g.recorded_key
-        .bytes()
-        .map(|c| {
-            let v = seed.as_bytes()[idx % 64];
-            idx += 1;
-            match c {
-                b'0'..=b'9' | b'a'..=b'f' => v as char,
-                b'A'..=b'F' => (v as char).to_ascii_uppercase(),
-                b'g'..=b'z' => (b'a' + v % 26) as char,
-                b'G'..=b'Z' => (b'A' + v % 26) as char,
-                _ => c as char,
-            }
-        })
-        .collect()
 }
 
 fn environments(config: &Config, plan: &Proposal, paired: bool) -> Result<(), &'static str> {
@@ -761,6 +519,17 @@ fn environments(config: &Config, plan: &Proposal, paired: bool) -> Result<(), &'
             return Err(
                 "The configured base path must be a common prefix of the recorded routes. Supply the API origin for an unmapped recording.",
             );
+        }
+        if plan
+            .guards
+            .iter()
+            .filter_map(|g| g.complete_view.as_ref()?.request.as_ref())
+            .any(|r| {
+                let parts: Vec<_> = r.path.trim_start_matches('/').split('/').collect();
+                !parts.starts_with(&prefix)
+            })
+        {
+            return Err("The inventory must remain within the configured environment path.");
         }
         if !env.query.is_empty() {
             return Err("Use headers for credentials. Environment query overrides are unsupported for recorded requests.");
@@ -819,7 +588,7 @@ pub async fn learn_with_hypotheses<T: Transport>(
         plan: &plan,
     };
     let mut proof = Evidence::default();
-    run.observe(&mut proof).await.map_err(|s| {
+    run.observe(&mut proof, true).await.map_err(|s| {
         (
             if s.outcome == Outcome::Changed {
                 exit::INCONCLUSIVE
@@ -869,6 +638,8 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
     };
     let mut report = Report {
         schema: "parity.recipe-report/v1",
+        unverified_observations:f.plan.unverified.as_ref().map(|g|g.assess(&f.baseline_observations,&[],&[])),
+        unlisted_observed_changes:f.plan.unverified.as_ref().map_or(0,|g|g.omitted),
         recipe_sha256: f.sha256.clone(),
         outcome: Outcome::Unexercised,
         scope: "Each creation receipt records its absence proof and whether a client key was added. Only the listed transitions and observations were checked. Restore disposable copies before replay.",
@@ -887,7 +658,7 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
             return Ok(report);
         }
     };
-    if let Err(s) = baseline.observe(&mut report.baseline).await {
+    if let Err(s) = baseline.observe(&mut report.baseline, false).await {
         report.outcome = if s.outcome == Outcome::Changed {
             Outcome::Inconclusive
         } else {
@@ -902,7 +673,7 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
     }
     let mut c = Evidence::default();
     let observed = match candidate.visible_start().await {
-        Ok(after) if after == pre => candidate.observe(&mut c).await,
+        Ok(after) if after == pre => candidate.observe(&mut c, false).await,
         Ok(_) => Err(stop(
             Outcome::PreconditionFailed,
             0,
@@ -912,11 +683,7 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
     };
     match observed {
         Err(s) => {
-            report.outcome = if !c.differences.is_empty() && s.outcome != Outcome::PreconditionFailed {
-                Outcome::Changed
-            } else {
-                s.outcome
-            };
+            report.outcome = s.outcome;
             if report.outcome == Outcome::Changed {
                 report.differences = std::mem::take(&mut c.differences);
             }
@@ -927,6 +694,9 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
             report.outcome = Outcome::Changed;
             report.differences = std::mem::take(&mut c.differences);
         }
+    }
+    if let Some(gaps) = &f.plan.unverified {
+        report.unverified_observations = Some(gaps.assess(&f.baseline_observations, &report.baseline.observations, &c.observations));
     }
     for d in &mut report.differences {
         let key = (d.step, d.field.clone());

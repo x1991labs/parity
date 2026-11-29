@@ -31,3 +31,13 @@ The optional [synthetic objective nomination study](planning/PROTOCOL.md) has it
 The [functional follow-up](planning/REPLAY-PROTOCOL.md) exercises the real CLI on six synthetic business operations with the previously saved first-answer nominations. Run `node tests/recipe-transfer/planning/replay.mjs /absolute/path/to/parity /tmp/replay.json` for both offline learning arms and fresh controls. It validates the checked-in recordings against the service and writes native state, command exits, exact final-field detections and learning proof. Inspect its `summary` for the fixed denominators. The model originally saw invented public wording and before/after JSON. This experiment did not measure a model receiving only projected field names and types.
 
 For a customer-owned recording, `parity recipe inspect --recording journey.har --objective-fields` emits local changed-field names and scalar types. A local file of the form `{"observations":[{"step":4,"fields":["/amountDue"]}]}` can be passed to `parity recipe inspect` or `parity recipe learn` with `--hypotheses FILE`. Step numbers refer to the original recording. Learning and verification require repeatable pre-action and post-action observations on the same subject for each nominated field. CI consumes the frozen recipe.
+
+The [unverified-transition study](planning/GAPS-PROTOCOL.md) checks whether recording an additional observed change justifies interrupting CI. Run the three commands below against a built current CLI and the preserved 00fd508 binary. Each creates fresh local copies and emits a separate JSON receipt.
+
+```sh
+node tests/recipe-transfer/planning/gaps.mjs /absolute/path/to/parity-00fd508 /absolute/path/to/parity /tmp/gap-controls.json
+node tests/recipe-transfer/planning/replay.mjs /absolute/path/to/parity /tmp/ordinary-replay.json
+node tests/recipe-transfer/planning/replay.mjs /absolute/path/to/parity /tmp/strict-replay.json strict
+```
+
+For newly learned recipes, ordinary `recipe compare` shows which unverified observed fields had a repeatably different endpoint after the same starting value. Its exit covers the verified contract. Add `--strict-observations` to return inconclusive when such a difference remains outside the contract. The checked evidence includes benign clocks with matching starting values and different stable endpoints. Neutral repeats establish the observed values during this run. Domain context determines which ones constitute business regressions.

@@ -202,3 +202,199 @@ mod tests {
         assert!(change.observation("/b", &r).is_some());
     }
 }
+
+/// Recorded scalar changes outside the verified contract. Their hashes document
+/// endpoints, without promoting a field to a business assertion or printing data.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Unverified {
+    transitions: Vec<Transition>,
+    pub(super) omitted: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transition {
+    before: usize,
+    after: usize,
+    field: String,
+    start_hash: String,
+    end_hash: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GapRead {
+    pub(super) stable: bool,
+    pub(super) matches_recording: bool,
+}
+#[derive(Debug, Serialize)]
+pub(super) struct ScopeObservation {
+    pub(super) step: usize,
+    pub(super) field: String,
+    pub(super) status: ScopeStatus,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ScopeStatus {
+    ObservedEndpointsMatched,
+    CandidateEndpointDiverged,
+    DifferentCandidateStart,
+    BaselineDidNotReproduceRecording,
+    RepeatUnstableOrUnavailable,
+    Unexercised,
+}
+impl std::fmt::Display for ScopeStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::ObservedEndpointsMatched => "the observed starting and ending values matched",
+            Self::CandidateEndpointDiverged => "the candidate started at the same value and ended at a different stable value",
+            Self::DifferentCandidateStart => "the candidate started at a different value",
+            Self::BaselineDidNotReproduceRecording => "the baseline did not reproduce the recorded values",
+            Self::RepeatUnstableOrUnavailable => "a repeat read was unstable or unavailable",
+            Self::Unexercised => "the observation was not exercised",
+        };
+        f.write_str(text)
+    }
+}
+
+fn projectable_field(p: &str) -> bool {
+    p.split('/')
+        .skip(1)
+        .all(|part| part.len() <= 64 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
+impl Unverified {
+    pub(super) fn discover(plan: &Proposal, rows: &[learn::Exchange], redactor: &Redactor) -> Result<Self, &'static str> {
+        let mut result = Self::default();
+        for (after, op) in plan.steps.iter().enumerate() {
+            let Some(w) = op
+                .witness
+                .as_ref()
+                .filter(|w| w.after_mutation && rows[after].recorded_step.is_some())
+            else {
+                continue;
+            };
+            let Some(before) = (0..after)
+                .rev()
+                .find(|i| rows[*i].recorded_step.is_some() && rows[*i].method == "GET" && learn::same_target(&rows[*i], &rows[after]))
+            else {
+                continue;
+            };
+            let changes = Changes::new(&rows[before].output, &rows[after].output, redactor);
+            for p in leaves(&rows[after].output)?.keys() {
+                if w.identity.contains_key(p)
+                    || w.fields.contains_key(p)
+                    || plan.steps.iter().any(|step| {
+                        step.bindings
+                            .values()
+                            .any(|s| (s.step == before || s.step == after) && s.pointer == *p)
+                    })
+                {
+                    continue;
+                }
+                let Some((a, b)) = changes.observation(p, redactor) else { continue };
+                if result.transitions.len() >= 64 || !projectable_field(p) {
+                    result.omitted += 1;
+                    continue;
+                }
+                result.transitions.push(Transition {
+                    before,
+                    after,
+                    field: p.clone(),
+                    start_hash: value_hash(a),
+                    end_hash: value_hash(b),
+                });
+            }
+        }
+        Ok(result)
+    }
+    pub(super) fn descriptions(&self) -> impl Iterator<Item = String> + '_ {
+        self.transitions.iter().map(|g| {
+            format!(
+                "   Observe {} outside the contract on neutral reads at steps {} and {}.",
+                g.field,
+                g.before + 1,
+                g.after + 1
+            )
+        })
+    }
+    pub(super) fn validate(&self, plan: &Proposal, redactor: &Redactor) -> bool {
+        self.transitions.len() <= 64
+            && self.omitted <= MAX_STEPS * 1024
+            && self.transitions.iter().all(|g| {
+                g.before < g.after
+                    && g.after < plan.steps.len()
+                    && g.start_hash != g.end_hash
+                    && plan.steps[g.before].subject == plan.steps[g.after].subject
+                    && projectable_field(&g.field)
+                    && plan.steps[g.before].witness.is_some()
+                    && plan.steps[g.after]
+                        .witness
+                        .as_ref()
+                        .is_some_and(|w| w.after_mutation && !w.fields.contains_key(&g.field) && !w.identity.contains_key(&g.field))
+                    && safe_pointer(&g.field, redactor)
+                    && [&g.start_hash, &g.end_hash]
+                        .iter()
+                        .all(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+            })
+    }
+    pub(super) fn expected(&self, step: usize) -> BTreeMap<&str, &str> {
+        self.transitions
+            .iter()
+            .filter_map(|g| {
+                if g.before == step {
+                    Some((g.field.as_str(), g.start_hash.as_str()))
+                } else if g.after == step {
+                    Some((g.field.as_str(), g.end_hash.as_str()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    pub(super) fn assess(
+        &self,
+        learning: &[replay::Observation],
+        base: &[replay::Observation],
+        candidate: &[replay::Observation],
+    ) -> Vec<ScopeObservation> {
+        fn point<'a>(reads: &'a [replay::Observation], i: usize, p: &str) -> Option<&'a GapRead> {
+            reads.get(i)?.unverified.get(p)
+        }
+        self.transitions
+            .iter()
+            .map(|g| {
+                let endpoints = [
+                    point(learning, g.before, &g.field),
+                    point(learning, g.after, &g.field),
+                    point(base, g.before, &g.field),
+                    point(base, g.after, &g.field),
+                    point(candidate, g.before, &g.field),
+                    point(candidate, g.after, &g.field),
+                ];
+                let status = match endpoints {
+                    [Some(l0), Some(l1), Some(b0), Some(b1), Some(c0), Some(c1)] => {
+                        if ![l0, l1, b0, b1, c0, c1].iter().all(|p| p.stable) {
+                            ScopeStatus::RepeatUnstableOrUnavailable
+                        } else if ![l0, l1, b0, b1].iter().all(|p| p.matches_recording) {
+                            ScopeStatus::BaselineDidNotReproduceRecording
+                        } else if !c0.matches_recording {
+                            ScopeStatus::DifferentCandidateStart
+                        } else if !c1.matches_recording {
+                            ScopeStatus::CandidateEndpointDiverged
+                        } else {
+                            ScopeStatus::ObservedEndpointsMatched
+                        }
+                    }
+                    _ => ScopeStatus::Unexercised,
+                };
+                ScopeObservation {
+                    step: g.after + 1,
+                    field: g.field.clone(),
+                    status,
+                }
+            })
+            .collect()
+    }
+}

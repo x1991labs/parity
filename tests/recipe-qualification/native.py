@@ -31,7 +31,8 @@ def exchange(port, method, path, payload=None, headers=None):
 
 
 class App:
-    def __init__(self, name, root, decoy_id):
+    def __init__(self, name, root, decoy_id, proxy_port=0):
+        self.proxy_port = proxy_port
         self.name = name
         self.decoy_id = decoy_id
         self.database = root / "lab.db"
@@ -101,7 +102,7 @@ class App:
                 self.wfile.write(data)
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = proxy
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.proxy_port), Handler)
         self.origin = "http://127.0.0.1:" + str(self.server.server_port)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

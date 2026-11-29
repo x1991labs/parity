@@ -1,6 +1,8 @@
 //! One recorded journey provides both an operation vocabulary and examples of
 //! observational goals. Only baseline replay can promote them to a recipe.
 mod hypotheses;
+mod inventory;
+pub use inventory::from_capture as inventory_from_capture;
 mod learn;
 mod legacy;
 mod locator;
@@ -88,6 +90,8 @@ struct CreateGuard {
     numeric_value: bool,
     acknowledgement: Option<Source>,
     complete_view: Option<ItemView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    echoed_keys: Vec<String>,
 }
 
 /// An explicit data-owner contract for one unpaginated collection GET.
@@ -99,6 +103,8 @@ struct ItemView {
     identity_pointer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request: Option<InventoryRequest>,
+    #[serde(default, rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    predicates: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     completion: Vec<Completion>,
 }
@@ -126,6 +132,7 @@ struct Completion {
 enum CompletionValue {
     Equals(Value),
     Absent(bool),
+    LengthBelow(usize),
 }
 
 impl ItemView {
@@ -135,6 +142,11 @@ impl ItemView {
         pointer(&self.items_pointer)
             && !self.identity_pointer.is_empty()
             && pointer(&self.identity_pointer)
+            && self.predicates.len() <= 8
+            && self
+                .predicates
+                .iter()
+                .all(|(p, v)| pointer(p) && !v.is_object() && !v.is_array() && redactor.body(v) == *v)
             && self.completion.len() <= 16
             && self
                 .completion
@@ -145,7 +157,15 @@ impl ItemView {
                     && r.path.starts_with('/')
                     && r.path[1..].split('/').all(|s| safe_segment(s) && redactor.text(s) == s)
                     && r.query.iter().all(|(k, v)| {
-                        safe_segment(k) && !redactor.is_sensitive_field(k) && redactor.text(v) == *v && !v.chars().any(char::is_control)
+                        safe_segment(k)
+                            && !redactor.is_sensitive_field(k)
+                            && redactor.text(v) == *v
+                            && !v.chars().any(char::is_control)
+                            && {
+                                let mut u = url::Url::parse("https://example.invalid/").unwrap();
+                                u.query_pairs_mut().append_pair(k, v);
+                                !redactor.url(u.as_str()).contains("REDACTED")
+                            }
                     })
                     && r.body.as_ref().map_or(true, |b| r.method == "POST" && redactor.body(b) == *b)
             })
@@ -159,6 +179,8 @@ pub struct Proposal {
     guards: Vec<CreateGuard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hypotheses_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unverified: Option<hypotheses::Unverified>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -227,6 +249,9 @@ fn leaves(v: &Value) -> Result<BTreeMap<String, Value>, &'static str> {
 }
 
 impl Frozen {
+    pub fn tracks_unverified_observations(&self) -> bool {
+        self.plan.unverified.is_some()
+    }
     fn checksum(&self) -> String {
         digest(
             &serde_json::to_vec(&(
@@ -269,6 +294,9 @@ impl Frozen {
 
 impl Proposal {
     fn validate(&self, redactor: &Redactor) -> Result<(), &'static str> {
+        if self.unverified.as_ref().is_some_and(|g| !g.validate(self, redactor)) {
+            return Err("The additional observations reference an invalid read or field.");
+        }
         if self.steps.is_empty()
             || self.steps.len() > MAX_STEPS
             || !self
@@ -375,6 +403,14 @@ impl Proposal {
                     op.method,
                     g.item_read + 1
                 ));
+                if let Some(view) = &g.complete_view {
+                    if let Some(req) = &view.request {
+                        lines.push(format!(
+                            "   Confirm the declared complete inventory using {} {} on this environment.",
+                            req.method, req.path
+                        ));
+                    }
+                }
             } else if op.method != "GET" {
                 lines.push(format!("{n}. {} changes a previously observed subject.", op.method));
             }
@@ -400,6 +436,9 @@ impl Proposal {
                     b.pointer
                 ));
             }
+        }
+        if let Some(gaps) = &self.unverified {
+            lines.extend(gaps.descriptions());
         }
         lines.join("\n")
     }

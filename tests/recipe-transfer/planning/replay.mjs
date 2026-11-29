@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execute } from '../../differential/lib/engine.mjs';
 import { cases, service, targets } from './service.mjs';
 
-const [executable, out] = process.argv.slice(2);
+const [executable, out, policy] = process.argv.slice(2);
 assert(executable && out, 'usage: node replay.mjs PARITY_BINARY OUTPUT.json');
 const binary = path.resolve(executable);
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -78,7 +78,18 @@ try {
         for (const [i, mode] of ['stable', 'stable', 'drift', 'drift', ...targets(row.case)].entries()) {
           baseline.reset(110 + i);
           candidate.reset(200 + i, mode);
-          const r = await execute(binary, ['recipe', 'compare', '--recipe', recipe, '--json'], work);
+          const r = await execute(
+            binary,
+            [
+              'recipe',
+              'compare',
+              '--recipe',
+              recipe,
+              '--json',
+              ...(policy === 'strict' ? ['--strict-observations'] : []),
+            ],
+            work,
+          );
           let report;
           try {
             report = JSON.parse(r.stdout);
@@ -93,6 +104,7 @@ try {
             candidate: candidate.observe(),
             matchedFinalField: hit,
             differences: report?.differences ?? [],
+            unverifiedObservations: report?.unverified_observations??null,
             trace: { baseline: baseline.log.slice(), candidate: candidate.log.slice() },
           });
         }
@@ -124,6 +136,8 @@ try {
       exercisedControls: controls.length,
       verifiedQuietControls: controls.filter((r) => r.exit === 0 && r.baseline.complete && r.candidate.complete).length,
       cleanAlerts: controls.filter((r) => r.exit === 1).length,
+      cleanInconclusives: controls.filter((r) => r.exit === 4).length,
+      inconclusiveFaults: faults.filter((r) => r.exit === 4 && r.candidate.damaged).length,
       quietIncompleteControls: controls.filter((r) => r.exit === 0 && (!r.baseline.complete || !r.candidate.complete))
         .length,
       eligibleFaults: 8,

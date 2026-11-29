@@ -18,6 +18,28 @@ pub struct RecipeArgs {
     config: PathBuf,
 }
 
+#[derive(Args)]
+struct InventoryCapture {
+    /// One data-owner-designated complete, read-only inventory HAR from the same demonstration
+    #[arg(long, requires = "recording", conflicts_with = "context")]
+    complete_inventory: Option<PathBuf>,
+    /// Pointer to a terminal paging marker. Each must stay absent, null or false exactly as captured
+    #[arg(long, requires = "complete_inventory")]
+    page_end: Vec<String>,
+}
+
+impl InventoryCapture {
+    fn context(&self, journey: &[u8], file: Option<&Path>, redactor: &Redactor) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(path) = &self.complete_inventory {
+            recording::inventory_from_capture(journey, &read(path)?, &self.page_end, redactor)
+                .map(Some)
+                .map_err(|s| (exit::INCONCLUSIVE, s.into()))
+        } else {
+            file.map(read).transpose()
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Plan a transition from a collection export and business goal, run it on baseline, and freeze the proven recipe
@@ -32,6 +54,8 @@ enum Action {
         /// Native collection metadata or an exported table/foreign-key catalog for cross-resource bindings
         #[arg(long, requires = "recording")]
         context: Option<PathBuf>,
+        #[command(flatten)]
+        inventory: InventoryCapture,
         /// Local JSON nominations of extra business fields on recorded GETs. Learning requires stable independent readbacks.
         #[arg(long, requires = "recording")]
         hypotheses: Option<PathBuf>,
@@ -45,17 +69,22 @@ enum Action {
         recording: PathBuf,
         #[arg(long)]
         context: Option<PathBuf>,
+        #[command(flatten)]
+        inventory: InventoryCapture,
         /// Local JSON file of proposed additional observable fields.
         #[arg(long)]
         hypotheses: Option<PathBuf>,
         /// Print candidate changed-field names and types without field values or request URLs.
-        #[arg(long,conflicts_with_all=["context","hypotheses"])]
+        #[arg(long,conflicts_with_all=["context","hypotheses","complete_inventory"])]
         objective_fields: bool,
     },
     /// Verify the frozen contract on two restored copies and report the outcome
     Compare {
         #[arg(long)]
         recipe: PathBuf,
+        /// Return inconclusive for a repeatable uncontracted endpoint divergence from an equivalent starting value.
+        #[arg(long)]
+        strict_observations: bool,
         /// Print the machine-readable report with both sides' observations
         #[arg(long)]
         json: bool,
@@ -106,6 +135,7 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
     if let Action::Inspect {
         recording,
         context,
+        inventory,
         hypotheses,
         objective_fields,
     } = &args.action
@@ -123,9 +153,11 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             println!("{}", serde_json::to_string_pretty(&fields).unwrap());
             return Ok(exit::PASS);
         }
+        let journey = read(recording)?;
+        let context = inventory.context(&journey, context.as_deref(), &redactor)?;
         let plan = recording::propose_with_hypotheses(
-            &bytes,
-            context.as_deref().map(read).transpose()?.as_deref(),
+            &journey,
+            context.as_deref(),
             hypotheses.as_deref().map(read).transpose()?.as_deref(),
             &redactor,
         )
@@ -151,6 +183,7 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             goal,
             recording,
             context,
+            inventory,
             hypotheses,
             recipe,
         } => {
@@ -161,11 +194,13 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
                 return Err(config_error("Recipe already exists. Use it for comparison or select a new path."));
             }
             let contents = if let Some(path) = recording {
+                let journey = read(&path)?;
+                let context = inventory.context(&journey, context.as_deref(), &redactor)?;
                 let frozen = recording::learn_with_hypotheses(
                     &config,
                     &transport,
-                    &read(&path)?,
-                    context.as_deref().map(read).transpose()?.as_deref(),
+                    &journey,
+                    context.as_deref(),
                     hypotheses.as_deref().map(read).transpose()?.as_deref(),
                     &redactor,
                 )
@@ -179,7 +214,11 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             println!("Baseline transition verified and recipe saved. Restore the baseline before comparing.");
             Ok(exit::PASS)
         }
-        Action::Compare { recipe, json } => {
+        Action::Compare {
+            recipe,
+            json,
+            strict_observations,
+        } => {
             let bytes = read(&recipe)?;
             let version: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| config_error("Invalid recipe JSON."))?;
             if version["version"]
@@ -187,13 +226,24 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
                 .is_some_and(|v| v.starts_with("parity.recorded-transition/"))
             {
                 let frozen = recording::Frozen::open(&bytes, &redactor).map_err(config_error)?;
-                let report = recording::compare(&config, &transport, &frozen).await.map_err(config_error)?;
+                if strict_observations && !frozen.tracks_unverified_observations() {
+                    return Err(config_error("Relearn this recipe to check observations outside the contract."));
+                }
+                let mut report = recording::compare(&config, &transport, &frozen).await.map_err(config_error)?;
+                if strict_observations {
+                    report.require_consistent_observations().map_err(config_error)?;
+                }
                 if json {
                     println!("{}", serde_json::to_string_pretty(&report).unwrap());
                 } else {
                     println!("{report}");
                 }
                 return Ok(report.outcome.code());
+            }
+            if strict_observations {
+                return Err(config_error(
+                    "Strict observation checking requires a newly learned recorded recipe.",
+                ));
             }
             let frozen = Frozen::open(&bytes, &redactor).map_err(config_error)?;
             let report = compare(&config, &transport, &frozen, &redactor).await.map_err(config_error)?;

@@ -2,13 +2,13 @@ use super::*;
 use url::Url;
 
 pub(super) struct Exchange {
-    recorded_step: Option<usize>,
+    pub(super) recorded_step: Option<usize>,
     pub(super) method: String,
     pub(super) path: Vec<String>,
     pub(super) query: Vec<(String, String)>,
     pub(super) input: Option<Value>,
     pub(super) output: Value,
-    status: u16,
+    pub(super) status: u16,
     if_match: Option<String>,
     etag: Option<String>,
 }
@@ -109,13 +109,14 @@ pub(super) struct Entity {
     pub(super) birth: usize,
     pub(super) read: usize,
     pub(super) address: Vec<String>,
-    creation_id: Option<Source>,
+    pub(super) creation_id: Option<Source>,
     pub(super) identity_pointer: String,
     pub(super) key: String,
     pub(super) locator: Locator,
     pub(super) read_query: Vec<(String, String)>,
     pub(super) namespace: Vec<String>,
-    fixed: bool,
+    pub(super) fixed: bool,
+    pub(super) supplied_key: Option<String>,
 }
 
 pub(super) fn same_target(a: &Exchange, b: &Exchange) -> bool {
@@ -157,39 +158,47 @@ pub(super) fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> 
                 keys.extend(ack.values().filter_map(as_segment));
             }
             for key in keys {
-                let Some(identity_pointer) = unique_pointer(&item.output, &key)? else {
+                let ack_pointer = unique_pointer(&op.output, &key)?;
+                let identity_pointer = unique_pointer(&item.output, &key)?.or_else(|| {
+                    ack_pointer
+                        .as_ref()
+                        .filter(|p| item.output.pointer(p).and_then(as_segment).as_ref() == Some(&key))
+                        .cloned()
+                });
+                let Some(identity_pointer) = identity_pointer else {
                     continue;
                 };
-                let Some(response_pointer) = unique_pointer(&op.output, &key)? else {
-                    if canonical && op.path == item.path {
-                        let slot = Locator::Path {
-                            index: item.path.len() - 1,
-                            suffix: String::new(),
-                        };
-                        matches.push((key, identity_pointer, None, slot));
-                    }
+                let provided: Vec<_> = submitted
+                    .iter()
+                    .filter(|(p, v)| {
+                        p.rsplit('/').next() == identity_pointer.rsplit('/').next() && *v == item.output.pointer(&identity_pointer).unwrap()
+                    })
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                let supplied_key = if provided.len() == 1 { provided.first().cloned() } else { None };
+                if ack_pointer.is_none() && !(canonical && (op.path == item.path || supplied_key.is_some())) {
                     continue;
-                };
+                }
                 let carriers = Locator::candidates(item, &key);
                 if let [locator] = carriers.as_slice() {
-                    if !canonical && submitted.values().any(|v| as_segment(v).as_ref() == Some(&key)) {
+                    if !canonical && supplied_key.is_none() && submitted.values().any(|v| as_segment(v).as_ref() == Some(&key)) {
                         continue;
                     }
-                    matches.push((key, identity_pointer, Some(response_pointer), locator.clone()));
+                    matches.push((key, identity_pointer, ack_pointer, locator.clone(), supplied_key));
                 }
             }
             if matches.len() > 1 {
                 return Err("More than one recorded value could select this subject. Supply unambiguous item addressing.");
             }
-            if let Some((key, id, response, locator)) = matches.pop() {
-                found = Some((read, item, key, id, response, locator));
+            if let Some((key, id, response, locator, supplied_key)) = matches.pop() {
+                found = Some((read, item, key, id, response, locator, supplied_key));
                 break;
             }
             if trace[birth + 1..read].iter().any(|op| op.method == "POST") {
                 break;
             }
         }
-        let Some((read, item, key, identity_pointer, response_pointer, locator)) = found else {
+        let Some((read, item, key, identity_pointer, response_pointer, locator, supplied_key)) = found else {
             continue;
         };
         let namespace = op
@@ -199,14 +208,7 @@ pub(super) fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> 
             .take_while(|(a, b)| a == b)
             .map(|(s, _)| s.clone())
             .collect();
-        let fixed = op.path == item.path
-            || op
-                .input
-                .as_ref()
-                .and_then(|v| v.pointer(&identity_pointer))
-                .and_then(as_segment)
-                .as_ref()
-                == Some(&key);
+        let fixed = op.path == item.path || supplied_key.is_some();
         let creation_id = response_pointer.map(|p| Source { step: birth, pointer: p });
         if !fixed && creation_id.is_none() {
             continue;
@@ -222,6 +224,7 @@ pub(super) fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> 
             creation_id,
             identity_pointer,
             fixed,
+            supplied_key,
         });
     }
     Ok(entities)
@@ -318,6 +321,7 @@ pub fn propose_with_hypotheses(
         steps: vec![],
         guards: vec![],
         hypotheses_sha256: input.map(digest),
+        unverified: None,
     };
     let mut justified = std::collections::BTreeSet::new();
     for (i, op) in trace.iter().enumerate() {
@@ -336,23 +340,25 @@ pub fn propose_with_hypotheses(
         };
         for entity in entities.iter().filter(|e| e.birth < i) {
             if let Some(target) = entity.target(op) {
-                if let Some(source) = &entity.creation_id {
-                    match target {
-                        super::locator::Target::Url(slot) => slot.bind(&mut step, source),
-                        super::locator::Target::Body(ptr) => {
-                            step.bindings.insert(
-                                ptr.clone(),
-                                Source {
-                                    step: entity.read,
-                                    pointer: entity.identity_pointer.clone(),
-                                },
-                            );
-                            *step
-                                .body
-                                .as_mut()
-                                .and_then(|v| v.pointer_mut(&ptr))
-                                .ok_or("Missing recorded selector.")? = Value::Null;
+                match target {
+                    super::locator::Target::Url(slot) => {
+                        if let Some(source) = &entity.creation_id {
+                            slot.bind(&mut step, source);
                         }
+                    }
+                    super::locator::Target::Body(ptr) => {
+                        step.bindings.insert(
+                            ptr.clone(),
+                            Source {
+                                step: entity.read,
+                                pointer: entity.identity_pointer.clone(),
+                            },
+                        );
+                        *step
+                            .body
+                            .as_mut()
+                            .and_then(|v| v.pointer_mut(&ptr))
+                            .ok_or("Missing recorded selector.")? = Value::Null;
                     }
                 }
                 if step.subject.replace(entity.birth).is_some() && !entities.iter().any(|e| e.birth == i) {
@@ -492,20 +498,34 @@ pub fn propose_with_hypotheses(
                 for (p, v) in inputs {
                     // A server-issued opaque token observed at creation, read on
                     // this exact item, consumed at the same field, and replaced
-                    // by the update. Numeric business values never qualify.
-                    if !v.as_str().is_some_and(|s| s.len() >= 12 && safe_segment(s)) || previous.output.pointer(&p) != Some(&v) {
+                    // by the update. A numeric proposal must also occupy the
+                    // same response pointer and pass the live rejection challenge.
+                    let numeric = v.is_i64() || v.is_u64();
+                    if !(numeric || v.as_str().is_some_and(|s| s.len() >= 12 && safe_segment(s))) || previous.output.pointer(&p) != Some(&v)
+                    {
                         continue;
                     }
                     if let Some(entity) = entities.iter().find(|e| e.address == op.path && e.birth < j) {
                         let original = &trace[entity.birth];
-                        let issued = leaves(&original.output)?.values().any(|x| x == &v)
-                            && !leaves(original.input.as_ref().unwrap_or(&Value::Null))?.values().any(|x| x == &v);
+                        let issued = if numeric {
+                            original.output.pointer(&p) == Some(&v) && original.input.as_ref().and_then(|b| b.pointer(&p)).is_none()
+                        } else {
+                            leaves(&original.output)?.values().any(|x| x == &v)
+                                && !leaves(original.input.as_ref().unwrap_or(&Value::Null))?.values().any(|x| x == &v)
+                        };
                         let replaced = trace
                             .iter()
                             .skip(i + 1)
                             .find(|s| s.method == "GET" && same_target(s, op))
                             .and_then(|s| s.output.pointer(&p))
-                            .is_some_and(|x| x != &v && x.is_string() && leaves(&op.output).is_ok_and(|m| m.values().any(|v| v == x)));
+                            .is_some_and(|x| {
+                                x != &v
+                                    && if numeric {
+                                        (x.is_i64() || x.is_u64()) && op.output.pointer(&p) == Some(x)
+                                    } else {
+                                        x.is_string() && leaves(&op.output).is_ok_and(|m| m.values().any(|v| v == x))
+                                    }
+                            });
                         if issued && replaced {
                             step.conditional_fields.push(p.clone());
                             step.bindings.insert(
@@ -536,6 +556,7 @@ pub fn propose_with_hypotheses(
             numeric_value: trace[e.read].output.pointer(&e.identity_pointer).is_some_and(Value::is_number),
             acknowledgement: e.creation_id.clone(),
             complete_view: None,
+            echoed_keys: Vec::new(),
         });
     }
     if trace.iter().enumerate().any(|(i, s)| s.method != "GET" && !justified.contains(&i)) {
@@ -544,7 +565,9 @@ pub fn propose_with_hypotheses(
     if !pending.is_empty() {
         return Err("A nomination must address an observed GET after a same-subject mutation.");
     }
+    super::relations::bind_echoed_keys(&mut plan, &trace, &entities)?;
     super::relations::bind(&mut plan, &trace, &entities, context)?;
+    plan.unverified = Some(hypotheses::Unverified::discover(&plan, &trace, redactor)?);
     plan.validate(redactor)?;
     Ok(plan)
 }

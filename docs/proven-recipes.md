@@ -1,5 +1,4 @@
-# Learn and replay a PocketBase transition
-
+# Learn and replay a verified workflow
 
 ## From a recorded journey
 
@@ -30,6 +29,13 @@ If a service accepts a supplied key, the engine can select an unused address for
     "completion": [{"pointer": "/next", "equals": null}]
   }]
 }
+```
+
+You can also capture one complete read-only inventory request after the original demonstration and pass it directly. The recording must include the newly created subject. Parity matches the identity and a separate business field, derives the request and JSON pointers locally, and verifies membership during learning and replay. By supplying the capture you declare that the request enumerates the entire target collection. For a paginated endpoint, name the native terminal markers shown by the capture.
+
+```sh
+parity recipe learn --recording journey.har --complete-inventory complete-list.har \
+  --page-end /next --recipe journey.recipe.json
 ```
 
 For a multi-resource workflow, a native collection export with declared references or a table export with foreign keys can serve as context. References bind only to independently read parents on the same side. Conditional writes can use a prior item ETag or a corroborated opaque version. The recipe must observe rejection of invalid and stale values and verify retained state.
@@ -78,7 +84,7 @@ parity recipe compare --recipe checkout.recipe.json
 parity recipe compare --recipe checkout.recipe.json --json > checkout.report.json
 ```
 
-These are alternative invocations. Each replay uses fresh copies and leaves the test records for inspection. Both commands accept `--config PATH`. Exit 0 means the specified transition and its observed conditions agreed. Exit 1 identifies a verified behavioural difference. Exit 2 indicates an infrastructure failure, 3 an invalid invocation or configuration, and 4 a failed precondition or insufficient evidence. A failed baseline proof stops candidate execution. An unexpected application status that prevents a readback leaves the business outcome inconclusive. The receipt retains the status and stage.
+These are alternative invocations. Each replay uses fresh copies and leaves the test records for inspection. Both commands accept `--config PATH`. Exit 0 means the specified transition and its observed conditions agreed. Exit 1 identifies a verified behavioural difference. Exit 2 indicates an infrastructure failure, 3 an invalid invocation or configuration, and 4 a failed precondition or insufficient evidence. A failed baseline proof withholds candidate workflow writes. Recorded recipes may make read-only candidate observations to check fixture isolation. An unexpected application status that prevents a readback leaves the business outcome inconclusive. The receipt retains the status and stage.
 
 The planner currently supports one required single-valued relation and one required two-state select field on a PocketBase base collection. It supplies synthetic values for required text fields. It needs a unique related row on a complete visible page of at most 100 records. A date or autodate field in the schema adds a literal observation to the independent reads. Missing, inaccessible, mistyped or unequal date values leave their meaning unresolved. Reports retain fingerprints of observable date strings and mark redacted values. A recipe alone cannot establish a clock relationship, a duration or the business meaning of a date.
 

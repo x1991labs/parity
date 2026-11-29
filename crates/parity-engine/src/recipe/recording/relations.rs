@@ -79,8 +79,8 @@ pub(super) fn bind(plan: &mut Proposal, trace: &[Exchange], entities: &[Entity],
         let mut used = false;
         for guard in &mut plan.guards {
             let write = &trace[guard.write];
-            if write.method == "POST"
-                && plan.steps[guard.write].query.is_empty()
+            if matches!(write.method.as_str(), "POST" | "PUT")
+                && (plan.steps[guard.write].query.is_empty() || view.request.is_some())
                 && format!("/{}", write.path.join("/")) == view.collection_path
             {
                 if (!view.items_pointer.is_empty() && !view.items_pointer.starts_with('/')) || guard.complete_view.is_some() {
@@ -174,6 +174,70 @@ pub(super) fn bind(plan: &mut Proposal, trace: &[Exchange], entities: &[Entity],
                         return Err("An input coincides with another resource's identifier. Supply its collection or foreign-key export with --context.");
                     }
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+// A returned server-issued key can appear in a nested ownership field. Its
+// pointer must be copied from an independent read to the same input pointer,
+// absent from creation inputs, and track a *different* generated key on the
+// learning baseline. Numeric business values never enter this rule.
+pub(super) fn bind_echoed_keys(plan: &mut Proposal, trace: &[Exchange], entities: &[Entity]) -> Result<(), &'static str> {
+    for entity in entities.iter().filter(|e| !e.fixed) {
+        let creation = trace[entity.birth].input.as_ref();
+        let read = &trace[entity.read].output;
+        let Some(key) = read
+            .pointer(&entity.identity_pointer)
+            .filter(|v| v.as_str().is_some_and(|s| s.len() >= 12 && !s.bytes().all(|b| b.is_ascii_digit())))
+        else {
+            continue;
+        };
+        let mut pointers = std::collections::BTreeSet::new();
+        for (i, op) in trace.iter().enumerate().skip(entity.read + 1) {
+            if plan.steps[i].subject != Some(entity.birth) || op.method == "GET" {
+                continue;
+            }
+            for (p, v) in op.input.as_ref().map(leaves).transpose()?.unwrap_or_default() {
+                if &v != key || read.pointer(&p) != Some(key) || creation.and_then(|b| b.pointer(&p)).is_some() {
+                    continue;
+                }
+                let source = Source {
+                    step: entity.read,
+                    pointer: entity.identity_pointer.clone(),
+                };
+                plan.steps[i].bindings.insert(p.clone(), source);
+                *plan.steps[i]
+                    .body
+                    .as_mut()
+                    .and_then(|b| b.pointer_mut(&p))
+                    .ok_or("Missing copied ownership field.")? = Value::Null;
+                if p != entity.identity_pointer {
+                    pointers.insert(p);
+                }
+            }
+        }
+        let guard = plan.guards.iter_mut().find(|g| g.write == entity.birth).unwrap();
+        guard.echoed_keys = pointers.into_iter().collect();
+        for (i, op) in trace
+            .iter()
+            .enumerate()
+            .skip(entity.read)
+            .filter(|(_, op)| op.method == "GET" && entity.item(op))
+        {
+            let witness = plan.steps[i]
+                .witness
+                .as_mut()
+                .ok_or("Ownership requires an independent item read.")?;
+            for p in &guard.echoed_keys {
+                if op.output.pointer(p) != Some(key) {
+                    return Err("The observed ownership field changed independently of the subject.");
+                }
+                witness.fields.insert(
+                    p.clone(),
+                    Expected::From(entity.creation_id.clone().ok_or("Missing creation acknowledgment.")?),
+                );
             }
         }
     }
