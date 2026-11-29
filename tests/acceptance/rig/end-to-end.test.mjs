@@ -467,7 +467,9 @@ test('state restored before every run and the drift experiment; a criterion that
   const kept2 = path.join(SCRATCH, 'evidence-state');
   // An application compared with writes, with the reset it needs. One of its scenarios will
   // not keep its verdict whatever the state (`/status`, changed in every second comparison).
-  const theta = target('theta', {}, { STAND_IN_FLICKERS: '/status', STAND_IN_COUNTER: path.join(SCRATCH, 'theta-comparisons') }, { stateful: true, stateReset: async () => RESET, traits: { writes: true }, results: path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'results.json') });
+  // And in the second of its identical runs, default configuration, the engine leaves the
+  // reset out and says so in its report: that run meets what the first one left.
+  const theta = target('theta', {}, { STAND_IN_FLICKERS: '/status', STAND_IN_SKIPS_RESET_AT: '2', STAND_IN_COUNTER: path.join(SCRATCH, 'theta-comparisons') }, { stateful: true, stateReset: async () => RESET, traits: { writes: true }, results: path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'results.json') });
   // The same application without a reset: nothing is restored between its runs.
   const mu = target('mu', {}, undefined, { stateful: true });
   // An engine that crashes, writing no report, against a stand-in candidate.
@@ -507,11 +509,15 @@ test('state restored before every run and the drift experiment; a criterion that
   // ── With the reset, every identical run starts from the same state: H4 counts what is left ──
   // The item of an empty list cannot be read: with the notes removed before each run that is
   // what every run says. `/status` flickers whatever the state: that is instability, and counted.
-  assert.deepEqual(t.default.state_by_run, { prepared: 3 });
+  // In the one run whose report does not say the state was prepared, the item could be read:
+  // counted by H4 as it stands, and said beside it (below) that this block was not all
+  // measured from an equivalent state.
+  assert.deepEqual(t.default.state_by_run, { prepared: 2, not_verified: 1 });
   assert.deepEqual(t.with_rules.state_by_run, { prepared: 3 });
   assert.deepEqual([t.default.mutating_scenarios, t.default.scenarios], [1, 9]);
-  assert.deepEqual(t.default.unstable_scenarios.map((s) => s.id), ['openapi:GET /status#valid']);
-  assert.deepEqual([t.default.unstable, t.with_rules.unstable], [1, 1]);
+  assert.deepEqual(t.default.unstable_scenarios, [{ id: 'openapi:GET /status#valid', outcomes: ['unchanged', 'changed'] }, { id: 'openapi:GET /notes/{id}#valid', outcomes: ['inconclusive:prerequisite_missing', 'unchanged'] }]);
+  assert.deepEqual(t.with_rules.unstable_scenarios.map((s) => s.id), ['openapi:GET /status#valid']);
+  assert.deepEqual([t.default.unstable, t.with_rules.unstable], [2, 1]);
   assert.deepEqual(t.default.inconclusive_by_reason, { nondeterministic: 1, prerequisite_missing: 1 });
   // Parity, here the stand-in, reset both copies before every comparison that was not stopped
   // by rejected credentials, and the rig reset nothing itself: the application counted.
@@ -525,7 +531,7 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.equal(m.default.unstable, 1);
   // Scoring is not changed: H4 counts both. What is said beside it is that on mu it was not measured.
   assert.equal(out.criteria.find((c) => c.id === 'H4').met, false);
-  assert.match(out.criteria.find((c) => c.id === 'H4').detail, /^3 scenarios whose outcome differed between identical runs/);
+  assert.match(out.criteria.find((c) => c.id === 'H4').detail, /^4 scenarios whose outcome differed between identical runs/);
   assert.deepEqual([r.default.unstable, r.with_rules.unstable, r.default.state_by_run], [0, 0, { prepared: 3 }], 'the same application with its reset and no flicker: steady');
 
   // ── The state-drift experiment: drift is told from instability, and counted by no criterion ──
@@ -546,6 +552,10 @@ test('state restored before every run and the drift experiment; a criterion that
   });
   const drifted = t.state_drift.by_scenario.find((s) => s.id === 'openapi:GET /notes/{id}#valid');
   // What a user would see: nothing to read in the first run, the note of that run in the next.
+  // It is steady in the block the experiment is read against: the identical runs made last,
+  // with the rules accepted, as the experiment's own are. (In the default block, where one
+  // run was made without the reset, it was not steady: read against that one, it would not
+  // be called drift.)
   assert.deepEqual(drifted, { id: 'openapi:GET /notes/{id}#valid', operation: 'GET /notes/{id}', outcomes_in_order: ['inconclusive:prerequisite_missing', 'unchanged ×2'], differences_at: [], steady_in_the_block_h4_counts: true });
   const unsteady = t.state_drift.by_scenario.find((s) => s.id === 'openapi:GET /status#valid');
   assert.equal(unsteady.steady_in_the_block_h4_counts, false);
@@ -599,12 +609,13 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.ok(printed.includes('- the rig sent requests of its own again: kappa: GET /limited after 429 ×1'));
 
   // ── What was not measured is said, in the results and in the table ──
-  assert.deepEqual(out.not_measured.map((entry) => [entry.criterion, entry.application]), [['H4', 'mu'], ['H4', 'mu'], ['H2', 'iota'], ['H2', 'iota']]);
-  assert.match(out.not_measured[0].because, /^it is compared with writes \(1 scenarios that change something, default configuration\) and no state\.reset is configured: the state was not restored between its identical runs/);
-  assert.match(out.not_measured[2].because, /^the engine wrote no report in the comparison against a stand-in candidate that answers `\{\}` \(exit 101\): nothing was measured there$/);
+  assert.deepEqual(out.not_measured.map((entry) => [entry.criterion, entry.application]), [['H4', 'theta'], ['H4', 'mu'], ['H4', 'mu'], ['H2', 'iota'], ['H2', 'iota']]);
+  assert.equal(out.not_measured[0].because, 'a state.reset is configured, and in 1 of 3 identical runs (default configuration) the report does not say that the starting state was prepared (not_verified ×1): ENGINE_QUALITY.md §10 counts runs made from an equivalent state');
+  assert.match(out.not_measured[1].because, /^it is compared with writes \(1 scenarios that change something, default configuration\) and no state\.reset is configured: the state was not restored between its identical runs/);
+  assert.match(out.not_measured[3].because, /^the engine wrote no report in the comparison against a stand-in candidate that answers `\{\}` \(exit 101\): nothing was measured there$/);
   assert.deepEqual(out.beside_the_criteria.not_measured, out.not_measured);
   assert.match(printed, /\| H2 \| \*\*no\*\* \(and not measured on iota: see below\) \|/);
-  assert.match(printed, /\| H4 \| \*\*no\*\* \(and not measured on mu: see below\) \|/);
+  assert.match(printed, /\| H4 \| \*\*no\*\* \(and not measured on theta, mu: see below\) \|/);
   assert.match(printed, /- NOT MEASURED: H2 on iota: the engine wrote no report in the comparison against a stand-in candidate that answers a web page \(exit 101\): nothing was measured there\. What the table says of H2 is not established for it, and is never a pass\./);
   assert.match(printed, /- NOT MEASURED: H4 on mu: it is compared with writes/);
 

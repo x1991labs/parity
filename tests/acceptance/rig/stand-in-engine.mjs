@@ -35,7 +35,8 @@
 // was answered; STAND_IN_LEAKS_ON_TERMINAL prints the baseline's credential while comparing;
 // STAND_IN_FLICKERS=/route reports the scenario of that route as changed in every second
 // comparison (it needs STAND_IN_COUNTER); STAND_IN_PANICS_WITHOUT_STATE stops with status 101
-// and no report when `parity.yaml` has no `state:` section.
+// and no report when `parity.yaml` has no `state:` section; STAND_IN_SKIPS_RESET_AT=2 leaves
+// the reset out in its second comparison, and its report then says `state.status: not_verified`.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -142,7 +143,8 @@ if (argv[0] === '--version') {
   for (const from of sides) if ((await get(from, operations.find((o) => !o.includes('{') && !o.endsWith('/status')).slice(4))).response.status === 401) rejected.push(from.name);
   if (numbered('STAND_IN_STOPS_AT') && rejected.length === 0) rejected.push('candidate');
   // The starting state, before any scenario: the baseline, then the candidate.
-  if (rejected.length === 0 && resets.length > 0) {
+  const resetLeftOut = numbered('STAND_IN_SKIPS_RESET_AT');
+  if (rejected.length === 0 && resets.length > 0 && !resetLeftOut) {
     report.state = { status: 'prepared', steps: [] };
     for (const from of sides) for (const { method, route } of resets) {
       const answered = await send(from, method, route);
@@ -152,7 +154,7 @@ if (argv[0] === '--version') {
         process.exit(2);
       }
     }
-  } else if (stateSection === null && creations.length > 0) {
+  } else if ((stateSection === null || resetLeftOut) && creations.length > 0) {
     report.state = { status: 'not_verified' };
   }
   const scenarios = [];
