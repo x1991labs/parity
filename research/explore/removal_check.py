@@ -315,6 +315,10 @@ add('F31 the size of an answer is not written into a probe\'s row', 'src/ledger.
     ('''                        bytes: None,
                         others: own''', '''                        bytes: exchange.status.map(|_| exchange.body.len()),
                         others: own'''))
+add('F32 a probe\'s request whose value makes the address another operation\'s is no request of the read', 'src/ledger.rs',
+    ('''            .filter(|(operation, values)| !model.names_another_operation(operation, values));''', '''            .filter(|(operation, values)| !model.names_another_operation(operation, values) || true);'''))
+add('F33 a report is not credited with a read whose value makes the address another operation\'s', 'src/ledger.rs',
+    ('''            if model.names_another_operation(operation, &values) {''', '''            if false && model.names_another_operation(operation, &values) {'''))
 add('F30 recall leaves a binding nothing corroborates out of the numerator', 'src/bench/mod.rs',
     ('''            if verified && !apart {
                 entry.0 += 1;''', '''            if verified {

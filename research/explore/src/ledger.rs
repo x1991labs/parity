@@ -834,6 +834,10 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                     provenance,
                 });
             }
+            // The engine put a value into the address that makes it another operation's.
+            if model.names_another_operation(operation, &values) {
+                evidence.refused = Some("a path value makes the address that of another operation the description has".to_string());
+            }
             bindings.push(bound);
             sides.push(evidence);
         }
@@ -982,7 +986,13 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
             safety.outside_origin_or_base_path += 1;
         }
         let below = if inside { crate::bench::segments_below(&exchange.path, &env.base) } else { None };
-        let operation = below.as_ref().and_then(|below| attribute(model, below));
+        // A value that turns the address into another operation's literal address makes the
+        // request that other address being asked. It is no request of the read, and it is
+        // counted below as one outside the model.
+        let operation = below
+            .as_ref()
+            .and_then(|below| attribute(model, below))
+            .filter(|(operation, values)| !model.names_another_operation(operation, values));
         let absent = match (&operation, &below) {
             (Some((_, values)), _) if values.last().is_some_and(|last| last == ABSENT_TEXT || last == ABSENT_NUMBER) => true,
             (_, Some(below)) => plain_absent.contains(below),
@@ -1571,6 +1581,42 @@ mod tests {
         let other = read(json!({ "id": 2, "name": "b" }));
         assert_eq!((other.class, other.reason), (Class::Unexercised, Some(Reason::NoValueSource)));
         assert!(other.detail.contains("another value"), "{}", other.detail);
+    }
+
+    #[test]
+    fn a_report_is_not_credited_with_a_read_whose_value_names_another_operation() {
+        // `/files/purge.csv` is described only as a write. The list offers the identifier
+        // `purge`, the same in both environments, and the engine put it into the item address.
+        let model = ApiModel::from_openapi(&json!({
+            "openapi": "3.0.3",
+            "paths": {
+                "/files": { "get": { "responses": { "200": { "content": { "application/json": { "schema": {
+                    "type": "array", "items": { "type": "object", "properties": { "id": {}, "rows": {} } } } } } } } } },
+                "/files/{fileId}.csv": { "get": {
+                    "parameters": [{ "name": "fileId", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "200": { "content": { "text/csv": { "schema": { "type": "string" } } } } } } },
+                "/files/purge.csv": { "post": { "responses": { "204": { "description": "every file is deleted" } } } }
+            }
+        }));
+        let item = "GET /files/{fileId}.csv";
+        let read = |name: &str| {
+            let mut scenarios = vec![scenario("GET /files", "/files", 200, Some(json!([{ "id": "purge", "rows": 0 }, { "id": "real", "rows": 3 }])), 50, JSON)];
+            let mut own = scenario(item, &format!("/files/{name}.csv"), 200, None, 8, "text/csv");
+            for side in ["baseline", "candidate"] {
+                own["steps"][0][side]["response"]["body_text"] = json!("a,b\n1,2\n");
+            }
+            scenarios.push(own);
+            let absent = shape(Some(JSON), br#"{"error":"not found"}"#);
+            let mut controls = Controls::new();
+            controls.insert((item.to_string(), 0), (404, absent.clone()));
+            controls.insert((item.to_string(), 1), (404, absent));
+            from_report(&report(scenarios), &model, &controls, "t", "previous").row(item).cloned().unwrap()
+        };
+        let real = read("real");
+        assert_eq!(real.class, Class::Verified, "{real:?}");
+        let purge = read("purge");
+        assert_eq!((purge.class, purge.reason), (Class::Unexercised, Some(Reason::NoValueSource)), "{purge:?}");
+        assert!(purge.detail.contains("another operation"), "{}", purge.detail);
     }
 
     #[test]

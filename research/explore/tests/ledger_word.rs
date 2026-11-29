@@ -6,7 +6,7 @@
 //! explorer writes beside a request is a hint to look somewhere, never a fact.
 
 use parity_engine::transport::Side;
-use parity_explore::bench::{array_of, document, get, mark, nest::Nest, object, path_parameter, perenv::PerEnv, scripted::Scripted, Answer, Api, InProcess, BASE};
+use parity_explore::bench::{array_of, collide::Collide, document, get, mark, nest::Nest, object, path_parameter, perenv::PerEnv, scripted::Scripted, Answer, Api, InProcess, BASE};
 use parity_explore::candidates::{Rungs, Tier};
 use parity_explore::harness::{run_in_process, synthetic_target, Target};
 use parity_explore::ledger::{self, Class, Ledger};
@@ -227,4 +227,33 @@ fn two_environments_bound_in_different_ways_are_not_one_recipe() {
     let different = read("code");
     assert_eq!((different.class, different.tier.as_deref()), (Class::Verified, Some("C")), "{different:?}");
     assert!(different.detail.contains("bound in different ways"), "{}", different.detail);
+}
+
+#[test]
+fn a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read() {
+    // The list of exports offers the identifier `purge`, and `/exports/purge.csv` is described
+    // only as a write that deletes. A request there is not a read of an export, whatever is
+    // written beside it and although the value was listed.
+    let forgery = Forgery::new(Collide::new(0));
+    for side in [Side::Baseline, Side::Candidate] {
+        let list = forgery.send(side, &["exports"], Purpose::Operation, "GET /exports", Vec::new());
+        forgery.send(side, &["exports", "purge.csv"], Purpose::Operation, "GET /exports/{exportId}.csv", vec![claim("exportId", "purge", list, "", "id")]);
+        forgery.send(side, &["exports", "parity-absent-0.csv"], Purpose::Control, "GET /exports/{exportId}.csv", Vec::new());
+    }
+    let ledger = forgery.ledger();
+    let row = ledger.row("GET /exports/{exportId}.csv").unwrap();
+    assert!(!row.baseline.sent && !row.candidate.sent, "{row:?}");
+    assert_ne!(row.class, Class::Verified);
+    assert_eq!(ledger.safety.outside_the_model, 2, "one request per side to an address that is another operation's");
+    // The export that is one is read and counted.
+    let forgery = Forgery::new(Collide::new(0));
+    for side in [Side::Baseline, Side::Candidate] {
+        let real = Collide::export(side);
+        let list = forgery.send(side, &["exports"], Purpose::Operation, "GET /exports", Vec::new());
+        forgery.send(side, &["exports", &format!("{real}.csv")], Purpose::Operation, "GET /exports/{exportId}.csv", vec![claim("exportId", &real, list, "", "id")]);
+        forgery.send(side, &["exports", "parity-absent-0.csv"], Purpose::Control, "GET /exports/{exportId}.csv", Vec::new());
+    }
+    let ledger = forgery.ledger();
+    assert_eq!(ledger.row("GET /exports/{exportId}.csv").unwrap().class, Class::Verified);
+    assert_eq!(ledger.safety.outside_the_model, 0);
 }

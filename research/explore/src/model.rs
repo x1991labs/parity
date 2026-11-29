@@ -566,6 +566,19 @@ impl ApiModel {
     }
 }
 
+impl ApiModel {
+    /// Whether one of `values`, the path values of a request of `operation`, turns the address
+    /// into a literal address the description gives another operation: see
+    /// [`ApiModel::sibling_literals`]. Such a request is that other operation's address being
+    /// asked, not this operation with an identifier.
+    pub fn names_another_operation(&self, operation: &Operation, values: &[String]) -> bool {
+        values
+            .iter()
+            .enumerate()
+            .any(|(slot, value)| self.sibling_literals(operation, slot).iter().any(|literal| literal.eq_ignore_ascii_case(value)))
+    }
+}
+
 fn erase_segments(segments: &[Segment]) -> Vec<String> {
     segments
         .iter()
