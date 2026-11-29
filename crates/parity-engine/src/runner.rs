@@ -1527,7 +1527,7 @@ async fn run_scenario<T: Transport>(
         && ctx.config.execution.nondeterminism_check == NondeterminismCheck::Auto
         && !ctx.options.dry_run
     {
-        match baseline_stability(ctx, scenario, &kept).await {
+        match baseline_stability(ctx, scenario, &kept, &mut place).await {
             Some(varied) => {
                 noise_check = Some(NoiseCheck::Checked);
                 unstable_match = varied;
@@ -3381,7 +3381,10 @@ async fn mark_nondeterministic<'a, T: Transport>(
             tokio::time::sleep(REPLAY_PAUSE).await;
         }
         looks += 1;
-        if replay(ctx, scenario, Side::Baseline, corr, kept, Some(&mut *steps)).await.is_none() {
+        if replay(ctx, scenario, Side::Baseline, corr, kept, Some(&mut *steps), place)
+            .await
+            .is_none()
+        {
             return false;
         }
         // The candidate is asked again while something would still be called a change; and,
@@ -3390,7 +3393,7 @@ async fn mark_nondeterministic<'a, T: Transport>(
         // times from a candidate that answers with the time of the request.
         let now = Open::of(steps);
         if ((now.changes && looks <= LOOKS) || (delayed && now.clocks))
-            && replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps))
+            && replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps), place)
                 .await
                 .is_none()
         {
@@ -3487,6 +3490,12 @@ async fn second_look<'a, T: Transport>(
     place: &mut Option<tokio::sync::SemaphorePermit<'a>>,
 ) -> Duration {
     let wait = (first_seen + SECOND_LOOK).saturating_duration_since(Instant::now());
+    step_aside(ctx, wait, place).await
+}
+
+/// Waits `wait` (or until the run is cancelled), giving up the scenario's place meanwhile, so
+/// that scenarios which wait do so side by side. Returns how long it waited.
+async fn step_aside<'a, T: Transport>(ctx: &Ctx<'a, T>, wait: Duration, place: &mut Option<tokio::sync::SemaphorePermit<'a>>) -> Duration {
     if wait.is_zero() {
         return wait;
     }
@@ -3500,6 +3509,41 @@ async fn second_look<'a, T: Transport>(
         *place = ctx.pace.reads.acquire().await.ok();
     }
     waiting.elapsed()
+}
+
+/// How long an environment that refused to be asked again is left alone before it is asked
+/// once more, where its answer does not say.
+const REFUSAL_PAUSE: Duration = Duration::from_secs(1);
+/// The longest a run waits for that. An environment that asks for more is not asked again.
+const REFUSAL_PAUSE_MAX: Duration = Duration::from_secs(2);
+
+/// What an answer that refuses a replay asks for: the seconds of its `Retry-After` header,
+/// [`REFUSAL_PAUSE`] where it has none or gives a date. `None` where it asks for longer than
+/// [`REFUSAL_PAUSE_MAX`].
+fn refusal_pause(refused: &Observed) -> Option<Duration> {
+    match refused.header("retry-after").map(|value| value.trim().parse::<u64>()) {
+        Some(Ok(seconds)) => Some(Duration::from_secs(seconds)).filter(|wait| *wait <= REFUSAL_PAUSE_MAX),
+        _ => Some(REFUSAL_PAUSE),
+    }
+}
+
+/// An environment that limited the rate of a replay, or was unavailable for it, is asked once
+/// more after a pause ([`refusal_pause`]): a look that could not be made says nothing, and a
+/// difference that was never looked at again is reported on one sample. Returns the second
+/// answer, whatever it is; `None` where the request was not made again.
+async fn asked_once_more<'a, T: Transport>(
+    ctx: &Ctx<'a, T>,
+    side: Side,
+    request: &PreparedRequest,
+    refused: &Observed,
+    place: &mut Option<tokio::sync::SemaphorePermit<'a>>,
+) -> Option<Observed> {
+    let wait = refusal_pause(refused)?;
+    step_aside(ctx, wait, place).await;
+    if ctx.cancel.is_cancelled() {
+        return None;
+    }
+    send(ctx, side, request, false).await.ok().as_ref().map(observe)
 }
 
 /// `execution.replay_mutating`: a scenario that writes is run again against both environments.
@@ -3522,13 +3566,14 @@ async fn replay_writes<T: Transport>(
             }
             tokio::time::sleep(REPLAY_PAUSE).await;
         }
-        if replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps))
+        // A scenario that writes holds no place among those that only read.
+        if replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps), &mut None)
             .await
             .is_none()
         {
             return false;
         }
-        match replay(ctx, scenario, Side::Baseline, corr, kept, Some(&mut *steps)).await {
+        match replay(ctx, scenario, Side::Baseline, corr, kept, Some(&mut *steps), &mut None).await {
             Some(saw_variation) => varied |= saw_variation,
             None => return pass > 0,
         }
@@ -3555,7 +3600,12 @@ fn replay_refused<T: Transport>(ctx: &Ctx<'_, T>, first: u16, replayed: u16) -> 
 
 /// Asks the baseline once more for a read-only scenario and says where its answers differ from
 /// the first time. Empty: steady, as far as two samples show. `None`: the replay could not be made.
-async fn baseline_stability<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, kept: &[Kept]) -> Option<Vec<String>> {
+async fn baseline_stability<'a, T: Transport>(
+    ctx: &Ctx<'a, T>,
+    scenario: &Scenario,
+    kept: &[Kept],
+    place: &mut Option<tokio::sync::SemaphorePermit<'a>>,
+) -> Option<Vec<String>> {
     let env = &ctx.config.environments.baseline;
     let mut vars = initial_vars(ctx, scenario, env);
     let mut varied: Vec<String> = Vec::new();
@@ -3565,13 +3615,17 @@ async fn baseline_stability<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario,
         }
         let built = build_request(ctx, scenario, step, env, &vars).ok()?;
         let raw = send(ctx, Side::Baseline, &built.prepared, false).await.ok()?;
-        let replayed = observe(&raw);
+        let mut replayed = observe(&raw);
+        let original = kept.iter().find(|k| k.step_index == step_index);
+        if original.is_some_and(|original| replay_refused(ctx, original.baseline.status, replayed.status)) {
+            replayed = asked_once_more(ctx, Side::Baseline, &built.prepared, &replayed, place).await?;
+        }
         for (name, spec) in &step.extract {
             if let Some(value) = extract_value(&spec.from, &replayed) {
                 vars.insert(name.clone(), value);
             }
         }
-        let Some(original) = kept.iter().find(|k| k.step_index == step_index) else {
+        let Some(original) = original else {
             continue;
         };
         if replay_refused(ctx, original.baseline.status, replayed.status) {
@@ -3644,13 +3698,14 @@ fn same_answer(first: &Observed, again: &Observed) -> bool {
 /// and (for a scenario that only reads) the ones where it now agrees with the baseline. The
 /// return value says whether the baseline varied anywhere. `None` means the replay could not
 /// be completed.
-async fn replay<T: Transport>(
-    ctx: &Ctx<'_, T>,
+async fn replay<'a, T: Transport>(
+    ctx: &Ctx<'a, T>,
     scenario: &Scenario,
     side: Side,
     corr: &Correlation,
     kept: &[Kept],
     mut steps: Option<&mut [StepResult]>,
+    place: &mut Option<tokio::sync::SemaphorePermit<'a>>,
 ) -> Option<bool> {
     let mut varied = false;
     let env = if side == Side::Baseline {
@@ -3681,26 +3736,35 @@ async fn replay<T: Transport>(
         if teardown {
             continue;
         }
-        let replayed = observe(&raw);
+        let mut replayed = observe(&raw);
+        let original = kept.iter().find(|k| k.step_index == step_index);
+        // An environment that limits the rate of a replay, or is unavailable for it, has not
+        // shown that its answer varies: the look could not be made. It is asked once more
+        // after a pause (a request that only reads; a write that was refused is not sent
+        // again), and where it refuses again the look is one that was not made.
+        let first = original.and_then(|original| match side {
+            Side::Baseline => Some(original.baseline.status),
+            Side::Candidate => original.candidate.as_ref().map(|c| c.status),
+        });
+        let refused = |answer: &Observed| first.is_some_and(|first| replay_refused(ctx, first, answer.status));
+        if refused(&replayed) && crate::scenario::is_safe_method(&built.prepared.method) {
+            if let Some(answer) = asked_once_more(ctx, side, &built.prepared, &replayed, place).await {
+                replayed = answer;
+            }
+        }
+        if refused(&replayed) {
+            completed = false;
+            continue;
+        }
         for (name, spec) in &step.extract {
             if let Some(value) = extract_value(&spec.from, &replayed) {
                 vars.insert(name.clone(), value);
             }
         }
         let Some(steps) = steps.as_deref_mut() else { continue };
-        let Some(original) = kept.iter().find(|k| k.step_index == step_index) else {
+        let Some(original) = original else {
             continue;
         };
-        // An environment that limits the rate of a replay, or is unavailable for it, has not
-        // shown that its answer varies: the look could not be made.
-        let first = match side {
-            Side::Baseline => Some(original.baseline.status),
-            Side::Candidate => original.candidate.as_ref().map(|c| c.status),
-        };
-        if first.is_some_and(|first| replay_refused(ctx, first, replayed.status)) {
-            completed = false;
-            continue;
-        }
         if steps[step_index].differences.is_empty() {
             continue;
         }

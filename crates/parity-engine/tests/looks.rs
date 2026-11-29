@@ -300,8 +300,8 @@ async fn f39_where_the_candidate_is_seen_to_vary_the_baseline_is_asked_longer_be
 }
 
 /// F39 — an environment that limits the rate of a replay, or is unavailable for it, has not
-/// shown that its answer varies. The look could not be made, and the report says so; the
-/// difference is left as it was found.
+/// shown that its answer varies. Where it goes on refusing, the look could not be made, and
+/// the report says so; the difference is left as it was found.
 #[tokio::test]
 async fn f39_a_replay_that_is_rate_limited_is_not_variation() {
     for refusal in [429, 503] {
@@ -318,9 +318,12 @@ async fn f39_a_replay_that_is_rate_limited_is_not_variation() {
             "failed",
             "{refusal}"
         );
+        // It was asked once more after the refusal, and no more than that.
+        assert_eq!(api.times_asked(Side::Baseline, "GET /v"), 3, "{refusal}");
         // And a match is not called unstable for it either.
         let matching = Script::new(move |side, _, nth| match (side, nth) {
-            (Side::Baseline, 1) => (refusal, json!({"error": "slow down"})),
+            (Side::Baseline, 0) => (200, json!({"v": "one"})),
+            (Side::Baseline, _) => (refusal, json!({"error": "slow down"})),
             _ => (200, json!({"v": "one"})),
         });
         let report = compare(&config(QUIET), &read("/v"), &matching).await;
@@ -331,6 +334,113 @@ async fn f39_a_replay_that_is_rate_limited_is_not_variation() {
             "{refusal}"
         );
     }
+}
+
+/// F39 — a replay that is refused once is asked once more after a pause, and what the second
+/// answer shows is what the look showed. A member that both environments fill from two values
+/// used to be reported as changed whenever the first look at the baseline was answered with
+/// 429 or 503: the check stopped there, and the difference was left as found on one sample.
+/// The pause is the one the refusal asks for (`Retry-After`), and an environment that asks for
+/// more than two seconds is not waited for.
+#[tokio::test]
+async fn f39_a_replay_that_is_refused_once_is_asked_again() {
+    use parity_engine::transport::RawResponse;
+    for refusal in [429, 503] {
+        // The baseline varies: its answers after the first are the candidate's value.
+        let api = Script::new(move |side, _, nth| match (side, nth) {
+            (Side::Baseline, 0) => (200, json!({"v": "one"})),
+            (Side::Baseline, 1) => (refusal, json!({"error": "slow down"})),
+            _ => (200, json!({"v": "two"})),
+        });
+        let began = std::time::Instant::now();
+        let report = compare(&config(QUIET), &read("/v"), &api).await;
+        assert_eq!(verdict(&report.scenarios[0]), "inconclusive:nondeterministic", "{refusal}");
+        assert_eq!(marks(&report), ["$.v nondeterministic"], "{refusal}");
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["scenarios"][0]["noise_check"],
+            "checked",
+            "{refusal}"
+        );
+        assert!(
+            began.elapsed() >= Duration::from_millis(900),
+            "{refusal}: it waited before asking again"
+        );
+        // A match whose one replay was refused once is checked all the same.
+        let matching = Script::new(move |side, _, nth| match (side, nth) {
+            (Side::Baseline, 1) => (refusal, json!({"error": "slow down"})),
+            _ => (200, json!({"v": "one"})),
+        });
+        let report = compare(&config(QUIET), &read("/v"), &matching).await;
+        assert_eq!(verdict(&report.scenarios[0]), "unchanged", "{refusal}");
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["scenarios"][0]["noise_check"],
+            "checked",
+            "{refusal}"
+        );
+    }
+
+    /// A baseline that refuses its first replay and says when to come back.
+    struct Limited(&'static str, Mutex<usize>);
+    impl Transport for Limited {
+        async fn send(&self, side: Side, _: &PreparedRequest) -> Result<RawResponse, TransportError> {
+            let nth = if side == Side::Baseline {
+                let mut asked = self.1.lock().unwrap();
+                *asked += 1;
+                *asked - 1
+            } else {
+                0
+            };
+            let (status, body, mut headers) = match (side, nth) {
+                (Side::Baseline, 1) => (
+                    429,
+                    json!({"error": "slow down"}),
+                    vec![("retry-after".to_string(), self.0.to_string())],
+                ),
+                (Side::Baseline, _) => (200, json!({"v": "one"}), Vec::new()),
+                _ => (200, json!({"v": "two"}), Vec::new()),
+            };
+            headers.push(("content-type".to_string(), "application/json".to_string()));
+            Ok(RawResponse {
+                status,
+                headers,
+                body: body.to_string().into_bytes(),
+                duration: Duration::from_millis(1),
+            })
+        }
+    }
+    // Asked to come back at once: it is, and the look is made.
+    let soon = Limited("0", Mutex::new(0));
+    let began = std::time::Instant::now();
+    let report = run(
+        &config(QUIET),
+        &read("/v"),
+        &soon,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict(&report.scenarios[0]), "changed");
+    assert_eq!(serde_json::to_value(&report).unwrap()["scenarios"][0]["noise_check"], "checked");
+    assert!(began.elapsed() < Duration::from_millis(2500), "{:?}", began.elapsed());
+    // Asked to come back in a minute: a run does not wait that long, and the look was not made.
+    let later = Limited("60", Mutex::new(0));
+    let began = std::time::Instant::now();
+    let report = run(
+        &config(QUIET),
+        &read("/v"),
+        &later,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict(&report.scenarios[0]), "changed");
+    assert_eq!(serde_json::to_value(&report).unwrap()["scenarios"][0]["noise_check"], "failed");
+    assert_eq!(*later.1.lock().unwrap(), 2, "asked once, refused once, and not again");
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
 }
 
 /// F39 — what did not change: with the check off nothing is asked again; with it on only for
