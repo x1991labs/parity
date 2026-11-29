@@ -4,7 +4,17 @@
  "severity": "high",
  "criterion": "S5; usability",
  "area": "cli-usability",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "a89b69a4d5ba0b449d8985c25dedda6214e2f557",
+  "tests": [
+   "F44: import lists the source it says it lists, for every kind of file, and changes nothing else in parity.yaml",
+   "F44: a parity.yaml without `sources` gets a marked block; one that cannot be added to is left alone, and import says so",
+   "F44: import reports a source only after reading it: an import the configuration cannot load is an error, an empty one a warning",
+   "F44: imported requests are kept out of a directory the configuration reads as workflows",
+   "a_commented_line_is_not_a_listed_source"
+  ]
+ },
  "verification": "unverified",
  "statement": "For `openapi.yaml`, `collection.postman.json`, `requests.yaml` and any workflow file, `import` exits 0 with the `~ parity.yaml - <source>` line, parity.yaml is byte-identical, and the next compare ends 'Nothing was compared', exit 4 (4 of 4).",
  "mechanism": "crates/parity-cli/src/import.rs:71 treats the source as present when the line is a substring of parity.yaml; `init` writes every source kind as a commented template line (init.rs:107, :114, :133, :134). Predates round 2.",
@@ -16,6 +26,7 @@
  "scripts": [
   {
    "path": "01-import-says-added-but-did-not.mjs",
+   "note": "`validate` wrote `1 scenarios selected` when this script was written and writes `1 scenario selected` since the plural was corrected. The script read the count in the first spelling only, so against any later build its control could not hold and it could not have exited 0 whatever `import` did. Its pattern now reads both spellings; nothing else in it changed. With that it reproduces against the engine of 71fb304 (4 of 4, control holds) and does not against the fix (0 of 4, control holds).",
    "origin": "cli-usability/01-import-says-added-but-did-not.mjs"
   }
  ]

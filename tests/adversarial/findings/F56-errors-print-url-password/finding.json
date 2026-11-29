@@ -16,6 +16,7 @@
  "scripts": [
   {
    "path": "06-config-error-prints-url-password.mjs",
+   "note": "Stopped reproducing when the command line package was merged, before the package this finding belongs to. The command line now refuses an address it cannot use before the engine sees it and names it without its credentials (`check_address` and `shown_address` in crates/parity-cli/src/project.rs), and `init` prints addresses the same way, so none of the five commands this script runs prints the password (end-to-end test `G: an address that carries credentials is refused, and named, without them`). The engine's own messages named under `mechanism` (config.rs `validate_url`, sources/discover.rs) are unchanged and still repeat the address as written to a caller that is not the command line. The finding stays open for those and is recorded as not reproducing.",
    "origin": "h5-secrets/06-config-error-prints-url-password.mjs"
   }
  ]

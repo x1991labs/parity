@@ -4,7 +4,11 @@
  "severity": "low",
  "criterion": "Usability",
  "area": "cli-usability",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "837a614fa34b1383a37057f771c457b9bcfc924a",
+  "test": "F94: the example server starts whatever path it is run by, and says why when it cannot start"
+ },
  "verification": "unverified",
  "statement": "`node /tmp/.../server.mjs` exits 0 silently on macOS; the resolved path works.",
  "mechanism": "examples/shop-api/server.mjs:320 compares `import.meta.url` with `file://${process.argv[1]}`.",

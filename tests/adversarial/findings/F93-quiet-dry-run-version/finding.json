@@ -16,6 +16,7 @@
  "scripts": [
   {
    "path": "15-quiet-version-and-overwritten-report.mjs",
+   "note": "Decides the four parts of the title and the `rules accept` that failed after a dry run. All of them stopped with the command line package: `-q` prints the outcome line, a dry run keeps the last report, the footer names the file given with `-o`, the version carries the commit. They are guarded by the end-to-end tests whose titles begin `F93:` and by `version: `parity --version` names the commit the binary was built from, and the report carries the same`. The rest of the statement is printed by this script and not decided by it, and still holds: against that build the bundled example prints `Not checked for nondeterminism` 13 times and `never reads state back` 5 times, and inconclusive scenarios are not grouped by reason. That is layout the fix left alone, so the finding stays open and is recorded as not reproducing.",
    "origin": "cli-usability/15-quiet-version-and-overwritten-report.mjs"
   }
  ]
