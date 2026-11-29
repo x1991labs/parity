@@ -1,0 +1,28 @@
+Sun Nov 29 05:16:47 UTC 2026
+overlay                  58.8G     46.6G      9.2G  84% /
+Digest: sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+Status: Downloaded newer image for axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+docker.io/axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+docker pull  2>&1  0.01s user 0.01s system 0% cpu 23.116 total
+tail -3  0.00s user 0.00s system 0% cpu 23.116 total
+overlay                  58.8G     46.6G      9.1G  84% /
+Sun Nov 29 05:17:24 UTC 2026
+free MB before pull of lscr.io/linuxserver/grocy@sha256:ef5ea5094aa2ed32df74528c4bdd94713679038c97add02045d881550c2a59a8: 9346
+Status: Downloaded newer image for lscr.io/linuxserver/grocy@sha256:ef5ea5094aa2ed32df74528c4bdd94713679038c97add02045d881550c2a59a8
+lscr.io/linuxserver/grocy@sha256:ef5ea5094aa2ed32df74528c4bdd94713679038c97add02045d881550c2a59a8
+overlay                  58.8G     47.0G      8.7G  84% /
+Sun Nov 29 05:18:01 UTC 2026
+free MB before pull of ctfd/ctfd@sha256:84aff1e50b6a6f931b5da90c6f5b7c623ba4583217a9b00e9d4c1b7c53b9739f: 8939
+Status: Downloaded newer image for ctfd/ctfd@sha256:84aff1e50b6a6f931b5da90c6f5b7c623ba4583217a9b00e9d4c1b7c53b9739f
+docker.io/ctfd/ctfd@sha256:84aff1e50b6a6f931b5da90c6f5b7c623ba4583217a9b00e9d4c1b7c53b9739f
+overlay                  58.8G     47.7G      8.1G  86% /
+Sun Nov 29 05:18:41 UTC 2026
+free MB before pull of traccar/traccar@sha256:b32d9346adf46df7c33c58577e17ad60f6feadd1f3cd87c876041f6c79317ef1: 8261
+Status: Downloaded newer image for traccar/traccar@sha256:b32d9346adf46df7c33c58577e17ad60f6feadd1f3cd87c876041f6c79317ef1
+docker.io/traccar/traccar@sha256:b32d9346adf46df7c33c58577e17ad60f6feadd1f3cd87c876041f6c79317ef1
+overlay                  58.8G     48.1G      7.6G  86% /
+Sun Nov 29 05:19:14 UTC 2026
+free MB before pull of ghcr.io/plankanban/planka@sha256:e469d724985db3f560ef0aa2218d54536212459bf8ecbdbc9fd995fc3cbe29db: 7783
+Status: Downloaded newer image for ghcr.io/plankanban/planka@sha256:e469d724985db3f560ef0aa2218d54536212459bf8ecbdbc9fd995fc3cbe29db
+ghcr.io/plankanban/planka@sha256:e469d724985db3f560ef0aa2218d54536212459bf8ecbdbc9fd995fc3cbe29db
+overlay                  58.8G     48.5G      7.2G  87% /

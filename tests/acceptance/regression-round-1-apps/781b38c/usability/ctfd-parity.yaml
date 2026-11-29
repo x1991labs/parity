@@ -1,0 +1,47 @@
+# Parity — behavioural regression testing for APIs.
+# Reference: https://parity.x1991labs.com/docs/configuration
+version: 1
+
+environments:
+  baseline:
+    url: http://127.0.0.1:50129
+    auth: { header: { name: Authorization, value: "Token ${CTFD_TOKEN_BASELINE}" } }
+    headers: { Content-Type: application/json }
+  candidate:
+    url: http://127.0.0.1:50130
+    auth: { header: { name: Authorization, value: "Token ${CTFD_TOKEN_CANDIDATE}" } }
+    headers: { Content-Type: application/json }
+  # Each environment can carry its own credentials and variables. Values written
+  # as ${NAME} are read from the process environment and never appear in reports.
+  #   auth:
+  #     bearer: ${API_TOKEN}
+  #   allow_mutations: true   # required for POST/PUT/PATCH/DELETE against non-local hosts
+
+sources:
+  - openapi: ./openapi.json
+  # - workflows: ./tests/parity/                 # multi-step scenarios (see tests/parity/example.yaml.txt)
+  # - requests: ./tests/parity/requests.yaml   # single requests, written by hand or imported
+  # - postman: ./collection.postman.json
+  # - har: ./session.har                        # requests recorded by a browser or proxy
+  # - curl: ./requests.sh                       # one cURL command per request
+
+comparison:
+  status: exact          # exact | class | ignore
+  body: semantic         # semantic | exact | ignore
+  headers: []            # response headers to compare, e.g. [content-type]
+  ignore:                # JSONPaths that are allowed to differ
+    - $.requestId
+    - $.timestamp
+  arrays: ordered        # ordered | unordered
+  null_vs_missing: distinct
+  numeric_tolerance: 0
+
+generation:
+  methods: [GET]
+  seed: 42
+  max_scenarios: 500
+
+policy:
+  unexpected_changes: fail
+  environment_errors: fail
+  inconclusive: warn

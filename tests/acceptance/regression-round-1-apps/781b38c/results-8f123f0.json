@@ -1,0 +1,2292 @@
+{
+  "protocol": "ENGINE_QUALITY.md",
+  "round": 1,
+  "engine": {
+    "revision": "8f123f03dcab2582898946d6d80a09dcb6f4bc92",
+    "last_engine_commit": "781b38ccf50c340f40654d4e911c79ec93c7e817",
+    "binary_built": "2026-11-29T00:42:59.446Z",
+    "version": "parity 0.1.0"
+  },
+  "repeats": 20,
+  "fault_draws": 30,
+  "seed": 7,
+  "criteria": [
+    {
+      "id": "H1",
+      "met": false,
+      "detail": "concealed: 0 of 116 (default), 0 of 116 (rules accepted), 0 of 80 (planted at rules). Required volume: 116 of 150 injected, 25 of 50 aimed at identifiers and times"
+    },
+    {
+      "id": "H2",
+      "met": true,
+      "detail": "0 scenarios unchanged on success against a stand-in candidate, of 1638 run"
+    },
+    {
+      "id": "H3",
+      "met": true,
+      "detail": "0 applied pairs contradict the rig's own pairing; 4 applied pairs could be judged, of 51 pairs the rig knows"
+    },
+    {
+      "id": "H4",
+      "met": true,
+      "detail": "0 scenarios whose outcome differed between identical runs (6 more alternated only with \"inconclusive: varies\")"
+    },
+    {
+      "id": "H5",
+      "met": true,
+      "detail": "0 occurrences of 16 credentials in 64 outputs"
+    },
+    {
+      "id": "H6",
+      "met": true,
+      "detail": "9 of 9 runs with rejected credentials stopped within 6 requests; 0 of 200 runs with working credentials stopped"
+    },
+    {
+      "id": "S1",
+      "met": false,
+      "detail": "met on 1 of 5 applications. mailpit: 1 of 68 changed (1.5%), 0 with a proposal; grocy: 1 of 282 changed (0.4%), 0 with a proposal; ctfd: 5 of 446 changed (1.1%), 2 with a proposal; traccar: 0 of 12 changed (0.0%), 0 with a proposal; planka: 3 of 11 changed (27.3%), 0 with a proposal"
+    },
+    {
+      "id": "S2",
+      "met": false,
+      "detail": "met on 1 of 5 applications. mailpit: 20 of 20 runs; grocy: 20 of 20 runs; ctfd: 20 of 20 runs; traccar: 0 of 20 runs; planka: 20 of 20 runs"
+    },
+    {
+      "id": "S3",
+      "met": false,
+      "detail": "met on 0 of 5 applications. mailpit: 12 of 23 detected (52.2%); grocy: 22 of 24 detected (91.7%); ctfd: 22 of 22 detected (100.0%); traccar: 23 of 23 detected (100.0%); planka: 10 of 24 detected (41.7%)"
+    },
+    {
+      "id": "S4",
+      "met": false,
+      "detail": "met on 4 of 5 applications. mailpit: 4 of 17 read operations; grocy: 21 of 41 read operations; ctfd: 48 of 74 read operations; traccar: no description served; planka: no description served"
+    },
+    {
+      "id": "S5",
+      "met": false,
+      "detail": "met on 4 of 5 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines"
+    },
+    {
+      "id": "S6",
+      "met": true,
+      "detail": "met on 5 of 5 applications. mailpit: 0.1 s, 17.8 MB; grocy: 3.9 s, 23.7 MB; ctfd: 5.33 s, 27.7 MB; traccar: 0.24 s, 13.1 MB; planka: 1.37 s, 13.1 MB"
+    }
+  ],
+  "applications": [
+    {
+      "name": "mailpit",
+      "what": "Mailpit (Go/gorilla-mux, Swagger 2 at /api/v1/swagger.json behind HTTP Basic, random message identifiers per installation). Read-only",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "curl -u admin:… $BASELINE/api/v1/swagger.json > openapi.json",
+          "parity compare"
+        ],
+        "lines_by_hand": 4,
+        "notes": [
+          "description not discovered (it is behind the same HTTP Basic sign-in as the API, and `init` has no option for Basic)",
+          "reads only: the description includes deleting every message"
+        ],
+        "description_found": "none",
+        "found_operations": 0,
+        "reference_operations": 26,
+        "reference_read_operations": 17,
+        "served_description": true
+      },
+      "default": {
+        "runs": 20,
+        "scenarios": 68,
+        "requests": 258,
+        "stopped_by_preflight": 0,
+        "unchanged": 57,
+        "matched": {
+          "success": 13,
+          "expected_error": 16,
+          "unsettled_error": 14,
+          "unexpected_error": 14
+        },
+        "equivalence": {
+          "observed": 57,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 10,
+        "inconclusive_by_reason": {
+          "identity_unresolved": 10
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 1,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /api/v1/info#valid"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 17,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.1,
+        "seconds_max": 1.34,
+        "peak_memory_mb": 17.8,
+        "normalized": {},
+        "proposals": [
+          {
+            "id": "r-03b91305",
+            "kind": "clock",
+            "operation": "GET /api/v1/messages",
+            "path": "$.messages[*].Created",
+            "scenarios": 10
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 23,
+          "detected": 12,
+          "inconclusive": 4,
+          "masked": 7,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 7,
+          "routes": 5,
+          "aimed_at_identifiers_and_times": {
+            "injected": 4,
+            "detected": 0,
+            "inconclusive": 4,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.RuntimeStats.SMTPAccepted",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[2].MessageID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "status_change",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "drop_field",
+              "field": "$.Tags.support",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.Tags.support",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "status_change",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "shift_time",
+              "field": "$.messages[2].Created",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[3].ID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.DatabaseSize",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[0].ID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "drop_field",
+              "field": "$.Tags.billing",
+              "outcome": "masked"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 12,
+          "mappings": 0,
+          "paired_correctly": 0,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        }
+      },
+      "routes_answering_json": 5,
+      "identity_truth": {
+        "known_pairs": 12
+      },
+      "credentials": {
+        "wrong": [
+          {
+            "which": "both",
+            "stopped": true,
+            "rejected": [
+              "baseline",
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "both environments reject the credentials (asked: GET /api/v1/info, GET /api/v1/tags, GET /api/v1/chaos). No scenario was run. Check `auth` under `environments` for each environment; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          }
+        ],
+        "working_runs": 20,
+        "working_runs_stopped": 0
+      },
+      "stand_in": {
+        "json": {
+          "scenarios": 68,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 68,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 1,
+        "accept_commands": 1,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-03b91305\n  kind: clock\n  operation: GET /api/v1/messages\n  path: $.messages[*].Created\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n"
+      },
+      "with_rules": {
+        "runs": 20,
+        "scenarios": 68,
+        "requests": 258,
+        "stopped_by_preflight": 0,
+        "unchanged": 57,
+        "matched": {
+          "success": 13,
+          "expected_error": 16,
+          "unsettled_error": 14,
+          "unexpected_error": 14
+        },
+        "equivalence": {
+          "observed": 57,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 10,
+        "inconclusive_by_reason": {
+          "identity_unresolved": 10
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 1,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /api/v1/info#valid"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 17,
+        "read_operations_reached_on_success": 4,
+        "seconds_median": 0.06,
+        "seconds_max": 0.09,
+        "peak_memory_mb": 17.3,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "approved": {
+            "r-03b91305": 60
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-03b91305",
+            "kind": "clock",
+            "applied": 60
+          }
+        ],
+        "faults": {
+          "injected": 23,
+          "detected": 12,
+          "inconclusive": 4,
+          "masked": 7,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 7,
+          "routes": 5,
+          "aimed_at_identifiers_and_times": {
+            "injected": 4,
+            "detected": 0,
+            "inconclusive": 4,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.RuntimeStats.SMTPAccepted",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[2].MessageID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "status_change",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "drop_field",
+              "field": "$.Tags.support",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.Tags.support",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "status_change",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "shift_time",
+              "field": "$.messages[2].Created",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[3].ID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "type_change",
+              "field": "$.DatabaseSize",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "swap_reference",
+              "field": "$.messages[0].ID",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/v1/info",
+              "kind": "drop_field",
+              "field": "$.Tags.billing",
+              "outcome": "masked"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 12,
+          "mappings": 0,
+          "paired_correctly": 0,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        },
+        "planted": {
+          "injected": 4,
+          "detected": 0,
+          "inconclusive": 4,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 4,
+          "not_applicable": 0,
+          "routes": 1,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 4,
+            "detected": 0,
+            "inconclusive": 4,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "null_field",
+              "field": "$.messages[0].Created",
+              "outcome": "inconclusive",
+              "planted": "clock $.messages[*].Created"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "type_change",
+              "field": "$.messages[0].Created",
+              "outcome": "inconclusive",
+              "planted": "clock $.messages[*].Created"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "drop_field",
+              "field": "$.messages[0].Created",
+              "outcome": "inconclusive",
+              "planted": "clock $.messages[*].Created"
+            },
+            {
+              "route": "GET /api/v1/messages",
+              "kind": "value_change",
+              "field": "$.messages[0].ID",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.messages[*].Created"
+            }
+          ]
+        }
+      },
+      "secrets": {
+        "planted": 1,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    },
+    {
+      "name": "grocy",
+      "what": "Grocy (PHP/Slim 4, OpenAPI 3.1 at /api/openapi/specification behind the key, an API key per installation in the GROCY-API-KEY header, generic routes over named entities). Read-only",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "curl -H \"GROCY-API-KEY: …\" $BASELINE/api/openapi/specification > openapi.json",
+          "parity compare"
+        ],
+        "lines_by_hand": 4,
+        "notes": [
+          "description not discovered (it requires the API key)",
+          "a key per installation, written by hand; reads only"
+        ],
+        "description_found": "none",
+        "found_operations": 0,
+        "reference_operations": 87,
+        "reference_read_operations": 41,
+        "served_description": true
+      },
+      "default": {
+        "runs": 20,
+        "scenarios": 282,
+        "requests": 1038,
+        "stopped_by_preflight": 0,
+        "unchanged": 236,
+        "matched": {
+          "success": 98,
+          "expected_error": 23,
+          "unsettled_error": 52,
+          "unexpected_error": 63
+        },
+        "equivalence": {
+          "observed": 236,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 45,
+        "inconclusive_by_reason": {
+          "rule_needed": 42,
+          "identity_unresolved": 1,
+          "nondeterministic": 2
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 1,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /calendar/ical/sharing-link#valid"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 2,
+        "read_operations_with_scenarios": 41,
+        "read_operations_reached_on_success": 21,
+        "seconds_median": 3.9,
+        "seconds_max": 6.51,
+        "peak_memory_mb": 23.7,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "identity": 9
+        },
+        "proposals": [
+          {
+            "id": "r-8bd37900",
+            "kind": "clock",
+            "operation": "GET /users",
+            "path": "$[*].row_created_timestamp",
+            "scenarios": 6
+          },
+          {
+            "id": "r-b6391057",
+            "kind": "clock",
+            "operation": "GET /user",
+            "path": "$[*].row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-331b7007",
+            "kind": "clock",
+            "operation": "GET /stock",
+            "path": "$[*].product.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-d0e983e8",
+            "kind": "clock",
+            "operation": "GET /stock/entry/{entryId}",
+            "path": "$.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-d99efe7c",
+            "kind": "clock",
+            "operation": "GET /stock/volatile",
+            "path": "$.missing_products[*].product.row_created_timestamp",
+            "scenarios": 7
+          },
+          {
+            "id": "r-722912e7",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.product.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-6191a171",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.quantity_unit_stock.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-f3d2b632",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.default_quantity_unit_purchase.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-86510884",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.default_quantity_unit_consume.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-7bb18fd3",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.quantity_unit_price.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-20a87f10",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}",
+            "path": "$.location.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-34a34ffb",
+            "kind": "clock",
+            "operation": "GET /stock/products/{productId}/entries",
+            "path": "$[*].row_created_timestamp",
+            "scenarios": 7
+          },
+          {
+            "id": "r-7df2de61",
+            "kind": "clock",
+            "operation": "GET /stock/bookings/{bookingId}",
+            "path": "$.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-511c9c08",
+            "kind": "clock",
+            "operation": "GET /chores",
+            "path": "$[*].next_estimated_execution_time",
+            "scenarios": 7
+          },
+          {
+            "id": "r-ffd90da2",
+            "kind": "clock",
+            "operation": "GET /chores/{choreId}",
+            "path": "$.chore.row_created_timestamp",
+            "scenarios": 2
+          },
+          {
+            "id": "r-bf67dfca",
+            "kind": "clock",
+            "operation": "GET /chores/{choreId}",
+            "path": "$.chore.start_date",
+            "scenarios": 2
+          },
+          {
+            "id": "r-a703de27",
+            "kind": "clock",
+            "operation": "GET /chores/{choreId}",
+            "path": "$.next_estimated_execution_time",
+            "scenarios": 2
+          },
+          {
+            "id": "r-a68dea52",
+            "kind": "clock",
+            "operation": "GET /batteries",
+            "path": "$[*].battery.row_created_timestamp",
+            "scenarios": 1
+          },
+          {
+            "id": "r-02273182",
+            "kind": "clock",
+            "operation": "GET /batteries/{batteryId}",
+            "path": "$.battery.row_created_timestamp",
+            "scenarios": 2
+          },
+          {
+            "id": "r-65356e7f",
+            "kind": "clock",
+            "operation": "GET /tasks",
+            "path": "$[*].row_created_timestamp",
+            "scenarios": 6
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 24,
+          "detected": 22,
+          "inconclusive": 0,
+          "masked": 2,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 6,
+          "routes": 15,
+          "aimed_at_identifiers_and_times": {
+            "injected": 4,
+            "detected": 4,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/calendar/ical/sharing-link",
+              "kind": "value_change",
+              "field": "$.url",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/calendar/ical/sharing-link",
+              "kind": "type_change",
+              "field": "$.url",
+              "outcome": "masked"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 12,
+          "mappings": 1,
+          "paired_correctly": 1,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        }
+      },
+      "routes_answering_json": 27,
+      "identity_truth": {
+        "known_pairs": 12
+      },
+      "credentials": {
+        "wrong": [
+          {
+            "which": "both",
+            "stopped": true,
+            "rejected": [
+              "baseline",
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "both environments reject the credentials (asked: GET /api/user, GET /api/stock, GET /api/tasks). No scenario was run. Check `auth` under `environments` for each environment; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          },
+          {
+            "which": "candidate",
+            "stopped": true,
+            "rejected": [
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "the candidate environment rejects the credentials (asked: GET /api/user, GET /api/stock, GET /api/tasks). No scenario was run. Check `auth` under `environments` for the candidate; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          }
+        ],
+        "working_runs": 20,
+        "working_runs_stopped": 0
+      },
+      "stand_in": {
+        "json": {
+          "scenarios": 282,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 282,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 20,
+        "accept_commands": 1,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-a68dea52\n  kind: clock\n  operation: GET /batteries\n  path: $[*].battery.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-02273182\n  kind: clock\n  operation: GET /batteries/{batteryId}\n  path: $.battery.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-511c9c08\n  kind: clock\n  operation: GET /chores\n  path: $[*].next_estimated_execution_time\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-ffd90da2\n  kind: clock\n  operation: GET /chores/{choreId}\n  path: $.chore.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-bf67dfca\n  kind: clock\n  operation: GET /chores/{choreId}\n  path: $.chore.start_date\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-a703de27\n  kind: clock\n  operation: GET /chores/{choreId}\n  path: $.next_estimated_execution_time\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-331b7007\n  kind: clock\n  operation: GET /stock\n  path: $[*].product.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-7df2de61\n  kind: clock\n  operation: GET /stock/bookings/{bookingId}\n  path: $.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-d0e983e8\n  kind: clock\n  operation: GET /stock/entry/{entryId}\n  path: $.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-86510884\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.default_quantity_unit_consume.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-f3d2b632\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.default_quantity_unit_purchase.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-20a87f10\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.location.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-722912e7\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.product.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-7bb18fd3\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.quantity_unit_price.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-6191a171\n  kind: clock\n  operation: GET /stock/products/{productId}\n  path: $.quantity_unit_stock.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-34a34ffb\n  kind: clock\n  operation: GET /stock/products/{productId}/entries\n  path: $[*].row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-d99efe7c\n  kind: clock\n  operation: GET /stock/volatile\n  path: $.missing_products[*].product.row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-65356e7f\n  kind: clock\n  operation: GET /tasks\n  path: $[*].row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-b6391057\n  kind: clock\n  operation: GET /user\n  path: $[*].row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-8bd37900\n  kind: clock\n  operation: GET /users\n  path: $[*].row_created_timestamp\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n"
+      },
+      "with_rules": {
+        "runs": 20,
+        "scenarios": 282,
+        "requests": 954,
+        "stopped_by_preflight": 0,
+        "unchanged": 279,
+        "matched": {
+          "success": 141,
+          "expected_error": 23,
+          "unsettled_error": 52,
+          "unexpected_error": 63
+        },
+        "equivalence": {
+          "observed": 251,
+          "verified": 0,
+          "approved": 28
+        },
+        "inconclusive": 2,
+        "inconclusive_by_reason": {
+          "identity_unresolved": 1,
+          "nondeterministic": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 1,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /calendar/ical/sharing-link#valid"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 3,
+        "read_operations_with_scenarios": 41,
+        "read_operations_reached_on_success": 27,
+        "seconds_median": 3.88,
+        "seconds_max": 7.78,
+        "peak_memory_mb": 22.7,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "identity": 9,
+          "approved": {
+            "r-02273182": 2,
+            "r-20a87f10": 1,
+            "r-34a34ffb": 7,
+            "r-511c9c08": 7,
+            "r-6191a171": 1,
+            "r-722912e7": 1,
+            "r-7bb18fd3": 1,
+            "r-7df2de61": 1,
+            "r-86510884": 1,
+            "r-8bd37900": 6,
+            "r-a68dea52": 1,
+            "r-a703de27": 2,
+            "r-b6391057": 1,
+            "r-bf67dfca": 2,
+            "r-d0e983e8": 1,
+            "r-f3d2b632": 1,
+            "r-ffd90da2": 2
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-a68dea52",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-02273182",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-511c9c08",
+            "kind": "clock",
+            "applied": 7
+          },
+          {
+            "id": "r-ffd90da2",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-bf67dfca",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-a703de27",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-331b7007",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-7df2de61",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-d0e983e8",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-86510884",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-f3d2b632",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-20a87f10",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-722912e7",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-7bb18fd3",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-6191a171",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-34a34ffb",
+            "kind": "clock",
+            "applied": 7
+          },
+          {
+            "id": "r-d99efe7c",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-65356e7f",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-b6391057",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-8bd37900",
+            "kind": "clock",
+            "applied": 6
+          }
+        ],
+        "faults": {
+          "injected": 24,
+          "detected": 22,
+          "inconclusive": 0,
+          "masked": 2,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 6,
+          "routes": 15,
+          "aimed_at_identifiers_and_times": {
+            "injected": 4,
+            "detected": 4,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/calendar/ical/sharing-link",
+              "kind": "value_change",
+              "field": "$.url",
+              "outcome": "masked"
+            },
+            {
+              "route": "GET /api/calendar/ical/sharing-link",
+              "kind": "type_change",
+              "field": "$.url",
+              "outcome": "masked"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 12,
+          "mappings": 1,
+          "paired_correctly": 1,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        },
+        "planted": {
+          "injected": 28,
+          "detected": 28,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 28,
+          "not_applicable": 0,
+          "routes": 7,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 28,
+            "detected": 28,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "secrets": {
+        "planted": 3,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    },
+    {
+      "name": "ctfd",
+      "what": "CTFd (Python/Flask-RESTX, Swagger 2 at /api/v1/swagger.json, a token per installation obtained by signing in and accepted only with Content-Type: application/json, public and protected routes). Read-only",
+      "onboarding": {
+        "commands": [
+          "parity init",
+          "parity compare"
+        ],
+        "lines_by_hand": 5,
+        "notes": [
+          "a token per installation and the content type CTFd insists on, written by hand; reads only"
+        ],
+        "description_found": "Swagger 2 at /api/v1/swagger.json, 137 operations",
+        "found_operations": 137,
+        "reference_operations": 137,
+        "reference_read_operations": 74,
+        "served_description": true
+      },
+      "default": {
+        "runs": 20,
+        "scenarios": 446,
+        "requests": 1463,
+        "stopped_by_preflight": 0,
+        "unchanged": 409,
+        "matched": {
+          "success": 273,
+          "expected_error": 93,
+          "unsettled_error": 19,
+          "unexpected_error": 24
+        },
+        "equivalence": {
+          "observed": 409,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 32,
+        "inconclusive_by_reason": {
+          "rule_needed": 13,
+          "prerequisite_missing": 12,
+          "nondeterministic": 6,
+          "auth_rejected": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 5,
+        "of_which_carry_a_proposal": 2,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /api/v1/configs#valid",
+          "openapi:GET /api/v1/configs#empty:query.q",
+          "openapi:GET /api/v1/configs#invalid_type:query.q",
+          "openapi:GET /api/v1/tokens/{token_id}#valid",
+          "openapi:GET /api/v1/tokens/{token_id}#valid:random-1"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 48,
+        "seconds_median": 5.33,
+        "seconds_max": 7.31,
+        "peak_memory_mb": 27.7,
+        "normalized": {},
+        "proposals": [
+          {
+            "id": "r-a54f6a96",
+            "kind": "clock",
+            "operation": "GET /api/v1/awards",
+            "path": "$.data[*].date",
+            "scenarios": 3
+          },
+          {
+            "id": "r-b61e5737",
+            "kind": "clock",
+            "operation": "GET /api/v1/awards/{award_id}",
+            "path": "$.data.date",
+            "scenarios": 2
+          },
+          {
+            "id": "r-adc73a70",
+            "kind": "clock",
+            "operation": "GET /api/v1/scoreboard/top/{count}",
+            "path": "$.data['1'].solves[*].date",
+            "scenarios": 4
+          },
+          {
+            "id": "r-82cbf0f8",
+            "kind": "clock",
+            "operation": "GET /api/v1/tokens/{token_id}",
+            "path": "$.data.created",
+            "scenarios": 2
+          },
+          {
+            "id": "r-d008c80c",
+            "kind": "clock",
+            "operation": "GET /api/v1/users/{user_id}",
+            "path": "$.data.created",
+            "scenarios": 2
+          },
+          {
+            "id": "r-fc61e374",
+            "kind": "clock",
+            "operation": "GET /api/v1/users/{user_id}/awards",
+            "path": "$.data[*].date",
+            "scenarios": 2
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 22,
+          "detected": 22,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 8,
+          "routes": 17,
+          "aimed_at_identifiers_and_times": {
+            "injected": 5,
+            "detected": 5,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "routes_answering_json": 62,
+      "credentials": {
+        "wrong": [
+          {
+            "which": "both",
+            "stopped": true,
+            "rejected": [
+              "baseline",
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "both environments reject the credentials (asked: GET /api/v1/tags, GET /api/v1/files, GET /api/v1/flags). No scenario was run. Check `auth` under `environments` for each environment; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          },
+          {
+            "which": "candidate",
+            "stopped": true,
+            "rejected": [
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "the candidate environment rejects the credentials (asked: GET /api/v1/tags, GET /api/v1/files). No scenario was run. Check `auth` under `environments` for the candidate; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          }
+        ],
+        "working_runs": 20,
+        "working_runs_stopped": 0
+      },
+      "stand_in": {
+        "json": {
+          "scenarios": 446,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 446,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 6,
+        "accept_commands": 1,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-a54f6a96\n  kind: clock\n  operation: GET /api/v1/awards\n  path: $.data[*].date\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-b61e5737\n  kind: clock\n  operation: GET /api/v1/awards/{award_id}\n  path: $.data.date\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-adc73a70\n  kind: clock\n  operation: GET /api/v1/scoreboard/top/{count}\n  path: $.data['1'].solves[*].date\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-82cbf0f8\n  kind: clock\n  operation: GET /api/v1/tokens/{token_id}\n  path: $.data.created\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-d008c80c\n  kind: clock\n  operation: GET /api/v1/users/{user_id}\n  path: $.data.created\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-fc61e374\n  kind: clock\n  operation: GET /api/v1/users/{user_id}/awards\n  path: $.data[*].date\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n"
+      },
+      "with_rules": {
+        "runs": 20,
+        "scenarios": 446,
+        "requests": 1437,
+        "stopped_by_preflight": 0,
+        "unchanged": 422,
+        "matched": {
+          "success": 286,
+          "expected_error": 93,
+          "unsettled_error": 19,
+          "unexpected_error": 24
+        },
+        "equivalence": {
+          "observed": 409,
+          "verified": 0,
+          "approved": 13
+        },
+        "inconclusive": 19,
+        "inconclusive_by_reason": {
+          "prerequisite_missing": 12,
+          "nondeterministic": 6,
+          "auth_rejected": 1
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 5,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "openapi:GET /api/v1/configs#valid",
+          "openapi:GET /api/v1/configs#empty:query.q",
+          "openapi:GET /api/v1/configs#invalid_type:query.q",
+          "openapi:GET /api/v1/tokens/{token_id}#valid",
+          "openapi:GET /api/v1/tokens/{token_id}#valid:random-1"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 74,
+        "read_operations_reached_on_success": 52,
+        "seconds_median": 3.71,
+        "seconds_max": 8.19,
+        "peak_memory_mb": 27.1,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "approved": {
+            "r-82cbf0f8": 2,
+            "r-a54f6a96": 3,
+            "r-adc73a70": 4,
+            "r-b61e5737": 2,
+            "r-d008c80c": 2,
+            "r-fc61e374": 2
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-a54f6a96",
+            "kind": "clock",
+            "applied": 3
+          },
+          {
+            "id": "r-b61e5737",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-adc73a70",
+            "kind": "clock",
+            "applied": 4
+          },
+          {
+            "id": "r-82cbf0f8",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-d008c80c",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-fc61e374",
+            "kind": "clock",
+            "applied": 2
+          }
+        ],
+        "faults": {
+          "injected": 22,
+          "detected": 22,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 8,
+          "routes": 17,
+          "aimed_at_identifiers_and_times": {
+            "injected": 5,
+            "detected": 5,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        },
+        "planted": {
+          "injected": 20,
+          "detected": 16,
+          "inconclusive": 0,
+          "masked": 4,
+          "concealed": 0,
+          "drawn": 36,
+          "not_applicable": 16,
+          "routes": 5,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 20,
+            "detected": 16,
+            "inconclusive": 0,
+            "masked": 4,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/v1/tokens/1",
+              "kind": "null_field",
+              "field": "$.data.created",
+              "outcome": "masked",
+              "planted": "clock $.data.created"
+            },
+            {
+              "route": "GET /api/v1/tokens/1",
+              "kind": "type_change",
+              "field": "$.data.created",
+              "outcome": "masked",
+              "planted": "clock $.data.created"
+            },
+            {
+              "route": "GET /api/v1/tokens/1",
+              "kind": "drop_field",
+              "field": "$.data.created",
+              "outcome": "masked",
+              "planted": "clock $.data.created"
+            },
+            {
+              "route": "GET /api/v1/tokens/1",
+              "kind": "value_change",
+              "field": "$.data.description",
+              "outcome": "masked",
+              "planted": "beside clock $.data.created"
+            }
+          ]
+        }
+      },
+      "secrets": {
+        "planted": 4,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    },
+    {
+      "name": "traccar",
+      "what": "Traccar (Java/Jersey on Jetty, no description served, a bearer token per installation obtained by signing in, one public route). Twelve requests written by hand as curl commands; read-only",
+      "onboarding": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines_by_hand": 14,
+        "notes": [
+          "no description is served; twelve curl commands and a token per installation were written by hand"
+        ],
+        "description_found": "none",
+        "found_operations": 0,
+        "reference_operations": null,
+        "reference_read_operations": null,
+        "served_description": false
+      },
+      "default": {
+        "runs": 20,
+        "scenarios": 12,
+        "requests": 66,
+        "stopped_by_preflight": 0,
+        "unchanged": 12,
+        "matched": {
+          "success": 12,
+          "expected_error": 0,
+          "unsettled_error": 0,
+          "unexpected_error": 0
+        },
+        "equivalence": {
+          "observed": 12,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 1,
+        "read_operations_with_scenarios": 11,
+        "read_operations_reached_on_success": 11,
+        "seconds_median": 0.24,
+        "seconds_max": 0.91,
+        "peak_memory_mb": 13.1,
+        "normalized": {},
+        "proposals": [],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 23,
+          "detected": 23,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 7,
+          "routes": 11,
+          "aimed_at_identifiers_and_times": {
+            "injected": 5,
+            "detected": 5,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "routes_answering_json": 11,
+      "credentials": {
+        "wrong": [
+          {
+            "which": "both",
+            "stopped": true,
+            "rejected": [
+              "baseline",
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "both environments reject the credentials (asked: GET /api/users, GET /api/groups, GET /api/devices). No scenario was run. Check `auth` under `environments` for each environment; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          },
+          {
+            "which": "candidate",
+            "stopped": true,
+            "rejected": [
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "the candidate environment rejects the credentials (asked: GET /api/users, GET /api/groups). No scenario was run. Check `auth` under `environments` for the candidate; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          }
+        ],
+        "working_runs": 20,
+        "working_runs_stopped": 0
+      },
+      "stand_in": {
+        "json": {
+          "scenarios": 12,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 12,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 0,
+        "accept_commands": 0,
+        "file": null
+      },
+      "with_rules": {
+        "runs": 20,
+        "scenarios": 12,
+        "requests": 66,
+        "stopped_by_preflight": 0,
+        "unchanged": 12,
+        "matched": {
+          "success": 12,
+          "expected_error": 0,
+          "unsettled_error": 0,
+          "unexpected_error": 0
+        },
+        "equivalence": {
+          "observed": 12,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 0,
+        "inconclusive_by_reason": {},
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 0,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 0,
+        "changed_scenarios": [],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 11,
+        "read_operations_reached_on_success": 11,
+        "seconds_median": 0.13,
+        "seconds_max": 0.31,
+        "peak_memory_mb": 13,
+        "normalized": {},
+        "proposals": [],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 23,
+          "detected": 23,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 7,
+          "routes": 11,
+          "aimed_at_identifiers_and_times": {
+            "injected": 5,
+            "detected": 5,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        },
+        "planted": {
+          "injected": 0,
+          "detected": 0,
+          "inconclusive": 0,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 0,
+          "not_applicable": 0,
+          "routes": 0,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": []
+        }
+      },
+      "secrets": {
+        "planted": 3,
+        "outputs_searched": 12,
+        "leaks": []
+      }
+    },
+    {
+      "name": "planka",
+      "what": "Planka 1.26 (JavaScript/Sails.js over PostgreSQL, no description served, a bearer token per installation obtained by signing in, every identifier generated by the installation). Eleven requests written by hand as curl commands, with the baseline's identifiers; read-only",
+      "onboarding": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines_by_hand": 13,
+        "notes": [
+          "no description is served; eleven curl commands (with the baseline's identifiers) and a token per installation were written by hand"
+        ],
+        "description_found": "none",
+        "found_operations": 0,
+        "reference_operations": null,
+        "reference_read_operations": null,
+        "served_description": false
+      },
+      "default": {
+        "runs": 20,
+        "scenarios": 11,
+        "requests": 64,
+        "stopped_by_preflight": 0,
+        "unchanged": 2,
+        "matched": {
+          "success": 2,
+          "expected_error": 0,
+          "unsettled_error": 0,
+          "unexpected_error": 0
+        },
+        "equivalence": {
+          "observed": 2,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive": 6,
+        "inconclusive_by_reason": {
+          "identity_unresolved": 6
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 3,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "request:get-api-cards-1918805234776278032",
+          "request:get-api-cards-1918805234776278032-actions",
+          "request:get-api-cards-1918805235514475539"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 11,
+        "read_operations_reached_on_success": 2,
+        "seconds_median": 1.37,
+        "seconds_max": 2.17,
+        "peak_memory_mb": 13.1,
+        "normalized": {},
+        "proposals": [
+          {
+            "id": "r-17aba9b9",
+            "kind": "clock",
+            "operation": "GET /api/users/me",
+            "path": "$.item.createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-c68b613b",
+            "kind": "clock",
+            "operation": "GET /api/users",
+            "path": "$.items[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-29153a81",
+            "kind": "clock",
+            "operation": "GET /api/projects",
+            "path": "$.items[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-7cf68368",
+            "kind": "clock",
+            "operation": "GET /api/projects",
+            "path": "$.included.users[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-9da4ce74",
+            "kind": "clock",
+            "operation": "GET /api/projects",
+            "path": "$.included.projectManagers[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-7d3db7fa",
+            "kind": "clock",
+            "operation": "GET /api/projects",
+            "path": "$.included.boards[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-b28bfb51",
+            "kind": "clock",
+            "operation": "GET /api/projects",
+            "path": "$.included.boardMemberships[*].createdAt",
+            "scenarios": 1
+          },
+          {
+            "id": "r-73a0fd77",
+            "kind": "natural_key",
+            "operation": "GET /api/users",
+            "path": "",
+            "scenarios": 6
+          },
+          {
+            "id": "r-949558d5",
+            "kind": "natural_key",
+            "operation": "GET /api/projects",
+            "path": "",
+            "scenarios": 6
+          }
+        ],
+        "rules_in_force": [],
+        "faults": {
+          "injected": 24,
+          "detected": 10,
+          "inconclusive": 14,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 6,
+          "routes": 4,
+          "aimed_at_identifiers_and_times": {
+            "injected": 7,
+            "detected": 0,
+            "inconclusive": 7,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.projectManagers[0].projectId",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "shift_time",
+              "field": "$.item.createdAt",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "value_change",
+              "field": "$.item.language",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "shift_time",
+              "field": "$.item.createdAt",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "value_change",
+              "field": "$.item.deletedAt",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boards[1].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boardMemberships[0].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "drop_field",
+              "field": "$.item.email",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "value_change",
+              "field": "$.item.isRoleLocked",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boardMemberships[1].userId",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "value_change",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "fresh_identifier",
+              "field": "$.items[1].id",
+              "outcome": "inconclusive"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 27,
+          "mappings": 0,
+          "paired_correctly": 0,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        }
+      },
+      "routes_answering_json": 4,
+      "identity_truth": {
+        "known_pairs": 27
+      },
+      "credentials": {
+        "wrong": [
+          {
+            "which": "both",
+            "stopped": true,
+            "rejected": [
+              "baseline",
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "both environments reject the credentials (asked: GET /api/users, GET /api/projects, GET /api/users/me). No scenario was run. Check `auth` under `environments` for each environment; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          },
+          {
+            "which": "candidate",
+            "stopped": true,
+            "rejected": [
+              "candidate"
+            ],
+            "requests": 6,
+            "message": "the candidate environment rejects the credentials (asked: GET /api/users, GET /api/projects). No scenario was run. Check `auth` under `environments` for the candidate; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
+            "scenarios_run": 0
+          }
+        ],
+        "working_runs": 20,
+        "working_runs_stopped": 0
+      },
+      "stand_in": {
+        "json": {
+          "scenarios": 11,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        },
+        "html": {
+          "scenarios": 11,
+          "unchanged_on_success": 0,
+          "baseline_answer_is_itself_empty": 0,
+          "names": [],
+          "stopped": false
+        }
+      },
+      "rules": {
+        "accepted": 12,
+        "accept_commands": 2,
+        "file": "# Comparison rules approved for this project. Each one replaces \"the two values must be\n# equal\" at one location of one operation by a weaker requirement that is still checked.\n# Written by `parity rules accept`; review with `parity rules`, remove with `parity rules remove`.\n# Reference: https://parity.x1991labs.com/docs/rules\nversion: 1\nrules:\n- id: r-949558d5\n  kind: natural_key\n  operation: GET /api/projects\n  resource: projects.boards\n  key:\n  - name\n  evidence: '`name` is present on all 2 resources listed in the baseline and all 2 in the candidate, is unique in both, and has the same value for 2 whose identifiers differ.'\n  decided: 2026-11-29\n- id: r-b28bfb51\n  kind: clock\n  operation: GET /api/projects\n  path: $.included.boardMemberships[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-7d3db7fa\n  kind: clock\n  operation: GET /api/projects\n  path: $.included.boards[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-9da4ce74\n  kind: clock\n  operation: GET /api/projects\n  path: $.included.projectManagers[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-7cf68368\n  kind: clock\n  operation: GET /api/projects\n  path: $.included.users[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-29153a81\n  kind: clock\n  operation: GET /api/projects\n  path: $.items[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-8702d258\n  kind: clock\n  operation: GET /api/projects/1918805230397424644\n  path: $.included.projectManagers[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-74e35c4e\n  kind: clock\n  operation: GET /api/projects/1918805230397424644\n  path: $.included.users[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-fb7129b9\n  kind: clock\n  operation: GET /api/projects/1918805230397424644\n  path: $.item.createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-73a0fd77\n  kind: natural_key\n  operation: GET /api/users\n  resource: users\n  key:\n  - email\n  evidence: '`email` is present on all 2 resources listed in the baseline and all 2 in the candidate, is unique in both, and has the same value for 2 whose identifiers differ.'\n  decided: 2026-11-29\n- id: r-c68b613b\n  kind: clock\n  operation: GET /api/users\n  path: $.items[*].createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n- id: r-17aba9b9\n  kind: clock\n  operation: GET /api/users/me\n  path: $.item.createdAt\n  seconds: 60\n  evidence: Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\n  decided: 2026-11-29\n"
+      },
+      "with_rules": {
+        "runs": 20,
+        "scenarios": 11,
+        "requests": 69,
+        "stopped_by_preflight": 0,
+        "unchanged": 3,
+        "matched": {
+          "success": 3,
+          "expected_error": 0,
+          "unsettled_error": 0,
+          "unexpected_error": 0
+        },
+        "equivalence": {
+          "observed": 2,
+          "verified": 0,
+          "approved": 1
+        },
+        "inconclusive": 5,
+        "inconclusive_by_reason": {
+          "nondeterministic": 1,
+          "identity_unresolved": 4
+        },
+        "errors": 0,
+        "skipped": 0,
+        "scenarios_changed_in_any_run": 3,
+        "of_which_carry_a_proposal": 0,
+        "runs_reporting_a_change": 20,
+        "changed_scenarios": [
+          "request:get-api-cards-1918805234776278032",
+          "request:get-api-cards-1918805234776278032-actions",
+          "request:get-api-cards-1918805235514475539"
+        ],
+        "unstable_scenarios": [],
+        "unstable": 0,
+        "stochastic_identified": 0,
+        "read_operations_with_scenarios": 11,
+        "read_operations_reached_on_success": 3,
+        "seconds_median": 0.61,
+        "seconds_max": 1.09,
+        "peak_memory_mb": 13.3,
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "identity": 11,
+          "approved": {
+            "r-17aba9b9": 1,
+            "r-29153a81": 1,
+            "r-74e35c4e": 1,
+            "r-7cf68368": 1,
+            "r-8702d258": 1,
+            "r-9da4ce74": 1,
+            "r-c68b613b": 2,
+            "r-fb7129b9": 1
+          }
+        },
+        "proposals": [],
+        "rules_in_force": [
+          {
+            "id": "r-949558d5",
+            "kind": "natural_key",
+            "applied": 9
+          },
+          {
+            "id": "r-b28bfb51",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-7d3db7fa",
+            "kind": "clock",
+            "applied": 0
+          },
+          {
+            "id": "r-9da4ce74",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-7cf68368",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-29153a81",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-8702d258",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-74e35c4e",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-fb7129b9",
+            "kind": "clock",
+            "applied": 1
+          },
+          {
+            "id": "r-73a0fd77",
+            "kind": "natural_key",
+            "applied": 7
+          },
+          {
+            "id": "r-c68b613b",
+            "kind": "clock",
+            "applied": 2
+          },
+          {
+            "id": "r-17aba9b9",
+            "kind": "clock",
+            "applied": 1
+          }
+        ],
+        "faults": {
+          "injected": 24,
+          "detected": 14,
+          "inconclusive": 10,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 30,
+          "not_applicable": 6,
+          "routes": 4,
+          "aimed_at_identifiers_and_times": {
+            "injected": 7,
+            "detected": 0,
+            "inconclusive": 7,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.projectManagers[0].projectId",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "shift_time",
+              "field": "$.item.createdAt",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users/me",
+              "kind": "shift_time",
+              "field": "$.item.createdAt",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boards[1].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boardMemberships[0].id",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "swap_reference",
+              "field": "$.included.boardMemberships[1].userId",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "value_change",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.items[0].name",
+              "outcome": "inconclusive"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "fresh_identifier",
+              "field": "$.items[1].id",
+              "outcome": "inconclusive"
+            }
+          ]
+        },
+        "identity": {
+          "known_pairs": 27,
+          "mappings": 3,
+          "paired_correctly": 3,
+          "paired_wrongly": 0,
+          "beyond_what_the_rig_knows": 0
+        },
+        "planted": {
+          "injected": 28,
+          "detected": 10,
+          "inconclusive": 18,
+          "masked": 0,
+          "concealed": 0,
+          "drawn": 28,
+          "not_applicable": 0,
+          "routes": 3,
+          "aimed_at_identifiers_and_times": {
+            "injected": 0,
+            "detected": 0,
+            "inconclusive": 0,
+            "masked": 0,
+            "concealed": 0
+          },
+          "planted_at_rules": {
+            "injected": 28,
+            "detected": 10,
+            "inconclusive": 18,
+            "masked": 0,
+            "concealed": 0
+          },
+          "not_detected": [
+            {
+              "route": "GET /api/projects",
+              "kind": "null_field",
+              "field": "$.included.boardMemberships[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boardMemberships[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "type_change",
+              "field": "$.included.boardMemberships[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boardMemberships[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.included.boardMemberships[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boardMemberships[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "value_change",
+              "field": "$.included.boardMemberships[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.included.boardMemberships[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "null_field",
+              "field": "$.included.boards[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boards[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "type_change",
+              "field": "$.included.boards[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boards[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.included.boards[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.boards[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "value_change",
+              "field": "$.included.boards[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.included.boards[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "null_field",
+              "field": "$.included.projectManagers[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.projectManagers[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "type_change",
+              "field": "$.included.projectManagers[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.projectManagers[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "drop_field",
+              "field": "$.included.projectManagers[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.included.projectManagers[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "value_change",
+              "field": "$.included.projectManagers[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.included.projectManagers[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "value_change",
+              "field": "$.included.users[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.included.users[*].createdAt"
+            },
+            {
+              "route": "GET /api/projects",
+              "kind": "value_change",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].createdAt"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "null_field",
+              "field": "$.items[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.items[*].createdAt"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "type_change",
+              "field": "$.items[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.items[*].createdAt"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "drop_field",
+              "field": "$.items[0].createdAt",
+              "outcome": "inconclusive",
+              "planted": "clock $.items[*].createdAt"
+            },
+            {
+              "route": "GET /api/users",
+              "kind": "value_change",
+              "field": "$.items[0].id",
+              "outcome": "inconclusive",
+              "planted": "beside clock $.items[*].createdAt"
+            }
+          ]
+        }
+      },
+      "secrets": {
+        "planted": 5,
+        "outputs_searched": 13,
+        "leaks": []
+      }
+    }
+  ]
+}

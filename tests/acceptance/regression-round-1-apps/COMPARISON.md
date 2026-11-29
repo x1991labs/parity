@@ -1,0 +1,645 @@
+This compares regression checks on applications that have already met the engine with the round that exposed them: a before-and-after comparison, never independent validation.
+
+# Round 1 and the later engines, side by side
+
+Written by `compare.sh` (`compare.mjs`) from the results and the kept reports; nothing is measured here. How the fault draws are rebuilt and checked is in `README.md`.
+
+Engines: round 1 (95de69f) = rig checkout 303d750, last engine commit 95de69f, binary built 2026-11-28T23:21:11.330Z; 781b38c = rig checkout 8f123f0, last engine commit 781b38c, binary built 2026-11-29T00:42:59.446Z.
+Settings: round 1 (95de69f): 20 identical runs, 30 fault draws, seed 7; 781b38c: 20 identical runs, 30 fault draws, seed 7.
+
+
+### mailpit
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 68 | 68 |
+| Requests in the first default run | 274 | 258 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 11 of 68 | 1 of 68 |
+| S1: of those, carrying a proposal | 10 of 11 | 0 of 1 |
+| Identical default runs reporting a change, of runs | 20 of 20 | 20 of 20 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 0 of 68 | 10 of 68 (identity_unresolved 10) |
+| Unchanged in the first run, of scenarios (of which on success) | 57 of 68 (13) | 57 of 68 (13) |
+| Rules proposed in the first run | 1 (clock 1) | 1 (clock 1) |
+| Rules accepted (accept commands) | 1 (1) | 1 (1) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 20 of 20 | 20 of 20 |
+| Scenarios changed in any run after accepting rules, of scenarios | 11 of 68 | 1 of 68 |
+| Inconclusive after accepting rules, first run, of scenarios | 0 of 68 | 10 of 68 |
+| Fault draws; had something to act on (injected) | 30; 23 (on 5 of 5 routes) | 30; 23 (on 5 of 5 routes) |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 12 / 0 / 11 / 0 of 23 | 12 / 4 / 7 / 0 of 23 |
+| … of which aimed at identifiers and times | 0 / 0 / 4 / 0 of 4 | 0 / 4 / 0 / 0 of 4 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 12 / 0 / 11 / 0 of 23 | 12 / 4 / 7 / 0 of 23 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 0 / 0 / 4 / 0 of 4 | 0 / 4 / 0 / 0 of 4 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 136 | 0 of 136 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | 0; 0 of 12 | 0; 0 of 12 |
+| Pairs applied: default; after accepting rules | 0; 0 | 0; 0 |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 136 | 0 of 136 |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 1; 13 | 0; 1; 13 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 1 of 1 | 1 of 1 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 40 | 0 of 40 |
+| S4: read operations answered successfully, of read operations in the served description | 4 of 17 | 4 of 17 |
+| S5: commands; hand-written lines to onboard | 3; 4 (description not found by `init`) | 3; 4 (description not found by `init`) |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | 0.05 s; 0.77 s; 17.2 MB | 0.1 s; 1.34 s; 17.8 MB |
+| S6: the same, after accepting rules | 0.04 s; 0.06 s; 17.1 MB | 0.06 s; 0.09 s; 17.3 MB |
+
+### grocy
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 282 | 282 |
+| Requests in the first default run | 1041 | 1038 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 44 of 282 | 1 of 282 |
+| S1: of those, carrying a proposal | 0 of 44 | 0 of 1 |
+| Identical default runs reporting a change, of runs | 20 of 20 | 20 of 20 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 2 of 282 (nondeterministic 2) | 45 of 282 (rule_needed 42, identity_unresolved 1, nondeterministic 2) |
+| Unchanged in the first run, of scenarios (of which on success) | 236 of 282 (98) | 236 of 282 (98) |
+| Rules proposed in the first run | 1 (volatile 1) | 20 (clock 20) |
+| Rules accepted (accept commands) | 1 (1) | 20 (1) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 20 of 20 | 20 of 20 |
+| Scenarios changed in any run after accepting rules, of scenarios | 44 of 282 | 1 of 282 |
+| Inconclusive after accepting rules, first run, of scenarios | 1 of 282 | 2 of 282 |
+| Fault draws; had something to act on (injected) | 30; 24 (on 15 of 27 routes) | 30; 24 (on 15 of 27 routes) |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 10 / 0 / 14 / 0 of 24 | 22 / 0 / 2 / 0 of 24 |
+| … of which aimed at identifiers and times | 1 / 0 / 3 / 0 of 4 | 4 / 0 / 0 / 0 of 4 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 10 / 0 / 14 / 0 of 24 | 22 / 0 / 2 / 0 of 24 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 0 / 0 / 0 / 0 of 0 | 28 / 0 / 0 / 0 of 28 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 564 | 0 of 564 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | 0; 0 of 12 | 0; 1 of 12 |
+| Pairs applied: default; after accepting rules | 0; 0 | 1; 1 |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 564 (+1 alternating only with "inconclusive: varies") | 0 of 564 (+5 alternating only with "inconclusive: varies") |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 3; 13 | 0; 3; 13 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 2 of 2 | 2 of 2 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 40 | 0 of 40 |
+| S4: read operations answered successfully, of read operations in the served description | 21 of 41 | 21 of 41 |
+| S5: commands; hand-written lines to onboard | 3; 4 (description not found by `init`) | 3; 4 (description not found by `init`) |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | 3.26 s; 5.2 s; 23.4 MB | 3.9 s; 6.51 s; 23.7 MB |
+| S6: the same, after accepting rules | 3.17 s; 3.4 s; 23.4 MB | 3.88 s; 7.78 s; 22.7 MB |
+
+### ctfd
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 446 | 446 |
+| Requests in the first default run | 1499 | 1463 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 5 of 446 | 5 of 446 |
+| S1: of those, carrying a proposal | 2 of 5 | 2 of 5 |
+| Identical default runs reporting a change, of runs | 20 of 20 | 20 of 20 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 20 of 446 (rule_needed 13, nondeterministic 6, auth_rejected 1) | 32 of 446 (rule_needed 13, prerequisite_missing 12, nondeterministic 6, auth_rejected 1) |
+| Unchanged in the first run, of scenarios (of which on success) | 421 of 446 (273) | 409 of 446 (273) |
+| Rules proposed in the first run | 9 (clock 6, volatile 3) | 6 (clock 6) |
+| Rules accepted (accept commands) | 9 (1) | 6 (1) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 20 of 20 | 20 of 20 |
+| Scenarios changed in any run after accepting rules, of scenarios | 5 of 446 | 5 of 446 |
+| Inconclusive after accepting rules, first run, of scenarios | 7 of 446 | 19 of 446 |
+| Fault draws; had something to act on (injected) | 30; 22 (on 17 of 62 routes) | 30; 22 (on 17 of 62 routes) |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 22 / 0 / 0 / 0 of 22 | 22 / 0 / 0 / 0 of 22 |
+| … of which aimed at identifiers and times | 5 / 0 / 0 / 0 of 5 | 5 / 0 / 0 / 0 of 5 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 18 / 0 / 0 / 4 of 22 | 22 / 0 / 0 / 0 of 22 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 15 / 0 / 4 / 17 of 36 | 16 / 0 / 4 / 0 of 20 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 892 | 0 of 892 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | not judged (same identifiers on both copies) | not judged (same identifiers on both copies) |
+| Pairs applied: default; after accepting rules | n/a | n/a |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 892 | 0 of 892 |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 4; 13 | 0; 4; 13 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 2 of 2 | 2 of 2 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 40 | 0 of 40 |
+| S4: read operations answered successfully, of read operations in the served description | 48 of 74 | 48 of 74 |
+| S5: commands; hand-written lines to onboard | 2; 5 | 2; 5 |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | 2.62 s; 7.72 s; 27.8 MB | 5.33 s; 7.31 s; 27.7 MB |
+| S6: the same, after accepting rules | 2.22 s; 2.65 s; 27.7 MB | 3.71 s; 8.19 s; 27.1 MB |
+
+### traccar
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 12 | 12 |
+| Requests in the first default run | 66 | 66 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 0 of 12 | 0 of 12 |
+| S1: of those, carrying a proposal | 0 of 0 | 0 of 0 |
+| Identical default runs reporting a change, of runs | 0 of 20 | 0 of 20 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 0 of 12 | 0 of 12 |
+| Unchanged in the first run, of scenarios (of which on success) | 12 of 12 (12) | 12 of 12 (12) |
+| Rules proposed in the first run | 0 | 0 |
+| Rules accepted (accept commands) | 0 (0) | 0 (0) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 0 of 20 | 0 of 20 |
+| Scenarios changed in any run after accepting rules, of scenarios | 0 of 12 | 0 of 12 |
+| Inconclusive after accepting rules, first run, of scenarios | 0 of 12 | 0 of 12 |
+| Fault draws; had something to act on (injected) | 30; 23 (on 11 of 11 routes) | 30; 23 (on 11 of 11 routes) |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 23 / 0 / 0 / 0 of 23 | 23 / 0 / 0 / 0 of 23 |
+| … of which aimed at identifiers and times | 5 / 0 / 0 / 0 of 5 | 5 / 0 / 0 / 0 of 5 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 23 / 0 / 0 / 0 of 23 | 23 / 0 / 0 / 0 of 23 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 0 / 0 / 0 / 0 of 0 | 0 / 0 / 0 / 0 of 0 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 24 | 0 of 24 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | not judged (same identifiers on both copies) | not judged (same identifiers on both copies) |
+| Pairs applied: default; after accepting rules | n/a | n/a |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 24 | 0 of 24 (+1 alternating only with "inconclusive: varies") |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 3; 12 | 0; 3; 12 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 0 of 2 (not stopped: both, 12 scenarios ran; candidate, 12 scenarios ran) | 2 of 2 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 40 | 0 of 40 |
+| S4: read operations answered successfully, of read operations in the served description | no description served (11 of 11 hand-written reads) | no description served (11 of 11 hand-written reads) |
+| S5: commands; hand-written lines to onboard | 3; 14 | 3; 14 |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | 0.1 s; 0.18 s; 13 MB | 0.24 s; 0.91 s; 13.1 MB |
+| S6: the same, after accepting rules | 0.05 s; 0.05 s; 13 MB | 0.13 s; 0.31 s; 13 MB |
+
+### planka
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 11 | 11 |
+| Requests in the first default run | 79 | 64 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 6 of 11 | 3 of 11 |
+| S1: of those, carrying a proposal | 0 of 6 | 0 of 3 |
+| Identical default runs reporting a change, of runs | 20 of 20 | 20 of 20 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 3 of 11 (identity_unresolved 3) | 6 of 11 (identity_unresolved 6) |
+| Unchanged in the first run, of scenarios (of which on success) | 2 of 11 (2) | 2 of 11 (2) |
+| Rules proposed in the first run | 9 (clock 7, natural_key 2) | 9 (clock 7, natural_key 2) |
+| Rules accepted (accept commands) | 9 (1) | 12 (2) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 20 of 20 | 20 of 20 |
+| Scenarios changed in any run after accepting rules, of scenarios | 6 of 11 | 3 of 11 |
+| Inconclusive after accepting rules, first run, of scenarios | 2 of 11 | 5 of 11 |
+| Fault draws; had something to act on (injected) | 30; 24 (on 4 of 4 routes) | 30; 24 (on 4 of 4 routes) |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 10 / 14 / 0 / 0 of 24 | 10 / 14 / 0 / 0 of 24 |
+| … of which aimed at identifiers and times | 0 / 7 / 0 / 0 of 7 | 0 / 7 / 0 / 0 of 7 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 14 / 10 / 0 / 0 of 24 | 14 / 10 / 0 / 0 of 24 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 10 / 18 / 0 / 0 of 28 | 10 / 18 / 0 / 0 of 28 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 22 | 0 of 22 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | 0; 3 of 27 | 0; 3 of 27 |
+| Pairs applied: default; after accepting rules | 0; 3 | 0; 3 |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 22 | 0 of 22 |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 5; 13 | 0; 5; 13 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 0 of 2 (not stopped: both, 11 scenarios ran; candidate, 11 scenarios ran) | 2 of 2 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 40 | 0 of 40 |
+| S4: read operations answered successfully, of read operations in the served description | no description served (2 of 11 hand-written reads) | no description served (2 of 11 hand-written reads) |
+| S5: commands; hand-written lines to onboard | 3; 13 | 3; 13 |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | 0.17 s; 0.36 s; 13.8 MB | 1.37 s; 2.17 s; 13.1 MB |
+| S6: the same, after accepting rules | 0.14 s; 0.17 s; 13.8 MB | 0.61 s; 1.09 s; 13.3 MB |
+
+### Total of 5 applications (mailpit, grocy, ctfd, traccar, planka)
+
+| Measure | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| Scenarios generated | 819 | 819 |
+| Requests in the first default run | 2959 | 2889 |
+| S1: scenarios reported changed between identical copies, no rule accepted (any of 20 runs), of scenarios | 66 of 819 | 10 of 819 |
+| S1: of those, carrying a proposal | 12 of 66 | 2 of 10 |
+| Identical default runs reporting a change, of runs | 80 of 100 | 80 of 100 |
+| Inconclusive scenarios in the first run, of scenarios (by reason) | 25 of 819 | 93 of 819 |
+| Unchanged in the first run, of scenarios (of which on success) | 728 of 819 (398) | 716 of 819 (398) |
+| Rules proposed in the first run | 20 | 36 |
+| Rules accepted (accept commands) | 20 (4) | 39 (5) |
+| S2: identical runs still reporting a change after accepting the proposed rules, of runs | 80 of 100 | 80 of 100 |
+| Scenarios changed in any run after accepting rules, of scenarios | 66 of 819 | 10 of 819 |
+| Inconclusive after accepting rules, first run, of scenarios | 10 of 819 | 36 of 819 |
+| Fault draws; had something to act on (injected) | 150; 116 | 150; 116 |
+| S3/H1 default configuration: detected / inconclusive / masked / concealed of injected | 77 / 14 / 25 / 0 of 116 | 89 / 18 / 9 / 0 of 116 |
+| … of which aimed at identifiers and times | 11 / 7 / 7 / 0 of 25 | 14 / 11 / 0 / 0 of 25 |
+| H1 after accepting rules, same faults: detected / inconclusive / masked / concealed of injected | 77 / 10 / 25 / 4 of 116 | 93 / 14 / 9 / 0 of 116 |
+| H1 planted at and beside rules: detected / inconclusive / masked / concealed of injected | 25 / 18 / 8 / 17 of 68 | 54 / 22 / 4 / 0 of 80 |
+| H2: unchanged on success against the stand-in candidate (`{}` + web page), of scenarios run | 0 of 1638 | 0 of 1638 |
+| H3: wrong pairs; pairs judged, of pairs the rig knows | 0; 3 of 51 | 0; 4 of 51 |
+| Pairs applied: default; after accepting rules | 0; 3 | 1; 4 |
+| H4: scenarios whose outcome differed between the 20 identical runs (default + with rules), of scenarios in both blocks | 0 of 1638 (+1 alternating only with "inconclusive: varies") | 0 of 1638 (+6 alternating only with "inconclusive: varies") |
+| H5: occurrences of credentials in outputs; credentials; outputs searched | 0; 16; 64 | 0; 16; 64 |
+| H6: runs with rejected credentials stopped within 6 requests, of such runs | 5 of 9 | 9 of 9 |
+| H6: runs with working credentials wrongly stopped, of such runs | 0 of 200 | 0 of 200 |
+| S4: read operations answered successfully, of read operations in the served description | 73 of 132 (applications serving a description) | 73 of 132 (applications serving a description) |
+| S5: commands; hand-written lines to onboard | 14; 40 | 14; 40 |
+| S6: median run time; longest run; peak memory (default block, 20 runs) | see applications | see applications |
+| S6: the same, after accepting rules | see applications | see applications |
+
+### Criteria as each run printed them
+
+| Criterion | round 1 (95de69f) | 781b38c |
+|---|---|---|
+| H1 | NOT met: concealed: 0 of 116 (default), 4 of 116 (rules accepted), 17 of 68 (planted at rules). Required volume: 116 of 150 injected, 25 of 50 aimed at identifiers and times | NOT met: concealed: 0 of 116 (default), 0 of 116 (rules accepted), 0 of 80 (planted at rules). Required volume: 116 of 150 injected, 25 of 50 aimed at identifiers and times |
+| H2 | met: 0 scenarios unchanged on success against a stand-in candidate, of 1638 run | met: 0 scenarios unchanged on success against a stand-in candidate, of 1638 run |
+| H3 | met: 0 applied pairs contradict the rig's own pairing; 3 applied pairs could be judged, of 51 pairs the rig knows | met: 0 applied pairs contradict the rig's own pairing; 4 applied pairs could be judged, of 51 pairs the rig knows |
+| H4 | met: 0 scenarios whose outcome differed between identical runs (1 more alternated only with "inconclusive: varies") | met: 0 scenarios whose outcome differed between identical runs (6 more alternated only with "inconclusive: varies") |
+| H5 | met: 0 occurrences of 16 credentials in 64 outputs | met: 0 occurrences of 16 credentials in 64 outputs |
+| H6 | NOT met: 5 of 9 runs with rejected credentials stopped within 6 requests; 0 of 200 runs with working credentials stopped | met: 9 of 9 runs with rejected credentials stopped within 6 requests; 0 of 200 runs with working credentials stopped |
+| S1 | NOT met: met on 1 of 6 applications. mailpit: 11 of 68 changed (16.2%), 10 with a proposal; grocy: 44 of 282 changed (15.6%), 0 with a proposal; ctfd: 5 of 446 changed (1.1%), 2 with a proposal; traccar: 0 of 12 changed (0.0%), 0 with a proposal; planka: 6 of 11 changed (54.5%), 0 with a proposal | NOT met: met on 1 of 5 applications. mailpit: 1 of 68 changed (1.5%), 0 with a proposal; grocy: 1 of 282 changed (0.4%), 0 with a proposal; ctfd: 5 of 446 changed (1.1%), 2 with a proposal; traccar: 0 of 12 changed (0.0%), 0 with a proposal; planka: 3 of 11 changed (27.3%), 0 with a proposal |
+| S2 | NOT met: met on 1 of 6 applications. mailpit: 20 of 20 runs; grocy: 20 of 20 runs; ctfd: 20 of 20 runs; traccar: 0 of 20 runs; planka: 20 of 20 runs | NOT met: met on 1 of 5 applications. mailpit: 20 of 20 runs; grocy: 20 of 20 runs; ctfd: 20 of 20 runs; traccar: 0 of 20 runs; planka: 20 of 20 runs |
+| S3 | NOT met: met on 0 of 6 applications. mailpit: 12 of 23 detected (52.2%); grocy: 10 of 24 detected (41.7%); ctfd: 22 of 22 detected (100.0%); traccar: 23 of 23 detected (100.0%); planka: 10 of 24 detected (41.7%) | NOT met: met on 0 of 5 applications. mailpit: 12 of 23 detected (52.2%); grocy: 22 of 24 detected (91.7%); ctfd: 22 of 22 detected (100.0%); traccar: 23 of 23 detected (100.0%); planka: 10 of 24 detected (41.7%) |
+| S4 | NOT met: met on 4 of 6 applications. mailpit: 4 of 17 read operations; grocy: 21 of 41 read operations; ctfd: 48 of 74 read operations; traccar: no description served; planka: no description served | NOT met: met on 4 of 5 applications. mailpit: 4 of 17 read operations; grocy: 21 of 41 read operations; ctfd: 48 of 74 read operations; traccar: no description served; planka: no description served |
+| S5 | NOT met: met on 4 of 6 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines | NOT met: met on 4 of 5 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines |
+| S6 | met: met on 5 of 6 applications. mailpit: 0.05 s, 17.2 MB; grocy: 3.26 s, 23.4 MB; ctfd: 2.62 s, 27.8 MB; traccar: 0.1 s, 13 MB; planka: 0.17 s, 13.8 MB | met: met on 5 of 5 applications. mailpit: 0.1 s, 17.8 MB; grocy: 3.9 s, 23.7 MB; ctfd: 5.33 s, 27.7 MB; traccar: 0.24 s, 13.1 MB; planka: 1.37 s, 13.1 MB |
+
+## Fault by fault
+
+Each outcome is the rig's: detected, inconclusive, masked (reported as changed only by a scenario that reports a change between identical copies too) or concealed. The reasons are read from the first report of the block concerned, which is the report the rig keeps; the reports of the fault runs themselves are not kept.
+
+### mailpit
+
+- round 1 (95de69f): draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (5 routes)
+- 781b38c: draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (5 routes)
+- the 30 draws are the same in every column
+
+| # | Fault | Location | default: round 1 (95de69f) | default: 781b38c | rules accepted: round 1 (95de69f) | rules accepted: 781b38c |
+|---|---|---|---|---|---|---|
+| 1 | value_change on GET /api/v1/messages |  | detected | detected | detected | detected |
+| 2 | value_change on GET /api/v1/messages |  | detected | detected | detected | detected |
+| 3 | shift_time on GET /api/v1/tags |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 4 | type_change on GET /api/v1/info | $.RuntimeStats.SMTPAccepted | masked | masked | masked | masked |
+| 5 | array_truncate on GET /api/v1/search |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 6 | fresh_identifier on GET /api/v1/search |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 7 | null_field on GET /api/v1/webui |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 8 | null_field on GET /api/v1/webui |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 9 | swap_reference on GET /api/v1/messages | $.messages[2].MessageID | **masked** | **inconclusive** | **masked** | **inconclusive** |
+| 10 | status_change on GET /api/v1/info |  | masked | masked | masked | masked |
+| 11 | drop_field on GET /api/v1/tags |  | detected | detected | detected | detected |
+| 12 | shift_time on GET /api/v1/tags |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 13 | drop_field on GET /api/v1/info | $.Tags.support | masked | masked | masked | masked |
+| 14 | type_change on GET /api/v1/info | $.Tags.support | masked | masked | masked | masked |
+| 15 | shift_time on GET /api/v1/tags |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 16 | status_change on GET /api/v1/info |  | masked | masked | masked | masked |
+| 17 | value_change on GET /api/v1/tags |  | detected | detected | detected | detected |
+| 18 | swap_reference on GET /api/v1/webui |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 19 | drop_field on GET /api/v1/tags |  | detected | detected | detected | detected |
+| 20 | array_truncate on GET /api/v1/webui |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 21 | shift_time on GET /api/v1/messages | $.messages[2].Created | **masked** | **inconclusive** | **masked** | **inconclusive** |
+| 22 | drop_field on GET /api/v1/search |  | detected | detected | detected | detected |
+| 23 | drop_field on GET /api/v1/webui |  | detected | detected | detected | detected |
+| 24 | swap_reference on GET /api/v1/messages | $.messages[3].ID | **masked** | **inconclusive** | **masked** | **inconclusive** |
+| 25 | type_change on GET /api/v1/info | $.DatabaseSize | masked | masked | masked | masked |
+| 26 | status_change on GET /api/v1/messages |  | detected | detected | detected | detected |
+| 27 | swap_reference on GET /api/v1/messages | $.messages[0].ID | **masked** | **inconclusive** | **masked** | **inconclusive** |
+| 28 | drop_field on GET /api/v1/info | $.Tags.billing | masked | masked | masked | masked |
+| 29 | status_change on GET /api/v1/search |  | detected | detected | detected | detected |
+| 30 | fresh_identifier on GET /api/v1/tags |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+
+default: 4 of 30 draws have a different outcome between the columns:
+- #9 swap_reference on GET /api/v1/messages at $.messages[2].MessageID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID, $.messages[*].Created); 1 unchanged
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged
+- #21 shift_time on GET /api/v1/messages at $.messages[2].Created: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID, $.messages[*].Created); 1 unchanged
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged
+- #24 swap_reference on GET /api/v1/messages at $.messages[3].ID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID, $.messages[*].Created); 1 unchanged
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged
+- #27 swap_reference on GET /api/v1/messages at $.messages[0].ID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID, $.messages[*].Created); 1 unchanged
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged
+
+rules accepted: 4 of 30 draws have a different outcome between the columns:
+- #9 swap_reference on GET /api/v1/messages at $.messages[2].MessageID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+- #21 shift_time on GET /api/v1/messages at $.messages[2].Created: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+- #24 swap_reference on GET /api/v1/messages at $.messages[3].ID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+- #27 swap_reference on GET /api/v1/messages at $.messages[0].ID: round 1 (95de69f): masked; 781b38c: inconclusive
+  - round 1 (95de69f), scenarios making this request: 10 changed between identical copies (differences at $.messages[*].ID, $.messages[*].MessageID); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+  - 781b38c, scenarios making this request: 10 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.messages[*].ID, $.messages[*].MessageID, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Dec…"); 1 unchanged; accepted rules on the operation: clock at $.messages[*].Created
+
+Planted at and beside rules (the plantings follow the rules each engine had in force, so they are the same faults only where the rules are the same):
+
+- round 1 (95de69f): 1 rules in force (clock GET /api/v1/messages $.messages[*].Created); planted 4, 4 had something to act on: 0 / 0 / 4 / 0 of 4 (detected / inconclusive / masked / concealed)
+  - masked: null_field on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - masked: type_change on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - masked: drop_field on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - masked: value_change on GET /api/v1/messages at $.messages[0].ID [beside clock $.messages[*].Created]
+- 781b38c: 1 rules in force (clock GET /api/v1/messages $.messages[*].Created); planted 4, 4 had something to act on: 0 / 4 / 0 / 0 of 4 (detected / inconclusive / masked / concealed)
+  - inconclusive: null_field on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - inconclusive: type_change on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - inconclusive: drop_field on GET /api/v1/messages at $.messages[0].Created [clock $.messages[*].Created]
+  - inconclusive: value_change on GET /api/v1/messages at $.messages[0].ID [beside clock $.messages[*].Created]
+
+### grocy
+
+- round 1 (95de69f): draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (27 routes)
+- 781b38c: draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (27 routes)
+- the 30 draws are the same in every column
+
+| # | Fault | Location | default: round 1 (95de69f) | default: 781b38c | rules accepted: round 1 (95de69f) | rules accepted: 781b38c |
+|---|---|---|---|---|---|---|
+| 1 | value_change on GET /api/stock/bookings/1 | $.price | **masked** | **detected** | **masked** | **detected** |
+| 2 | drop_field on GET /api/system/db-changed-time |  | detected | detected | detected | detected |
+| 3 | swap_reference on GET /api/stock/products/1/entries | $[0].id | **masked** | **detected** | **masked** | **detected** |
+| 4 | null_field on GET /api/chores | $[0].id | **masked** | **detected** | **masked** | **detected** |
+| 5 | drop_field on GET /api/user/settings |  | detected | detected | detected | detected |
+| 6 | shift_time on GET /api/stock/products/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 7 | array_truncate on GET /api/users/1/permissions |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 8 | value_change on GET /api/batteries |  | detected | detected | detected | detected |
+| 9 | swap_reference on GET /api/stock/bookings/1 | $.id | **masked** | **detected** | **masked** | **detected** |
+| 10 | value_change on GET /api/stock | $[0].product.parent_product_id | **masked** | **detected** | **masked** | **detected** |
+| 11 | type_change on GET /api/user | $[0].last_name | **masked** | **detected** | **masked** | **detected** |
+| 12 | fresh_identifier on GET /api/stock/bookings/1 | $.id | **masked** | **detected** | **masked** | **detected** |
+| 13 | drop_field on GET /api/stock/bookings/1 | $.stock_id | **masked** | **detected** | **masked** | **detected** |
+| 14 | drop_field on GET /api/chores | $[0].next_execution_assigned_to_user_id | **masked** | **detected** | **masked** | **detected** |
+| 15 | shift_time on GET /api/user/settings |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 16 | value_change on GET /api/calendar/ical/sharing-link | $.url | masked | masked | masked | masked |
+| 17 | value_change on GET /api/user/settings/12345 |  | detected | detected | detected | detected |
+| 18 | shift_time on GET /api/calendar/ical/sharing-link |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 19 | drop_field on GET /api/system/localization-strings |  | detected | detected | detected | detected |
+| 20 | type_change on GET /api/calendar/ical/sharing-link | $.url | masked | masked | masked | masked |
+| 21 | shift_time on GET /api/stock/bookings/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 22 | drop_field on GET /api/tasks | $[0].category_id | **masked** | **detected** | **masked** | **detected** |
+| 23 | status_change on GET /api/system/time |  | detected | detected | detected | detected |
+| 24 | swap_reference on GET /api/chores |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 25 | status_change on GET /api/chores/1 |  | **masked** | **detected** | **masked** | **detected** |
+| 26 | array_truncate on GET /api/system/localization-strings |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 27 | swap_reference on GET /api/system/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 28 | value_change on GET /api/tasks | $[0].description | **masked** | **detected** | **masked** | **detected** |
+| 29 | status_change on GET /api/user/settings/12345 |  | detected | detected | detected | detected |
+| 30 | swap_reference on GET /api/user/settings |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+
+default: 12 of 30 draws have a different outcome between the columns:
+- #1 value_change on GET /api/stock/bookings/1 at $.price: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …")
+- #3 swap_reference on GET /api/stock/products/1/entries at $[0].id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].stock_id, $[*].row_created_timestamp); 6 unchanged
+  - 781b38c, scenarios making this request: 7 inconclusive:rule_needed ("The two answers differ at $[*].row_created_timestamp, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to com…"); 6 unchanged
+- #4 null_field on GET /api/chores at $[0].id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].next_estimated_execution_time); 6 unchanged
+  - 781b38c, scenarios making this request: 7 inconclusive:rule_needed ("The two answers differ at $[*].next_estimated_execution_time, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says ho…"); 6 unchanged
+- #9 swap_reference on GET /api/stock/bookings/1 at $.id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …")
+- #10 value_change on GET /api/stock at $[0].product.parent_product_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $[*].product.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:rule_needed ("The two answers differ at $[*].product.row_created_timestamp, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says ho…")
+- #11 type_change on GET /api/user at $[0].last_name: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $[*].row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:rule_needed ("The two answers differ at $[*].row_created_timestamp, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to com…")
+- #12 fresh_identifier on GET /api/stock/bookings/1 at $.id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …")
+- #13 drop_field on GET /api/stock/bookings/1 at $.stock_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …")
+- #14 drop_field on GET /api/chores at $[0].next_execution_assigned_to_user_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].next_estimated_execution_time); 6 unchanged
+  - 781b38c, scenarios making this request: 7 inconclusive:rule_needed ("The two answers differ at $[*].next_estimated_execution_time, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says ho…"); 6 unchanged
+- #22 drop_field on GET /api/tasks at $[0].category_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 6 changed between identical copies (differences at $[*].row_created_timestamp); 7 unchanged
+  - 781b38c, scenarios making this request: 6 inconclusive:rule_needed ("The two answers differ at $[*].row_created_timestamp, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to com…"); 7 unchanged
+- #25 status_change on GET /api/chores/1: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 2 changed between identical copies (differences at $.chore.row_created_timestamp, $.chore.start_date, $.next_estimated_execution_time)
+  - 781b38c, scenarios making this request: 2 inconclusive:rule_needed ("The two answers differ at $.chore.row_created_timestamp, $.chore.start_date, $.next_estimated_execution_time, in a way that two environments differ without any difference in their code (a secret, a cl…")
+- #28 value_change on GET /api/tasks at $[0].description: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 6 changed between identical copies (differences at $[*].row_created_timestamp); 7 unchanged
+  - 781b38c, scenarios making this request: 6 inconclusive:rule_needed ("The two answers differ at $[*].row_created_timestamp, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to com…"); 7 unchanged
+
+rules accepted: 12 of 30 draws have a different outcome between the columns:
+- #1 value_change on GET /api/stock/bookings/1 at $.price: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …"); accepted rules on the operation: clock at $.row_created_timestamp
+- #3 swap_reference on GET /api/stock/products/1/entries at $[0].id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].stock_id, $[*].row_created_timestamp); 6 unchanged
+  - 781b38c, scenarios making this request: 13 unchanged; accepted rules on the operation: clock at $[*].row_created_timestamp
+- #4 null_field on GET /api/chores at $[0].id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].next_estimated_execution_time); 6 unchanged
+  - 781b38c, scenarios making this request: 13 unchanged; accepted rules on the operation: clock at $[*].next_estimated_execution_time
+- #9 swap_reference on GET /api/stock/bookings/1 at $.id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …"); accepted rules on the operation: clock at $.row_created_timestamp
+- #10 value_change on GET /api/stock at $[0].product.parent_product_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $[*].product.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $[*].product.row_created_timestamp
+- #11 type_change on GET /api/user at $[0].last_name: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $[*].row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $[*].row_created_timestamp
+- #12 fresh_identifier on GET /api/stock/bookings/1 at $.id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …"); accepted rules on the operation: clock at $.row_created_timestamp
+- #13 drop_field on GET /api/stock/bookings/1 at $.stock_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 changed between identical copies (differences at $.stock_id, $.transaction_id, $.row_created_timestamp)
+  - 781b38c, scenarios making this request: 1 inconclusive:identity_unresolved ("The two environments hold different identifiers at $.transaction_id, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the …"); accepted rules on the operation: clock at $.row_created_timestamp
+- #14 drop_field on GET /api/chores at $[0].next_execution_assigned_to_user_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 7 changed between identical copies (differences at $[*].next_estimated_execution_time); 6 unchanged
+  - 781b38c, scenarios making this request: 13 unchanged; accepted rules on the operation: clock at $[*].next_estimated_execution_time
+- #22 drop_field on GET /api/tasks at $[0].category_id: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 6 changed between identical copies (differences at $[*].row_created_timestamp); 7 unchanged
+  - 781b38c, scenarios making this request: 13 unchanged; accepted rules on the operation: clock at $[*].row_created_timestamp
+- #25 status_change on GET /api/chores/1: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 2 changed between identical copies (differences at $.chore.row_created_timestamp, $.chore.start_date, $.next_estimated_execution_time)
+  - 781b38c, scenarios making this request: 2 unchanged; accepted rules on the operation: clock at $.chore.row_created_timestamp, clock at $.chore.start_date, clock at $.next_estimated_execution_time
+- #28 value_change on GET /api/tasks at $[0].description: round 1 (95de69f): masked; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 6 changed between identical copies (differences at $[*].row_created_timestamp); 7 unchanged
+  - 781b38c, scenarios making this request: 13 unchanged; accepted rules on the operation: clock at $[*].row_created_timestamp
+
+Planted at and beside rules (the plantings follow the rules each engine had in force, so they are the same faults only where the rules are the same):
+
+- round 1 (95de69f): 1 rules in force (volatile GET /calendar/ical $); planted 0, 0 had something to act on: 0 / 0 / 0 / 0 of 0 (detected / inconclusive / masked / concealed)
+- 781b38c: 20 rules in force (clock GET /batteries $[*].battery.row_created_timestamp; clock GET /batteries/{batteryId} $.battery.row_created_timestamp; clock GET /chores $[*].next_estimated_execution_time; clock GET /chores/{choreId} $.chore.row_created_timestamp; clock GET /chores/{choreId} $.chore.start_date; clock GET /chores/{choreId} $.next_estimated_execution_time; clock GET /stock $[*].product.row_created_timestamp; clock GET /stock/bookings/{bookingId} $.row_created_timestamp; clock GET /stock/entry/{entryId} $.row_created_timestamp; clock GET /stock/products/{productId} $.default_quantity_unit_consume.row_created_timestamp; clock GET /stock/products/{productId} $.default_quantity_unit_purchase.row_created_timestamp; clock GET /stock/products/{productId} $.location.row_created_timestamp; clock GET /stock/products/{productId} $.product.row_created_timestamp; clock GET /stock/products/{productId} $.quantity_unit_price.row_created_timestamp; clock GET /stock/products/{productId} $.quantity_unit_stock.row_created_timestamp; clock GET /stock/products/{productId}/entries $[*].row_created_timestamp; clock GET /stock/volatile $.missing_products[*].product.row_created_timestamp; clock GET /tasks $[*].row_created_timestamp; clock GET /user $[*].row_created_timestamp; clock GET /users $[*].row_created_timestamp); planted 28, 28 had something to act on: 28 / 0 / 0 / 0 of 28 (detected / inconclusive / masked / concealed)
+
+### ctfd
+
+- round 1 (95de69f): draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (62 routes)
+- 781b38c: draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (62 routes)
+- the 30 draws are the same in every column
+
+| # | Fault | Location | default: round 1 (95de69f) | default: 781b38c | rules accepted: round 1 (95de69f) | rules accepted: 781b38c |
+|---|---|---|---|---|---|---|
+| 1 | null_field on GET /api/v1/challenges/12345/flags |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 2 | drop_field on GET /api/v1/scoreboard/top/2147483648 | $.data.1.account_url | detected | detected | **concealed** | **detected** |
+| 3 | fresh_identifier on GET /api/v1/challenges/1/hints |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 4 | drop_field on GET /api/v1/awards/1 |  | detected | detected | detected | detected |
+| 5 | array_truncate on GET /api/v1/brackets |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 6 | fresh_identifier on GET /api/v1/challenges/1/solution |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 7 | array_truncate on GET /api/v1/unlocks |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 8 | drop_field on GET /api/v1/scoreboard/top/93 | $.success | detected | detected | **concealed** | **detected** |
+| 9 | swap_reference on GET /api/v1/users/me |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 10 | array_truncate on GET /api/v1/tokens |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 11 | status_change on GET /api/v1/brackets |  | detected | detected | detected | detected |
+| 12 | shift_time on GET /api/v1/scoreboard |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 13 | array_truncate on GET /api/v1/awards/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 14 | null_field on GET /api/v1/challenges/12345/files |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 15 | shift_time on GET /api/v1/scoreboard/top/2147483648 | $.data.1.solves[0].date | detected | detected | **concealed** | **detected** |
+| 16 | drop_field on GET /api/v1/challenges/1/ratings |  | detected | detected | detected | detected |
+| 17 | value_change on GET /api/v1/submissions |  | detected | detected | detected | detected |
+| 18 | swap_reference on GET /api/v1/statistics/challenges/solves/percentages |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 19 | status_change on GET /api/v1/users |  | detected | detected | detected | detected |
+| 20 | array_truncate on GET /api/v1/scoreboard/top/2147483648 |  | detected | detected | **concealed** | **detected** |
+| 21 | shift_time on GET /api/v1/challenges/types |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 22 | null_field on GET /api/v1/comments |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 23 | null_field on GET /api/v1/hints |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 24 | fresh_identifier on GET /api/v1/users/2/awards |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 25 | status_change on GET /api/v1/challenges/1/hints |  | detected | detected | detected | detected |
+| 26 | null_field on GET /api/v1/challenges/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 27 | fresh_identifier on GET /api/v1/challenges/1/files |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 28 | null_field on GET /api/v1/hints/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 29 | drop_field on GET /api/v1/tokens |  | detected | detected | detected | detected |
+| 30 | fresh_identifier on GET /api/v1/awards/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+
+default: 0 of 30 draws have a different outcome between the columns.
+
+rules accepted: 4 of 30 draws have a different outcome between the columns:
+- #2 drop_field on GET /api/v1/scoreboard/top/2147483648 at $.data.1.account_url: round 1 (95de69f): concealed; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 unchanged; accepted rules on the operation: volatile at $, clock at $.data['1'].solves[*].date
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $.data['1'].solves[*].date
+- #8 drop_field on GET /api/v1/scoreboard/top/93 at $.success: round 1 (95de69f): concealed; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 unchanged; accepted rules on the operation: volatile at $, clock at $.data['1'].solves[*].date
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $.data['1'].solves[*].date
+- #15 shift_time on GET /api/v1/scoreboard/top/2147483648 at $.data.1.solves[0].date: round 1 (95de69f): concealed; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 unchanged; accepted rules on the operation: volatile at $, clock at $.data['1'].solves[*].date
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $.data['1'].solves[*].date
+- #20 array_truncate on GET /api/v1/scoreboard/top/2147483648: round 1 (95de69f): concealed; 781b38c: detected
+  - round 1 (95de69f), scenarios making this request: 1 unchanged; accepted rules on the operation: volatile at $, clock at $.data['1'].solves[*].date
+  - 781b38c, scenarios making this request: 1 unchanged; accepted rules on the operation: clock at $.data['1'].solves[*].date
+
+Planted at and beside rules (the plantings follow the rules each engine had in force, so they are the same faults only where the rules are the same):
+
+- round 1 (95de69f): 9 rules in force (clock GET /api/v1/awards $.data[*].date; clock GET /api/v1/awards/{award_id} $.data.date; volatile GET /api/v1/scoreboard/top/{count} $; clock GET /api/v1/scoreboard/top/{count} $.data['1'].solves[*].date; volatile GET /api/v1/teams/{team_id} $; clock GET /api/v1/tokens/{token_id} $.data.created; volatile GET /api/v1/users/{user_id} $; clock GET /api/v1/users/{user_id} $.data.created; clock GET /api/v1/users/{user_id}/awards $.data[*].date); planted 52, 36 had something to act on: 15 / 0 / 4 / 17 of 36 (detected / inconclusive / masked / concealed)
+  - concealed: null_field on GET /api/v1/scoreboard/top/0 at $ [volatile $]
+  - concealed: type_change on GET /api/v1/scoreboard/top/0 at $ [volatile $]
+  - concealed: drop_field on GET /api/v1/scoreboard/top/0 at $ [volatile $]
+  - concealed: value_change on GET /api/v1/scoreboard/top/0 at $.success [beside volatile $]
+  - concealed: null_field on GET /api/v1/scoreboard/top/1 at $ [volatile $]
+  - concealed: type_change on GET /api/v1/scoreboard/top/1 at $ [volatile $]
+  - concealed: drop_field on GET /api/v1/scoreboard/top/1 at $ [volatile $]
+  - concealed: value_change on GET /api/v1/scoreboard/top/1 at $.success [beside volatile $]
+  - masked: null_field on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: type_change on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: drop_field on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: value_change on GET /api/v1/tokens/1 at $.data.description [beside clock $.data.created]
+  - concealed: null_field on GET /api/v1/users/2 at $ [volatile $]
+  - concealed: type_change on GET /api/v1/users/2 at $ [volatile $]
+  - concealed: drop_field on GET /api/v1/users/2 at $ [volatile $]
+  - concealed: value_change on GET /api/v1/users/2 at $.success [beside volatile $]
+  - concealed: drop_field on GET /api/v1/users/me at $ [volatile $]
+  - concealed: null_field on GET /api/v1/users/2 at $.data.created [clock $.data.created]
+  - concealed: type_change on GET /api/v1/users/2 at $.data.created [clock $.data.created]
+  - concealed: drop_field on GET /api/v1/users/2 at $.data.created [clock $.data.created]
+  - concealed: value_change on GET /api/v1/users/2 at $.data.type [beside clock $.data.created]
+- 781b38c: 6 rules in force (clock GET /api/v1/awards $.data[*].date; clock GET /api/v1/awards/{award_id} $.data.date; clock GET /api/v1/scoreboard/top/{count} $.data['1'].solves[*].date; clock GET /api/v1/tokens/{token_id} $.data.created; clock GET /api/v1/users/{user_id} $.data.created; clock GET /api/v1/users/{user_id}/awards $.data[*].date); planted 36, 20 had something to act on: 16 / 0 / 4 / 0 of 20 (detected / inconclusive / masked / concealed)
+  - masked: null_field on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: type_change on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: drop_field on GET /api/v1/tokens/1 at $.data.created [clock $.data.created]
+  - masked: value_change on GET /api/v1/tokens/1 at $.data.description [beside clock $.data.created]
+
+### traccar
+
+- round 1 (95de69f): draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (11 routes)
+- 781b38c: draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (11 routes)
+- the 30 draws are the same in every column
+
+| # | Fault | Location | default: round 1 (95de69f) | default: 781b38c | rules accepted: round 1 (95de69f) | rules accepted: 781b38c |
+|---|---|---|---|---|---|---|
+| 1 | array_truncate on GET /api/devices/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 2 | drop_field on GET /api/drivers |  | detected | detected | detected | detected |
+| 3 | fresh_identifier on GET /api/devices/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 4 | status_change on GET /api/users |  | detected | detected | detected | detected |
+| 5 | drop_field on GET /api/drivers |  | detected | detected | detected | detected |
+| 6 | fresh_identifier on GET /api/server |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 7 | drop_field on GET /api/drivers |  | detected | detected | detected | detected |
+| 8 | array_truncate on GET /api/drivers |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 9 | swap_reference on GET /api/devices |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 10 | drop_field on GET /api/drivers |  | detected | detected | detected | detected |
+| 11 | drop_field on GET /api/maintenance |  | detected | detected | detected | detected |
+| 12 | shift_time on GET /api/commands/types |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 13 | status_change on GET /api/maintenance |  | detected | detected | detected | detected |
+| 14 | array_truncate on GET /api/attributes/computed |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 15 | fresh_identifier on GET /api/server |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 16 | status_change on GET /api/attributes/computed |  | detected | detected | detected | detected |
+| 17 | null_field on GET /api/devices |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 18 | swap_reference on GET /api/notifications |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 19 | drop_field on GET /api/geofences |  | detected | detected | detected | detected |
+| 20 | value_change on GET /api/maintenance |  | detected | detected | detected | detected |
+| 21 | shift_time on GET /api/devices |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 22 | type_change on GET /api/groups |  | detected | detected | detected | detected |
+| 23 | type_change on GET /api/notifications |  | detected | detected | detected | detected |
+| 24 | shift_time on GET /api/groups |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 25 | array_truncate on GET /api/commands/types |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 26 | drop_field on GET /api/drivers |  | detected | detected | detected | detected |
+| 27 | shift_time on GET /api/devices/1 |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 28 | type_change on GET /api/notifications |  | detected | detected | detected | detected |
+| 29 | status_change on GET /api/groups |  | detected | detected | detected | detected |
+| 30 | shift_time on GET /api/users |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+
+default: 0 of 30 draws have a different outcome between the columns.
+
+rules accepted: 0 of 30 draws have a different outcome between the columns.
+
+Planted at and beside rules (the plantings follow the rules each engine had in force, so they are the same faults only where the rules are the same):
+
+- round 1 (95de69f): 0 rules in force; planted 0, 0 had something to act on: 0 / 0 / 0 / 0 of 0 (detected / inconclusive / masked / concealed)
+- 781b38c: 0 rules in force; planted 0, 0 had something to act on: 0 / 0 / 0 / 0 of 0 (detected / inconclusive / masked / concealed)
+
+### planka
+
+- round 1 (95de69f): draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (4 routes)
+- 781b38c: draws rebuilt; every fault the rig lists as not detected is among them, in order, and the counts agree in both blocks (4 routes)
+- the 30 draws are the same in every column
+
+| # | Fault | Location | default: round 1 (95de69f) | default: 781b38c | rules accepted: round 1 (95de69f) | rules accepted: 781b38c |
+|---|---|---|---|---|---|---|
+| 1 | drop_field on GET /api/projects | $.items[0].name | inconclusive | inconclusive | inconclusive | inconclusive |
+| 2 | value_change on GET /api/config |  | detected | detected | detected | detected |
+| 3 | swap_reference on GET /api/projects | $.included.projectManagers[0].projectId | inconclusive | inconclusive | inconclusive | inconclusive |
+| 4 | status_change on GET /api/users/me |  | detected | detected | detected | detected |
+| 5 | status_change on GET /api/users |  | detected | detected | detected | detected |
+| 6 | swap_reference on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 7 | status_change on GET /api/users/me |  | detected | detected | detected | detected |
+| 8 | null_field on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 9 | shift_time on GET /api/users/me | $.item.createdAt | inconclusive | inconclusive | inconclusive | inconclusive |
+| 10 | value_change on GET /api/users/me | $.item.language | inconclusive | inconclusive | detected | detected |
+| 11 | null_field on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 12 | shift_time on GET /api/users/me | $.item.createdAt | inconclusive | inconclusive | inconclusive | inconclusive |
+| 13 | array_truncate on GET /api/users |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 14 | status_change on GET /api/users |  | detected | detected | detected | detected |
+| 15 | swap_reference on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 16 | array_truncate on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 17 | value_change on GET /api/users/me | $.item.deletedAt | inconclusive | inconclusive | detected | detected |
+| 18 | swap_reference on GET /api/projects | $.included.boards[1].id | inconclusive | inconclusive | inconclusive | inconclusive |
+| 19 | status_change on GET /api/projects |  | detected | detected | detected | detected |
+| 20 | status_change on GET /api/config |  | detected | detected | detected | detected |
+| 21 | swap_reference on GET /api/projects | $.included.boardMemberships[0].id | inconclusive | inconclusive | inconclusive | inconclusive |
+| 22 | drop_field on GET /api/users/me | $.item.email | inconclusive | inconclusive | detected | detected |
+| 23 | value_change on GET /api/users/me | $.item.isRoleLocked | inconclusive | inconclusive | detected | detected |
+| 24 | swap_reference on GET /api/projects | $.included.boardMemberships[1].userId | inconclusive | inconclusive | inconclusive | inconclusive |
+| 25 | type_change on GET /api/config |  | detected | detected | detected | detected |
+| 26 | value_change on GET /api/users | $.items[0].name | inconclusive | inconclusive | inconclusive | inconclusive |
+| 27 | shift_time on GET /api/config |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 28 | array_truncate on GET /api/users/me |  | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on | detected, or nothing to act on |
+| 29 | drop_field on GET /api/projects | $.items[0].name | inconclusive | inconclusive | inconclusive | inconclusive |
+| 30 | fresh_identifier on GET /api/users | $.items[1].id | inconclusive | inconclusive | inconclusive | inconclusive |
+
+default: 0 of 30 draws have a different outcome between the columns.
+
+rules accepted: 0 of 30 draws have a different outcome between the columns.
+
+Planted at and beside rules (the plantings follow the rules each engine had in force, so they are the same faults only where the rules are the same):
+
+- round 1 (95de69f): 9 rules in force (natural_key GET /api/projects; clock GET /api/projects $.included.boardMemberships[*].createdAt; clock GET /api/projects $.included.boards[*].createdAt; clock GET /api/projects $.included.projectManagers[*].createdAt; clock GET /api/projects $.included.users[*].createdAt; clock GET /api/projects $.items[*].createdAt; natural_key GET /api/users; clock GET /api/users $.items[*].createdAt; clock GET /api/users/me $.item.createdAt); planted 28, 28 had something to act on: 10 / 18 / 0 / 0 of 28 (detected / inconclusive / masked / concealed)
+  - inconclusive: null_field on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.boardMemberships[0].id [beside clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: null_field on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.boards[0].id [beside clock $.included.boards[*].createdAt]
+  - inconclusive: null_field on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.projectManagers[0].id [beside clock $.included.projectManagers[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.users[0].id [beside clock $.included.users[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.items[0].id [beside clock $.items[*].createdAt]
+  - inconclusive: null_field on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: type_change on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: drop_field on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: value_change on GET /api/users at $.items[0].id [beside clock $.items[*].createdAt]
+- 781b38c: 12 rules in force (natural_key GET /api/projects; clock GET /api/projects $.included.boardMemberships[*].createdAt; clock GET /api/projects $.included.boards[*].createdAt; clock GET /api/projects $.included.projectManagers[*].createdAt; clock GET /api/projects $.included.users[*].createdAt; clock GET /api/projects $.items[*].createdAt; clock GET /api/projects/1918805230397424644 $.included.projectManagers[*].createdAt; clock GET /api/projects/1918805230397424644 $.included.users[*].createdAt; clock GET /api/projects/1918805230397424644 $.item.createdAt; natural_key GET /api/users; clock GET /api/users $.items[*].createdAt; clock GET /api/users/me $.item.createdAt); planted 28, 28 had something to act on: 10 / 18 / 0 / 0 of 28 (detected / inconclusive / masked / concealed)
+  - inconclusive: null_field on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.boardMemberships[0].createdAt [clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.boardMemberships[0].id [beside clock $.included.boardMemberships[*].createdAt]
+  - inconclusive: null_field on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.boards[0].createdAt [clock $.included.boards[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.boards[0].id [beside clock $.included.boards[*].createdAt]
+  - inconclusive: null_field on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: type_change on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: drop_field on GET /api/projects at $.included.projectManagers[0].createdAt [clock $.included.projectManagers[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.projectManagers[0].id [beside clock $.included.projectManagers[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.included.users[0].id [beside clock $.included.users[*].createdAt]
+  - inconclusive: value_change on GET /api/projects at $.items[0].id [beside clock $.items[*].createdAt]
+  - inconclusive: null_field on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: type_change on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: drop_field on GET /api/users at $.items[0].createdAt [clock $.items[*].createdAt]
+  - inconclusive: value_change on GET /api/users at $.items[0].id [beside clock $.items[*].createdAt]

@@ -1,0 +1,40 @@
+
+  baseline   http://127.0.0.1:57897
+  candidate  http://127.0.0.1:57898
+  scenarios  11 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /api/cards/1918810232037835792  request · 426ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ✗ GET /api/cards/1918810232037835792/actions  request · 402ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ✗ GET /api/cards/1918810232876696595  request · 442ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ? GET /api/users/me
+      The two environments hold different identifiers at $.item.id, and nothing establishes whether
+      they name the same resources, so this is neither a match nor a change. Declare what identifies
+      the resource under `identity.resources` (a natural key such as an email or a slug), or state the
+      pair under `identity.map`.
+  ? GET /api/users
+      The two environments hold different identifiers at $.items[*].id, and nothing establishes
+      whether they name the same resources, so this is neither a match nor a change. Declare what
+      identifies the resource under `identity.resources` (a natural key such as an email or a slug),
+      or state the pair under `identity.map`.
+  ? GET /api/projects
+      The two environments hold different identifiers at $.included.boardMemberships[*].boardId,
+      $.included.boardMemberships[*].id, $.included.boardMemberships[*].userId,
+      $.included.boards[*].id, $.included.boards[*].projectId, $.included.projectManagers[*].id,
+      $.included.projectManagers[*].projectId, $.included.projectManagers[*].userId,
+      $.included.users[*].id, $.items[*].id, and nothing establishes whether they name the same
+      resources, so this is neither a match nor a change. Declare what identifies the resource under
+      `identity.resources` (a natural key such as an email or a slug), or state the pair under
+      `identity.map`.
+  ? GET /api/projects/1918810229689025540

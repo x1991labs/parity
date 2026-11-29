@@ -1,0 +1,105 @@
+$ parity init --no-discover --baseline http://127.0.0.1:57897 --candidate http://127.0.0.1:57898
+
+  + ./parity.yaml
+  + ./tests/parity/example.yaml.txt
+
+  No API description. Start from requests that already work:
+    parity import session.har   a recording from the browser's network panel
+    parity import calls.sh    one curl command per request
+    parity import collection.postman.json
+
+  Next:
+    1. Start both versions of your API (http://127.0.0.1:57897 and http://127.0.0.1:57898).
+    2. parity compare    compare their behaviour
+
+[exit 0, 0.01 s]
+
+$ parity import calls.sh
+
+  + tests/parity/requests/calls.yaml
+  11 scenarios from cURL commands: 11 stand-alone, 0 chained into workflows
+  note: credentials were not imported (authorization); set `auth` for each environment instead
+  note: 6 requests name a specific resource in the path; they only compare real behaviour if that resource exists in both environments
+  ~ parity.yaml  - requests: ./tests/parity/requests/calls.yaml
+[exit 0, 0.01 s]
+
+$ parity compare
+
+  baseline   http://127.0.0.1:57897
+  candidate  http://127.0.0.1:57898
+  scenarios  11 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /api/cards/1918810232037835792  request · 426ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ✗ GET /api/cards/1918810232037835792/actions  request · 402ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ✗ GET /api/cards/1918810232876696595  request · 442ms
+      ~ Status changed from 200 OK to 404 Not Found.
+      ~ The response body is a different document (200 OK versus 404 Not Found); compared as a whole
+        because the status class changed.
+
+  ? GET /api/users/me
+      The two environments hold different identifiers at $.item.id, and nothing establishes whether
+      they name the same resources, so this is neither a match nor a change. Declare what identifies
+      the resource under `identity.resources` (a natural key such as an email or a slug), or state the
+      pair under `identity.map`.
+  ? GET /api/users
+      The two environments hold different identifiers at $.items[*].id, and nothing establishes
+      whether they name the same resources, so this is neither a match nor a change. Declare what
+      identifies the resource under `identity.resources` (a natural key such as an email or a slug),
+      or state the pair under `identity.map`.
+  ? GET /api/projects
+      The two environments hold different identifiers at $.included.boardMemberships[*].boardId,
+      $.included.boardMemberships[*].id, $.included.boardMemberships[*].userId,
+      $.included.boards[*].id, $.included.boards[*].projectId, $.included.projectManagers[*].id,
+      $.included.projectManagers[*].projectId, $.included.projectManagers[*].userId,
+      $.included.users[*].id, $.items[*].id, and nothing establishes whether they name the same
+      resources, so this is neither a match nor a change. Declare what identifies the resource under
+      `identity.resources` (a natural key such as an email or a slug), or state the pair under
+      `identity.map`.
+  ? GET /api/projects/1918810229689025540
+      Step `GET /api/projects/1918810229689025540` names a resource by the identifier
+      `1918810229689025540`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+  ? GET /api/boards/1918810230024569862
+      Step `GET /api/boards/1918810230024569862` names a resource by the identifier
+      `1918810230024569862`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+  ? GET /api/boards/1918810230427223048
+      Step `GET /api/boards/1918810230427223048` names a resource by the identifier
+      `1918810230427223048`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+
+  11 scenarios  ·  2 unchanged  ·  3 changed  ·  6 inconclusive
+  9 rules proposed, none applied. Review: parity rules
+    r-73a0fd77  natural key at resources listed by `GET /api/users` (6 scenarios unresolved)
+    r-949558d5  natural key at resources listed by `GET /api/projects` (6 scenarios unresolved)
+    r-c68b613b  clock at `$.items[*].createdAt` in the answer to `GET /api/users` (1 scenario)
+    r-7d3db7fa  clock at `$.included.boards[*].createdAt` in the answer to `GET /api/projects` (1 scenario)
+    r-b28bfb51  clock at `$.included.boardMemberships[*].createdAt` in the answer to `GET /api/projects` (1 scenario)
+    and 4 more
+  identity: 1 group of resources could not be told apart (first: GET /api/projects at $.included.boardMemberships: 2 in the baseline and 2 in the candidate share no member that is present on every resource and unique in the list on both sides; state the pairs under `identity.map`, or declare a key of several members)
+  identity: 6 scenarios are inconclusive because identifiers differ and could not be paired; declare what identifies the resource under `identity.resources`, or state the pair under `identity.map`
+  34 differences · 64 requests · 0.8s · seed 42
+
+  ✗ Behaviour changed in 3 of 11 scenarios
+    policy: 3 scenarios with behavioural changes → exit 1
+    warning: 6 scenarios were inconclusive
+    warning: 9 rules are proposed for differences that may not be behaviour; none was applied (`parity rules`)
+
+  report   .parity/report.json
+  view     parity report --open
+
+[exit 1, 0.78 s]

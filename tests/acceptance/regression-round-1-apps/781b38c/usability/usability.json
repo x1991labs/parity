@@ -1,0 +1,334 @@
+{
+  "measured_at": "2026-11-29T05:46:51.644Z",
+  "regression_check_on_already_exposed_applications": true,
+  "applications": [
+    {
+      "name": "grocy",
+      "what": "Grocy (PHP/Slim 4, OpenAPI 3.1 at /api/openapi/specification behind the key, an API key per installation in the GROCY-API-KEY header, generic routes over named entities). Read-only",
+      "binary": "/Users/ilia/.cache/parity-measure/bin/parity-781b38c",
+      "load_before": "{ 27.46 22.22 19.49 }",
+      "commands_counted_by_the_target": [
+        "parity init",
+        "curl -H \"GROCY-API-KEY: …\" $BASELINE/api/openapi/specification > openapi.json",
+        "parity compare"
+      ],
+      "lines_by_hand_counted_by_the_target": 4,
+      "notes": [
+        "description not discovered (it requires the API key)",
+        "a key per installation, written by hand; reads only"
+      ],
+      "commands_typed": [
+        "parity init --baseline http://127.0.0.1:63800 --candidate http://127.0.0.1:63801",
+        "parity compare"
+      ],
+      "description_found_by_init": false,
+      "lines_added_to_parity_yaml": [
+        "    auth: { header: { name: GROCY-API-KEY, value: \"${GROCY_KEY_BASELINE}\" } }",
+        "    auth: { header: { name: GROCY-API-KEY, value: \"${GROCY_KEY_CANDIDATE}\" } }",
+        "  - openapi: ./openapi.json",
+        "  methods: [GET]"
+      ],
+      "curl_commands_written": [],
+      "seconds_first_command_to_first_report": 6.42,
+      "seconds_by_command": {
+        "init": 0.52,
+        "import": null,
+        "compare": 5.86
+      },
+      "exit_codes": {
+        "init": 0,
+        "import": null,
+        "compare": 1
+      },
+      "first_report": {
+        "total": 282,
+        "unchanged": 236,
+        "changed": 1,
+        "errors": 0,
+        "inconclusive": 45,
+        "skipped": 0,
+        "differences": 72,
+        "requests": 1038,
+        "matched": {
+          "success": 98,
+          "expected_error": 23,
+          "unsettled_error": 52,
+          "unexpected_error": 63
+        },
+        "equivalence": {
+          "observed": 236,
+          "verified": 0,
+          "approved": 0
+        },
+        "normalized": {
+          "clock": 0,
+          "secrets": 0,
+          "address": 0,
+          "identity": 9
+        },
+        "inconclusive_by_reason": {
+          "rule_needed": 42,
+          "identity_unresolved": 1,
+          "nondeterministic": 2
+        },
+        "preflight": null
+      },
+      "rules_proposed": 20,
+      "rules_proposed_by_kind": {
+        "clock": 20
+      },
+      "identity_proposals": 0,
+      "compare_output_lines": 76,
+      "load_after": "{ 25.93 22.17 19.54 }",
+      "probes": [
+        {
+          "request": "GET /api/stock/entry/65",
+          "status": 200,
+          "bytes": 4,
+          "body": "null"
+        },
+        {
+          "request": "GET /api/stock/barcodes/external-lookup/string",
+          "status": 200,
+          "bytes": 4,
+          "body": "null"
+        },
+        {
+          "request": "GET /api/user/settings/string",
+          "status": 200,
+          "bytes": 14,
+          "body": "{\"value\":null}"
+        },
+        {
+          "request": "GET /api/users/1/permissions",
+          "status": 200,
+          "bytes": 40,
+          "body": "[{\"id\":1,\"permission_id\":1,\"user_id\":1}]"
+        }
+      ]
+    },
+    {
+      "name": "ctfd",
+      "what": "CTFd (Python/Flask-RESTX, Swagger 2 at /api/v1/swagger.json, a token per installation obtained by signing in and accepted only with Content-Type: application/json, public and protected routes). Read-only",
+      "binary": "/Users/ilia/.cache/parity-measure/bin/parity-781b38c",
+      "load_before": "{ 24.58 21.95 19.48 }",
+      "commands_counted_by_the_target": [
+        "parity init",
+        "parity compare"
+      ],
+      "lines_by_hand_counted_by_the_target": 5,
+      "notes": [
+        "a token per installation and the content type CTFd insists on, written by hand; reads only"
+      ],
+      "commands_typed": [
+        "parity init --baseline http://127.0.0.1:50129 --candidate http://127.0.0.1:50130",
+        "parity compare"
+      ],
+      "description_found_by_init": true,
+      "lines_added_to_parity_yaml": [
+        "    auth: { header: { name: Authorization, value: \"Token ${CTFD_TOKEN_BASELINE}\" } }",
+        "    headers: { Content-Type: application/json }",
+        "    auth: { header: { name: Authorization, value: \"Token ${CTFD_TOKEN_CANDIDATE}\" } }",
+        "    headers: { Content-Type: application/json }",
+        "  methods: [GET]"
+      ],
+      "curl_commands_written": [],
+      "seconds_first_command_to_first_report": 3.44,
+      "seconds_by_command": {
+        "init": 0.1,
+        "import": null,
+        "compare": 3.34
+      },
+      "exit_codes": {
+        "init": 0,
+        "import": null,
+        "compare": 1
+      },
+      "first_report": {
+        "total": 446,
+        "unchanged": 409,
+        "changed": 5,
+        "errors": 0,
+        "inconclusive": 32,
+        "skipped": 0,
+        "differences": 26,
+        "requests": 1463,
+        "matched": {
+          "success": 273,
+          "expected_error": 93,
+          "unsettled_error": 19,
+          "unexpected_error": 24
+        },
+        "equivalence": {
+          "observed": 409,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive_by_reason": {
+          "rule_needed": 13,
+          "prerequisite_missing": 12,
+          "nondeterministic": 6,
+          "auth_rejected": 1
+        },
+        "preflight": null
+      },
+      "rules_proposed": 6,
+      "rules_proposed_by_kind": {
+        "clock": 6
+      },
+      "identity_proposals": 0,
+      "compare_output_lines": 90,
+      "load_after": "{ 23.32 21.78 19.45 }"
+    },
+    {
+      "name": "planka",
+      "what": "Planka 1.26 (JavaScript/Sails.js over PostgreSQL, no description served, a bearer token per installation obtained by signing in, every identifier generated by the installation). Eleven requests written by hand as curl commands, with the baseline's identifiers; read-only",
+      "binary": "/Users/ilia/.cache/parity-measure/bin/parity-781b38c",
+      "load_before": "{ 23.32 21.78 19.45 }",
+      "commands_counted_by_the_target": [
+        "parity init --no-discover",
+        "parity import calls.sh",
+        "parity compare"
+      ],
+      "lines_by_hand_counted_by_the_target": 13,
+      "notes": [
+        "no description is served; eleven curl commands (with the baseline's identifiers) and a token per installation were written by hand"
+      ],
+      "commands_typed": [
+        "parity init --no-discover --baseline http://127.0.0.1:51329 --candidate http://127.0.0.1:51330",
+        "parity import calls.sh",
+        "parity compare"
+      ],
+      "description_found_by_init": false,
+      "lines_added_to_parity_yaml": [
+        "    auth: { bearer: \"${PLANKA_TOKEN_BASELINE}\" }",
+        "    auth: { bearer: \"${PLANKA_TOKEN_CANDIDATE}\" }"
+      ],
+      "curl_commands_written": [
+        "curl \"http://127.0.0.1:51329/api/config\"",
+        "curl \"http://127.0.0.1:51329/api/users/me\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/users\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/projects\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/projects/1918806918881608708\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/boards/1918806919049380870\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/boards/1918806919410091016\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/cards/1918806920508998672\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/cards/1918806920508998672/actions\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/cards/1918806920886486035\" -H \"Authorization: Bearer [credential]\"",
+        "curl \"http://127.0.0.1:51329/api/notifications\" -H \"Authorization: Bearer [credential]\""
+      ],
+      "seconds_first_command_to_first_report": 0.58,
+      "seconds_by_command": {
+        "init": 0.06,
+        "import": 0.03,
+        "compare": 0.49
+      },
+      "exit_codes": {
+        "init": 0,
+        "import": 0,
+        "compare": 1
+      },
+      "first_report": {
+        "total": 11,
+        "unchanged": 2,
+        "changed": 3,
+        "errors": 0,
+        "inconclusive": 6,
+        "skipped": 0,
+        "differences": 34,
+        "requests": 64,
+        "matched": {
+          "success": 2,
+          "expected_error": 0,
+          "unsettled_error": 0,
+          "unexpected_error": 0
+        },
+        "equivalence": {
+          "observed": 2,
+          "verified": 0,
+          "approved": 0
+        },
+        "inconclusive_by_reason": {
+          "identity_unresolved": 6
+        },
+        "preflight": null
+      },
+      "rules_proposed": 9,
+      "rules_proposed_by_kind": {
+        "clock": 7,
+        "natural_key": 2
+      },
+      "identity_proposals": 2,
+      "compare_output_lines": 79,
+      "load_after": "{ 20.76 21.28 19.30 }",
+      "candidate_answers": [
+        {
+          "request": "GET /api/config",
+          "status": 200,
+          "bytes": 55,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/users/me",
+          "status": 200,
+          "bytes": 368,
+          "scalars_the_rig_sees": 17
+        },
+        {
+          "request": "GET /api/users",
+          "status": 200,
+          "bytes": 740,
+          "scalars_the_rig_sees": 17
+        },
+        {
+          "request": "GET /api/projects",
+          "status": 200,
+          "bytes": 1421,
+          "scalars_the_rig_sees": 41
+        },
+        {
+          "request": "GET /api/projects/{id}",
+          "status": 404,
+          "bytes": 52,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/boards/{id}",
+          "status": 404,
+          "bytes": 50,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/boards/{id}",
+          "status": 404,
+          "bytes": 50,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/cards/{id}",
+          "status": 404,
+          "bytes": 49,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/cards/{id}/actions",
+          "status": 404,
+          "bytes": 49,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/cards/{id}",
+          "status": 404,
+          "bytes": 49,
+          "scalars_the_rig_sees": 2
+        },
+        {
+          "request": "GET /api/notifications",
+          "status": 200,
+          "bytes": 60,
+          "scalars_the_rig_sees": 0
+        }
+      ]
+    }
+  ]
+}

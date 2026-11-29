@@ -1,0 +1,107 @@
+$ parity init --baseline http://127.0.0.1:50129 --candidate http://127.0.0.1:50130
+
+  + ./openapi.json
+  + ./parity.yaml
+  + ./tests/parity/example.yaml.txt
+
+  Found the Swagger 2 description at http://127.0.0.1:50129/api/v1/swagger.json (137 operations).
+  This API uses authentication, and its description was read without credentials. It lists 137 operations; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME --force (or --header-env HEADER=NAME).
+  A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API.
+
+  Next:
+    1. Start both versions of your API (http://127.0.0.1:50129 and http://127.0.0.1:50130).
+    2. parity compare    compare their behaviour
+
+[exit 0, 0.10 s]
+
+$ parity compare
+
+  baseline   http://127.0.0.1:50129
+  candidate  http://127.0.0.1:50130
+  scenarios  446 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /api/v1/configs · valid request  openapi · 55ms
+      ~ `$.data[24].value` changed from "1795974393" to "1795974395".
+
+  ✗ GET /api/v1/configs · query parameter `q` is an empty string  openapi · 58ms
+      ~ `$.data[24].value` changed from "1795974393" to "1795974395".
+
+  ✗ GET /api/v1/configs · query parameter `q` sent as a number  openapi · 55ms
+      ~ `$.data[24].value` changed from "1795974393" to "1795974395".
+
+  ✗ GET /api/v1/tokens/{token_id} · valid request  openapi · 176ms
+      ~ `$.data.created` holds two timestamps 2 s apart ("2026-11-29T05:46:33.512532+00:00" /
+        "2026-11-29T05:46:35.747733+00:00"). Two servers stamping the same request with their own clocks
+        look like this, and so does a timestamp that is slightly wrong.
+      ~ `$.data.value` differs (values redacted).
+      Also: the differences at $.data.created are of a kind that needs a rule and are not counted as
+      changes.
+
+  ✗ GET /api/v1/tokens/{token_id} · valid request, seeded sample 1  openapi · 179ms
+      ~ `$.data.created` holds two timestamps 2 s apart ("2026-11-29T05:46:33.512532+00:00" /
+        "2026-11-29T05:46:35.747733+00:00"). Two servers stamping the same request with their own clocks
+        look like this, and so does a timestamp that is slightly wrong.
+      ~ `$.data.value` differs (values redacted).
+      Also: the differences at $.data.created are of a kind that needs a rule and are not counted as
+      changes.
+
+  ? GET /api/v1/awards · valid request
+      The two answers differ at $.data[*].date, in a way that two environments differ without any
+      difference in their code (a secret, a clock, a recorded time). Nothing on record says how to
+      compare those locations, so this is neither a match nor a change. A rule is proposed for each:
+      `parity rules`.
+  ? GET /api/v1/awards · query parameter `q` is an empty string
+      The two answers differ at $.data[*].date, in a way that two environments differ without any
+      difference in their code (a secret, a clock, a recorded time). Nothing on record says how to
+      compare those locations, so this is neither a match nor a change. A rule is proposed for each:
+      `parity rules`.
+  ? GET /api/v1/awards · query parameter `q` sent as a number
+      The two answers differ at $.data[*].date, in a way that two environments differ without any
+      difference in their code (a secret, a clock, a recorded time). Nothing on record says how to
+      compare those locations, so this is neither a match nor a change. A rule is proposed for each:
+      `parity rules`.
+  ? GET /api/v1/awards/{award_id} · valid request
+      The two answers differ at $.data.date, in a way that two environments differ without any
+      difference in their code (a secret, a clock, a recorded time). Nothing on record says how to
+      compare those locations, so this is neither a match nor a change. A rule is proposed for each:
+      `parity rules`.
+  ? GET /api/v1/awards/{award_id} · valid request, seeded sample 1
+      The two answers differ at $.data.date, in a way that two environments differ without any
+      difference in their code (a secret, a clock, a recorded time). Nothing on record says how to
+      compare those locations, so this is neither a match nor a change. A rule is proposed for each:
+      `parity rules`.
+  ? GET /api/v1/configs/fields/{field_id} · valid request
+      Not sent: `GET /api/v1/configs/fields` lists nothing in either environment, so there is no item
+      to read. This operation is not covered until both environments hold one.
+      … 26 more inconclusive
+
+  ! 24 scenarios matched only on an error response — not exercised
+      500 / 500  GET /api/v1/comments · valid request with every optional parameter
+      500 / 500  GET /api/v1/comments · valid request, seeded sample 1
+      500 / 500  GET /api/v1/flags/types/{type_name} · valid request
+      500 / 500  GET /api/v1/flags/types/{type_name} · valid request, seeded sample 1
+      500 / 500  GET /api/v1/flags/types/{type_name} · path parameter `type_name` sent as a number
+      … 19 more (use --verbose)
+
+  446 scenarios  ·  409 unchanged  ·  5 changed  ·  32 inconclusive
+  unchanged: 273 on a successful response · 93 on an expected error · 19 on an edge-case error (validity not settled) · 24 on an unexpected error (not exercised)
+  6 rules proposed, none applied. Review: parity rules
+    r-adc73a70  clock at `$.data['1'].solves[*].date` in the answer to `GET /api/v1/scoreboard/top/{count}` (4 scenarios)
+    r-a54f6a96  clock at `$.data[*].date` in the answer to `GET /api/v1/awards` (3 scenarios)
+    r-b61e5737  clock at `$.data.date` in the answer to `GET /api/v1/awards/{award_id}` (2 scenarios)
+    r-d008c80c  clock at `$.data.created` in the answer to `GET /api/v1/users/{user_id}` (2 scenarios)
+    r-fc61e374  clock at `$.data[*].date` in the answer to `GET /api/v1/users/{user_id}/awards` (2 scenarios)
+    and 1 more
+  identity: 10 groups of resources could not be told apart (first: GET /api/v1/tags at $.data: 5 in the baseline and 5 in the candidate share no member that is present on every resource and unique in the list on both sides; state the pairs under `identity.map`, or declare a key of several members)
+  26 differences · 1463 requests · 3.3s · seed 42
+
+  ✗ Behaviour changed in 5 of 446 scenarios
+    policy: 5 scenarios with behavioural changes → exit 1
+    warning: 32 scenarios were inconclusive
+    warning: 24 scenarios matched only on an error response that nothing declared as expected; the behaviour behind them was not exercised
+    warning: 6 rules are proposed for differences that may not be behaviour; none was applied (`parity rules`)
+
+  report   .parity/report.json
+  view     parity report --open
+
+[exit 1, 3.34 s]

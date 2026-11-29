@@ -1,0 +1,40 @@
+      `identity.resources` (a natural key such as an email or a slug), or state the pair under
+      `identity.map`.
+  ? GET /api/projects/1918806918881608708
+      Step `GET /api/projects/1918806918881608708` names a resource by the identifier
+      `1918806918881608708`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+  ? GET /api/boards/1918806919049380870
+      Step `GET /api/boards/1918806919049380870` names a resource by the identifier
+      `1918806919049380870`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+  ? GET /api/boards/1918806919410091016
+      Step `GET /api/boards/1918806919410091016` names a resource by the identifier
+      `1918806919410091016`, which the baseline generated for itself. Nothing establishes which of the
+      candidate's resources is the same one, so the request was not sent to either. Declare what
+      identifies the resource under `identity.resources` (a key is proposed where one is evident:
+      `parity rules`), or state the pair under `identity.map`.
+
+  11 scenarios  ·  2 unchanged  ·  3 changed  ·  6 inconclusive
+  9 rules proposed, none applied. Review: parity rules
+    r-73a0fd77  natural key at resources listed by `GET /api/users` (6 scenarios unresolved)
+    r-949558d5  natural key at resources listed by `GET /api/projects` (6 scenarios unresolved)
+    r-c68b613b  clock at `$.items[*].createdAt` in the answer to `GET /api/users` (1 scenario)
+    r-7d3db7fa  clock at `$.included.boards[*].createdAt` in the answer to `GET /api/projects` (1 scenario)
+    r-b28bfb51  clock at `$.included.boardMemberships[*].createdAt` in the answer to `GET /api/projects` (1 scenario)
+    and 4 more
+  identity: 1 group of resources could not be told apart (first: GET /api/projects at $.included.boardMemberships: 2 in the baseline and 2 in the candidate share no member that is present on every resource and unique in the list on both sides; state the pairs under `identity.map`, or declare a key of several members)
+  identity: 6 scenarios are inconclusive because identifiers differ and could not be paired; declare what identifies the resource under `identity.resources`, or state the pair under `identity.map`
+  34 differences · 64 requests · 0.4s · seed 42
+
+  ✗ Behaviour changed in 3 of 11 scenarios
+    policy: 3 scenarios with behavioural changes → exit 1
+    warning: 6 scenarios were inconclusive
+    warning: 9 rules are proposed for differences that may not be behaviour; none was applied (`parity rules`)
+
+  report   .parity/report.json
+  view     parity report --open

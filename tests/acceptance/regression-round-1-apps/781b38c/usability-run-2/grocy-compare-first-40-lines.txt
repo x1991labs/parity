@@ -1,0 +1,40 @@
+warning: openapi.json: requests are sent under `/api`, the base path the description declares. If the API is served elsewhere, set `base_path` on this source (`""` sends the paths as written)
+
+  baseline   http://127.0.0.1:63697
+  candidate  http://127.0.0.1:63701
+  scenarios  282 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /stock/barcodes/external-lookup/{barcode} · path parameter `barcode` sent as a number  openapi · 5274ms
+      ~ `$` changed from null to {"name":"yogurt premium
+        pear","location_id":2,"qu_id_purchase":2,"qu_id_stock":…. The candidate answered differently
+        here when asked twice; the values are one sample.
+      The candidate gave different answers to the same request sent twice at $; the baseline did not.
+      That is a change in itself, and the values reported are one sample of it.
+
+  ✗ GET /calendar/ical/sharing-link · valid request  openapi · 168ms
+      ~ `$.url` changed from
+        "http://127.0.0.1:63697/api/calendar/ical?secret=c5151ceccd128cbb37c9c791f1521c… to
+        "http://127.0.0.1:63701/api/calendar/ical?secret=bd3351f36d25aece72cbb5cdaf7e11….
+
+  ? GET /users · valid request
+      The two answers differ at $[*].row_created_timestamp, in a way that two environments differ
+      without any difference in their code (a secret, a clock, a recorded time). Nothing on record
+      says how to compare those locations, so this is neither a match nor a change. A rule is proposed
+      for each: `parity rules`.
+  ? GET /users · query parameter `limit` is very large
+      The two answers differ at $[*].row_created_timestamp, in a way that two environments differ
+      without any difference in their code (a secret, a clock, a recorded time). Nothing on record
+      says how to compare those locations, so this is neither a match nor a change. A rule is proposed
+      for each: `parity rules`.
+  ? GET /users · query parameter `limit` is negative
+      The two answers differ at $[*].row_created_timestamp, in a way that two environments differ
+      without any difference in their code (a secret, a clock, a recorded time). Nothing on record
+      says how to compare those locations, so this is neither a match nor a change. A rule is proposed
+      for each: `parity rules`.
+  ? GET /users · query parameter `offset` is negative
+      The two answers differ at $[*].row_created_timestamp, in a way that two environments differ
+      without any difference in their code (a secret, a clock, a recorded time). Nothing on record
+      says how to compare those locations, so this is neither a match nor a change. A rule is proposed
+      for each: `parity rules`.
+  ? GET /users · query parameter `offset` is 0
+      The two answers differ at $[*].row_created_timestamp, in a way that two environments differ

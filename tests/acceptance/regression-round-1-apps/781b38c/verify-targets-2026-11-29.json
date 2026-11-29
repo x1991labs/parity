@@ -1,0 +1,518 @@
+{
+  "checked_at": "2026-11-29T05:20:47.916Z",
+  "parity_run": false,
+  "results": [
+    {
+      "name": "mailpit",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19101 and http://127.0.0.1:19102, in 1 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: MAILPIT_PASSWORD"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/messages: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/tags: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /livez: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /readyz: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 2.0, 26 operations (17 reads, 9 writes)"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 12 pairs, 12 of them with different identifiers (e.g. [\"007zdpLEsh4bFIX2d6pF81\",\"23CbcPUO8A23tdgs2PPPh6\"])"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 1 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        }
+      ],
+      "reference": {
+        "version": "2.0",
+        "read": 17,
+        "write": 9
+      },
+      "truth": {
+        "pairs": 12,
+        "differing": 12
+      },
+      "onboard": {
+        "commands": [
+          "parity init",
+          "curl -u admin:… $BASELINE/api/v1/swagger.json > openapi.json",
+          "parity compare"
+        ],
+        "lines": 4,
+        "notes": [
+          "description not discovered (it is behind the same HTTP Basic sign-in as the API, and `init` has no option for Basic)",
+          "reads only: the description includes deleting every message"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "env": [
+        "MAILPIT_PASSWORD"
+      ],
+      "seconds": 2
+    },
+    {
+      "name": "grocy",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19111 and http://127.0.0.1:19112, in 18 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: GROCY_KEY_BASELINE, GROCY_KEY_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/objects/products: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/objects/locations: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/objects/product_groups: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/stock: expected 4 (baseline 200: 4; candidate 200: 4)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 3.1.0, 87 operations (41 reads, 46 writes)"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 12 pairs, 12 of them with different identifiers (e.g. [\"6b0bb6042e8eb\",\"6b0bb6055d2d0\"])"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 3 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        }
+      ],
+      "reference": {
+        "version": "3.1.0",
+        "read": 41,
+        "write": 46
+      },
+      "truth": {
+        "pairs": 12,
+        "differing": 12
+      },
+      "onboard": {
+        "commands": [
+          "parity init",
+          "curl -H \"GROCY-API-KEY: …\" $BASELINE/api/openapi/specification > openapi.json",
+          "parity compare"
+        ],
+        "lines": 4,
+        "notes": [
+          "description not discovered (it requires the API key)",
+          "a key per installation, written by hand; reads only"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "env": [
+        "GROCY_KEY_BASELINE",
+        "GROCY_KEY_CANDIDATE"
+      ],
+      "seconds": 18
+    },
+    {
+      "name": "ctfd",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19131 and http://127.0.0.1:19132, in 15 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: CTFD_TOKEN_BASELINE, CTFD_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/challenges?view=admin: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/flags: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/hints: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/users?view=admin: expected 4 (baseline 200: 4; candidate 200: 4)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 302"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 302"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v1/swagger.json: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v1/users: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v1/scoreboard: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v1/notifications: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 2.0, 137 operations (75 reads, 62 writes)"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 4 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 6 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        }
+      ],
+      "reference": {
+        "version": "2.0",
+        "read": 75,
+        "write": 62
+      },
+      "onboard": {
+        "commands": [
+          "parity init",
+          "curl $BASELINE/api/v1/swagger.json > openapi.json",
+          "parity compare"
+        ],
+        "lines": 6,
+        "notes": [
+          "description not discovered (/api/v1/swagger.json)",
+          "a token per installation and the content type CTFd insists on, written by hand; reads only"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "env": [
+        "CTFD_TOKEN_BASELINE",
+        "CTFD_TOKEN_CANDIDATE"
+      ],
+      "seconds": 16
+    },
+    {
+      "name": "traccar",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19141 and http://127.0.0.1:19142, in 12 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: TRACCAR_TOKEN_BASELINE, TRACCAR_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/devices: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/groups: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/geofences: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/geofences?deviceId=1: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/drivers: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/server: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/health: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 3 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        }
+      ],
+      "calls": 12,
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 14,
+        "notes": [
+          "no description is served; twelve curl commands and a token per installation were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "env": [
+        "TRACCAR_TOKEN_BASELINE",
+        "TRACCAR_TOKEN_CANDIDATE"
+      ],
+      "seconds": 12
+    },
+    {
+      "name": "planka",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19151 and http://127.0.0.1:19152, in 10 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: PLANKA_TOKEN_BASELINE, PLANKA_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/projects: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/projects: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/boards/{board}: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/boards/{board}: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/users: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/config: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 27 pairs, 27 of them with different identifiers (e.g. [\"1918793778546607105\",\"1918793778991203329\"])"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 5 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        }
+      ],
+      "calls": 11,
+      "truth": {
+        "pairs": 27,
+        "differing": 27
+      },
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 13,
+        "notes": [
+          "no description is served; eleven curl commands (with the baseline's identifiers) and a token per installation were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "env": [
+        "PLANKA_TOKEN_BASELINE",
+        "PLANKA_TOKEN_CANDIDATE"
+      ],
+      "seconds": 10
+    }
+  ]
+}
