@@ -1067,3 +1067,63 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
   assert.match((await run(['rules'])).stdout, /Refused \(1\)/);
 });
+
+// F71: a single request that creates a resource, whatever file it came from. Each environment
+// issues its own identifier and no later request confirms either one.
+test('F71: a lone create whose identifier differs is explained as that, from curl as from a description, and pairs nothing', async () => {
+  const api = (start, status = 'pending') => new Promise((resolve) => {
+    let next = start;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        const [code, body] = req.method === 'POST' && req.url === '/orders' ? [201, { id: `ord_${++next}`, status, quantity: 1 }]
+          : req.method === 'GET' && req.url === '/health' ? [200, { ok: true }]
+          : [404, { error: 'no such route' }];
+        res.writeHead(code, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      servers.push(server);
+      resolve(`http://127.0.0.1:${server.address().port}`);
+    });
+  });
+  const calls = "curl https://shop.example.test/health\ncurl -X POST https://shop.example.test/orders -H 'content-type: application/json' -d '{\"sku\":\"BOOK-001\",\"quantity\":1}'\n";
+  const created = (report) => report.scenarios.find((s) => s.steps.some((step) => step.baseline?.request?.method === 'POST'));
+
+  // The same code on both sides, each numbering its orders from its own start.
+  let dir = scratch({ 'calls.sh': calls });
+  let run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(7300), '--curl', 'calls.sh'], { cwd: dir });
+  let order = created(readReport(dir));
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(order.outcome, 'inconclusive', 'not a change in behaviour, and not a match');
+  assert.equal(order.reason_code, 'identity_unresolved');
+  assert.match(order.reason, /created a resource in each environment/);
+  assert.match(order.reason, /nothing confirms/);
+  assert.deepEqual(diffs(order).map((d) => [d.path, d.unsettled]), [['$.id', 'identity']]);
+  assert.match(run.stdout, /created a resource in each environment/, 'and the terminal says why');
+
+  // Generated from a description, the same request gets the same answer.
+  dir = scratch({
+    'openapi.yaml': "openapi: 3.0.0\ninfo: { title: t, version: '1' }\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema: { type: object, required: [sku, quantity], properties: { sku: { type: string, example: BOOK-001 }, quantity: { type: integer, example: 1 } } }\n      responses:\n        '201':\n          description: created\n          content:\n            application/json:\n              schema: { type: object, properties: { id: { type: string }, status: { type: string } } }\n",
+  });
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\nenvironments:\n  baseline: { url: "${await api(1000)}" }\n  candidate: { url: "${await api(7300)}" }\nsources:\n  - openapi: ./openapi.yaml\n`);
+  await parity(['compare'], { cwd: dir });
+  order = byId(readReport(dir), 'openapi:POST /orders#valid');
+  assert.equal(`${order.outcome}:${order.reason_code}`, 'inconclusive:identity_unresolved');
+
+  // Nothing was paired: a difference beside the identifier is still a change,
+  dir = scratch({ 'calls.sh': calls });
+  run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(7300, 'queued'), '--curl', 'calls.sh'], { cwd: dir });
+  order = created(readReport(dir));
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  assert.equal(order.outcome, 'changed');
+  assert.deepEqual(diffs(order).filter((d) => !d.unsettled).map((d) => d.path), ['$.status']);
+
+  // and the same identifier from both is simply equal.
+  dir = scratch({ 'calls.sh': calls });
+  run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(1000), '--curl', 'calls.sh'], { cwd: dir });
+  order = created(readReport(dir));
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(`${order.outcome} (${order.equivalence})`, 'unchanged (observed)');
+});

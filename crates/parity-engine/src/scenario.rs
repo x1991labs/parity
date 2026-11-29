@@ -132,6 +132,13 @@ pub struct Extract {
     /// When the value is absent the step carries on. Used for identifiers a generated request
     /// may or may not produce (a rejected create returns none).
     pub optional: bool,
+    /// Set where a generated scenario takes the identifier of the resource its request
+    /// creates: the kind of resource (`customer` for `POST /customers`). Such a value is taken
+    /// only from an answer that reports success, is the same thing in both environments only
+    /// where that resource's identifier is expected, and only once a later request of the
+    /// scenario has been answered under it by both. `None` for a value a workflow captures
+    /// with `extract`, which keeps the meaning the documentation gives it.
+    pub created: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -514,6 +521,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
                 from: ExtractFrom::Body(JsonPath::parse(&p).map_err(|e| ConfigError::new(format!("{ctx}: {e}")))?),
                 correlate: true,
                 optional: false,
+                created: None,
             },
             RawExtract::Detailed {
                 path,
@@ -535,6 +543,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
                     from,
                     correlate: correlate.unwrap_or(true),
                     optional: false,
+                    created: None,
                 }
             }
         };
