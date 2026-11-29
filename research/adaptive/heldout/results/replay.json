@@ -1,0 +1,527 @@
+{
+  "controls": {
+    "memos": {
+      "pairedOperations": 3,
+      "businessVerified": false,
+      "exit": 1,
+      "compared": [
+        {
+          "name": "getMemo",
+          "outcome": "changed",
+          "paths": [
+            "$.name"
+          ]
+        }
+      ]
+    },
+    "pocketbase": {
+      "pairedOperations": 4,
+      "businessVerified": false,
+      "exit": 0,
+      "compared": [
+        {
+          "name": "checkout_read",
+          "outcome": "unchanged",
+          "paths": []
+        }
+      ]
+    },
+    "etcd": {
+      "pairedOperations": 4,
+      "businessVerified": false,
+      "exit": 0,
+      "compared": [
+        {
+          "name": "readFulfilledOrder",
+          "outcome": "unchanged",
+          "paths": []
+        }
+      ]
+    }
+  },
+  "recipes": {
+    "dc043cfee4272af5aaae2f60e61e42c513634f0678afac160d54591791bae793": {
+      "app": "memos",
+      "plan": {
+        "steps": [
+          {
+            "operation": "createMemo",
+            "bindings": {}
+          },
+          {
+            "operation": "createComment",
+            "bindings": {
+              "parent": {
+                "step": 0,
+                "output": "memoName"
+              }
+            }
+          },
+          {
+            "operation": "getMemo",
+            "bindings": {
+              "memo": {
+                "step": 1,
+                "output": "memoId"
+              }
+            }
+          }
+        ]
+      },
+      "workflow": {
+        "name": "Verified native application workflow",
+        "steps": [
+          {
+            "id": "receipt-0",
+            "name": "createMemo",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_0_memoName": {
+                "path": "$.__parity_evaluation.memoName",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "POST",
+              "path": "/fixture/createMemo/api/memos",
+              "headers": {
+                "x-parity-eval-step": "0"
+              },
+              "body": {
+                "content": "Parity held-out parent note",
+                "visibility": "PRIVATE"
+              }
+            }
+          },
+          {
+            "id": "receipt-1",
+            "name": "createComment",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_1_memoId": {
+                "path": "$.__parity_evaluation.memoId",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "POST",
+              "path": "/fixture/createComment/api/memos",
+              "headers": {
+                "x-parity-eval-step": "1"
+              },
+              "body": {
+                "content": "Parity held-out reply note",
+                "visibility": "PRIVATE",
+                "parent": "{{receipt_0_memoName}}"
+              }
+            }
+          },
+          {
+            "id": "receipt-2",
+            "name": "getMemo",
+            "compare": true,
+            "expect": {
+              "status": 200
+            },
+            "extract": {},
+            "request": {
+              "method": "GET",
+              "path": "/fixture/getMemo/api/memos/{{receipt_1_memoId}}",
+              "headers": {
+                "x-parity-eval-step": "2"
+              }
+            }
+          }
+        ]
+      },
+      "replays": {
+        "cleanExit": 1,
+        "faultExit": 1,
+        "exactFaultDiff": true
+      },
+      "recoveredFrom": [
+        {
+          "mode": "llm-static",
+          "variant": "supplied",
+          "sha256": "a02308e5fedd815c8fb86639d78115941faf97de6bc1a7f7f227afaeb72ff050"
+        },
+        {
+          "mode": "llm-adaptive",
+          "variant": "supplied",
+          "sha256": "a02308e5fedd815c8fb86639d78115941faf97de6bc1a7f7f227afaeb72ff050"
+        },
+        {
+          "mode": "llm-static",
+          "variant": "sparse",
+          "sha256": "59286c58af7000002033c8eb848e33e740fcf88c1b14fdd23f0de69266f90a84"
+        },
+        {
+          "mode": "llm-adaptive",
+          "variant": "sparse",
+          "sha256": "59286c58af7000002033c8eb848e33e740fcf88c1b14fdd23f0de69266f90a84"
+        }
+      ]
+    },
+    "86b37e617851686d324cb927023e72cb0b6dfaaa6448be737fc7b75ed374a463": {
+      "app": "pocketbase",
+      "plan": {
+        "steps": [
+          {
+            "operation": "equipment_list",
+            "bindings": {}
+          },
+          {
+            "operation": "checkout_create",
+            "bindings": {
+              "equipment_id": {
+                "step": 0,
+                "output": "equipment_id"
+              }
+            }
+          },
+          {
+            "operation": "checkout_complete",
+            "bindings": {
+              "checkout_id": {
+                "step": 1,
+                "output": "checkout_id"
+              }
+            }
+          },
+          {
+            "operation": "checkout_read",
+            "bindings": {
+              "checkout_id": {
+                "step": 2,
+                "output": "checkout_id"
+              }
+            }
+          }
+        ]
+      },
+      "workflow": {
+        "name": "Verified native application workflow",
+        "steps": [
+          {
+            "id": "receipt-0",
+            "name": "equipment_list",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_0_equipment_id": {
+                "path": "$.__parity_evaluation.equipment_id",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "GET",
+              "path": "/fixture/equipment_list/api/collections/parity_equipment/records",
+              "headers": {
+                "x-parity-eval-step": "0"
+              },
+              "query": {
+                "sort": "-active,code",
+                "fields": "id,code,active"
+              }
+            }
+          },
+          {
+            "id": "receipt-1",
+            "name": "checkout_create",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_1_checkout_id": {
+                "path": "$.__parity_evaluation.checkout_id",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "POST",
+              "path": "/fixture/checkout_create/api/collections/parity_checkouts/records",
+              "headers": {
+                "x-parity-eval-step": "1"
+              },
+              "body": {
+                "title": "Studio equipment checkout",
+                "status": "requested",
+                "equipment": "{{receipt_0_equipment_id}}"
+              },
+              "query": {
+                "fields": "id,equipment,title,status"
+              }
+            }
+          },
+          {
+            "id": "receipt-2",
+            "name": "checkout_complete",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_2_checkout_id": {
+                "path": "$.__parity_evaluation.checkout_id",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "PATCH",
+              "path": "/fixture/checkout_complete/api/collections/parity_checkouts/records/{{receipt_1_checkout_id}}",
+              "headers": {
+                "x-parity-eval-step": "2"
+              },
+              "body": {
+                "status": "checked_out"
+              },
+              "query": {
+                "fields": "id,equipment,title,status"
+              }
+            }
+          },
+          {
+            "id": "receipt-3",
+            "name": "checkout_read",
+            "compare": true,
+            "expect": {
+              "status": 200
+            },
+            "extract": {},
+            "request": {
+              "method": "GET",
+              "path": "/fixture/checkout_read/api/collections/parity_checkouts/records/{{receipt_2_checkout_id}}",
+              "headers": {
+                "x-parity-eval-step": "3"
+              },
+              "query": {
+                "expand": "equipment",
+                "fields": "title,status,expand.equipment.code"
+              }
+            }
+          }
+        ]
+      },
+      "replays": {
+        "cleanExit": 0,
+        "faultExit": 1,
+        "exactFaultDiff": true
+      },
+      "recoveredFrom": [
+        {
+          "mode": "llm-static",
+          "variant": "supplied",
+          "sha256": "f3574fddec5fb72a5ef82bfeaf1b64733327f0feb535a8bb46449d6ceab7ca2b"
+        },
+        {
+          "mode": "llm-adaptive",
+          "variant": "supplied",
+          "sha256": "f3574fddec5fb72a5ef82bfeaf1b64733327f0feb535a8bb46449d6ceab7ca2b"
+        },
+        {
+          "mode": "structural-feedback",
+          "variant": "supplied",
+          "sha256": "f3574fddec5fb72a5ef82bfeaf1b64733327f0feb535a8bb46449d6ceab7ca2b"
+        },
+        {
+          "mode": "hybrid",
+          "variant": "supplied",
+          "sha256": "f3574fddec5fb72a5ef82bfeaf1b64733327f0feb535a8bb46449d6ceab7ca2b"
+        },
+        {
+          "mode": "llm-adaptive",
+          "variant": "sparse",
+          "sha256": "55f9cba66a464ca456056ef824211ccc59f7f7a23e628561990d1c4533b221e8"
+        },
+        {
+          "mode": "hybrid",
+          "variant": "sparse",
+          "sha256": "55f9cba66a464ca456056ef824211ccc59f7f7a23e628561990d1c4533b221e8"
+        },
+        {
+          "mode": "llm-static",
+          "variant": "sparse",
+          "sha256": "55f9cba66a464ca456056ef824211ccc59f7f7a23e628561990d1c4533b221e8"
+        }
+      ]
+    },
+    "ac6226dd4ca421e65e624443eb4bff86c49a77b7c70142240066ae1feb858bfe": {
+      "app": "etcd",
+      "plan": {
+        "steps": [
+          {
+            "operation": "storeOrder",
+            "bindings": {}
+          },
+          {
+            "operation": "readOrderRevision",
+            "bindings": {}
+          },
+          {
+            "operation": "conditionalFulfillment",
+            "bindings": {
+              "observedRevision": {
+                "step": 1,
+                "output": "modification"
+              }
+            }
+          },
+          {
+            "operation": "readFulfilledOrder",
+            "bindings": {}
+          }
+        ]
+      },
+      "workflow": {
+        "name": "Verified native application workflow",
+        "steps": [
+          {
+            "id": "receipt-0",
+            "name": "storeOrder",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {},
+            "request": {
+              "method": "POST",
+              "path": "/fixture/storeOrder/v3/kv/put",
+              "headers": {
+                "x-parity-eval-step": "0"
+              },
+              "body": {
+                "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx",
+                "value": "cmVzZXJ2ZWQ="
+              }
+            }
+          },
+          {
+            "id": "receipt-1",
+            "name": "readOrderRevision",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {
+              "receipt_1_modification": {
+                "path": "$.__parity_evaluation.modification",
+                "correlate": false
+              }
+            },
+            "request": {
+              "method": "POST",
+              "path": "/fixture/readOrderRevision/v3/kv/range",
+              "headers": {
+                "x-parity-eval-step": "1"
+              },
+              "body": {
+                "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx"
+              }
+            }
+          },
+          {
+            "id": "receipt-2",
+            "name": "conditionalFulfillment",
+            "compare": false,
+            "expect": {
+              "status": 200
+            },
+            "extract": {},
+            "request": {
+              "method": "POST",
+              "path": "/fixture/conditionalFulfillment/v3/kv/txn",
+              "headers": {
+                "x-parity-eval-step": "2"
+              },
+              "body": {
+                "compare": [
+                  {
+                    "target": "MOD",
+                    "result": "EQUAL",
+                    "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx",
+                    "mod_revision": "{{receipt_1_modification}}"
+                  }
+                ],
+                "success": [
+                  {
+                    "request_put": {
+                      "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx",
+                      "value": "ZnVsZmlsbGVk"
+                    }
+                  }
+                ],
+                "failure": [
+                  {
+                    "request_range": {
+                      "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "receipt-3",
+            "name": "readFulfilledOrder",
+            "compare": true,
+            "expect": {
+              "status": 200
+            },
+            "extract": {},
+            "request": {
+              "method": "POST",
+              "path": "/fixture/readFulfilledOrder/v3/kv/range",
+              "headers": {
+                "x-parity-eval-step": "3"
+              },
+              "body": {
+                "key": "cGFyaXR5LWhlbGRvdXQvb3JkZXItMTgx"
+              }
+            }
+          }
+        ]
+      },
+      "replays": {
+        "cleanExit": 0,
+        "faultExit": 1,
+        "exactFaultDiff": true
+      },
+      "recoveredFrom": [
+        {
+          "mode": "llm-adaptive",
+          "variant": "supplied",
+          "sha256": "3f4fc93ab8061e2d6301ca99c04084f1766ef01fcbf2fd6b4f61f10cbbffbc78"
+        },
+        {
+          "mode": "structural-feedback",
+          "variant": "supplied",
+          "sha256": "3f4fc93ab8061e2d6301ca99c04084f1766ef01fcbf2fd6b4f61f10cbbffbc78"
+        },
+        {
+          "mode": "llm-static",
+          "variant": "supplied",
+          "sha256": "3f4fc93ab8061e2d6301ca99c04084f1766ef01fcbf2fd6b4f61f10cbbffbc78"
+        },
+        {
+          "mode": "llm-static",
+          "variant": "sparse",
+          "sha256": "f54a8a338f8aa78f83635c6858006b84f8714fce4ea19f5f4078f00811c247ef"
+        },
+        {
+          "mode": "llm-adaptive",
+          "variant": "sparse",
+          "sha256": "f54a8a338f8aa78f83635c6858006b84f8714fce4ea19f5f4078f00811c247ef"
+        }
+      ]
+    }
+  }
+}

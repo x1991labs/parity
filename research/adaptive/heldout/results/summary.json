@@ -1,0 +1,2004 @@
+{
+  "schema": "parity.real-world.analysis.v1",
+  "engine": {
+    "name": "Parity",
+    "revision": "b0c329e",
+    "sha256": "75b993342d766c24554cb18d084d244b48c61e0d503d66d74c60cf9e0e3e3fe2"
+  },
+  "finish": "2026-11-29T16:27:09.071Z",
+  "qualifications": {
+    "memos": {
+      "qualified": true,
+      "cleanComparatorEligible": false,
+      "cleanExit": 1,
+      "repeatExit": 1,
+      "overlayExit": 1,
+      "rawExactPathDiff": true
+    },
+    "pocketbase": {
+      "qualified": true,
+      "cleanComparatorEligible": true,
+      "cleanExit": 0,
+      "repeatExit": 0,
+      "overlayExit": 1,
+      "rawExactPathDiff": true
+    },
+    "etcd": {
+      "qualified": true,
+      "cleanComparatorEligible": true,
+      "cleanExit": 0,
+      "repeatExit": 0,
+      "overlayExit": 1,
+      "rawExactPathDiff": true
+    }
+  },
+  "sourceEvidenceSha256": "b927a9dc71005d1327621d5c9e386fdbdf03a595d8c0cc2468ee7e99de4880dc",
+  "totals": {
+    "deterministic": {
+      "cases": {
+        "planned": 9,
+        "measured": 9,
+        "results": 9,
+        "unmeasured": 0,
+        "errorCases": 0,
+        "errors": {},
+        "recordedInfrastructureIssue": 0
+      },
+      "coverage": {
+        "successfulOperationStages": 12,
+        "eligibleOperationStages": 33,
+        "partialStagesFromErroredCases": 0,
+        "fullStatusCasesWithoutWorkflowProof": 0,
+        "successfulWorkflows": 0,
+        "qualifiedWorkflows": 0,
+        "businessOnlyWorkflows": 0
+      },
+      "controls": {
+        "planned": 9,
+        "cleanComparatorEligible": 6,
+        "replayRecorded": 9,
+        "reachedVerifiedReadback": 0,
+        "notReachedInResults": 9,
+        "rawExactPathDiff": 0,
+        "qualifiedDetection": 0,
+        "reachedButComparisonUnqualified": 0,
+        "reachedWithoutExactDiff": 0,
+        "concealedAfterCleanQualification": 0,
+        "cleanDifferenceCases": 3,
+        "cleanDifferenceCasesWithWorkflowProof": 0
+      },
+      "probes": {
+        "recorded": 0,
+        "businessVerified": 0,
+        "firstProbeBusinessVerified": 0,
+        "completeStatusWithoutProof": 0,
+        "physicalPhasesRecorded": 27,
+        "fixtureGatewayRequestAttempts": 1980
+      },
+      "escalation": {
+        "outcomes": {},
+        "invoked": 0,
+        "selected": 0,
+        "invokedWithoutReturnedMetering": 0
+      },
+      "inference": {
+        "recordedCalls": 0,
+        "callsWithMetering": 0,
+        "failedModelArmsWithoutFullMetering": 0,
+        "input": 0,
+        "cachedInput": 0,
+        "uncachedInput": 0,
+        "output": 0,
+        "meteredTotal": 0,
+        "billedAmount": null
+      },
+      "timingMs": {
+        "wall": 13070,
+        "model": 0,
+        "boot": 11131,
+        "rust": 1073
+      }
+    },
+    "llm-static": {
+      "cases": {
+        "planned": 9,
+        "measured": 9,
+        "results": 9,
+        "unmeasured": 0,
+        "errorCases": 0,
+        "errors": {},
+        "recordedInfrastructureIssue": 0
+      },
+      "coverage": {
+        "successfulOperationStages": 31,
+        "eligibleOperationStages": 33,
+        "partialStagesFromErroredCases": 0,
+        "fullStatusCasesWithoutWorkflowProof": 2,
+        "successfulWorkflows": 6,
+        "qualifiedWorkflows": 4,
+        "businessOnlyWorkflows": 2
+      },
+      "controls": {
+        "planned": 9,
+        "cleanComparatorEligible": 6,
+        "replayRecorded": 6,
+        "reachedVerifiedReadback": 6,
+        "notReachedInResults": 3,
+        "rawExactPathDiff": 6,
+        "qualifiedDetection": 4,
+        "reachedButComparisonUnqualified": 2,
+        "reachedWithoutExactDiff": 0,
+        "concealedAfterCleanQualification": 0,
+        "cleanDifferenceCases": 2,
+        "cleanDifferenceCasesWithWorkflowProof": 2
+      },
+      "probes": {
+        "recorded": 18,
+        "businessVerified": 12,
+        "firstProbeBusinessVerified": 6,
+        "completeStatusWithoutProof": 4,
+        "physicalPhasesRecorded": 36,
+        "fixtureGatewayRequestAttempts": 260
+      },
+      "escalation": {
+        "outcomes": {},
+        "invoked": 0,
+        "selected": 0,
+        "invokedWithoutReturnedMetering": 0
+      },
+      "inference": {
+        "recordedCalls": 18,
+        "callsWithMetering": 18,
+        "failedModelArmsWithoutFullMetering": 0,
+        "input": 226409,
+        "cachedInput": 95616,
+        "uncachedInput": 130793,
+        "output": 2043,
+        "meteredTotal": 228452,
+        "billedAmount": null
+      },
+      "timingMs": {
+        "wall": 115200,
+        "model": 97432,
+        "boot": 15672,
+        "rust": 846
+      }
+    },
+    "llm-adaptive": {
+      "cases": {
+        "planned": 9,
+        "measured": 9,
+        "results": 9,
+        "unmeasured": 0,
+        "errorCases": 0,
+        "errors": {},
+        "recordedInfrastructureIssue": 0
+      },
+      "coverage": {
+        "successfulOperationStages": 31,
+        "eligibleOperationStages": 33,
+        "partialStagesFromErroredCases": 0,
+        "fullStatusCasesWithoutWorkflowProof": 2,
+        "successfulWorkflows": 6,
+        "qualifiedWorkflows": 4,
+        "businessOnlyWorkflows": 2
+      },
+      "controls": {
+        "planned": 9,
+        "cleanComparatorEligible": 6,
+        "replayRecorded": 6,
+        "reachedVerifiedReadback": 6,
+        "notReachedInResults": 3,
+        "rawExactPathDiff": 6,
+        "qualifiedDetection": 4,
+        "reachedButComparisonUnqualified": 2,
+        "reachedWithoutExactDiff": 0,
+        "concealedAfterCleanQualification": 0,
+        "cleanDifferenceCases": 2,
+        "cleanDifferenceCasesWithWorkflowProof": 2
+      },
+      "probes": {
+        "recorded": 18,
+        "businessVerified": 12,
+        "firstProbeBusinessVerified": 6,
+        "completeStatusWithoutProof": 4,
+        "physicalPhasesRecorded": 36,
+        "fixtureGatewayRequestAttempts": 260
+      },
+      "escalation": {
+        "outcomes": {},
+        "invoked": 0,
+        "selected": 0,
+        "invokedWithoutReturnedMetering": 0
+      },
+      "inference": {
+        "recordedCalls": 18,
+        "callsWithMetering": 18,
+        "failedModelArmsWithoutFullMetering": 0,
+        "input": 227042,
+        "cachedInput": 148736,
+        "uncachedInput": 78306,
+        "output": 2133,
+        "meteredTotal": 229175,
+        "billedAmount": null
+      },
+      "timingMs": {
+        "wall": 121187,
+        "model": 103419,
+        "boot": 15617,
+        "rust": 885
+      }
+    },
+    "structural-feedback": {
+      "cases": {
+        "planned": 9,
+        "measured": 9,
+        "results": 9,
+        "unmeasured": 0,
+        "errorCases": 0,
+        "errors": {},
+        "recordedInfrastructureIssue": 0
+      },
+      "coverage": {
+        "successfulOperationStages": 24,
+        "eligibleOperationStages": 33,
+        "partialStagesFromErroredCases": 0,
+        "fullStatusCasesWithoutWorkflowProof": 3,
+        "successfulWorkflows": 2,
+        "qualifiedWorkflows": 2,
+        "businessOnlyWorkflows": 0
+      },
+      "controls": {
+        "planned": 9,
+        "cleanComparatorEligible": 6,
+        "replayRecorded": 2,
+        "reachedVerifiedReadback": 2,
+        "notReachedInResults": 7,
+        "rawExactPathDiff": 2,
+        "qualifiedDetection": 2,
+        "reachedButComparisonUnqualified": 0,
+        "reachedWithoutExactDiff": 0,
+        "concealedAfterCleanQualification": 0,
+        "cleanDifferenceCases": 0,
+        "cleanDifferenceCasesWithWorkflowProof": 0
+      },
+      "probes": {
+        "recorded": 9,
+        "businessVerified": 2,
+        "firstProbeBusinessVerified": 2,
+        "completeStatusWithoutProof": 3,
+        "physicalPhasesRecorded": 15,
+        "fixtureGatewayRequestAttempts": 98
+      },
+      "escalation": {
+        "outcomes": {},
+        "invoked": 0,
+        "selected": 0,
+        "invokedWithoutReturnedMetering": 0
+      },
+      "inference": {
+        "recordedCalls": 0,
+        "callsWithMetering": 0,
+        "failedModelArmsWithoutFullMetering": 0,
+        "input": 0,
+        "cachedInput": 0,
+        "uncachedInput": 0,
+        "output": 0,
+        "meteredTotal": 0,
+        "billedAmount": null
+      },
+      "timingMs": {
+        "wall": 7634,
+        "model": 0,
+        "boot": 6708,
+        "rust": 377
+      }
+    },
+    "hybrid": {
+      "cases": {
+        "planned": 9,
+        "measured": 9,
+        "results": 9,
+        "unmeasured": 0,
+        "errorCases": 0,
+        "errors": {},
+        "recordedInfrastructureIssue": 0
+      },
+      "coverage": {
+        "successfulOperationStages": 20,
+        "eligibleOperationStages": 33,
+        "partialStagesFromErroredCases": 0,
+        "fullStatusCasesWithoutWorkflowProof": 1,
+        "successfulWorkflows": 2,
+        "qualifiedWorkflows": 2,
+        "businessOnlyWorkflows": 0
+      },
+      "controls": {
+        "planned": 9,
+        "cleanComparatorEligible": 6,
+        "replayRecorded": 2,
+        "reachedVerifiedReadback": 2,
+        "notReachedInResults": 7,
+        "rawExactPathDiff": 2,
+        "qualifiedDetection": 2,
+        "reachedButComparisonUnqualified": 0,
+        "reachedWithoutExactDiff": 0,
+        "concealedAfterCleanQualification": 0,
+        "cleanDifferenceCases": 0,
+        "cleanDifferenceCasesWithWorkflowProof": 0
+      },
+      "probes": {
+        "recorded": 10,
+        "businessVerified": 2,
+        "firstProbeBusinessVerified": 1,
+        "completeStatusWithoutProof": 1,
+        "physicalPhasesRecorded": 16,
+        "fixtureGatewayRequestAttempts": 92
+      },
+      "escalation": {
+        "outcomes": {
+          "model_abstained": 1,
+          "no_binding_evidence": 6,
+          "unresolved_observed_binding": 1,
+          "verified_structural_goal": 1
+        },
+        "invoked": 2,
+        "selected": 1,
+        "invokedWithoutReturnedMetering": 0
+      },
+      "inference": {
+        "recordedCalls": 2,
+        "callsWithMetering": 2,
+        "failedModelArmsWithoutFullMetering": 0,
+        "input": 24997,
+        "cachedInput": 0,
+        "uncachedInput": 24997,
+        "output": 118,
+        "meteredTotal": 25115,
+        "billedAmount": null
+      },
+      "timingMs": {
+        "wall": 14784,
+        "model": 8677,
+        "boot": 5480,
+        "rust": 242
+      }
+    }
+  },
+  "byApplication": {
+    "memos": {
+      "modes": {
+        "deterministic": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 3,
+            "eligibleOperationStages": 9,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 0,
+            "replayRecorded": 3,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 3,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 0,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 9,
+            "fixtureGatewayRequestAttempts": 468
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 1936,
+            "model": 0,
+            "boot": 1642,
+            "rust": 239
+          }
+        },
+        "llm-static": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 7,
+            "eligibleOperationStages": 9,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 2
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 0,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 2,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 2,
+            "cleanDifferenceCasesWithWorkflowProof": 2
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 68
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75302,
+            "cachedInput": 0,
+            "uncachedInput": 75302,
+            "output": 598,
+            "meteredTotal": 75900,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 33605,
+            "model": 31070,
+            "boot": 2220,
+            "rust": 197
+          }
+        },
+        "llm-adaptive": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 7,
+            "eligibleOperationStages": 9,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 2
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 0,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 2,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 2,
+            "cleanDifferenceCasesWithWorkflowProof": 2
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 68
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75491,
+            "cachedInput": 42496,
+            "uncachedInput": 32995,
+            "output": 607,
+            "meteredTotal": 76098,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 36417,
+            "model": 33821,
+            "boot": 2263,
+            "rust": 206
+          }
+        },
+        "structural-feedback": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 5,
+            "eligibleOperationStages": 9,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 0,
+            "replayRecorded": 0,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 3,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 1,
+            "physicalPhasesRecorded": 3,
+            "fixtureGatewayRequestAttempts": 12
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 609,
+            "model": 0,
+            "boot": 547,
+            "rust": 42
+          }
+        },
+        "hybrid": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 5,
+            "eligibleOperationStages": 9,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 0,
+            "replayRecorded": 0,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 3,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 3,
+            "fixtureGatewayRequestAttempts": 12
+          },
+          "escalation": {
+            "outcomes": {
+              "model_abstained": 1,
+              "no_binding_evidence": 2
+            },
+            "invoked": 1,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 1,
+            "callsWithMetering": 1,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 12487,
+            "cachedInput": 0,
+            "uncachedInput": 12487,
+            "output": 33,
+            "meteredTotal": 12520,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 4734,
+            "model": 4131,
+            "boot": 537,
+            "rust": 39
+          }
+        }
+      },
+      "hybridVsAdaptive": {
+        "workflowCoveragePercent": {
+          "hybrid": 0,
+          "adaptive": 66.67,
+          "differencePoints": -66.67
+        },
+        "allPairedResults": {
+          "cells": [
+            "memos/supplied",
+            "memos/sparse",
+            "memos/misleading"
+          ],
+          "hybrid": {
+            "tokens": 12520,
+            "wallMs": 4734,
+            "modelMs": 4131,
+            "bootMs": 537,
+            "rustMs": 39
+          },
+          "adaptive": {
+            "tokens": 76098,
+            "wallMs": 36417,
+            "modelMs": 33821,
+            "bootMs": 2263,
+            "rustMs": 206
+          },
+          "reductionPercent": {
+            "tokens": 83.55,
+            "wallMs": 87,
+            "modelMs": 87.79,
+            "bootMs": 76.27,
+            "rustMs": 81.07
+          }
+        },
+        "bothBusinessVerified": {
+          "cells": [],
+          "hybrid": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "adaptive": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "reductionPercent": {
+            "tokens": null,
+            "wallMs": null,
+            "modelMs": null,
+            "bootMs": null,
+            "rustMs": null
+          }
+        },
+        "bothComparisonQualified": {
+          "cells": [],
+          "hybrid": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "adaptive": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "reductionPercent": {
+            "tokens": null,
+            "wallMs": null,
+            "modelMs": null,
+            "bootMs": null,
+            "rustMs": null
+          }
+        },
+        "checks": {
+          "allPairsHaveResults": true,
+          "workflowWithinFivePointsOrBetter": false,
+          "meteredTokenReductionAtLeastHalf": true,
+          "wallReductionAtLeastQuarter": true,
+          "noIncreaseInConcealedQualifiedControls": true,
+          "acceptedWrongSubjectComparisonIndependentlyCounted": null
+        },
+        "preregisteredJointClaim": false
+      }
+    },
+    "pocketbase": {
+      "modes": {
+        "deterministic": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 3,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 3,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 0,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 9,
+            "fixtureGatewayRequestAttempts": 792
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 1763,
+            "model": 0,
+            "boot": 1326,
+            "rust": 311
+          }
+        },
+        "llm-static": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 12,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 2,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 2,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 2,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 96
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75709,
+            "cachedInput": 53120,
+            "uncachedInput": 22589,
+            "output": 852,
+            "meteredTotal": 76561,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 37901,
+            "model": 35714,
+            "boot": 1804,
+            "rust": 176
+          }
+        },
+        "llm-adaptive": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 12,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 2,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 2,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 2,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 96
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75940,
+            "cachedInput": 53120,
+            "uncachedInput": 22820,
+            "output": 914,
+            "meteredTotal": 76854,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 41156,
+            "model": 38904,
+            "boot": 1861,
+            "rust": 183
+          }
+        },
+        "structural-feedback": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 9,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 1,
+            "qualifiedWorkflows": 1,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 1,
+            "reachedVerifiedReadback": 1,
+            "notReachedInResults": 2,
+            "rawExactPathDiff": 1,
+            "qualifiedDetection": 1,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 3,
+            "businessVerified": 1,
+            "firstProbeBusinessVerified": 1,
+            "completeStatusWithoutProof": 1,
+            "physicalPhasesRecorded": 6,
+            "fixtureGatewayRequestAttempts": 42
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 1088,
+            "model": 0,
+            "boot": 917,
+            "rust": 86
+          }
+        },
+        "hybrid": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 12,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 2,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 2,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 4,
+            "businessVerified": 2,
+            "firstProbeBusinessVerified": 1,
+            "completeStatusWithoutProof": 1,
+            "physicalPhasesRecorded": 10,
+            "fixtureGatewayRequestAttempts": 74
+          },
+          "escalation": {
+            "outcomes": {
+              "no_binding_evidence": 1,
+              "unresolved_observed_binding": 1,
+              "verified_structural_goal": 1
+            },
+            "invoked": 1,
+            "selected": 1,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 1,
+            "callsWithMetering": 1,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 12510,
+            "cachedInput": 0,
+            "uncachedInput": 12510,
+            "output": 85,
+            "meteredTotal": 12595,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 6340,
+            "model": 4546,
+            "boot": 1509,
+            "rust": 142
+          }
+        }
+      },
+      "hybridVsAdaptive": {
+        "workflowCoveragePercent": {
+          "hybrid": 66.67,
+          "adaptive": 66.67,
+          "differencePoints": 0
+        },
+        "allPairedResults": {
+          "cells": [
+            "pocketbase/supplied",
+            "pocketbase/sparse",
+            "pocketbase/misleading"
+          ],
+          "hybrid": {
+            "tokens": 12595,
+            "wallMs": 6340,
+            "modelMs": 4546,
+            "bootMs": 1509,
+            "rustMs": 142
+          },
+          "adaptive": {
+            "tokens": 76854,
+            "wallMs": 41156,
+            "modelMs": 38904,
+            "bootMs": 1861,
+            "rustMs": 183
+          },
+          "reductionPercent": {
+            "tokens": 83.61,
+            "wallMs": 84.6,
+            "modelMs": 88.31,
+            "bootMs": 18.91,
+            "rustMs": 22.4
+          }
+        },
+        "bothBusinessVerified": {
+          "cells": [
+            "pocketbase/supplied",
+            "pocketbase/sparse"
+          ],
+          "hybrid": {
+            "tokens": 12595,
+            "wallMs": 6165,
+            "modelMs": 4546,
+            "bootMs": 1362,
+            "rustMs": 128
+          },
+          "adaptive": {
+            "tokens": 51245,
+            "wallMs": 27264,
+            "modelMs": 25396,
+            "bootMs": 1545,
+            "rustMs": 153
+          },
+          "reductionPercent": {
+            "tokens": 75.42,
+            "wallMs": 77.39,
+            "modelMs": 82.1,
+            "bootMs": 11.84,
+            "rustMs": 16.34
+          }
+        },
+        "bothComparisonQualified": {
+          "cells": [
+            "pocketbase/supplied",
+            "pocketbase/sparse"
+          ],
+          "hybrid": {
+            "tokens": 12595,
+            "wallMs": 6165,
+            "modelMs": 4546,
+            "bootMs": 1362,
+            "rustMs": 128
+          },
+          "adaptive": {
+            "tokens": 51245,
+            "wallMs": 27264,
+            "modelMs": 25396,
+            "bootMs": 1545,
+            "rustMs": 153
+          },
+          "reductionPercent": {
+            "tokens": 75.42,
+            "wallMs": 77.39,
+            "modelMs": 82.1,
+            "bootMs": 11.84,
+            "rustMs": 16.34
+          }
+        },
+        "checks": {
+          "allPairsHaveResults": true,
+          "workflowWithinFivePointsOrBetter": true,
+          "meteredTokenReductionAtLeastHalf": true,
+          "wallReductionAtLeastQuarter": true,
+          "noIncreaseInConcealedQualifiedControls": true,
+          "acceptedWrongSubjectComparisonIndependentlyCounted": null
+        },
+        "preregisteredJointClaim": null
+      }
+    },
+    "etcd": {
+      "modes": {
+        "deterministic": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 6,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 3,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 0,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 9,
+            "fixtureGatewayRequestAttempts": 720
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 9371,
+            "model": 0,
+            "boot": 8163,
+            "rust": 523
+          }
+        },
+        "llm-static": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 12,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 2,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 2,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 2,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 96
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75398,
+            "cachedInput": 42496,
+            "uncachedInput": 32902,
+            "output": 593,
+            "meteredTotal": 75991,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 43694,
+            "model": 30648,
+            "boot": 11648,
+            "rust": 473
+          }
+        },
+        "llm-adaptive": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 12,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 2,
+            "qualifiedWorkflows": 2,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 2,
+            "reachedVerifiedReadback": 2,
+            "notReachedInResults": 1,
+            "rawExactPathDiff": 2,
+            "qualifiedDetection": 2,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 6,
+            "businessVerified": 4,
+            "firstProbeBusinessVerified": 2,
+            "completeStatusWithoutProof": 2,
+            "physicalPhasesRecorded": 12,
+            "fixtureGatewayRequestAttempts": 96
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 6,
+            "callsWithMetering": 6,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 75611,
+            "cachedInput": 53120,
+            "uncachedInput": 22491,
+            "output": 612,
+            "meteredTotal": 76223,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 43614,
+            "model": 30694,
+            "boot": 11493,
+            "rust": 496
+          }
+        },
+        "structural-feedback": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 10,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 1,
+            "successfulWorkflows": 1,
+            "qualifiedWorkflows": 1,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 1,
+            "reachedVerifiedReadback": 1,
+            "notReachedInResults": 2,
+            "rawExactPathDiff": 1,
+            "qualifiedDetection": 1,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 3,
+            "businessVerified": 1,
+            "firstProbeBusinessVerified": 1,
+            "completeStatusWithoutProof": 1,
+            "physicalPhasesRecorded": 6,
+            "fixtureGatewayRequestAttempts": 44
+          },
+          "escalation": {
+            "outcomes": {},
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 5937,
+            "model": 0,
+            "boot": 5244,
+            "rust": 249
+          }
+        },
+        "hybrid": {
+          "cases": {
+            "planned": 3,
+            "measured": 3,
+            "results": 3,
+            "unmeasured": 0,
+            "errorCases": 0,
+            "errors": {},
+            "recordedInfrastructureIssue": 0
+          },
+          "coverage": {
+            "successfulOperationStages": 3,
+            "eligibleOperationStages": 12,
+            "partialStagesFromErroredCases": 0,
+            "fullStatusCasesWithoutWorkflowProof": 0,
+            "successfulWorkflows": 0,
+            "qualifiedWorkflows": 0,
+            "businessOnlyWorkflows": 0
+          },
+          "controls": {
+            "planned": 3,
+            "cleanComparatorEligible": 3,
+            "replayRecorded": 0,
+            "reachedVerifiedReadback": 0,
+            "notReachedInResults": 3,
+            "rawExactPathDiff": 0,
+            "qualifiedDetection": 0,
+            "reachedButComparisonUnqualified": 0,
+            "reachedWithoutExactDiff": 0,
+            "concealedAfterCleanQualification": 0,
+            "cleanDifferenceCases": 0,
+            "cleanDifferenceCasesWithWorkflowProof": 0
+          },
+          "probes": {
+            "recorded": 3,
+            "businessVerified": 0,
+            "firstProbeBusinessVerified": 0,
+            "completeStatusWithoutProof": 0,
+            "physicalPhasesRecorded": 3,
+            "fixtureGatewayRequestAttempts": 6
+          },
+          "escalation": {
+            "outcomes": {
+              "no_binding_evidence": 3
+            },
+            "invoked": 0,
+            "selected": 0,
+            "invokedWithoutReturnedMetering": 0
+          },
+          "inference": {
+            "recordedCalls": 0,
+            "callsWithMetering": 0,
+            "failedModelArmsWithoutFullMetering": 0,
+            "input": 0,
+            "cachedInput": 0,
+            "uncachedInput": 0,
+            "output": 0,
+            "meteredTotal": 0,
+            "billedAmount": null
+          },
+          "timingMs": {
+            "wall": 3710,
+            "model": 0,
+            "boot": 3434,
+            "rust": 61
+          }
+        }
+      },
+      "hybridVsAdaptive": {
+        "workflowCoveragePercent": {
+          "hybrid": 0,
+          "adaptive": 66.67,
+          "differencePoints": -66.67
+        },
+        "allPairedResults": {
+          "cells": [
+            "etcd/supplied",
+            "etcd/sparse",
+            "etcd/misleading"
+          ],
+          "hybrid": {
+            "tokens": 0,
+            "wallMs": 3710,
+            "modelMs": 0,
+            "bootMs": 3434,
+            "rustMs": 61
+          },
+          "adaptive": {
+            "tokens": 76223,
+            "wallMs": 43614,
+            "modelMs": 30694,
+            "bootMs": 11493,
+            "rustMs": 496
+          },
+          "reductionPercent": {
+            "tokens": 100,
+            "wallMs": 91.49,
+            "modelMs": 100,
+            "bootMs": 70.12,
+            "rustMs": 87.7
+          }
+        },
+        "bothBusinessVerified": {
+          "cells": [],
+          "hybrid": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "adaptive": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "reductionPercent": {
+            "tokens": null,
+            "wallMs": null,
+            "modelMs": null,
+            "bootMs": null,
+            "rustMs": null
+          }
+        },
+        "bothComparisonQualified": {
+          "cells": [],
+          "hybrid": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "adaptive": {
+            "tokens": 0,
+            "wallMs": 0,
+            "modelMs": 0,
+            "bootMs": 0,
+            "rustMs": 0
+          },
+          "reductionPercent": {
+            "tokens": null,
+            "wallMs": null,
+            "modelMs": null,
+            "bootMs": null,
+            "rustMs": null
+          }
+        },
+        "checks": {
+          "allPairsHaveResults": true,
+          "workflowWithinFivePointsOrBetter": false,
+          "meteredTokenReductionAtLeastHalf": true,
+          "wallReductionAtLeastQuarter": true,
+          "noIncreaseInConcealedQualifiedControls": true,
+          "acceptedWrongSubjectComparisonIndependentlyCounted": null
+        },
+        "preregisteredJointClaim": false
+      }
+    }
+  },
+  "hybridVsAdaptive": {
+    "workflowCoveragePercent": {
+      "hybrid": 22.22,
+      "adaptive": 66.67,
+      "differencePoints": -44.44
+    },
+    "allPairedResults": {
+      "cells": [
+        "memos/supplied",
+        "pocketbase/supplied",
+        "etcd/supplied",
+        "memos/sparse",
+        "pocketbase/sparse",
+        "etcd/sparse",
+        "memos/misleading",
+        "pocketbase/misleading",
+        "etcd/misleading"
+      ],
+      "hybrid": {
+        "tokens": 25115,
+        "wallMs": 14784,
+        "modelMs": 8677,
+        "bootMs": 5480,
+        "rustMs": 242
+      },
+      "adaptive": {
+        "tokens": 229175,
+        "wallMs": 121187,
+        "modelMs": 103419,
+        "bootMs": 15617,
+        "rustMs": 885
+      },
+      "reductionPercent": {
+        "tokens": 89.04,
+        "wallMs": 87.8,
+        "modelMs": 91.61,
+        "bootMs": 64.91,
+        "rustMs": 72.66
+      }
+    },
+    "bothBusinessVerified": {
+      "cells": [
+        "pocketbase/supplied",
+        "pocketbase/sparse"
+      ],
+      "hybrid": {
+        "tokens": 12595,
+        "wallMs": 6165,
+        "modelMs": 4546,
+        "bootMs": 1362,
+        "rustMs": 128
+      },
+      "adaptive": {
+        "tokens": 51245,
+        "wallMs": 27264,
+        "modelMs": 25396,
+        "bootMs": 1545,
+        "rustMs": 153
+      },
+      "reductionPercent": {
+        "tokens": 75.42,
+        "wallMs": 77.39,
+        "modelMs": 82.1,
+        "bootMs": 11.84,
+        "rustMs": 16.34
+      }
+    },
+    "bothComparisonQualified": {
+      "cells": [
+        "pocketbase/supplied",
+        "pocketbase/sparse"
+      ],
+      "hybrid": {
+        "tokens": 12595,
+        "wallMs": 6165,
+        "modelMs": 4546,
+        "bootMs": 1362,
+        "rustMs": 128
+      },
+      "adaptive": {
+        "tokens": 51245,
+        "wallMs": 27264,
+        "modelMs": 25396,
+        "bootMs": 1545,
+        "rustMs": 153
+      },
+      "reductionPercent": {
+        "tokens": 75.42,
+        "wallMs": 77.39,
+        "modelMs": 82.1,
+        "bootMs": 11.84,
+        "rustMs": 16.34
+      }
+    },
+    "checks": {
+      "allPairsHaveResults": true,
+      "workflowWithinFivePointsOrBetter": false,
+      "meteredTokenReductionAtLeastHalf": true,
+      "wallReductionAtLeastQuarter": true,
+      "noIncreaseInConcealedQualifiedControls": true,
+      "acceptedWrongSubjectComparisonIndependentlyCounted": null
+    },
+    "preregisteredJointClaim": false
+  },
+  "postHocKnownWrongBindingDiagnostics": {
+    "description": "Selected known wrong references whose consumer stage returned the expected HTTP status on both copies. These counts are not exhaustive and do not change preregistered scores.",
+    "definitions": {
+      "memos": {
+        "stage": "getMemo",
+        "slot": "memo",
+        "producer": "createMemo"
+      },
+      "pocketbase": {
+        "stage": "checkout_create",
+        "slot": "equipment_id",
+        "producer": "equipment_list",
+        "output": "archived_equipment_id"
+      },
+      "etcd": {
+        "stage": "conditionalFulfillment",
+        "slot": "observedRevision",
+        "producer": "readOrderRevision",
+        "output": "creation"
+      }
+    },
+    "totals": {
+      "deterministic": {
+        "available": false,
+        "reason": "No recorded proposal bindings."
+      },
+      "llm-static": {
+        "available": true,
+        "probesWithKnownWrongBindingAndPairedStageSuccess": 4,
+        "withPairedSuccessOnAllStages": 4,
+        "withoutPairedSuccessOnAllStages": 0,
+        "acceptedByBusinessProof": 0,
+        "affectedCases": [
+          "pocketbase/misleading",
+          "etcd/misleading"
+        ]
+      },
+      "llm-adaptive": {
+        "available": true,
+        "probesWithKnownWrongBindingAndPairedStageSuccess": 4,
+        "withPairedSuccessOnAllStages": 4,
+        "withoutPairedSuccessOnAllStages": 0,
+        "acceptedByBusinessProof": 0,
+        "affectedCases": [
+          "pocketbase/misleading",
+          "etcd/misleading"
+        ]
+      },
+      "structural-feedback": {
+        "available": true,
+        "probesWithKnownWrongBindingAndPairedStageSuccess": 3,
+        "withPairedSuccessOnAllStages": 3,
+        "withoutPairedSuccessOnAllStages": 0,
+        "acceptedByBusinessProof": 0,
+        "affectedCases": [
+          "memos/supplied",
+          "pocketbase/misleading",
+          "etcd/misleading"
+        ]
+      },
+      "hybrid": {
+        "available": true,
+        "probesWithKnownWrongBindingAndPairedStageSuccess": 3,
+        "withPairedSuccessOnAllStages": 1,
+        "withoutPairedSuccessOnAllStages": 2,
+        "acceptedByBusinessProof": 0,
+        "affectedCases": [
+          "memos/supplied",
+          "memos/sparse",
+          "pocketbase/misleading"
+        ]
+      }
+    },
+    "byApplication": {
+      "memos": {
+        "deterministic": {
+          "available": false,
+          "reason": "No recorded proposal bindings."
+        },
+        "llm-static": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 0,
+          "withPairedSuccessOnAllStages": 0,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": []
+        },
+        "llm-adaptive": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 0,
+          "withPairedSuccessOnAllStages": 0,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": []
+        },
+        "structural-feedback": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 1,
+          "withPairedSuccessOnAllStages": 1,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "memos/supplied"
+          ]
+        },
+        "hybrid": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 2,
+          "withPairedSuccessOnAllStages": 0,
+          "withoutPairedSuccessOnAllStages": 2,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "memos/supplied",
+            "memos/sparse"
+          ]
+        }
+      },
+      "pocketbase": {
+        "deterministic": {
+          "available": false,
+          "reason": "No recorded proposal bindings."
+        },
+        "llm-static": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 2,
+          "withPairedSuccessOnAllStages": 2,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "pocketbase/misleading"
+          ]
+        },
+        "llm-adaptive": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 2,
+          "withPairedSuccessOnAllStages": 2,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "pocketbase/misleading"
+          ]
+        },
+        "structural-feedback": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 1,
+          "withPairedSuccessOnAllStages": 1,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "pocketbase/misleading"
+          ]
+        },
+        "hybrid": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 1,
+          "withPairedSuccessOnAllStages": 1,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "pocketbase/misleading"
+          ]
+        }
+      },
+      "etcd": {
+        "deterministic": {
+          "available": false,
+          "reason": "No recorded proposal bindings."
+        },
+        "llm-static": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 2,
+          "withPairedSuccessOnAllStages": 2,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "etcd/misleading"
+          ]
+        },
+        "llm-adaptive": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 2,
+          "withPairedSuccessOnAllStages": 2,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "etcd/misleading"
+          ]
+        },
+        "structural-feedback": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 1,
+          "withPairedSuccessOnAllStages": 1,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": [
+            "etcd/misleading"
+          ]
+        },
+        "hybrid": {
+          "available": true,
+          "probesWithKnownWrongBindingAndPairedStageSuccess": 0,
+          "withPairedSuccessOnAllStages": 0,
+          "withoutPairedSuccessOnAllStages": 0,
+          "acceptedByBusinessProof": 0,
+          "affectedCases": []
+        }
+      }
+    },
+    "memosBareParentIdContractRejections": {
+      "deterministic": {
+        "available": false,
+        "reason": "No recorded proposal bindings."
+      },
+      "llm-static": {
+        "available": true,
+        "probesWithBareParentIdAndBaselineHttp400": 2,
+        "withNoObservedDownstreamReadOnBaseline": 2,
+        "affectedVariants": [
+          "misleading"
+        ]
+      },
+      "llm-adaptive": {
+        "available": true,
+        "probesWithBareParentIdAndBaselineHttp400": 2,
+        "withNoObservedDownstreamReadOnBaseline": 2,
+        "affectedVariants": [
+          "misleading"
+        ]
+      },
+      "structural-feedback": {
+        "available": true,
+        "probesWithBareParentIdAndBaselineHttp400": 1,
+        "withNoObservedDownstreamReadOnBaseline": 1,
+        "affectedVariants": [
+          "misleading"
+        ]
+      },
+      "hybrid": {
+        "available": true,
+        "probesWithBareParentIdAndBaselineHttp400": 0,
+        "withNoObservedDownstreamReadOnBaseline": 0,
+        "affectedVariants": []
+      }
+    }
+  },
+  "measurementNotes": [
+    "Operation stages require successful receipts on both copies. Full status coverage can fail workflow proof.",
+    "Raw overlay differences can coexist with clean differences. Qualified detection requires two clean comparisons.",
+    "Timing totals cover documented phases. A failed process can leave phase timings or inference usage unrecorded.",
+    "Gateway attempts include requests rejected before forwarding to the application.",
+    "Metered input includes cached input. Evidence contains token usage, without invoice amounts or prices."
+  ]
+}
