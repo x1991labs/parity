@@ -1,6 +1,7 @@
 //! Baseline-proven, versioned PocketBase record transitions. The executor has a
 //! fixed instruction set. Schema and application data never supply HTTP actions.
 mod execute;
+pub mod recording;
 pub use execute::{compare, prove, Outcome, ProofReport};
 
 use crate::redact::Redactor;

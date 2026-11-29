@@ -1,5 +1,18 @@
 # State
 
+## Transfer beyond the collection-schema slice
+
+A new opt-in recording input derives a transition from a normal HAR. It scopes each
+generated identifier to its creation route, corroborates the subject through an item
+read, and compares business fields after the recorded write. Three fresh native
+development services exposed failures in addressing generated subjects and binding
+a conditional revision. The incumbent completed 0/60 clean workflows. The first
+recorded-recipe preview completed 60/60 with no clean alerts and identified all three
+planted fields. An independent negative control then found a fabricated creation: a faulty
+POST reused an existing row. This preview is unqualified. Each arm received the same recordings. Independent qualification,
+deeper relationships and negative controls are in progress. The existing PocketBase
+schema input remains available.
+
 ## Clean-sheet engine milestone
 
 The private clean-sheet branch exposes `parity recipe learn` and `parity recipe compare`.

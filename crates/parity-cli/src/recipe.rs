@@ -1,6 +1,6 @@
 use clap::{Args, Subcommand};
 use parity_engine::config::{Config, DEFAULT_CONFIG_FILE};
-use parity_engine::recipe::{compare, prove, Frozen};
+use parity_engine::recipe::{compare, prove, recording, Frozen};
 use parity_engine::redact::Redactor;
 use parity_engine::report::exit;
 use parity_engine::transport::{HttpOptions, HttpTransport};
@@ -22,10 +22,13 @@ pub struct RecipeArgs {
 enum Action {
     /// Plan a transition from a collection export and business goal, run it on baseline, and freeze the proven recipe
     Learn {
+        #[arg(long, requires = "goal", conflicts_with = "recording", required_unless_present = "recording")]
+        schema: Option<PathBuf>,
+        #[arg(long, requires = "schema", conflicts_with = "recording")]
+        goal: Option<PathBuf>,
+        /// A synthetic single-origin HAR with successful writes and independent JSON item reads
         #[arg(long)]
-        schema: PathBuf,
-        #[arg(long)]
-        goal: PathBuf,
+        recording: Option<PathBuf>,
         /// New recipe file. Learning leaves a test record on the baseline.
         #[arg(long)]
         recipe: PathBuf,
@@ -93,20 +96,43 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
     })
     .map_err(|_| config_error("Could not initialize HTTP transport."))?;
     match args.action {
-        Action::Learn { schema, goal, recipe } => {
+        Action::Learn {
+            schema,
+            goal,
+            recording,
+            recipe,
+        } => {
             if recipe
                 .try_exists()
                 .map_err(|_| config_error("Cannot inspect recipe destination."))?
             {
                 return Err(config_error("Recipe already exists. Use it for comparison or select a new path."));
             }
-            let frozen = prove(&config, &transport, &read(&schema)?, &read(&goal)?, &redactor).await?;
-            publish(&recipe, &serde_json::to_vec_pretty(&frozen).unwrap())?;
+            let contents = if let Some(path) = recording {
+                let frozen = recording::learn(&config, &transport, &read(&path)?, &redactor).await?;
+                serde_json::to_vec_pretty(&frozen).unwrap()
+            } else {
+                let frozen = prove(&config, &transport, &read(&schema.unwrap())?, &read(&goal.unwrap())?, &redactor).await?;
+                serde_json::to_vec_pretty(&frozen).unwrap()
+            };
+            publish(&recipe, &contents)?;
             println!("Baseline transition verified and recipe saved. Restore the baseline before comparing.");
             Ok(exit::PASS)
         }
         Action::Compare { recipe, json } => {
-            let frozen = Frozen::open(&read(&recipe)?, &redactor).map_err(config_error)?;
+            let bytes = read(&recipe)?;
+            let version: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| config_error("Invalid recipe JSON."))?;
+            if version["version"] == recording::VERSION {
+                let frozen = recording::Frozen::open(&bytes, &redactor).map_err(config_error)?;
+                let report = recording::compare(&config, &transport, &frozen).await.map_err(config_error)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                } else {
+                    println!("{report}");
+                }
+                return Ok(report.outcome.code());
+            }
+            let frozen = Frozen::open(&bytes, &redactor).map_err(config_error)?;
             let report = compare(&config, &transport, &frozen, &redactor).await.map_err(config_error)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
