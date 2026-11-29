@@ -906,6 +906,10 @@ describe('the hard limit holds where the bill is written', () => {
         // The new credit can pay for a new run, so the refusal does not say that new runs are stopped.
         expect(refused!.message).not.toMatch(/stops new runs/);
       }
+      // Over HTTP, as an admin asks for it.
+      const put = await call('PUT', `/api/orgs/${org.orgId}/managed-usage/limit`, { cookie: org.cookie, body: { limit_micro_usd: 0 } });
+      expect(put.status).toBe(409);
+      expect(put.body.error).toMatchObject({ code: 'limit_below_reserved', held_micro_usd: 5_000, credits_micro_usd: 0, lowest_limit_micro_usd: 5_000 });
       expect(await limitOf(org.orgId)).toBe(5_000);
       // The run is billed in full, by the limit it was admitted under; the credit is whole, for the next run.
       const s = await finish(org.orgId, r.reservation.id, 100);
