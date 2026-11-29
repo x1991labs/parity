@@ -7,6 +7,13 @@ finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md
 amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
 `REMEDIATION.md` (the programme up to the first freeze).
 
+## Adaptive exploration held-out study
+
+The original pilot is frozen under `research/adaptive-pilot-2026-11-29`. The new
+native application evaluation and structure-first escalation policy live under
+`research/adaptive/heldout`. See its preregistration for scope, guardrails and scores.
+
+
 ## Adaptive exploration research
 
 The isolated experiment lives under `research/adaptive`. The deterministic product engine

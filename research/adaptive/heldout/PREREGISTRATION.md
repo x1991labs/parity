@@ -27,7 +27,7 @@ Each app has three description variants on one reference intent. The supplied va
 uses the available documentation and its documented field names. The sparse variant
 drops one or more producer and input descriptions according to catalog position. The
 misleading variant interchanges the descriptions of two publicly named outputs or, if
-none share a producer, of two producer fields from different operations. The fixed
+none share a producer, of two producer fields from different operations. The misleading transformation uses the first two output slots in catalog order. The fixed
 wire template, endpoint, task, initial state and proof stay identical across variants.
 These perturbations measure documentation sensitivity. They are not upstream bugs.
 Application adapters record real conditional, relationship and shape constraints
@@ -66,3 +66,27 @@ Evaluation code and planner policy are fixed before first arm execution. Record
 qualification exceptions and source revisions. Any repair after exposure invalidates
 an affected observation until rerun with the reason recorded. Do not use outcome data
 to change planning or eligible denominators.
+
+## Locked scope and qualification
+
+The final scope contains nine app-case cells, three per application, and 33
+application-operation opportunities. Memos 26.11.3 runs create memo, create nested reply
+and read reply. PocketBase v0.39.9 runs equipment listing, checkout creation, conditional
+completion and expanded relationship readback. etcd v3.6.16 runs reservation storage,
+revision read, a conditional transaction with tagged operation alternatives, and final
+readback. The allowed wire templates include the conditional transaction branches.
+The model chooses bindings and operation order within them.
+
+The private reference qualified the business workflow on both local copies for all
+three applications. Rust reported the exact planned readback overlay for each.
+Memos clean readback also differs at generated resource names. Its valid business
+workflow can earn exploration credit. The diagnostic plan cannot be promoted as a
+comparison-qualified recipe, and the readback overlay cannot earn a clean-control
+detection credit there. The case remains in the original denominator.
+
+An operation-success count is a paired HTTP receipt with the declared status. It is
+reported separately from proved workflows, which also require exact slot provenance
+and the app-specific postcondition on both fresh copies. All source artifacts and
+constants are local synthetic fixtures. A fixture translation may supply a fixed
+wire envelope or bootstrap record. Such setup costs differ from onboarding an
+unknown application. Scope coverage does not imply every app endpoint was reachable.
