@@ -204,3 +204,35 @@ test('F04: the bundled example keeps the ignores it wrote itself, and still pass
   assert.ok(listing.length > 0 && listing.every((s) => s.outcome === 'unchanged'), JSON.stringify(listing.map((s) => [s.id, s.outcome])));
 });
 
+// ───────────────────────────── the version names the build ─────────────────────────────
+
+test('version: `parity --version` names the commit the binary was built from, and the report carries the same', async () => {
+  const dir = scratch();
+  const version = await parity(['--version'], { cwd: dir });
+  assert.equal(version.code, 0);
+  const said = /^parity (\d+\.\d+\.\d+) \(([0-9a-f]{12}(?:-modified)?|unknown)\)\n$/.exec(version.stdout);
+  assert.ok(said, `unexpected version text: ${JSON.stringify(version.stdout)}`);
+  assert.equal((await parity(['-V'], { cwd: dir })).stdout, version.stdout);
+  assert.equal((await parity(['--version'], { cwd: dir })).stdout, version.stdout, 'the same binary says the same every time');
+  const revision = said[2];
+  if (revision !== 'unknown') {
+    // The digits are a commit of the repository the binary was built in. Where the tests run
+    // from that repository, it can be looked up.
+    let known = null;
+    try {
+      known = execFileSync('git', ['rev-parse', '--verify', '--quiet', `${revision.replace('-modified', '')}^{commit}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch { /* not a checkout, or another one */ }
+    if (known !== null) assert.ok(known.startsWith(revision.replace('-modified', '')), `${revision} is not a commit here`);
+  }
+  // The report says which build made it, in the same words.
+  const api = await itemsApi();
+  const project = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+  assert.equal((await parity(['compare'], { cwd: project })).code, 0);
+  assert.deepEqual(readReport(project).run.tool, { name: 'parity', version: said[1], revision });
+  // A report from before the revision was recorded is still read.
+  const older = readReport(project);
+  delete older.run.tool.revision;
+  writeFileSync(path.join(project, 'older.json'), JSON.stringify(older));
+  assert.equal((await parity(['report', 'older.json'], { cwd: project })).code, 0);
+});
+

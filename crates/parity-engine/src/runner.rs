@@ -341,6 +341,7 @@ pub async fn run<T: Transport>(
             tool: ToolInfo {
                 name: "parity".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                revision: None,
             },
             config_fingerprint: config_fingerprint(config),
             cancelled,

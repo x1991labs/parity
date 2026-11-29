@@ -23,10 +23,17 @@ use ui::{ColorChoice, Style};
 
 const DEFAULT_API_URL: &str = "https://parity.x1991labs.com";
 
+/// The source tree this binary was built from: a commit, `-modified` after it when what is
+/// compiled differed from that commit, or `unknown` (see `build.rs`).
+const REVISION: &str = env!("PARITY_BUILD_REVISION");
+
+/// What `parity --version` prints after the name: the version and, in brackets, the revision.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PARITY_BUILD_REVISION"), ")");
+
 #[derive(Parser)]
 #[command(
     name = "parity",
-    version,
+    version = VERSION,
     about = "Your code changed. Did its behaviour?",
     long_about = "Parity compares how two versions of an API actually behave and reports the differences.\n\nIt runs entirely on your machine or CI runner. No account is required.",
     after_help = "Exit codes:\n  0  no policy violation\n  1  behavioural changes\n  2  environment errors (nothing can be concluded about behaviour)\n  3  invalid configuration or usage\n  4  inconclusive, or nothing was compared\n  130  cancelled\n\nDocs: https://parity.x1991labs.com/docs"
@@ -643,7 +650,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         nonce: args.nonce.clone(),
         git: git_info(args.pull_request),
     };
-    let report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
+    let mut report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
         Ok(r) => r,
         Err(e) => {
             style.clear_progress();
@@ -652,6 +659,8 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
     style.clear_progress();
+    // Which build produced the report: the same words `parity --version` prints.
+    report.run.tool.revision = Some(REVISION.to_string());
 
     ui::print_report(&style, &report, args.verbose);
 
