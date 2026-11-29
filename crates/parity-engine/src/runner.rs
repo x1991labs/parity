@@ -3363,8 +3363,11 @@ async fn execute_step<T: Transport>(
                             ExtractFrom::Body(path) => path.to_concrete().unwrap_or_default(),
                             _ => Vec::new(),
                         };
-                        let given = (supplied(&pointer, &built_b.prepared, b), supplied(&pointer, &built_c.prepared, c));
-                        match Origin::of(given) {
+                        let given = (
+                            supplied(&pointer, &step.request, &built_b.prepared, b),
+                            supplied(&pointer, &step.request, &built_c.prepared, c),
+                        );
+                        match Origin::of(given, (b, c)) {
                             Origin::Given => corr.chosen(name),
                             Origin::Issued => {
                                 corr.created(name, b, c, pointer, Some(kind), addresses(b, c));
@@ -3417,11 +3420,13 @@ async fn execute_step<T: Transport>(
     // them. An environment that answered with an identifier its own request carried issued
     // none: one that is a segment of its address, one its body held at the same member, or
     // one its query or body carried as one of the scenario's variables. Where both did, or
-    // what was carried is a text that cannot match by chance, nothing is recorded, and the
-    // answer is compared as it is. Where only one environment answered with a number it was sent, that
-    // is the resource the request named or a new one whose number happens to match, and it
-    // is recorded as that doubt: neither a create each environment numbered for itself, nor
-    // a change. (A segment of the address is taken as proof by itself.)
+    // what was carried is a text long enough that it cannot match by chance, nothing is
+    // recorded, and the answer is compared as it is. Where only one environment answered
+    // with a number, or a short text, that it was sent, that is the resource the request
+    // named or a new one whose number happens to match, and it is recorded as that doubt:
+    // neither a create each environment numbered for itself, nor a change. That holds
+    // wherever the request carried it, a segment of the address included: a row created below
+    // another gets that row's number as easily as any other.
     if step.compare && step.request.method.eq_ignore_ascii_case("POST") && observed_b.status == 201 && observed_c.status == 201 {
         if let (Some(Value::Object(b)), Some(Value::Object(c))) = (observed_b.json(), observed_c.json()) {
             if let Ok(Some(member)) = crate::identity::id_member(b, &ctx.config.identity.fields) {
@@ -3431,13 +3436,16 @@ async fn execute_step<T: Transport>(
                     .values()
                     .any(|spec| matches!(&spec.from, ExtractFrom::Body(path) if path.to_concrete().as_deref() == Some(pointer.as_slice())));
                 if let (false, Some(x), Some(y)) = (captured, b.get(member), c.get(member)) {
-                    let addressed = addressed_with(&built_b.prepared, &environments.baseline, x)
-                        || addressed_with(&built_c.prepared, &environments.candidate, y);
-                    let given = |prepared: &PreparedRequest, value: &Value| {
-                        supplied(&pointer, prepared, value).max(named_with(&step.request, prepared, value))
+                    let given = |prepared: &PreparedRequest, env: &Environment, value: &Value| {
+                        supplied(&pointer, &step.request, prepared, value)
+                            .max(named_with(&step.request, prepared, value))
+                            .max(addressed_with(prepared, env, value))
                     };
-                    match Origin::of((given(&built_b.prepared, x), given(&built_c.prepared, y))) {
-                        _ if addressed => {}
+                    let carried = (
+                        given(&built_b.prepared, &environments.baseline, x),
+                        given(&built_c.prepared, &environments.candidate, y),
+                    );
+                    match Origin::of(carried, (x, y)) {
                         Origin::Given => {}
                         Origin::Issued => {
                             corr.created("", x, y, pointer, None, addresses(x, y));
@@ -3583,18 +3591,33 @@ fn sole_variable(text: &str) -> Option<String> {
 
 /// How a request is built from the scenario's variables.
 fn created_uses(request: &crate::scenario::RequestSpec) -> diff::Uses {
-    // Each scalar a request carries, under the member that holds it: one variable, or a value
-    // of the scenario's own.
-    fn members(value: &Value, under: Option<&str>, uses: &mut diff::Uses) {
-        match (value, under) {
-            (Value::Array(items), _) => items.iter().for_each(|item| members(item, under, uses)),
-            (Value::Object(map), _) => map.iter().for_each(|(key, item)| members(item, Some(key), uses)),
-            (Value::String(text), Some(member)) => match sole_variable(text) {
-                Some(variable) => uses.sent.push((member.to_string(), variable)),
-                None => uses.stated.push((member.to_string(), value.clone())),
+    use crate::jsonpath::PathElem;
+    // Each scalar a request carries, at the place that holds it: one variable, or a value of
+    // the scenario's own. What is under no member (a body that is one scalar) is at no place.
+    fn members(value: &Value, at: &mut Vec<PathElem>, uses: &mut diff::Uses) {
+        let under_a_member = at.iter().any(|elem| matches!(elem, PathElem::Key(_)));
+        match value {
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    at.push(PathElem::Index(index));
+                    members(item, at, uses);
+                    at.pop();
+                }
+            }
+            Value::Object(map) => {
+                for (key, item) in map {
+                    at.push(PathElem::Key(key.clone()));
+                    members(item, at, uses);
+                    at.pop();
+                }
+            }
+            Value::Null => {}
+            _ if !under_a_member => {}
+            Value::String(text) => match sole_variable(text) {
+                Some(variable) => uses.sent.push((at.clone(), variable)),
+                None => uses.stated.push((at.clone(), value.clone())),
             },
-            (Value::Null, _) | (_, None) => {}
-            (_, Some(member)) => uses.stated.push((member.to_string(), value.clone())),
+            _ => uses.stated.push((at.clone(), value.clone())),
         }
     }
     let mut uses = diff::Uses::default();
@@ -3602,12 +3625,12 @@ fn created_uses(request: &crate::scenario::RequestSpec) -> diff::Uses {
     uses.target = address.trim_end_matches('/').rsplit('/').next().and_then(sole_variable);
     crate::template::references(&request.path, &mut uses.all);
     for (name, value) in &request.query {
-        members(value, Some(name), &mut uses);
+        members(value, &mut vec![PathElem::Key(name.clone())], &mut uses);
         crate::template::references_json(value, &mut uses.all);
     }
     match &request.body {
         Body::Json(body) => {
-            members(body, None, &mut uses);
+            members(body, &mut Vec::new(), &mut uses);
             crate::template::references_json(body, &mut uses.all);
         }
         Body::Text(text) => crate::template::references(text, &mut uses.all),
@@ -3644,24 +3667,39 @@ fn request_path(prepared: &PreparedRequest, env: &Environment) -> Option<String>
 
 /// Whether a request was addressed with `value`: one segment of the address it was sent to
 /// is exactly that value.
-fn addressed_with(prepared: &PreparedRequest, env: &Environment, value: &Value) -> bool {
+fn addressed_with(prepared: &PreparedRequest, env: &Environment, value: &Value) -> Carried {
     let wanted = scalar_text(value);
-    request_path(prepared, env).is_some_and(|path| {
+    let addressed = request_path(prepared, env).is_some_and(|path| {
         path.split('/')
             .any(|segment| !segment.is_empty() && percent_encoding::percent_decode_str(segment).decode_utf8_lossy() == wanted.as_str())
-    })
+    });
+    Carried::when(addressed, value)
 }
 
 /// Whether an answer holds a value its own request carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Carried {
     No,
-    /// A number, or digits, that the request carried: the request's own value coming back,
-    /// or what a counter issued and happens to match.
+    /// A number, or a text too short to name one thing wherever it stands, that the request
+    /// carried: the request's own value coming back, or what a counter issued for a new row
+    /// and happens to match.
     Perhaps,
-    /// What the request carried, in a form that does not match by chance: a text with a
-    /// letter in it.
+    /// What the request carried, as a text long enough that nothing else is met as exactly it
+    /// by coincidence.
     Surely,
+}
+
+impl Carried {
+    /// How sure it is that `value`, which the request carried, is the request's own coming
+    /// back. Decided by the JSON type and the length of the value, and by nothing it happens
+    /// to hold: see [`diff::unambiguous`].
+    fn when(carried: bool, value: &Value) -> Self {
+        match carried {
+            false => Carried::No,
+            true if diff::unambiguous(value) => Carried::Surely,
+            true => Carried::Perhaps,
+        }
+    }
 }
 
 /// Where the identifier in the two answers to one request comes from.
@@ -3670,16 +3708,28 @@ enum Origin {
     /// Each environment issued its own.
     Issued,
     /// The request gave it: both environments answered with what they were sent, or one did
-    /// and it cannot be chance. Neither environment issued anything.
+    /// and it cannot be chance; or the two are one key written two ways. Neither environment
+    /// issued anything.
     Given,
-    /// One environment (the baseline when `true`) answered with a number its request carried
-    /// and the other did not: given, and answered differently by the other, or issued by
-    /// both, one number matching by chance.
+    /// One environment (the baseline when `true`) answered with a value its request carried
+    /// that a counter could have issued as well, and the other did not: given, and answered
+    /// differently by the other, or issued by both, one matching by chance.
     Doubt(bool),
 }
 
 impl Origin {
-    fn of(carried: (Carried, Carried)) -> Self {
+    /// `carried` says whether each environment answered with a value its own request carried;
+    /// `answered` is what the two answered with.
+    fn of(carried: (Carried, Carried), answered: (&Value, &Value)) -> Self {
+        // Two identifiers that differ only in their capitals and in what stands between
+        // their letters and digits (`tag-new-checkout`, `tag_new_checkout`) are one key the
+        // two environments write differently. Two identifiers issued independently are
+        // never that.
+        if let (Value::String(b), Value::String(c)) = answered {
+            if b != c && same_letters(b, c) {
+                return Origin::Given;
+            }
+        }
         match carried {
             (Carried::No, Carried::No) => Origin::Issued,
             (Carried::Surely, _) | (_, Carried::Surely) | (Carried::Perhaps, Carried::Perhaps) => Origin::Given,
@@ -3693,8 +3743,6 @@ impl Origin {
 /// a member of its JSON body at any depth, where the scenario put one of its variables, was
 /// sent with exactly that value. A variable holds an identifier an earlier answer gave; a
 /// value the scenario wrote itself (a quantity, a number in a request file) is not counted.
-/// A text with a letter in it is surely the one that was sent; a number, or digits alone,
-/// can be what a counter issued for a new row.
 fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest, value: &Value) -> Carried {
     fn holds(at: &Value, under: Option<&str>, names: &dyn Fn(&str) -> bool, wanted: &str) -> bool {
         match at {
@@ -3708,7 +3756,14 @@ fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest
     if uses.sent.is_empty() {
         return Carried::No;
     }
-    let names = |member: &str| uses.sent.iter().any(|(sent, _)| sent == member);
+    let names = |member: &str| {
+        uses.sent.iter().any(|(place, _)| {
+            place.iter().rev().find_map(|elem| match elem {
+                crate::jsonpath::PathElem::Key(key) => Some(key.as_str()),
+                crate::jsonpath::PathElem::Index(_) => None,
+            }) == Some(member)
+        })
+    };
     let wanted = scalar_text(value);
     let in_query =
         url::Url::parse(&prepared.url).is_ok_and(|url| url.query_pairs().any(|(name, text)| names(&name) && text == wanted.as_str()));
@@ -3718,11 +3773,7 @@ fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
             .is_some_and(|body| holds(&body, None, &names, &wanted));
-    match value {
-        _ if !named => Carried::No,
-        Value::String(text) if text.chars().any(char::is_alphabetic) => Carried::Surely,
-        _ => Carried::Perhaps,
-    }
+    Carried::when(named, value)
 }
 
 /// A text without its capitals and whatever stands between its letters and digits.
@@ -3743,18 +3794,23 @@ fn same_letters(one: &str, other: &str) -> bool {
 ///
 /// * with what its request's JSON body held at the same place, exactly or written its own
 ///   way (other capitals, other separators); or
-/// * with a text its request's body held under some other member, written its own way: a
-///   `slug` made from the `title` that was sent.
-///
-/// A text with a letter in it is surely the request's. Digits alone, and a number, are what a
-/// counter issues as well: at the same place they are perhaps the request's, and under any
-/// other member they are not looked for.
-fn supplied(pointer: &[crate::jsonpath::PathElem], prepared: &PreparedRequest, answered: &Value) -> Carried {
-    fn texts<'v>(at: &'v Value, out: &mut Vec<&'v str>) {
+/// * with a text the scenario wrote into the body under some other member, written its own
+///   way: a `slug` made from the `title` that was sent. A member that holds one of the
+///   scenario's variables is not such a text: it names another resource, and a new row's
+///   identifier that happens to be that resource's is no key anybody chose.
+fn supplied(
+    pointer: &[crate::jsonpath::PathElem],
+    request: &crate::scenario::RequestSpec,
+    prepared: &PreparedRequest,
+    answered: &Value,
+) -> Carried {
+    // The texts the scenario itself wrote: those of the request as it is written, before
+    // anything is put in for a variable.
+    fn written<'v>(at: &'v Value, out: &mut Vec<&'v str>) {
         match at {
-            Value::String(text) => out.push(text),
-            Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
-            Value::Object(map) => map.values().for_each(|item| texts(item, out)),
+            Value::String(text) if !text.contains("{{") => out.push(text),
+            Value::Array(items) => items.iter().for_each(|item| written(item, out)),
+            Value::Object(map) => map.values().for_each(|item| written(item, out)),
             _ => {}
         }
     }
@@ -3770,24 +3826,20 @@ fn supplied(pointer: &[crate::jsonpath::PathElem], prepared: &PreparedRequest, a
         crate::jsonpath::PathElem::Key(key) => at.get(key),
         crate::jsonpath::PathElem::Index(index) => at.get(index),
     });
-    let worded = matches!(answered, Value::String(text) if text.chars().any(char::is_alphabetic));
     let there = match (sent, answered) {
         (Some(Value::String(sent)), Value::String(answered)) => sent == answered || same_letters(sent, answered),
         (Some(sent), answered) => sent == answered,
         (None, _) => false,
     };
     let elsewhere = || {
-        let Value::String(answered) = answered else { return false };
-        let mut carried = Vec::new();
-        texts(&body, &mut carried);
-        carried.iter().any(|sent| same_letters(sent, answered))
+        let (Value::String(answered), Body::Json(template)) = (answered, &request.body) else {
+            return false;
+        };
+        let mut texts = Vec::new();
+        written(template, &mut texts);
+        texts.iter().any(|sent| same_letters(sent, answered))
     };
-    match (there, worded) {
-        (true, true) => Carried::Surely,
-        (true, false) => Carried::Perhaps,
-        (false, true) if elsewhere() => Carried::Surely,
-        (false, _) => Carried::No,
-    }
+    Carried::when(there || elsewhere(), answered)
 }
 
 /// What a scenario's steps left open about identifiers the scenario created, by location.

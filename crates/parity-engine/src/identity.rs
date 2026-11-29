@@ -727,6 +727,12 @@ impl IdentityMap {
         (index != SHARED).then(|| &self.mappings[index].candidate)
     }
 
+    /// The baseline's form of a candidate identifier, where a pair is established for it.
+    pub fn counterpart_of(&self, candidate: &Value) -> Option<&Value> {
+        let index = *self.backward.get(&key_of(candidate)?)?;
+        (index != SHARED).then(|| &self.mappings[index].baseline)
+    }
+
     pub fn report(&self) -> IdentityReport {
         let mut mappings: Vec<Mapping> = self
             .mappings
