@@ -316,6 +316,13 @@ pub fn essence(media: &str) -> String {
     media.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
 }
 
+/// A media type without its parameters, in the letters it was sent in: what a message shows.
+/// A header is text an environment chose. Shown as it was sent, a value the run withholds is
+/// recognised in it and withheld; put into other letters first, it would not be.
+pub fn as_sent(media: &str) -> String {
+    media.split(';').next().unwrap_or_default().trim().to_string()
+}
+
 /// One JSON document. A stream of documents (`application/x-ndjson`, `application/json-seq`)
 /// is not one.
 pub fn is_json_document(media: &str) -> bool {

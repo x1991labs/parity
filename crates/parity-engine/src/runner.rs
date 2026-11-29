@@ -118,7 +118,7 @@ struct SideSeen {
     /// (content as promised, or none where none is).
     answered: std::collections::BTreeSet<String>,
     /// The first answer that could have content, or failing that the first: to describe the
-    /// one response by, when there was one. Status, media type, length.
+    /// one response by, when there was one. Status, media type as it was sent, length.
     first: Option<(u16, String, usize, bool)>,
     /// How many answers were of each kind a server gives a request it has no operation for
     /// (`answer::unserved`), whether or not something names that answer.
@@ -2282,11 +2282,8 @@ impl SideSeen {
             _ => "",
         };
         if !head || !target.is_empty() {
-            self.responses.insert((
-                raw.status,
-                kind.clone(),
-                format!("{} {target}", hex::encode(Sha256::digest(&raw.body))),
-            ));
+            self.responses
+                .insert((raw.status, kind, format!("{} {target}", hex::encode(Sha256::digest(&raw.body)))));
         }
         let address = format!("{} {path}", request.method);
         match answer::unserved(asked, observed) {
@@ -2310,7 +2307,10 @@ impl SideSeen {
             // Described by an answer that could have content, where there is one.
             Some((.., true)) => {}
             Some(_) if head => {}
-            _ => self.first = Some((raw.status, kind, raw.body.len(), !head)),
+            _ => {
+                let shown = observed.header("content-type").map(answer::as_sent).unwrap_or_default();
+                self.first = Some((raw.status, shown, raw.body.len(), !head));
+            }
         }
     }
 
@@ -2384,7 +2384,7 @@ impl SideSeen {
 /// it (`by`: both environments, or one), what came back, what was expected and on what that
 /// expectation rests, and what to do.
 fn not_the_operation_message(step: &str, by: &str, kind: Answer, basis: answer::Basis, observed: &Observed) -> String {
-    let sent_as = observed.header("content-type").map(answer::essence).filter(|kind| !kind.is_empty());
+    let sent_as = observed.header("content-type").map(answer::as_sent).filter(|kind| !kind.is_empty());
     let shown = match &sent_as {
         Some(kind) => format!("{}, `{kind}`", observed.status),
         None => format!("{}, no content type", observed.status),

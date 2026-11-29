@@ -3879,6 +3879,59 @@ async fn both_environments_are_not_said_to_answer_everything_alike_when_one_refu
     );
 }
 
+/// What the run says of an answer names its media type, and a media type is text an
+/// environment chose. It is shown in the letters it was sent in, so that a credential an
+/// environment echoes there is recognised and withheld like anywhere else. Put into lower
+/// case first, it was written out in every message that names the type.
+#[tokio::test]
+async fn a_media_type_is_shown_as_it_was_sent_so_that_a_secret_echoed_in_it_is_withheld() {
+    const TOKEN: &str = "tok_Zq81xWv77LmN0pQrS4tU";
+    let raw = format!(
+        "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", auth: {{ bearer: {TOKEN} }} }}\n  candidate: {{ url: \"http://candidate.test\", auth: {{ bearer: {TOKEN} }} }}\nidentity: {{ discover: 0 }}\n"
+    );
+    let mut config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    config.execution.preflight = false;
+    let written = |report: &Report| {
+        let text = serde_json::to_string(report).unwrap();
+        let rendered = format!(
+            "{text}\n{}\n{}",
+            parity_engine::render::markdown(report),
+            parity_engine::render::headline(report)
+        );
+        (rendered.contains(TOKEN), rendered.contains(&TOKEN.to_ascii_lowercase()))
+    };
+
+    // The candidate answers everything with one "not found" whose media type is the token.
+    let servers = Servers::new(|side, request| {
+        if side == Side::Candidate {
+            reply(404, Some(&format!("application/{TOKEN}")), b"{\"error\":\"not found\"}")
+        } else {
+            shop(&path_of(request))
+        }
+    });
+    let report = execute(&config, &requests(&SHOP), &servers).await;
+    let said = said_of_an_address(&report);
+    assert!(
+        said.len() == 1 && said[0].contains("one and the same response (404 Not Found, `application/"),
+        "{said:?}"
+    );
+    assert_eq!(written(&report), (false, false), "{said:?}");
+
+    // Both answer with a page whose media type carries it.
+    let servers = Servers::both(|_| reply(200, Some(&format!("text/html+{TOKEN}; charset=utf-8")), PAGE.as_bytes()));
+    let report = execute(&config, &requests(&["/users"]), &servers).await;
+    assert_eq!(verdicts(&report)[0].1, "inconclusive:not_the_operation");
+    let reason = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(reason.contains("a web page (200, `text/html+"), "{reason}");
+    assert_eq!(written(&report), (false, false), "{reason}");
+
+    // A media type that is no secret is shown in the letters it was sent in.
+    let servers = Servers::both(|_| reply(200, Some("Text/HTML; charset=UTF-8"), PAGE.as_bytes()));
+    let report = execute(&config, &requests(&["/users"]), &servers).await;
+    let reason = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(reason.contains("a web page (200, `Text/HTML`)"), "{reason}");
+}
+
 // ───────────────────────────── F89: one environment under both names ─────────────────────────────
 
 /// F89 — baseline and candidate configured as one and the same environment. Every answer is
