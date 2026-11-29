@@ -1419,12 +1419,11 @@ async fn a_created_pair_does_not_equalise_another_member() {
 }
 
 /// F01 — the identifier inside the address of the created resource is the same address,
-/// whatever the identifier is. Inside any other text, what it is decides: a number is not
-/// looked for, so digits in a sentence are text, and a change; a text long enough to name
-/// one thing wherever it stands (`thing_00000100`) is the created thing quoted, each
-/// environment quoting its own; a short word (`k100`) may be the sentence quoting what was
-/// created or a coincidence, which is neither a match nor a change. Another sentence is a
-/// change either way.
+/// whatever the identifier is. Inside any other text, what it is decides: a text long enough
+/// to name one thing wherever it stands (`thing_00000100`) is the created thing quoted, each
+/// environment quoting its own; a number (`100`) or a short word (`k100`) may be the sentence
+/// quoting what was created or a coincidence, which is neither a match nor a change. Another
+/// sentence is a change either way.
 #[tokio::test]
 async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_text() {
     for form in ["number", "text", "word"] {
@@ -1453,8 +1452,9 @@ async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_te
                 assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
                 assert_eq!(valid["equivalence"], "verified");
             }
-            // `thing k100 was stored` against `thing k500 was stored`.
-            "word" => {
+            // `thing 100 was stored` against `thing 500 was stored`, and `thing k100 was
+            // stored` against `thing k500 was stored`.
+            _ => {
                 assert_eq!(
                     differences(valid),
                     [
@@ -1473,15 +1473,6 @@ async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_te
                     message.contains("one text in both environments but for the identifiers"),
                     "{message}"
                 );
-            }
-            _ => {
-                assert_eq!(
-                    differences(valid),
-                    ["request value_changed $.note", "read-back value_changed $.note"],
-                    "{}",
-                    summary(&[valid])
-                );
-                assert_eq!(outcome(valid), "changed");
             }
         }
         // A sentence that says something else is a change, whatever it quotes.
@@ -1926,13 +1917,13 @@ fn author_as_a_number(answer: &mut Value) {
     answer["written_by"] = json!(0);
 }
 
-/// F01 — what must still hold, found broken by the verification of the first repair: the
-/// same code on both sides, in an application that issues random identifiers. A later answer
-/// refers to the resource the scenario created under a member that is neither the one the
-/// request sent it in nor named for its kind (`written_by`, `issued_to_id`, `holder`,
-/// `author_id` for a user). Each environment answers with the identifier it issued, and an
-/// identifier of that form names one thing wherever it stands: it is the same resource, not a
-/// change, and a different identifier at the same member is still found.
+/// F01 — what must still hold: the same code on both sides, in an application that issues
+/// random identifiers. A later answer refers to the resource the scenario created under a
+/// member that is neither the one the request sent it in nor named for its kind
+/// (`written_by`, `issued_to_id`, `holder`, `author_id` for a user). Each environment answers
+/// with the identifier it issued, and a text of that length names one thing wherever it
+/// stands: it is the same resource, not a change, and a different identifier at the same
+/// member is still found.
 #[tokio::test]
 async fn a_reference_under_any_member_is_the_created_resource_where_identifiers_are_random() {
     let app = App::new(SAME.random(), SAME.random());
@@ -2319,11 +2310,10 @@ async fn a_key_both_environments_derive_from_what_was_sent_is_compared_not_paire
 
 // ───────────────────────────── F01: what a name alone does not say ─────────────────────────────
 
-/// F01 — found by the verification of the second repair. The same code on both sides, rows
-/// numbered out of step. A level carries a number called `level`, like the row: the caller
-/// sets it, and it is the same in both environments. That it happens to be the number of the
-/// row one environment issued does not make two equal answers a change, in this run or in the
-/// next, when the rows have other numbers.
+/// F01 — the same code on both sides, rows numbered out of step. A level carries a number
+/// called `level`, like the row: the caller sets it, and it is the same in both environments.
+/// That it happens to be the number of the row one environment issued does not make two equal
+/// answers a change, in this run or in the next, when the rows have other numbers.
 #[tokio::test]
 async fn two_equal_values_under_a_member_called_like_the_resource_are_equal() {
     for (first_b, first_c) in [(3, 4), (4, 3), (2, 3), (3, 3)] {
@@ -2398,11 +2388,11 @@ async fn a_value_the_scenario_sent_is_not_the_created_pair_under_a_member_called
 
 // ───────────────────────────── F01: a resource under a key the caller chose ─────────────────────────────
 
-/// F01 — found by the verification of the second repair. A seat is created under a key the
-/// caller chose, for a user this scenario created, and is read back by its key. The key is
-/// nobody's identifier; the seat was still created from the user, and its `user_id` is that
-/// user in each environment: the same code on both sides is not a change, with random
-/// identifiers and with rows numbered out of step, and a seat given to another user is found.
+/// F01 — a seat is created under a key the caller chose, for a user this scenario created,
+/// and is read back by its key. The key is nobody's identifier; the seat was still created
+/// from the user, and its `user_id` is that user in each environment: the same code on both
+/// sides is not a change, with random identifiers and with rows numbered out of step, and a
+/// seat given to another user is found.
 #[tokio::test]
 async fn a_resource_under_a_key_the_caller_chose_refers_to_what_it_was_created_from() {
     let names = ["POST /seats · valid request", "GET /seats/{key} · valid request"];
@@ -2491,11 +2481,10 @@ fn a_sentence_about_another_thing(answer: &mut Value) {
     answer["note"] = json!("thing 0ca4d1d0-0000-4000-8000-00000000beef was stored");
 }
 
-/// F01 — found by the verification of the second repair. The same code on both sides, random
-/// identifiers. A thing carries a sentence that quotes its identifier, each environment its
-/// own. An identifier of that form names one thing wherever it stands, also inside a text:
-/// the two sentences are one sentence, and not a change. Another sentence, and a sentence
-/// about another thing, still are.
+/// F01 — the same code on both sides, random identifiers. A thing carries a sentence that
+/// quotes its identifier, each environment its own. A text of that length names one thing
+/// wherever it stands, also inside a text: the two sentences are one sentence, and not a
+/// change. Another sentence, and a sentence about another thing, still are.
 #[tokio::test]
 async fn an_identifier_that_names_one_thing_is_recognised_inside_a_text() {
     let only: Vec<Scenario> = generated(DESCRIPTION)
