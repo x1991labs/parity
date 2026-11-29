@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
-import { classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
+import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
 import { PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
@@ -1356,6 +1356,62 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     // A run that never reached the check has nothing to say about it.
     const queued = await admitted(s);
     expect(queued.credential_check).toBeNull();
+  });
+
+  test('a plan that gives the credential check nothing to ask: the run is billed like any run, and its record says the credentials were not checked', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
+    const finish = async (extra: Record<string, unknown>, options: Parameters<typeof resultMessage>[1] = {}): Promise<any> => {
+      const { run, job } = await dispatched(s, { credentials: { BASELINE_TOKEN: SECRET }, max_duration_s: 600 });
+      await ageHandOut(run.id, 30_000);
+      const message = { ...resultMessage(job, { status: 'completed', runnerMs: 4_200, ...options }), usage: { runner_ms: 4_200, queued_ms: 0, requests: 12, response_bytes: 900, refused_requests: 0 }, ...extra };
+      expect((await postResultMessage(KEYS, message)).body).toEqual({ accepted: true, duplicate: false });
+      return (await getRun(s, run.id)).body;
+    };
+    // The executor's run process says so (crates/parity-executor child.rs::credential_check_can_ask): every read
+    // of the plan pinned its status, so the engine's check had no read to make and the report says nothing.
+    const unchecked = await finish({ credential_check: CHECK_ASKED_NOTHING }, { report: makeReport() });
+    expect(unchecked.run).toMatchObject({ status: 'completed', failure_class: 'none', failure_reason: null, report_status: 'stored' });
+    expect(unchecked.run.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED });
+    // The customer is told what happened and what would have the check made, and not that it can be switched off.
+    expect(CREDENTIALS_NOT_CHECKED).toMatch(/asked nothing/);
+    expect(CREDENTIALS_NOT_CHECKED).toMatch(/were not checked/);
+    expect(CREDENTIALS_NOT_CHECKED).not.toMatch(/preflight:\s*false|execution\.preflight/);
+    // Billed for the runner time used, like any run: the scenarios ran.
+    expect(unchecked.cost).toMatchObject({ status: 'settled', billed_units: 5, billable_micro_usd: 5 * RATE, waived: null });
+    const audit = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.finished' AND target_id = $1`, [unchecked.run.id]);
+    expect(audit[0]!.metadata.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked' });
+    // Stopped by its time limit or cancelled part-way: the same is true of what did run.
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'limit_exceeded', limit: 'duration', report: makeReport() })).run.credential_check).toMatchObject({ baseline: 'not_checked', candidate: 'not_checked' });
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'cancelled' })).run.credential_check).toMatchObject({ baseline: 'not_checked', candidate: 'not_checked' });
+    // What the engine's own report states about the check always comes first: it made one, whatever the note says.
+    const stated = await finish({ credential_check: CHECK_ASKED_NOTHING }, { report: { ...makeReport(), credentials: engineCredentials('not_established', 'accepted', NOT_ESTABLISHED) } });
+    expect(stated.run.credential_check).toEqual({ baseline: 'not_established', candidate: 'accepted', message: `${NOT_ESTABLISHED}.` });
+    const stopped = await finish({ credential_check: CHECK_ASKED_NOTHING }, { report: { ...makeReport(), preflight: ENGINE_PREFLIGHT } });
+    expect(stopped.run.credential_check).toMatchObject({ baseline: 'rejected', candidate: 'not_established' });
+    // A word this build does not know is not a reason to lose the result, and claims nothing.
+    expect((await finish({ credential_check: 'something_newer' }, { report: makeReport() })).run).toMatchObject({ status: 'completed', credential_check: null });
+    // A run that never executed has no check to speak of, whatever its result carries.
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'refused', fault: 'job', billable: false, refusal: 'plan', detail: 'the plan contains no scenarios' })).run).toMatchObject({ status: 'refused', credential_check: null });
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'failed', fault: 'executor', billable: false })).run).toMatchObject({ status: 'failed', credential_check: null });
+    // "accepted" is in one record only: the one where the engine's own report stated it. No credential is in any.
+    const rows = await query<{ id: string; credential_check: any }>('SELECT id, credential_check FROM parity.managed_runs');
+    expect(rows.filter((row) => JSON.stringify(row.credential_check).includes('"accepted"')).map((row) => row.id)).toEqual([stated.run.id]);
+    expect(JSON.stringify([unchecked, rows])).not.toContain(SECRET);
+    // The member is one short word: anything else is not a result.
+    const { job } = await dispatched(s);
+    expect((await postResultMessage(KEYS, { ...resultMessage(job, { runnerMs: 1_000 }), credential_check: { baseline: 'accepted' } })).status).toBe(400);
+    expect((await postResultMessage(KEYS, { ...resultMessage(job, { runnerMs: 1_000 }), credential_check: 'x'.repeat(65) })).status).toBe(400);
+  });
+
+  test('the unasked check, read from a result: only the word the executor uses, only when the report states nothing', () => {
+    const unchecked = { baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED };
+    expect(CHECK_ASKED_NOTHING).toBe('nothing_to_ask');
+    for (const report of [undefined, null, {}, { credentials: null }, { summary: { total: 3 } }]) expect(credentialCheck(report, CHECK_ASKED_NOTHING), JSON.stringify(report)).toEqual(unchecked);
+    for (const note of [undefined, null, '', 'NOTHING_TO_ASK', 'accepted', 'not_checked', true, 1, ['nothing_to_ask'], { nothing_to_ask: true }]) expect(credentialCheck({}, note), JSON.stringify(note)).toBeNull();
+    // The engine's statement wins, in both directions.
+    expect(credentialCheck({ credentials: engineCredentials('accepted', 'accepted', 'm') }, CHECK_ASKED_NOTHING)).toEqual({ baseline: 'accepted', candidate: 'accepted', message: 'm.' });
+    expect(credentialCheck({ preflight: ENGINE_PREFLIGHT }, CHECK_ASKED_NOTHING)).toMatchObject({ baseline: 'rejected' });
   });
 
   test('there is no per-request fee: the bill depends on runner time and on nothing else a result reports', async () => {

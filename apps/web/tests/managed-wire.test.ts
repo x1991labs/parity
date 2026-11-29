@@ -37,6 +37,7 @@ import {
   type WireJob,
   type WireProbe,
 } from '../src/server/managed/wire.ts';
+import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, credentialCheck } from '../src/server/managed/executor.ts';
 import { probeResultSchema } from '../src/server/managed/probe-dispatch.ts';
 
 const V = JSON.parse(readFileSync(new URL('./fixtures/executor/vectors.json', import.meta.url), 'utf8'));
@@ -172,6 +173,17 @@ describe('executor requests', () => {
     expect(openEnvelope('result', result, [dispatchPublic])).toEqual({ ok: false, code: 'unknown_key' });
     const rejection = openEnvelope('result', V.rejection.envelope, [executorPublic]);
     expect(rejection.ok && JSON.parse(fromUtf8(rejection.payload))).toMatchObject({ kind: 'rejection', code: 'issued_before_start', payload_sha256: V.job.payload_sha256 });
+  });
+});
+
+describe('a run\'s result', () => {
+  test('the crate says "the credential check asked nothing" in the word this side reads', () => {
+    // The result in the vectors is one whose run process found no read in the plan that the engine's check
+    // could use (crates/parity-executor child.rs::CredentialCheckNote::NothingToAsk, serialised by the crate).
+    const result = JSON.parse(V.result.payload_utf8);
+    expect(result.credential_check).toBe(CHECK_ASKED_NOTHING);
+    // Read as this application reads it: the report states nothing about a check, so the record says "not checked".
+    expect(credentialCheck(result.report, result.credential_check)).toEqual({ baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED });
   });
 });
 

@@ -17,7 +17,7 @@ use crate::netpolicy::{Cidr, NetPolicy};
 use crate::resolve::Lookup;
 use parity_engine::config::{Config, RequestsSource};
 use parity_engine::runner::{self, Event, RunOptions};
-use parity_engine::scenario::Scenario;
+use parity_engine::scenario::{Expectation, Scenario};
 use parity_engine::transport::HttpOptions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,6 +86,17 @@ pub struct RefusedRecord {
     pub message: String,
 }
 
+/// What the run process adds about the engine's credential check when the engine's report
+/// cannot say it. Everything the check FOUND is the engine's and is in the report; this is
+/// only for the case in which there was no check to report on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialCheckNote {
+    /// No scenario of the plan is a read the check can use ([`credential_check_can_ask`]), so
+    /// it asked nothing and the scenarios ran with credentials nobody had checked.
+    NothingToAsk,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChildResult {
     pub status: ChildStatus,
@@ -106,6 +117,10 @@ pub struct ChildResult {
     pub limits: Option<Limits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_requests: Vec<RefusedRecord>,
+    /// Set when the engine ran and its credential check had nothing to ask. Absent otherwise:
+    /// then the report says what the check found, or the run never reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_check: Option<CredentialCheckNote>,
     /// A `parity.report/v1` document, already redacted by the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<serde_json::Value>,
@@ -122,6 +137,7 @@ impl ChildResult {
             consumption: Consumption::default(),
             limits: None,
             refused_requests: Vec::new(),
+            credential_check: None,
             report: None,
         }
     }
@@ -156,6 +172,38 @@ pub fn safe_relative_path(name: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
+}
+
+/// Whether the engine's credential check has anything to ask in this plan.
+///
+/// The check is mandatory in managed execution in the sense that a plan cannot switch it off
+/// ([`prepare`]). It is made with the plan's own reads and nothing else: a scenario that is
+/// meant to succeed, has no setup and no bindings, changes nothing, and begins with a `GET`
+/// that does not say which status it expects (`parity_engine::runner`, "credentials, before
+/// anything else"). A plan in which no scenario is such a read is run with the setting on and
+/// the check asking nothing: every `GET` pins its status, or the reads are `HEAD`s, or each
+/// scenario has setup steps. Credentials an environment rejects are then found by the
+/// scenarios, one by one, at the price of the whole run.
+///
+/// That is the engine's rule, restated here because the engine's report says nothing about a
+/// check that stopped nothing, and somebody has to tell the customer that theirs was not made.
+/// It is restated in the one direction that is safe. `false` means that no scenario has the
+/// SHAPE the engine requires, and then the engine certainly asked nothing. `true` promises
+/// nothing: the engine drops a read whose request it cannot build, and may find fewer than
+/// this does. Whoever changes the engine's rule changes this one with it; the test
+/// `a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so`
+/// (`tests/executor.rs`) fails when the two have parted.
+pub fn credential_check_can_ask(scenarios: &[Scenario]) -> bool {
+    scenarios.iter().any(|scenario| {
+        !scenario.is_mutating()
+            && scenario.expects == Expectation::Success
+            && scenario.setup.is_empty()
+            && scenario.bindings.is_empty()
+            && scenario
+                .steps
+                .first()
+                .is_some_and(|step| step.request.method.eq_ignore_ascii_case("GET") && step.expect_status.is_none())
+    })
 }
 
 /// A plan the engine is ready to run.
@@ -200,8 +248,10 @@ pub fn prepare(
         .require_urls()
         .map_err(|e| Box::new(ChildResult::refused("plan", credentials.scrub(&e.to_string()))))?;
 
-    // The credential preflight is part of every managed comparison: a run with credentials an
-    // environment rejects stops after a handful of reads instead of running to its time limit.
+    // The credential preflight cannot be switched off in a managed comparison: where the plan
+    // has a read the check can use, a run with credentials an environment rejects stops after
+    // a handful of reads instead of running to its time limit. Where it has none, the check
+    // asks nothing and the result says so (`credential_check_can_ask`).
     if !config.execution.preflight {
         return Err(Box::new(ChildResult::refused(
             "preflight_disabled",
@@ -391,6 +441,8 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         Err(result) => return *result,
     };
     let limits = prepared.limits;
+    // Known before anything is sent, and said only if the engine then runs.
+    let unchecked = (!credential_check_can_ask(&prepared.scenarios)).then_some(CredentialCheckNote::NothingToAsk);
 
     let mut blocks = Vec::new();
     for block in &setup.denied_cidrs {
@@ -491,13 +543,17 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         consumption: budget.consumption(),
         limits: Some(limits),
         refused_requests,
+        credential_check: None,
         report: None,
     };
     match outcome {
         // The report leaves this process reduced to what the job asked for: the engine's own
         // reduction, the one an upload from the command line goes through.
         Ok(report) => match serde_json::to_value(parity_engine::upload::disclose(&report, share)) {
-            Ok(value) => result.report = Some(value),
+            Ok(value) => {
+                result.report = Some(value);
+                result.credential_check = unchecked;
+            }
             Err(e) => {
                 result.status = ChildStatus::Failed;
                 result.executor_fault = true;
@@ -518,6 +574,7 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         result.detail = Some(credentials.scrub(&fault));
         // What was compared before the fault is not a result anyone should act on.
         result.report = None;
+        result.credential_check = None;
     } else if let Some(kind) = budget.tripped() {
         result.status = ChildStatus::LimitExceeded;
         result.limit = Some(kind);
@@ -703,6 +760,113 @@ mod tests {
         assert_eq!(refusal(&plain, &[]).refusal.as_deref(), Some("scheme"));
         let plain = literal.replace("https://169.254.169.254", "http://staging.acme-shop.com");
         assert_eq!(refusal(&plain, &[]).refusal.as_deref(), Some("scheme"));
+    }
+
+    /// The scenarios the engine loads from a plan the executor accepts. The plan's files are
+    /// written where the supervisor writes them: a directory that holds this job and nothing else.
+    fn scenarios_of(sources: &str, files: &[(&str, &str)]) -> Vec<Scenario> {
+        let mut job = job(&format!("{BASE}sources:\n{sources}"), files);
+        job.limits.max_scenarios = 200;
+        let dir = std::env::temp_dir().join(format!("parity-executor-plan-{}", crate::keys::random_hex(8).unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let prepared = prepare(
+            &job,
+            &Credentials::default(),
+            &Limits::default_caps(),
+            HostRules::default(),
+            &dir,
+            NOW,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        match prepared {
+            Ok(prepared) => {
+                assert!(prepared.config.execution.preflight, "the setting is on");
+                prepared.scenarios
+            }
+            Err(result) => panic!("the plan was refused: {result:?}"),
+        }
+    }
+
+    fn requests(lines: &[&str]) -> Vec<Scenario> {
+        let lines: String = lines.iter().map(|line| format!("      - {line}\n")).collect();
+        scenarios_of(&format!("  - requests:\n{lines}"), &[])
+    }
+
+    #[test]
+    fn the_credential_check_has_something_to_ask_only_where_a_scenario_is_a_plain_read() {
+        // A GET that does not pin its status: the read the engine's check is made with.
+        assert!(credential_check_can_ask(&requests(&["{name: orders, path: /orders}"])));
+        assert!(credential_check_can_ask(&requests(&["{name: orders, method: get, path: /orders}"])));
+        // One such read among others is enough.
+        assert!(credential_check_can_ask(&requests(&[
+            "{name: pinned, path: /orders, expect: {status: 200}}",
+            "{name: health, path: /health}",
+        ])));
+        // The setting is on in each of these plans too, and the check has nothing to ask:
+        // every read says which status it expects,
+        assert!(!credential_check_can_ask(&requests(&[
+            "{name: orders, path: /orders, expect: {status: 200}}",
+            "{name: health, path: /health, expect: {status: [200, 204]}}",
+        ])));
+        // or is not a GET,
+        assert!(!credential_check_can_ask(&requests(&[
+            "{name: orders, method: HEAD, path: /orders}",
+            "{name: options, method: OPTIONS, path: /orders}",
+        ])));
+        // or changes something.
+        assert!(!credential_check_can_ask(&requests(&[
+            "{name: create, method: POST, path: /orders, body: {total: 1}}"
+        ])));
+        // Shapes an inline request cannot have, on a scenario that is otherwise a plain read:
+        // one that is meant to fail, one with setup steps, one with no step.
+        let plain = requests(&["{name: orders, path: /orders}"]).remove(0);
+        let mut failing = plain.clone();
+        failing.expects = Expectation::ClientError;
+        assert!(!credential_check_can_ask(&[failing]));
+        let mut prepared = plain.clone();
+        prepared.setup = plain.steps.clone();
+        assert!(!credential_check_can_ask(&[prepared.clone()]));
+        assert!(credential_check_can_ask(&[prepared, plain.clone()]));
+        let mut stepless = plain;
+        stepless.steps.clear();
+        assert!(!credential_check_can_ask(&[stepless]));
+        assert!(!credential_check_can_ask(&[]));
+    }
+
+    #[test]
+    fn a_read_that_waits_for_an_identifier_found_at_run_time_is_not_one_the_check_can_use() {
+        // A description with a list and an item: the item's read is given the identifier of an
+        // item that exists, once the list has been read (a binding). The check runs before that.
+        let description = r#"{
+          "openapi": "3.0.3",
+          "info": {"title": "orders", "version": "1"},
+          "paths": {
+            "/orders": {"get": {"operationId": "listOrders", "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}}}}}}},
+            "/orders/{id}": {"get": {"operationId": "getOrder", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}], "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer"}}}}}}}}}
+          }
+        }"#;
+        let scenarios = scenarios_of("  - openapi: openapi.json\n", &[("openapi.json", description)]);
+        let bound: Vec<Scenario> = scenarios.iter().filter(|s| !s.bindings.is_empty()).cloned().collect();
+        assert!(!bound.is_empty(), "the description yields a read with a binding");
+        for scenario in &bound {
+            assert!(!credential_check_can_ask(std::slice::from_ref(scenario)), "{}", scenario.name);
+        }
+        // The list's own read is a plain one, so the plan as a whole has something to ask.
+        assert!(credential_check_can_ask(&scenarios));
+    }
+
+    #[test]
+    fn a_result_names_the_unasked_check_in_a_member_of_its_own_and_only_then() {
+        let mut result = ChildResult::bare(ChildStatus::Completed, "");
+        assert!(serde_json::to_value(&result).unwrap().get("credential_check").is_none());
+        result.credential_check = Some(CredentialCheckNote::NothingToAsk);
+        assert_eq!(serde_json::to_value(&result).unwrap()["credential_check"], "nothing_to_ask");
+        // A result written by a run process without the member reads as "nothing to add".
+        let read: ChildResult = serde_json::from_str("{\"status\":\"completed\"}").unwrap();
+        assert_eq!(read.credential_check, None);
     }
 
     #[test]

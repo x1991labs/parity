@@ -6,6 +6,7 @@ mod support;
 #[path = "support/world.rs"]
 mod world;
 
+use parity_executor::child::CredentialCheckNote;
 use parity_executor::job::JobErrorCode;
 use parity_executor::limits::LimitKind;
 use parity_executor::probe::ProbeFailure;
@@ -86,6 +87,8 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
     assert_accounted(&result, baseline.hits().len() + candidate.hits().len(), 4);
     let report = result.report.clone().expect("a report");
     assert!(report.get("preflight").is_none(), "the preflight found nothing to stop for");
+    // This plan's reads are ones the check can use: the result does not say it asked nothing.
+    assert_eq!(result.credential_check, None);
     assert_eq!(report["schema"], "parity.report/v1");
     assert_eq!(report["run"]["cancelled"], false);
     assert_eq!(
@@ -1224,6 +1227,75 @@ async fn credentials_an_environment_rejects_stop_the_run_before_any_scenario_and
     // Each environment was sent its own credential or none, never the other's.
     assert_only_own_credentials(&baseline.hits(), "tok_base_WRONG_9876", &["tok_cand"], &[]);
     assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_5555", &["tok_base"], &[]);
+    // The check had something to ask, so the result has nothing to add about it.
+    assert!(serde_json::to_value(&result).unwrap().get("credential_check").is_none());
+}
+
+#[tokio::test]
+async fn a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so() {
+    let world = World::new();
+    // As in the test above: the baseline wants its own token and is given another.
+    let guarded: support::Handler = Arc::new(|hit| {
+        if hit.header("authorization") == Some("Bearer tok_base_RIGHT_1234") {
+            Reply::json(200, "{\"ok\":true}")
+        } else {
+            Reply::json(401, "{\"error\":\"unauthorized\"}")
+        }
+    });
+    let baseline = Server::start("127.0.0.1:0", guarded).await;
+    let candidate = Server::ok("127.0.0.1:0").await;
+    let supervisor = world.supervisor(&resolve_all());
+    // Six reads, and each says which status it expects. The engine's credential check is made
+    // with the plan's own reads that do NOT pin a status, so this plan gives it nothing to ask.
+    let requests: Vec<String> = (0..6)
+        .map(|i| format!("{{name: request-{i}, path: /orders/{i}, expect: {{status: 200}}}}"))
+        .collect();
+    let plan = world::config_of((A_BASE, baseline.port()), (A_CAND, candidate.port()), &requests, true);
+    let job = world.job(
+        "job_unchecked",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[
+            ("BASELINE_TOKEN", "tok_base_WRONG_9876"),
+            ("CANDIDATE_TOKEN", "tok_cand_SECRET_5555"),
+        ],
+    );
+    let result = run(&supervisor, &world.sign(&job)).await;
+
+    // The setting is on and the run was not stopped: the check asked nothing, so nothing
+    // rejected the credentials before the scenarios, and every scenario was sent to both
+    // environments. Exactly those requests: twelve, and none before them.
+    assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
+    assert_eq!(result.fault, Fault::None);
+    assert!(result.billable);
+    let report = result.report.clone().expect("a report");
+    assert!(
+        report.get("preflight").is_none(),
+        "the engine's credential check asked something of a plan in which no read is one it uses, by \
+         `child::credential_check_can_ask`: that rule no longer matches the engine and must be brought \
+         into line with it ({})",
+        report["preflight"]
+    );
+    assert_eq!(outcomes(&report).len(), 6);
+    for server in [&baseline, &candidate] {
+        let paths: Vec<String> = server.hits().iter().map(|hit| hit.path.clone()).collect();
+        let expected: Vec<String> = (0..6).map(|i| format!("/orders/{i}")).collect();
+        assert_eq!(paths, expected, "each scenario once, and nothing before them");
+    }
+    assert_accounted(&result, baseline.hits().len() + candidate.hits().len(), 12);
+
+    // So the result says it, in a member of its own: the credentials were not checked. Without
+    // it, this run could not be told from one whose check found nothing wrong.
+    assert_eq!(result.credential_check, Some(CredentialCheckNote::NothingToAsk));
+    assert_eq!(serde_json::to_value(&result).unwrap()["credential_check"], "nothing_to_ask");
+    // The scenarios went out with each environment's own credential, all six.
+    let scenario_paths: Vec<String> = (0..6).map(|i| format!("/orders/{i}")).collect();
+    let scenario_paths: Vec<&str> = scenario_paths.iter().map(String::as_str).collect();
+    assert_only_own_credentials(&baseline.hits(), "tok_base_WRONG_9876", &["tok_cand"], &scenario_paths);
+    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_5555", &["tok_base"], &scenario_paths);
+    let serialised = serde_json::to_string(&result).unwrap();
+    assert!(!serialised.contains("tok_base_WRONG_9876") && !serialised.contains("tok_cand_SECRET_5555"));
 }
 
 #[tokio::test]

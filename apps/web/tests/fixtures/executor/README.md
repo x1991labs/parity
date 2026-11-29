@@ -7,7 +7,8 @@
 It is written by the program in `generator/`, which links `crates/parity-executor` **as it is**
 (a path dependency) and uses the crate's own `sign`, `seal_credentials`,
 `request_signing_payload` and serde definitions. First written on 28 November 2026; regenerated
-on 29 November 2026, when the crate gained the verification probe and when the job gained `share`.
+on 29 November 2026, when the crate gained the verification probe, when the job gained `share`,
+and when a run's result gained `credential_check` (the result in the vectors carries it).
 The generator is not a member of the repository's Cargo workspace.
 
 ```bash

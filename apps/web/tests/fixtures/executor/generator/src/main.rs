@@ -10,6 +10,7 @@
 //!                       verifier: a signed job (admitted), its sealed credentials (opened),
 //!                       a signed cancellation, and (when given) a signed verification probe
 use ed25519_dalek::SigningKey;
+use parity_executor::child::CredentialCheckNote;
 use parity_executor::control::{
     request_signing_payload, PollRequest, ProgressReport, ResultMessage, POLL_PATH, PROBE_CAPABILITY, PROBE_RESULT_PATH, PROGRESS_PATH, RESULT_PATH,
 };
@@ -171,6 +172,9 @@ fn generate() {
         },
         limits: Some(plain_job.limits),
         refused_requests: Vec::new(),
+        // The one thing a run process adds about the engine's credential check: that the plan
+        // gave it nothing to ask. The control plane reads this word (executor.ts).
+        credential_check: Some(CredentialCheckNote::NothingToAsk),
         report: Some(json!({ "schema": "parity.report/v1" })),
     };
     let result_payload = serde_json::to_vec(&ResultMessage::Result(Box::new(result))).unwrap();

@@ -324,6 +324,13 @@ const resultSchema = z.object({
   fault: z.enum(['none', 'job', 'executor']),
   billable: z.boolean(),
   usage: z.object({ runner_ms: count, queued_ms: count, requests: count, response_bytes: count, refused_requests: count }),
+  /**
+   * What the run process adds about the engine's credential check when the
+   * report cannot say it: CHECK_ASKED_NOTHING. One short word; a word this
+   * build does not know is read as nothing said, so that a newer executor's
+   * result is not lost over it.
+   */
+  credential_check: z.string().max(64).optional(),
   report: z.unknown().optional(),
 });
 type ResultMessage = z.infer<typeof resultSchema>;
@@ -387,19 +394,38 @@ export function preflightRejection(report: unknown): { rejected: ('baseline' | '
   };
 }
 
-export type CredentialOutcome = 'accepted' | 'rejected' | 'not_established';
+export type CredentialOutcome = 'accepted' | 'rejected' | 'not_established' | 'not_checked';
 export interface CredentialCheck {
   baseline: CredentialOutcome;
   candidate: CredentialOutcome;
-  /** The engine's own account of what it asked and what that does and does not show. */
+  /** The engine's own account of what it asked and what that does and does not show; or, for `not_checked`, this application's. */
   message: string;
 }
 
 /**
+ * The word a result carries in `credential_check` when the engine ran and its
+ * credential check had nothing to ask (crates/parity-executor
+ * `child.rs::CredentialCheckNote::NothingToAsk`, pinned by the vectors).
+ */
+export const CHECK_ASKED_NOTHING = 'nothing_to_ask';
+
+/**
+ * What the record of such a run says. The setting was on and nothing was
+ * checked: the engine makes its check with the plan's own reads, and only
+ * with a GET that is meant to succeed, does not say which status it expects,
+ * and has no setup steps and no identifier to be found first. A plan without
+ * one runs every scenario with credentials nobody checked.
+ */
+export const CREDENTIALS_NOT_CHECKED =
+  'The credential check asked nothing, so the credentials were not checked before the scenarios ran. The check is made with the plan\'s own reads, and no scenario in this plan is one it can use: a GET that is expected to succeed, does not pin the status it expects, and has no setup steps and no identifier to be found first. Every scenario was run, and the run is billed like any run. For the check to be made, the plan needs one such read of an operation that requires the credentials.';
+
+/**
  * What the engine's credential check established for each environment, as
  * the report states it (`credentials`): accepted, rejected, or NOT
- * ESTABLISHED. Null when the report states nothing (no report, an engine that
- * reports only rejections, a run that never reached the check).
+ * ESTABLISHED. Or NOT CHECKED, when the report states nothing and the
+ * executor says the check had nothing to ask (`note`, the result's
+ * `credential_check`). Null when nothing is stated by either (no report, an
+ * engine that reports only rejections, a run that never reached the check).
  *
  * The rule this function exists for: nothing here ever turns into
  * `accepted`. An outcome is `accepted` only when the engine's report says
@@ -409,16 +435,27 @@ export interface CredentialCheck {
  * that the credentials work. A run whose check stopped it is `rejected` for
  * the environments it names, whatever else the report says.
  *
- * A run whose credentials were not established is not stopped (an API whose
- * operations answer anyone has nothing to reject), is billed like any run,
- * and says so in its record: see `credential_check` in the run.
+ * What the engine's report states comes first: where it states an outcome or
+ * a stop, a check was made, and the executor's note is not consulted. The
+ * note is the executor's reading of the engine's rule
+ * (`child.rs::credential_check_can_ask`), given only in the direction that is
+ * certain: no scenario of the plan has the shape the check requires.
+ *
+ * A run whose credentials were not established, or not checked, is not
+ * stopped (an API whose operations answer anyone has nothing to reject; a
+ * plan with no usable read has nothing to ask with), is billed like any run,
+ * and says so in its record: see `credential_check` in the run. That a plan
+ * can be written so that the mandatory check asks nothing is a decision for
+ * the owner, not a property to rely on (MANAGED_EXECUTION.md §14, row 30).
  */
-export function credentialCheck(report: unknown): CredentialCheck | null {
+export function credentialCheck(report: unknown, note?: unknown): CredentialCheck | null {
   const outcome = (value: unknown): CredentialOutcome => (value === 'accepted' || value === 'rejected' ? value : 'not_established');
   const stated = (report as { credentials?: unknown } | null | undefined)?.credentials;
   const stopped = (report as { preflight?: unknown } | null | undefined)?.preflight;
   const rejected = stopped && typeof stopped === 'object' ? sidesOf((stopped as { rejected?: unknown }).rejected) : [];
-  if ((!stated || typeof stated !== 'object') && rejected.length === 0) return null;
+  if ((!stated || typeof stated !== 'object') && rejected.length === 0) {
+    return note === CHECK_ASKED_NOTHING ? { baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED } : null;
+  }
   const { baseline, candidate, message } = (stated && typeof stated === 'object' ? stated : {}) as { baseline?: unknown; candidate?: unknown; message?: unknown };
   const said = engineDiagnostic(message) || (stopped && typeof stopped === 'object' ? engineDiagnostic((stopped as { message?: unknown }).message) : '');
   return {
@@ -521,8 +558,10 @@ async function acceptResult(m: ResultMessage, keys: ExecutorKeys, origin: string
     if (run.status !== 'dispatched') return run.result_received_at !== null ? { accepted: true, duplicate: true } : { accepted: false, reason: 'run_already_closed' };
 
     const s = classifyResult(m, run, now);
-    // What the engine's credential check established, as its report states it. Never inferred.
-    const credentials = credentialCheck(m.report);
+    // What the engine's credential check established, as its report states it; or, for a run that executed,
+    // that the executor says it had nothing to ask. Never inferred, and never "accepted" from here.
+    const executed = s.status === 'completed' || s.status === 'limit_exceeded' || s.status === 'cancelled';
+    const credentials = credentialCheck(m.report, executed && m.fault === 'none' ? m.credential_check : undefined);
     const settled = await settleUsage({
       orgId: run.org_id,
       product: PARITY_PRODUCT,

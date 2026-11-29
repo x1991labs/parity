@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { localDnsZone } from '../src/server/adapters/dns/index.ts';
 import { query } from '../src/server/db.ts';
+import { CREDENTIALS_NOT_CHECKED } from '../src/server/managed/executor.ts';
 import { planPreflight } from '../src/server/managed/runs.ts';
 import { PROBE_VERSION, b64, cancelPayload, credentialsPlaintext, jobPayload, probePayload, randomHex, seal, sha256Hex, signEnvelope, utf8 } from '../src/server/managed/wire.ts';
 import { heldOpen, spentInPeriod, periodOf } from '../src/server/usage-ledger.ts';
@@ -833,6 +834,45 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     expect(stored.status).toBe(200);
     expect(stored.body.run.verdict).not.toBe('pass');
     expect(stored.body.run.summary).toMatchObject({ unchanged: 0, changed: 0 });
+  }, 90_000);
+
+  test('a plan that gives the credential check nothing to ask: the real engine runs every scenario with the credentials unchecked, and the run record says so', async () => {
+    const w = await world();
+    // As above: the baseline accepts one token only, and the run is given another.
+    w.base.requireAuthorization = `Bearer ${BASE_TOKEN}`;
+    const paths = Array.from({ length: 5 }, (_, i) => `/orders/${i}`);
+    // The same kind of plan, except that every read says which status it expects. The engine's check is made
+    // with reads that do not, so it has nothing to ask here, although the setting is on.
+    const plan = { config: planFor(w.base, w.cand, paths).config.replace(/(path: [^}\n]+)\}/g, '$1, expect: {status: 200}}') };
+    expect(plan.config).toContain('- {name: request-4, path: /orders/4, expect: {status: 200}}\n');
+    expect(planPreflight(plan.config)).toBe('on');
+    const admitted = await call('POST', runs(w), {
+      cookie: w.admin.cookie,
+      body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, credentials: { BASELINE_TOKEN: 'tok_e2e_SECRET_wrong_0000', CANDIDATE_TOKEN: CAND_TOKEN }, max_duration_s: 60 },
+    });
+    expect(admitted.status).toBe(201);
+    const row = await finished(admitted.body.run.id);
+    // Not stopped: each environment was asked for every scenario, in the plan's order, and for nothing before them.
+    expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored' });
+    for (const target of [w.base, w.cand]) expect(target.hits.map((h) => h.path)).toEqual(paths);
+    expectAccounted(row, [...w.base.hits, ...w.cand.hits], 10);
+    expectOwnCredentialsOnly(w.base.hits, 'tok_e2e_SECRET_wrong_0000', paths);
+    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN, paths);
+    // The record says what did not happen, in words the customer can act on, and never "accepted".
+    const read = await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie });
+    expect(read.body.run.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED });
+    expect(read.body.run.failure_reason).toBeNull();
+    // Billed for the time the scenarios took, like any run.
+    const units = Math.ceil(row.metered_ms! / 1000);
+    expect(units).toBeGreaterThanOrEqual(1);
+    expect(read.body.cost).toMatchObject({ status: 'settled', reserved_units: 60, billed_units: units, billable_micro_usd: units * 50, waived: null });
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+    // The stored report shows what the scenarios found: the baseline refused each of them. Not a pass.
+    const stored = await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie });
+    expect(stored.status).toBe(200);
+    expect(stored.body.run.verdict).not.toBe('pass');
+    expect(stored.body.run.summary).toMatchObject({ total: 5, unchanged: 0 });
+    expect(JSON.stringify([read.body, await query('SELECT * FROM parity.managed_runs')])).not.toMatch(/tok_e2e_SECRET/);
   }, 90_000);
 
   test('a plan that switches the preflight off never reaches the executor; a run without budget makes no request at all', async () => {

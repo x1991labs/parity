@@ -11,15 +11,18 @@
 --                     before the report leaves the run process. A run admitted before this
 --                     column existed is 'differences' too.
 --
---   credential_check  { "baseline": "accepted" | "rejected" | "not_established",
---                       "candidate": the same, "message": the engine's text }
---                     The engine's credential preflight is mandatory in a managed run and has
---                     three outcomes for each environment. A rejection stops the run (it is
---                     also the run's failure reason). The other two do not, and a run whose
---                     credentials were NOT ESTABLISHED must say so rather than look like one
---                     whose credentials were checked. Null: nothing was reported (the run
---                     never reached the check, or has not finished). Null is not "accepted".
---                     The engine redacts its text; it holds no credential.
+--   credential_check  { "baseline": "accepted" | "rejected" | "not_established" | "not_checked",
+--                       "candidate": the same, "message": the engine's text, or the
+--                       application's for "not_checked" }
+--                     The engine's credential preflight cannot be switched off in a managed
+--                     run and has three outcomes for each environment. A rejection stops the
+--                     run (it is also the run's failure reason). The other two do not, and a
+--                     run whose credentials were NOT ESTABLISHED must say so rather than look
+--                     like one whose credentials were checked. "not_checked" (both sides):
+--                     the check asked nothing, because no scenario of the plan is a read it
+--                     can use; the executor says so in its result. Null: nothing was
+--                     reported (the run never reached the check, or has not finished). Null
+--                     is not "accepted". The engine redacts its text; it holds no credential.
 --
 -- INERT until the managed execution gate (PARITY_MANAGED_EXECUTION=1) is opened, like the
 -- table it extends.

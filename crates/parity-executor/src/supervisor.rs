@@ -13,7 +13,7 @@
 //! the envelope, start `parity-executor run-probe` with an empty environment, read four facts,
 //! and build the result from the verified probe and those facts. Probes take no run slot.
 
-use crate::child::{input_line, safe_relative_path, ChildEvent, ChildResult, ChildSetup, ChildStatus, RefusedRecord};
+use crate::child::{input_line, safe_relative_path, ChildEvent, ChildResult, ChildSetup, ChildStatus, CredentialCheckNote, RefusedRecord};
 use crate::job::{Envelope, Job, JobError, JobErrorCode, JobVerifier, Probe, ProbeOrigin, MAX_PROBE_TIMEOUT_MS, PROBE_VERSION};
 use crate::keys::b64;
 use crate::limits::{Consumption, LimitKind, Limits};
@@ -113,6 +113,11 @@ pub struct RunResult {
     pub limits: Option<Limits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_requests: Vec<RefusedRecord>,
+    /// `nothing_to_ask` when the engine ran and its credential check had nothing to ask in
+    /// this plan (`child::credential_check_can_ask`). Absent otherwise: what a check found is
+    /// in the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_check: Option<CredentialCheckNote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<serde_json::Value>,
 }
@@ -308,6 +313,7 @@ impl Supervisor {
             usage: Usage::default(),
             limits: None,
             refused_requests: Vec::new(),
+            credential_check: None,
             report: None,
         }
     }
@@ -364,6 +370,7 @@ impl Supervisor {
                 result.report = child.report.clone();
                 result.limits = child.limits;
                 result.refused_requests = child.refused_requests.clone();
+                result.credential_check = child.credential_check;
             }
             result
         };
@@ -487,6 +494,7 @@ impl Supervisor {
                     result.usage = usage;
                     result.limits = Some(limits);
                     result.refused_requests = child.refused_requests;
+                    result.credential_check = child.credential_check;
                     result.report = child.report;
                     // A plan refused for its size sent nothing: there is nothing to bill.
                     result.billable = child.limit != Some(LimitKind::Scenarios);
