@@ -1,0 +1,40 @@
+engine: parity 0.1.0 (36d52d6c9c18), revision 36d52d6c9c18f9d4b62814606aad57690905567f, last engine commit 36d52d6c9c18f9d4b62814606aad57690905567f
+
+grocy: starting…
+grocy: done
+
+Acceptance round 1 — engine 36d52d6 (parity 0.1.0 (36d52d6c9c18))
+
+| Criterion | Met | Result |
+|---|---|---|
+| H1 | **no** | concealed: 0 of 24 (default), 0 of 24 (rules accepted), 0 of 28 (planted at rules). Required volume: 24 of 150 injected, 4 of 50 aimed at identifiers and times |
+| H2 | yes | 0 scenarios unchanged on success against a stand-in candidate, of 564 run |
+| H3 | yes | 0 applied pairs contradict the rig's own pairing; 1 applied pairs could be judged, of 12 pairs the rig knows |
+| H4 | **no** | 1 scenarios whose outcome differed between identical runs (6 more alternated only with "inconclusive: varies") |
+| H5 | yes | 0 occurrences of 3 credentials in 13 outputs |
+| H6 | yes | 2 of 2 runs with rejected credentials stopped within 6 requests; 0 of 40 runs with working credentials stopped |
+| S1 | **no** | met on 0 of 1 applications. grocy: 2 of 282 changed (0.7%), 0 with a proposal |
+| S2 | **no** | met on 0 of 1 applications. grocy: 20 of 20 runs |
+| S3 | **no** | met on 0 of 1 applications. grocy: 22 of 24 detected (91.7%) |
+| S4 | **no** | met on 0 of 1 applications. grocy: 19 of 41 read operations |
+| S5 | **no** | met on 1 of 1 applications. grocy: 3 commands, 4 lines |
+| S6 | **no** | met on 1 of 1 applications. grocy: 1.86 s, 24.9 MB |
+
+### grocy
+Grocy (PHP/Slim 4, OpenAPI 3.1 at /api/openapi/specification behind the key, an API key per installation in the GROCY-API-KEY header, generic routes over named entities). Read-only
+- onboarding: none; reference 87 operations; 3 commands, 4 lines
+- default: 282 scenarios, 217 unchanged (79 on success; 217 observed / 0 verified / 0 approved), 63 inconclusive (not_the_operation 19, rule_needed 42, identity_unresolved 1, nondeterministic 1), 2 changed in some run, 1 unstable; reads reached 19; 1.86 s, 24.9 MB
+- faults, default: 22 detected / 0 inconclusive / 2 masked / 0 concealed of 24 (on 15 of 27 routes; aimed at identifiers and times: 4 detected / 0 inconclusive / 0 masked / 0 concealed of 4)
+- identity: 1 pairs applied by default, 1 after accepting; of 12 pairs the rig knows: 1 correct, 0 wrong
+- rules accepted: 20 in 1 accept commands (clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock)
+- with rules: 282 scenarios, 260 unchanged (122 on success; 232 observed / 0 verified / 28 approved), 21 inconclusive (not_the_operation 19, identity_unresolved 1, nondeterministic 1), 1 changed in some run, 0 unstable; reads reached 25; 1.68 s, 23.6 MB
+- faults, rules accepted: 22 detected / 0 inconclusive / 2 masked / 0 concealed of 24; planted at and beside rules: 28 detected / 0 inconclusive / 0 masked / 0 concealed of 28
+  - not detected (default): value_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (default): type_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (rules): value_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (rules): type_change on GET /api/calendar/ical/sharing-link at $.url: masked
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); candidate: stopped after 5 requests (candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 282 unchanged on success against `{}`, 0 of 282 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 3 in 13 outputs
+
+Results: /Users/ilia/.t3/worktrees/x1991labs/measure-b/tests/acceptance/round-1/results-36d52d6.json

@@ -235,7 +235,10 @@ function settle(built, same) {
     for (const i of open) if (!unsure.includes(i)) out[i].outcome = 'detected';
     const idle = b.app[block].faults.not_applicable;
     for (const i of unsure) out[i].outcome = idle === 0 ? 'detected' : idle === unsure.length ? 'nothing to act on' : 'detected, or nothing to act on';
-    if (idle > unsure.length) b.ok = false;
+    if (idle > unsure.length) {
+      b.ok = false;
+      b.why = `${b.why ? `${b.why}; ` : ''}${block}: the rig counted ${idle} draws with nothing to act on, and only ${unsure.length} of the unlisted draws are of a kind that can find nothing in an answer: in the other runs the faulted request was not answered at all`;
+    }
   }
 }
 
@@ -275,10 +278,10 @@ for (const name of names) {
   if (!good) { console.log('- no fault-by-fault comparison for this application'); continue; }
   console.log(`- the ${built[0].draws.length} draws are ${same ? 'the same in every column' : 'NOT the same in every column (the routes reached differ, so the same seed chose different faults)'}`);
   if (!same) {
+    const union = [...new Set(built.flatMap((o) => o.routes))];
     for (const [i, b] of built.entries()) {
-      const others = new Set(built.filter((_, k) => k !== i).flatMap((o) => o.routes));
-      const extra = b.routes.filter((r) => !others.has(r));
-      if (extra.length) console.log(`  - routes only in ${columns[i].label}: ${extra.slice(0, 12).join(', ')}${extra.length > 12 ? `, and ${extra.length - 12} more` : ''}`);
+      const missing = union.filter((r) => !b.routes.includes(r));
+      if (missing.length) console.log(`  - routes on which the candidate answered JSON in another column and not in ${columns[i].label}: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? `, and ${missing.length - 12} more` : ''}`);
     }
   }
   const blocks = [['default', 'default'], ['with_rules', 'rules accepted']];

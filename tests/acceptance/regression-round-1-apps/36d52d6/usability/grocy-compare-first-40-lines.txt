@@ -1,0 +1,40 @@
+warning: openapi.json: requests are sent under `/api`, the base path the description declares. If the API is served elsewhere, set `base_path` on this source (`""` sends the paths as written)
+
+  baseline   http://127.0.0.1:58180
+  candidate  http://127.0.0.1:58181
+  scenarios  282 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /calendar/ical/sharing-link · valid request  openapi · 68ms
+      ~ `$.url` changed from
+        "http://127.0.0.1:58180/api/calendar/ical?secret=04f7a7c66e43223ef6742794ca339e… to
+        "http://127.0.0.1:58181/api/calendar/ical?secret=61d7a990e3d736540080feef8ffd45….
+
+  ? GET /objects/{entity} · valid request
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · valid request with every optional parameter
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is very large
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is negative
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is 0

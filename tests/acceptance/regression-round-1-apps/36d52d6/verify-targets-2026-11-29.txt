@@ -1,0 +1,108 @@
+
+mailpit: Mailpit (Go/gorilla-mux, Swagger 2 at /api/v1/swagger.json behind HTTP Basic, random message identifiers per installation). Read-only
+  ok   start(): two copies, http://127.0.0.1:19101 and http://127.0.0.1:19102, in 1 s
+  ok   credentials: MAILPIT_PASSWORD
+  ok   seeded /api/v1/messages: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/v1/tags: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /livez: baseline 200, candidate 200
+  ok   public /readyz: baseline 200, candidate 200
+  ok   reference(): 2.0, 26 operations (17 reads, 9 writes)
+  ok   truth(): 12 pairs, 12 of them with different identifiers (e.g. ["7YbD5pQlzkOPXflnllTEpC","2gS1sFwUbhdhiAh46xie6O"])
+  ok   secrets: 1 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+
+grocy: Grocy (PHP/Slim 4, OpenAPI 3.1 at /api/openapi/specification behind the key, an API key per installation in the GROCY-API-KEY header, generic routes over named entities). Read-only
+  ok   start(): two copies, http://127.0.0.1:19111 and http://127.0.0.1:19112, in 18 s
+  ok   credentials: GROCY_KEY_BASELINE, GROCY_KEY_CANDIDATE
+  ok   seeded /api/objects/products: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/objects/locations: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/objects/product_groups: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/stock: expected 4 (baseline 200: 4; candidate 200: 4)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  note no public routes
+  ok   reference(): 3.1.0, 87 operations (41 reads, 46 writes)
+  ok   truth(): 12 pairs, 12 of them with different identifiers (e.g. ["6b0bd8da53b8a","6b0bd8dbf0d7b"])
+  ok   secrets: 3 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+
+ctfd: CTFd (Python/Flask-RESTX, Swagger 2 at /api/v1/swagger.json, a token per installation obtained by signing in and accepted only with Content-Type: application/json, public and protected routes). Read-only
+  ok   start(): two copies, http://127.0.0.1:19131 and http://127.0.0.1:19132, in 13 s
+  ok   credentials: CTFD_TOKEN_BASELINE, CTFD_TOKEN_CANDIDATE
+  ok   seeded /api/v1/challenges?view=admin: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/v1/flags: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/v1/hints: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/v1/users?view=admin: expected 4 (baseline 200: 4; candidate 200: 4)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 302
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 302
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /api/v1/swagger.json: baseline 200, candidate 200
+  ok   public /api/v1/users: baseline 200, candidate 200
+  ok   public /api/v1/scoreboard: baseline 200, candidate 200
+  ok   public /api/v1/notifications: baseline 200, candidate 200
+  ok   reference(): 2.0, 137 operations (75 reads, 62 writes)
+  note identifiers are the same on both copies: truth() is omitted
+  ok   secrets: 4 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 6 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+
+traccar: Traccar (Java/Jersey on Jetty, no description served, a bearer token per installation obtained by signing in, one public route). Twelve requests written by hand as curl commands; read-only
+  ok   start(): two copies, http://127.0.0.1:19141 and http://127.0.0.1:19142, in 14 s
+  ok   credentials: TRACCAR_TOKEN_BASELINE, TRACCAR_TOKEN_CANDIDATE
+  ok   seeded /api/devices: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/groups: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/geofences: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/geofences?deviceId=1: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/drivers: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /api/server: baseline 200, candidate 200
+  ok   public /api/health: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200
+  note identifiers are the same on both copies: truth() is omitted
+  ok   secrets: 3 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+
+planka: Planka 1.26 (JavaScript/Sails.js over PostgreSQL, no description served, a bearer token per installation obtained by signing in, every identifier generated by the installation). Eleven requests written by hand as curl commands, with the baseline's identifiers; read-only
+  ok   start(): two copies, http://127.0.0.1:19151 and http://127.0.0.1:19152, in 11 s
+  ok   credentials: PLANKA_TOKEN_BASELINE, PLANKA_TOKEN_CANDIDATE
+  ok   seeded /api/projects: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/projects: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/boards/{board}: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/boards/{board}: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/users: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /api/config: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200
+  ok   truth(): 27 pairs, 27 of them with different identifiers (e.g. ["1918868586240148481","1918868589461373953"])
+  ok   secrets: 5 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+
+5 targets, 90 checks, 0 failed

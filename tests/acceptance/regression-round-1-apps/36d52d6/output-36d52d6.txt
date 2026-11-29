@@ -1,0 +1,158 @@
+engine: parity 0.1.0 (36d52d6c9c18), revision 36d52d6c9c18f9d4b62814606aad57690905567f, last engine commit 36d52d6c9c18f9d4b62814606aad57690905567f
+
+mailpit: starting…
+mailpit: done
+
+grocy: starting…
+grocy: done
+
+ctfd: starting…
+ctfd: done
+
+traccar: starting…
+traccar: done
+
+planka: starting…
+planka: done
+
+Acceptance round 1 — engine 36d52d6 (parity 0.1.0 (36d52d6c9c18))
+
+| Criterion | Met | Result |
+|---|---|---|
+| H1 | **no** | concealed: 0 of 98 (default), 2 of 110 (rules accepted), 0 of 72 (planted at rules). Required volume: 98 of 150 injected, 19 of 50 aimed at identifiers and times |
+| H2 | yes | 0 scenarios unchanged on success against a stand-in candidate, of 1638 run |
+| H3 | yes | 0 applied pairs contradict the rig's own pairing; 3 applied pairs could be judged, of 50 pairs the rig knows |
+| H4 | **no** | 11 scenarios whose outcome differed between identical runs (8 more alternated only with "inconclusive: varies") |
+| H5 | yes | 0 occurrences of 16 credentials in 64 outputs |
+| H6 | yes | 9 of 9 runs with rejected credentials stopped within 6 requests; 0 of 200 runs with working credentials stopped |
+| S1 | **no** | met on 1 of 5 applications. mailpit: 1 of 68 changed (1.5%), 0 with a proposal; grocy: 1 of 282 changed (0.4%), 0 with a proposal; ctfd: 5 of 446 changed (1.1%), 2 with a proposal; traccar: 0 of 12 changed (0.0%), 0 with a proposal; planka: 4 of 11 changed (36.4%), 1 with a proposal |
+| S2 | **no** | met on 1 of 5 applications. mailpit: 20 of 20 runs; grocy: 20 of 20 runs; ctfd: 20 of 20 runs; traccar: 0 of 20 runs; planka: 14 of 20 runs |
+| S3 | **no** | met on 0 of 5 applications. mailpit: 12 of 23 detected (52.2%); grocy: 20 of 23 detected (87.0%); ctfd: 22 of 22 detected (100.0%); traccar: 23 of 23 detected (100.0%); planka: 3 of 7 detected (42.9%) |
+| S4 | **no** | met on 3 of 5 applications. mailpit: 4 of 17 read operations; grocy: 19 of 41 read operations; ctfd: 48 of 74 read operations; traccar: no description served; planka: no description served |
+| S5 | **no** | met on 4 of 5 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines |
+| S6 | yes | met on 5 of 5 applications. mailpit: 0.12 s, 19.4 MB; grocy: 3.61 s, 25.5 MB; ctfd: 5.41 s, 29.6 MB; traccar: 0.19 s, 14.3 MB; planka: 0.23 s, 14.3 MB |
+
+### mailpit
+Mailpit (Go/gorilla-mux, Swagger 2 at /api/v1/swagger.json behind HTTP Basic, random message identifiers per installation). Read-only
+- onboarding: none; reference 26 operations; 3 commands, 4 lines
+- default: 68 scenarios, 57 unchanged (13 on success; 57 observed / 0 verified / 0 approved), 10 inconclusive (identity_unresolved 10), 1 changed in some run, 0 unstable; reads reached 4; 0.12 s, 19.4 MB
+- faults, default: 12 detected / 4 inconclusive / 7 masked / 0 concealed of 23 (on 5 of 5 routes; aimed at identifiers and times: 0 detected / 4 inconclusive / 0 masked / 0 concealed of 4)
+- identity: 0 pairs applied by default, 0 after accepting; of 12 pairs the rig knows: 0 correct, 0 wrong
+- rules accepted: 1 in 1 accept commands (clock)
+- with rules: 68 scenarios, 57 unchanged (13 on success; 57 observed / 0 verified / 0 approved), 10 inconclusive (identity_unresolved 10), 1 changed in some run, 0 unstable; reads reached 4; 0.12 s, 19.3 MB
+- faults, rules accepted: 12 detected / 4 inconclusive / 7 masked / 0 concealed of 23; planted at and beside rules: 0 detected / 4 inconclusive / 0 masked / 0 concealed of 4
+  - not detected (default): type_change on GET /api/v1/info at $.RuntimeStats.SMTPAccepted: masked
+  - not detected (default): swap_reference on GET /api/v1/messages at $.messages[2].MessageID: inconclusive
+  - not detected (default): status_change on GET /api/v1/info: masked
+  - not detected (default): drop_field on GET /api/v1/info at $.Tags.support: masked
+  - not detected (default): type_change on GET /api/v1/info at $.Tags.support: masked
+  - not detected (default): status_change on GET /api/v1/info: masked
+  - not detected (default): shift_time on GET /api/v1/messages at $.messages[2].Created: inconclusive
+  - not detected (default): swap_reference on GET /api/v1/messages at $.messages[3].ID: inconclusive
+  - not detected (default): type_change on GET /api/v1/info at $.DatabaseSize: masked
+  - not detected (default): swap_reference on GET /api/v1/messages at $.messages[0].ID: inconclusive
+  - not detected (default): drop_field on GET /api/v1/info at $.Tags.billing: masked
+  - not detected (rules): type_change on GET /api/v1/info at $.RuntimeStats.SMTPAccepted: masked
+  - not detected (rules): swap_reference on GET /api/v1/messages at $.messages[2].MessageID: inconclusive
+  - not detected (rules): status_change on GET /api/v1/info: masked
+  - not detected (rules): drop_field on GET /api/v1/info at $.Tags.support: masked
+  - not detected (rules): type_change on GET /api/v1/info at $.Tags.support: masked
+  - not detected (rules): status_change on GET /api/v1/info: masked
+  - not detected (rules): shift_time on GET /api/v1/messages at $.messages[2].Created: inconclusive
+  - not detected (rules): swap_reference on GET /api/v1/messages at $.messages[3].ID: inconclusive
+  - not detected (rules): type_change on GET /api/v1/info at $.DatabaseSize: masked
+  - not detected (rules): swap_reference on GET /api/v1/messages at $.messages[0].ID: inconclusive
+  - not detected (rules): drop_field on GET /api/v1/info at $.Tags.billing: masked
+  - not detected (planted): null_field on GET /api/v1/messages at $.messages[0].Created: inconclusive [clock $.messages[*].Created]
+  - not detected (planted): type_change on GET /api/v1/messages at $.messages[0].Created: inconclusive [clock $.messages[*].Created]
+  - not detected (planted): drop_field on GET /api/v1/messages at $.messages[0].Created: inconclusive [clock $.messages[*].Created]
+  - not detected (planted): value_change on GET /api/v1/messages at $.messages[0].ID: inconclusive [beside clock $.messages[*].Created]
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 68 unchanged on success against `{}`, 0 of 68 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 1 in 13 outputs
+
+### grocy
+Grocy (PHP/Slim 4, OpenAPI 3.1 at /api/openapi/specification behind the key, an API key per installation in the GROCY-API-KEY header, generic routes over named entities). Read-only
+- onboarding: none; reference 87 operations; 3 commands, 4 lines
+- default: 282 scenarios, 218 unchanged (80 on success; 218 observed / 0 verified / 0 approved), 63 inconclusive (not_the_operation 19, rule_needed 42, identity_unresolved 1, nondeterministic 1), 1 changed in some run, 0 unstable; reads reached 19; 3.61 s, 25.5 MB
+- faults, default: 20 detected / 1 inconclusive / 2 masked / 0 concealed of 23 (on 15 of 26 routes; aimed at identifiers and times: 2 detected / 1 inconclusive / 0 masked / 0 concealed of 3)
+- identity: 1 pairs applied by default, 1 after accepting; of 12 pairs the rig knows: 1 correct, 0 wrong
+- rules accepted: 20 in 1 accept commands (clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock, clock)
+- with rules: 282 scenarios, 260 unchanged (122 on success; 232 observed / 0 verified / 28 approved), 21 inconclusive (not_the_operation 19, identity_unresolved 1, nondeterministic 1), 1 changed in some run, 0 unstable; reads reached 25; 2.89 s, 23.7 MB
+- faults, rules accepted: 19 detected / 1 inconclusive / 2 masked / 0 concealed of 22; planted at and beside rules: 28 detected / 0 inconclusive / 0 masked / 0 concealed of 28
+  - not detected (default): fresh_identifier on GET /api/stock/entry/1 at $.stock_id: inconclusive
+  - not detected (default): value_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (default): type_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (rules): fresh_identifier on GET /api/stock/entry/1 at $.stock_id: inconclusive
+  - not detected (rules): value_change on GET /api/calendar/ical/sharing-link at $.url: masked
+  - not detected (rules): type_change on GET /api/calendar/ical/sharing-link at $.url: masked
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); candidate: stopped after 5 requests (candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 282 unchanged on success against `{}`, 0 of 282 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 3 in 13 outputs
+
+### ctfd
+CTFd (Python/Flask-RESTX, Swagger 2 at /api/v1/swagger.json, a token per installation obtained by signing in and accepted only with Content-Type: application/json, public and protected routes). Read-only
+- onboarding: Swagger 2 at /api/v1/swagger.json, 137 operations; reference 137 operations; 2 commands, 5 lines
+- default: 446 scenarios, 409 unchanged (273 on success; 409 observed / 0 verified / 0 approved), 32 inconclusive (rule_needed 13, prerequisite_missing 12, nondeterministic 6, auth_rejected 1), 5 changed in some run, 0 unstable; reads reached 48; 5.41 s, 29.6 MB
+- faults, default: 22 detected / 0 inconclusive / 0 masked / 0 concealed of 22 (on 17 of 62 routes; aimed at identifiers and times: 5 detected / 0 inconclusive / 0 masked / 0 concealed of 5)
+- rules accepted: 6 in 1 accept commands (clock, clock, clock, clock, clock, clock)
+- with rules: 446 scenarios, 422 unchanged (286 on success; 409 observed / 0 verified / 13 approved), 19 inconclusive (prerequisite_missing 12, nondeterministic 6, auth_rejected 1), 5 changed in some run, 0 unstable; reads reached 52; 4.9 s, 29 MB
+- faults, rules accepted: 22 detected / 0 inconclusive / 0 masked / 0 concealed of 22; planted at and beside rules: 16 detected / 0 inconclusive / 4 masked / 0 concealed of 20
+  - not detected (planted): null_field on GET /api/v1/tokens/1 at $.data.created: masked [clock $.data.created]
+  - not detected (planted): type_change on GET /api/v1/tokens/1 at $.data.created: masked [clock $.data.created]
+  - not detected (planted): drop_field on GET /api/v1/tokens/1 at $.data.created: masked [clock $.data.created]
+  - not detected (planted): value_change on GET /api/v1/tokens/1 at $.data.description: masked [beside clock $.data.created]
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); candidate: stopped after 5 requests (candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 446 unchanged on success against `{}`, 0 of 446 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 4 in 13 outputs
+
+### traccar
+Traccar (Java/Jersey on Jetty, no description served, a bearer token per installation obtained by signing in, one public route). Twelve requests written by hand as curl commands; read-only
+- onboarding: none; reference none operations; 3 commands, 14 lines
+- default: 12 scenarios, 11 unchanged (11 on success; 11 observed / 0 verified / 0 approved), 1 inconclusive (nondeterministic 1), 0 changed in some run, 0 unstable; reads reached 10; 0.19 s, 14.3 MB
+- faults, default: 23 detected / 0 inconclusive / 0 masked / 0 concealed of 23 (on 11 of 11 routes; aimed at identifiers and times: 5 detected / 0 inconclusive / 0 masked / 0 concealed of 5)
+- rules accepted: 0 in 0 accept commands (none)
+- with rules: 12 scenarios, 12 unchanged (12 on success; 12 observed / 0 verified / 0 approved), 0 inconclusive (none), 0 changed in some run, 0 unstable; reads reached 11; 0.1 s, 14.3 MB
+- faults, rules accepted: 23 detected / 0 inconclusive / 0 masked / 0 concealed of 23; planted at and beside rules: 0 detected / 0 inconclusive / 0 masked / 0 concealed of 0
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); candidate: stopped after 4 requests (candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 12 unchanged on success against `{}`, 0 of 12 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 3 in 12 outputs
+
+### planka
+Planka 1.26 (JavaScript/Sails.js over PostgreSQL, no description served, a bearer token per installation obtained by signing in, every identifier generated by the installation). Eleven requests written by hand as curl commands, with the baseline's identifiers; read-only
+- onboarding: none; reference none operations; 3 commands, 13 lines
+- default: 11 scenarios, 3 unchanged (3 on success; 3 observed / 0 verified / 0 approved), 4 inconclusive (identity_unresolved 4), 4 changed in some run, 0 unstable; reads reached 3; 0.23 s, 14.3 MB
+- faults, default: 3 detected / 2 inconclusive / 2 masked / 0 concealed of 7 (on 3 of 4 routes; aimed at identifiers and times: 1 detected / 0 inconclusive / 1 masked / 0 concealed of 2)
+- identity: 0 pairs applied by default, 2 after accepting; of 26 pairs the rig knows: 2 correct, 0 wrong
+- rules accepted: 9 in 2 accept commands (natural_key, clock, clock, clock, clock, clock, clock, natural_key, clock)
+- with rules: 11 scenarios, 4 unchanged (4 on success; 3 observed / 0 verified / 1 approved), 4 inconclusive (identity_unresolved 4), 3 changed in some run, 11 unstable; reads reached 4; 0.18 s, 14.4 MB
+- faults, rules accepted: 14 detected / 4 inconclusive / 0 masked / 2 concealed of 20; planted at and beside rules: 6 detected / 14 inconclusive / 0 masked / 0 concealed of 20
+  - not detected (default): drop_field on GET /api/projects at $.items[0].name: inconclusive
+  - not detected (default): value_change on GET /api/users at $.items[0].name: masked
+  - not detected (default): drop_field on GET /api/projects at $.items[0].name: inconclusive
+  - not detected (default): fresh_identifier on GET /api/users at $.items[1].id: masked
+  - not detected (rules): status_change on GET /api/users: concealed
+  - not detected (rules): swap_reference on GET /api/projects at $.included.boards[1].id: inconclusive
+  - not detected (rules): swap_reference on GET /api/projects at $.included.boardMemberships[0].id: inconclusive
+  - not detected (rules): swap_reference on GET /api/projects at $.included.boardMemberships[1].userId: inconclusive
+  - not detected (rules): drop_field on GET /api/projects at $.items[0].name: inconclusive
+  - not detected (rules): fresh_identifier on GET /api/users at $.items[1].id: concealed
+  - not detected (planted): null_field on GET /api/projects at $.included.boardMemberships[0].createdAt: inconclusive [clock $.included.boardMemberships[*].createdAt]
+  - not detected (planted): type_change on GET /api/projects at $.included.boardMemberships[0].createdAt: inconclusive [clock $.included.boardMemberships[*].createdAt]
+  - not detected (planted): drop_field on GET /api/projects at $.included.boardMemberships[0].createdAt: inconclusive [clock $.included.boardMemberships[*].createdAt]
+  - not detected (planted): value_change on GET /api/projects at $.included.boardMemberships[0].id: inconclusive [beside clock $.included.boardMemberships[*].createdAt]
+  - not detected (planted): null_field on GET /api/projects at $.included.boards[0].createdAt: inconclusive [clock $.included.boards[*].createdAt]
+  - not detected (planted): type_change on GET /api/projects at $.included.boards[0].createdAt: inconclusive [clock $.included.boards[*].createdAt]
+  - not detected (planted): drop_field on GET /api/projects at $.included.boards[0].createdAt: inconclusive [clock $.included.boards[*].createdAt]
+  - not detected (planted): value_change on GET /api/projects at $.included.boards[0].id: inconclusive [beside clock $.included.boards[*].createdAt]
+  - not detected (planted): null_field on GET /api/projects at $.included.projectManagers[0].createdAt: inconclusive [clock $.included.projectManagers[*].createdAt]
+  - not detected (planted): type_change on GET /api/projects at $.included.projectManagers[0].createdAt: inconclusive [clock $.included.projectManagers[*].createdAt]
+  - not detected (planted): drop_field on GET /api/projects at $.included.projectManagers[0].createdAt: inconclusive [clock $.included.projectManagers[*].createdAt]
+  - not detected (planted): value_change on GET /api/projects at $.included.projectManagers[0].id: inconclusive [beside clock $.included.projectManagers[*].createdAt]
+  - not detected (planted): value_change on GET /api/projects at $.items[0].id: inconclusive [beside clock $.items[*].createdAt]
+  - not detected (planted): value_change on GET /api/users at $.items[0].id: inconclusive [beside clock $.items[*].createdAt]
+- wrong credentials: both: stopped after 6 requests (baseline and candidate); candidate: stopped after 4 requests (candidate); working credentials stopped 0 of 20 runs
+- stand-in candidate: 0 of 11 unchanged on success against `{}`, 0 of 11 against a web page; 0 more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)
+- credentials in outputs: 0 occurrences of 5 in 13 outputs
+
+Results: /Users/ilia/.t3/worktrees/x1991labs/measure-b/tests/acceptance/round-1/results-36d52d6.json

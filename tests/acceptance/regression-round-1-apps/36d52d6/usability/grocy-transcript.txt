@@ -1,0 +1,109 @@
+$ parity init --baseline http://127.0.0.1:58180 --candidate http://127.0.0.1:58181
+
+  + ./parity.yaml
+  + ./tests/parity/example.yaml.txt
+
+  http://127.0.0.1:58180 asked for credentials at /api/openapi.json and 13 other addresses. If it describes itself to signed-in callers: parity init --bearer-env NAME (or --header-env HEADER=NAME)
+  No API description. Start from requests that already work:
+    parity import session.har   a recording from the browser's network panel
+    parity import calls.sh    one curl command per request
+    parity import collection.postman.json
+
+  Next:
+    1. Import requests with one of the commands above.
+    2. Start both versions of your API (http://127.0.0.1:58180 and http://127.0.0.1:58181).
+    3. parity compare    compare their behaviour
+
+[exit 0, 0.34 s]
+
+$ parity compare
+warning: openapi.json: requests are sent under `/api`, the base path the description declares. If the API is served elsewhere, set `base_path` on this source (`""` sends the paths as written)
+
+  baseline   http://127.0.0.1:58180
+  candidate  http://127.0.0.1:58181
+  scenarios  282 from 1 source · seed 42 · concurrency 8
+
+  ✗ GET /calendar/ical/sharing-link · valid request  openapi · 68ms
+      ~ `$.url` changed from
+        "http://127.0.0.1:58180/api/calendar/ical?secret=04f7a7c66e43223ef6742794ca339e… to
+        "http://127.0.0.1:58181/api/calendar/ical?secret=61d7a990e3d736540080feef8ffd45….
+
+  ? GET /objects/{entity} · valid request
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · valid request with every optional parameter
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is very large
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is negative
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `limit` is 0
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+  ? GET /objects/{entity} · query parameter `offset` is very large
+      Step `GET /objects/{entity}` was answered by both environments with an empty body (200,
+      `text/html`, 0 bytes), where the description says this operation returns JSON. That is not the
+      operation's answer, so the operation was not exercised. Check that the environment URLs and the
+      description's base path (`base_path` on the source) lead to the API, and that the request names
+      a resource that exists; if the operation does answer this way, the description is what to
+      correct.
+      … 58 more inconclusive
+
+  ! 63 scenarios matched only on an error response — not exercised
+      500 / 500  GET /objects/{entity} · valid request, seeded sample 1
+      404 / 404  GET /files/{group}/{fileName} · valid request
+      404 / 404  GET /files/{group}/{fileName} · valid request with every optional parameter
+      400 / 400  GET /users · valid request with every optional parameter
+      400 / 400  GET /stock/entry/{entryId}/printlabel · valid request
+      … 58 more (use --verbose)
+
+  282 scenarios  ·  217 unchanged  ·  1 changed  ·  64 inconclusive
+  unchanged: 79 on a successful response · 23 on an expected error · 52 on an edge-case error (validity not settled) · 63 on an unexpected error (not exercised)
+  verified correspondence: 9 identifiers naming the same resource by a stated mapping or a declared key
+  20 rules proposed, none applied. Review: parity rules
+    r-d99efe7c  clock at `$.missing_products[*].product.row_created_timestamp` in the answer to `GET /stock/volatile` (7 scenarios)
+    r-34a34ffb  clock at `$[*].row_created_timestamp` in the answer to `GET /stock/products/{productId}/entries` (7 scenarios)
+    r-511c9c08  clock at `$[*].next_estimated_execution_time` in the answer to `GET /chores` (7 scenarios)
+    r-65356e7f  clock at `$[*].row_created_timestamp` in the answer to `GET /tasks` (6 scenarios)
+    r-8bd37900  clock at `$[*].row_created_timestamp` in the answer to `GET /users` (6 scenarios)
+    and 15 more
+  identity: 1 resource paired under a different identifier in each environment, 1 of them applied (such as entry.stock_id[6b0bdeebd79a5])
+  identity: 3 groups of resources could not be told apart (first: GET /api/tasks at $: 2 in the baseline and 2 in the candidate share no member that is present on every resource and unique in the list on both sides; state the pairs under `identity.map`, or declare a key of several members)
+  identity: 1 scenario is inconclusive because identifiers differ and could not be paired; declare what identifies the resource under `identity.resources`, or state the pair under `identity.map`
+  credentials: accepted by both environments (4 requests before the run)
+  71 differences · 1036 requests · 2.6s · seed 42
+
+  ✗ Behaviour changed in 1 of 282 scenarios
+    policy: 1 scenario with behavioural changes → exit 1
+    warning: 64 scenarios were inconclusive
+    warning: 63 scenarios matched only on an error response that nothing declared as expected; the behaviour behind them was not exercised
+    warning: 19 of 282 scenarios were answered by both environments with a success status and an empty body where JSON is promised: those operations were not reached, and are not counted as successful
+    warning: 20 rules are proposed for differences that may not be behaviour; none was applied (`parity rules`)
+
+  report   .parity/report.json
+  view     parity report --open
+
+[exit 1, 2.59 s]

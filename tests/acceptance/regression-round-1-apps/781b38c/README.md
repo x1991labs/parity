@@ -46,7 +46,7 @@ node tests/acceptance/regression-round-1-apps/usability.mjs --only ctfd,grocy,pl
 | `verify-targets-2026-11-29.txt`, `.json` | The targets checked without the engine before the run: 5 targets, 90 checks, 0 failed. Line for line the checks of round 1's verification for these five (which counted 106 with Unleash's 16), apart from start-up seconds and example identifiers |
 | `load-2026-11-29.txt` | Load average every 10 s during the run, with the application then running |
 | `pulls-2026-11-29.txt` | The pulls, with the free disk of the Docker VM before and after each |
-| `usability/`, `usability-run-2/` | Onboarding measured twice on CTFd, Grocy and Planka (below) |
+| `usability/`, `usability-run-2/`, `usability-run-3/` | Onboarding measured three times on CTFd, Grocy and Planka (below) |
 
 The comparison with round 1, measure by measure and fault by fault, is `../COMPARISON.md`.
 
@@ -181,3 +181,17 @@ to be written into `parity.yaml` first (on CTFd it says the description was read
 credentials and names `--bearer-env` and `--header-env`; on Grocy it says the address asked for
 credentials at `/api/openapi.json` and 13 other addresses, names the same two options, and then
 says "No API description").
+
+A third measurement with this binary, `usability-run-3/`, was made at 08:15 UTC, a minute after
+the onboarding measurement of `36d52d6` and under the same load (8 to 10), so that the two
+engines can be compared on seconds: CTFd 3.51 s (compare 3.38), Grocy 2.68 s (compare 2.38),
+Planka 0.31 s (compare 0.29); first reports 409 / 5 / 32 of 446, 236 / 1 / 45 of 282 and
+2 / 3 / 6 of 11; 89, 75 and 78 lines. The table for both engines is in `../36d52d6/README.md`.
+
+## Repeated later
+
+Seven further runs of the rig on Planka with this binary, made between 08:16 and 08:25 UTC as
+controls for the run on `36d52d6` (`../controls/`), gave the figures of this run again each
+time: 3 of 11 changed, 6 inconclusive, 10 detected and 14 inconclusive of 24 faults, 14 and 10
+after rules, 10 and 18 of 28 planted, 0 scenarios differing between identical runs.
+

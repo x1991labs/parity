@@ -13,6 +13,8 @@ did to the figures of round 1. Unleash, which round 1 lost to its own rate limit
 | `../round-1/` | `engine-freeze-1` (`95de69f`), rig checkout `303d750` | The reference: round 1 as it was run |
 | `781b38c/` | `781b38c`: round 1's engine plus the six round 2 items | What those six items changed |
 | `d6f55f4/` | `integration/wave-1` at `d6f55f4`: `781b38c` plus four of the six fix packages of 29 November (`fix/suite`, `fix/cli`, `fix/preflight`, `fix/created`) | An intermediate point, measured while the branch was being assembled |
+| `36d52d6/` | `integration/wave-1` at `36d52d6`: all six packages (`fix/suite`, `fix/cli`, `fix/preflight`, `fix/created`, `fix/success`, `fix/secrets`) | What the six packages changed, as far as this run can say: read its README first, the run was disturbed on Planka and Grocy |
+| `controls/` | `781b38c` and `36d52d6`, on Planka and Grocy alone | The same entry point repeated on single applications, to separate the engine from what disturbed the run on `36d52d6` |
 
 `COMPARISON.md` puts the runs side by side, every figure as a count over its denominator, per
 application and in total, and then fault by fault. It is written by `compare.mjs`, which reads
@@ -21,6 +23,9 @@ the results and the kept reports and runs nothing:
 ```
 bash tests/acceptance/regression-round-1-apps/compare.sh
 ```
+
+`repeat-runs.mjs` is a diagnostic: many consecutive comparisons of one application with several
+binaries on the same two copies, recording errors (`controls/planka-150-runs-each.json`).
 
 `usability.mjs` measures onboarding on applications of this set (commands, hand-written lines,
 seconds to the first report, what the first report says); what it wrote is under `usability/` in
