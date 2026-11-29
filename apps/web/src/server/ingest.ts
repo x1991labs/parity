@@ -48,18 +48,67 @@ function redactHeaders(headers: Record<string, string>): void {
   }
 }
 
-/** Removes `user:password@` from a URL; leaves anything unparsable untouched. */
+/** Where the authority of a URL ends inside a text: a separator, white space, or a character a login cannot contain unencoded. */
+const AUTHORITY_END = new Set(Array.from('/?#"<>`{}\\^|[]', (c) => c.charCodeAt(0)));
+
+/**
+ * Removes the login from every `scheme://login@host` in a text, whatever else the text holds
+ * and whether or not a URL parser would accept the address. The login is everything up to the
+ * last `@` of the authority, so a password with an unencoded `@` goes too. One pass, linear.
+ */
+function stripLogins(text: string): string {
+  let out = '';
+  let copied = 0;
+  for (let at = text.indexOf('://'); at !== -1; ) {
+    const start = at + 3;
+    let end = start;
+    let last = -1;
+    for (; end < text.length; end += 1) {
+      const code = text.charCodeAt(end);
+      if (code <= 0x20 || code === 0x7f || AUTHORITY_END.has(code)) break;
+      if (code === 0x40) last = end;
+    }
+    if (last !== -1) {
+      out += text.slice(copied, start);
+      copied = last + 1;
+    }
+    at = text.indexOf('://', end);
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+/**
+ * Removes `user:password@` from a URL, and from every URL quoted inside a longer text (a note,
+ * an error message, a redirect). A single address goes through the URL parser, as it always
+ * did; whatever that leaves, or refuses to parse, is handled as text.
+ */
 export function stripUrlCredentials(value: string): string {
   if (!value.includes('@')) return value;
+  let out = value;
   try {
     const url = new URL(value);
-    if (!url.username && !url.password) return value;
-    url.username = '';
-    url.password = '';
-    return url.toString();
+    if (url.username || url.password) {
+      url.username = '';
+      url.password = '';
+      out = url.toString();
+    }
   } catch {
+    // Not one address: a text that may quote several, or one the parser refuses.
+  }
+  return out.includes('@') ? stripLogins(out) : out;
+}
+
+/** `stripUrlCredentials` on every string inside a JSON value, in place. */
+function stripUrlCredentialsDeep(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return stripUrlCredentials(value);
+  if (depth > 64 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) value[i] = stripUrlCredentialsDeep(value[i], depth + 1);
     return value;
   }
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) object[key] = stripUrlCredentialsDeep(object[key], depth + 1);
+  return value;
 }
 
 /**
@@ -164,16 +213,35 @@ function lastMember(path: string): string | undefined {
   return match ? (match[1] ?? match[2]) : undefined;
 }
 
+/** The content of an exchange, as opposed to the record of where it went. */
+const BODY_MEMBERS = new Set(['body', 'body_text']);
+
 function sanitizeExchange(exchange: Exchange | undefined): void {
   if (!exchange) return;
   if (exchange.request) {
     redactHeaders(exchange.request.headers);
-    exchange.request.url = stripUrlCredentials(exchange.request.url);
     if (exchange.request.body !== undefined) exchange.request.body = redactMembers(exchange.request.body).value as never;
   }
   if (exchange.response) {
     redactHeaders(exchange.response.headers);
     if (exchange.response.body !== undefined) exchange.response.body = redactMembers(exchange.response.body).value as never;
+  }
+  // Every address the exchange records, by one rule: the request's URL, the address as the
+  // scenario wrote it and what it was resolved through (`written`, `resolved`), a redirect or a
+  // referrer among the headers, an error that quotes the address, and any member a newer
+  // sender adds. The schema lets unknown members through, so this goes by what a member is
+  // not (a body) and never by a list of names: a list is what left `written` out.
+  const parts = exchange as Record<string, unknown>;
+  for (const name of Object.keys(parts)) {
+    const part = parts[name];
+    if ((name === 'request' || name === 'response') && part !== null && typeof part === 'object' && !Array.isArray(part)) {
+      const record = part as Record<string, unknown>;
+      for (const member of Object.keys(record)) {
+        if (!BODY_MEMBERS.has(member)) record[member] = stripUrlCredentialsDeep(record[member]);
+      }
+    } else {
+      parts[name] = stripUrlCredentialsDeep(part);
+    }
   }
 }
 

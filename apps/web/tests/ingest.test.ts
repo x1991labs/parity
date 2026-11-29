@@ -372,6 +372,87 @@ describe('ingest', () => {
     expect(stripUrlCredentials('not a url @')).toBe('not a url @');
   });
 
+  // A report can come from a newer engine than this server knows, or from anything that holds
+  // a token. `request.url` is not the only place an address is recorded: newer engines add the
+  // address as the scenario wrote it (`written`) and what it was resolved through (`resolved`);
+  // a redirect, a referrer and a transport error quote addresses too.
+  test('URL credentials are stripped from every part of an exchange that carries an address, known to this server or not', async () => {
+    const { admin, token } = await workspace();
+    const login = 'someone:hunter2hunter2';
+    const leaky = step('get', [difference('d1')]);
+    const sent = leaky.candidate!.request! as unknown as Record<string, unknown>;
+    sent.url = `https://${login}@candidate.example.test/api/boards/b-7`;
+    sent.written = `https://${login}@candidate.example.test/api/boards/b-11`;
+    sent.resolved = [
+      `\`b-11\` → \`b-7\` (boards[name=Launch], listed at https://${login}@candidate.example.test/api/boards)`,
+      { through: `https://${login}@candidate.example.test/api/boards?name=Launch`, pairs: [[`https://${login}@candidate.example.test/api/boards/b-7`]] },
+      '`u-1` → `u-9` (users[email=jo@example.test])',
+    ];
+    sent.headers = { referer: `https://${login}@candidate.example.test/app`, accept: 'application/json' };
+    // A member no version of this server has heard of.
+    sent.forwarded_from = `https://${login}@proxy.example.test/`;
+    leaky.candidate!.response!.headers = { location: `https://${login}@candidate.example.test/api/boards/b-7/`, 'content-type': 'application/json' };
+    const other = leaky.baseline! as unknown as Record<string, unknown>;
+    other.error = { kind: 'connect', message: `error sending request for url (https://${login}@baseline.example.test/api/boards/b-11)` };
+    other.retried_at = [`https://${login}@baseline.example.test/api/boards/b-11`];
+
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('leaky', [leaky])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    expect(detail.status).toBe(200);
+    for (const leaked of ['hunter2hunter2', 'someone:', 'someone@']) expect(detail.text, leaked).not.toContain(leaked);
+
+    const stored = detail.body.result.steps[0];
+    expect(stored.candidate.request).toMatchObject({
+      url: 'https://candidate.example.test/api/boards/b-7',
+      written: 'https://candidate.example.test/api/boards/b-11',
+      resolved: [
+        '`b-11` → `b-7` (boards[name=Launch], listed at https://candidate.example.test/api/boards)',
+        { through: 'https://candidate.example.test/api/boards?name=Launch', pairs: [['https://candidate.example.test/api/boards/b-7']] },
+        // An address in a label that is not a URL is left exactly as it was.
+        '`u-1` → `u-9` (users[email=jo@example.test])',
+      ],
+      headers: { referer: 'https://candidate.example.test/app', accept: 'application/json' },
+      forwarded_from: 'https://proxy.example.test/',
+    });
+    expect(stored.candidate.response.headers.location).toBe('https://candidate.example.test/api/boards/b-7/');
+    expect(stored.baseline.error).toEqual({ kind: 'connect', message: 'error sending request for url (https://baseline.example.test/api/boards/b-11)' });
+    expect(stored.baseline.retried_at).toEqual(['https://baseline.example.test/api/boards/b-11']);
+    // Bodies are content, not addresses: they keep the rules they already had (sensitive members, credential shapes).
+    expect(stored.baseline.response.body).toEqual({ total: 10 });
+  });
+
+  test('stripping URL credentials: one address, an address inside a text, and what must be left alone', () => {
+    // One address: as before, through the URL parser.
+    expect(stripUrlCredentials('https://user:hunter2@baseline.example.test/orders/1')).toBe('https://baseline.example.test/orders/1');
+    expect(stripUrlCredentials('https://ci:pw@baseline.example.test')).toBe('https://baseline.example.test/');
+    expect(stripUrlCredentials('https://token-only@api.example.test/v1')).toBe('https://api.example.test/v1');
+    // A password with an unencoded `@`: everything up to the last one is the login.
+    expect(stripUrlCredentials('see https://user:p@ss@host.example.test/x for details')).toBe('see https://host.example.test/x for details');
+    // An address the URL parser refuses is not a reason to keep its password.
+    expect(stripUrlCredentials('https://user:hunter2@host.example.test:not-a-port/x')).toBe('https://host.example.test:not-a-port/x');
+    // Several addresses in one text, other schemes, an address inside a query string.
+    expect(stripUrlCredentials('from postgres://app:pw@db.internal:5432/app to https://u:p@[::1]:8443/ok')).toBe('from postgres://db.internal:5432/app to https://[::1]:8443/ok');
+    expect(stripUrlCredentials('https://a.example.test/login?next=https://u:p@b.example.test/')).toBe('https://a.example.test/login?next=https://b.example.test/');
+    // Not credentials: an `@` in a path or a query, an email address, text with no address at all.
+    for (const untouched of [
+      'https://candidate.example.test/@jo/profile',
+      'https://candidate.example.test/search?q=jo@example.test',
+      'mailto:jo@example.test',
+      'users[email=jo@example.test]',
+      'see https://docs.example.test and write to jo@example.test',
+      'not a url @',
+      '',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+    // Linear in the length of the text: a megabyte of letters with one `@` at the end.
+    const started = performance.now();
+    expect(stripUrlCredentials(`${'a'.repeat(1_000_000)}://${'b'.repeat(1_000_000)} @`)).toHaveLength(2_000_005);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   test('an over-limit scenario has its bodies stripped and is marked truncated', async () => {
     const { admin, token } = await workspace();
     process.env.PARITY_INGEST_MAX_SCENARIO_BYTES = '4096';
