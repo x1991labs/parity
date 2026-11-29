@@ -1168,6 +1168,32 @@ async fn swagger_produces_is_a_promise_for_content_and_not_of_content() {
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
     assert_eq!(by["POST /ping · valid request"], "unchanged:success");
     assert_eq!(by["GET /text · valid request"], "inconclusive:not_the_operation");
+
+    // What `produces` names is what is promised, schema or not: plain text where it names plain
+    // text, bytes where the schema is a file. Neither is held to be a JSON document, and a web
+    // page is still not what either describes.
+    let swagger: Value = serde_json::from_str(
+        r#"{"swagger":"2.0","info":{"title":"t","version":"1"},"produces":["application/json"],"paths":{
+            "/ping":{"get":{"produces":["text/plain"],"responses":{"200":{"description":"ok","schema":{"type":"string"}}}}},
+            "/export":{"get":{"responses":{"200":{"description":"ok","schema":{"type":"file"}}}}},
+            "/export-page":{"get":{"responses":{"200":{"description":"ok","schema":{"type":"file"}}}}},
+            "/thing":{"get":{"responses":{"200":{"description":"ok","schema":{"type":"object"}}}}}}}"#,
+    )
+    .unwrap();
+    let converted = import::swagger2_to_openapi3(swagger).unwrap();
+    let scenarios = openapi::generate(&converted, "swagger.json", &config.generation, &openapi::Filter::default(), &[]).unwrap();
+    let servers = Servers::both(|path| match path {
+        "/ping" => reply(200, Some("text/plain"), b"pong"),
+        "/export" => reply(200, Some("application/zip"), &[0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]),
+        "/thing" => reply(200, Some("text/plain"), b"maintenance"),
+        _ => page(),
+    });
+    let report = execute(&config, &scenarios, &servers).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["GET /ping · valid request"], "unchanged:success");
+    assert_eq!(by["GET /export · valid request"], "unchanged:success");
+    assert_eq!(by["GET /export-page · valid request"], "inconclusive:not_the_operation");
+    assert_eq!(by["GET /thing · valid request"], "inconclusive:not_the_operation");
 }
 
 // ───────────────────────────── an error document under a success status ─────────────────────────────

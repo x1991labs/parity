@@ -970,24 +970,25 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
         out.insert("schema".into(), Value::Object(schema));
         Value::Object(out)
     };
-    // `produces` names the media types of an operation's answers. A response with a schema
-    // is a JSON document, as before. One without a schema declares no content of its own in
-    // Swagger 2, yet many descriptions leave the schema out of answers that do have content:
-    // it is carried as "content, if there is any, is of these types"
-    // (`x-parity-content-optional`), so that an empty answer stays as described and a page
-    // or stray text does not pass for the operation's answer.
-    let produced = |operation: Option<&Value>| -> Vec<String> {
+    // `produces` names the media types of an operation's answers. It is carried beside each
+    // response as `x-parity-produces`, and `content` stays what it was (a response with a
+    // schema is listed as JSON, one without lists nothing), so nothing that reads `content`
+    // sees a different document. What the answer is expected to be is read from the two
+    // together: a response without a schema declares no content of its own in Swagger 2, yet
+    // many descriptions leave the schema out of answers that have content, so for those the
+    // types say what the content is if there is any.
+    let produced = |operation: Option<&Value>| -> Vec<Value> {
         operation
             .and_then(|operation| operation.get("produces"))
             .or_else(|| root.get("produces"))
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
-            .map(|kind| kind.to_string())
+            .filter(|kind| kind.is_string())
+            .cloned()
             .collect()
     };
-    let convert_response = |response: &Value, produces: &[String]| -> Value {
+    let convert_response = |response: &Value, produces: &[Value]| -> Value {
         let Some(object) = response.as_object() else {
             return response.clone();
         };
@@ -995,10 +996,9 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
         out.insert("description".into(), object.get("description").cloned().unwrap_or(json!("")));
         if let Some(schema) = object.get("schema") {
             out.insert("content".into(), json!({ "application/json": { "schema": schema } }));
-        } else if !produces.is_empty() {
-            let content: Map<String, Value> = produces.iter().map(|kind| (kind.clone(), json!({}))).collect();
-            out.insert("content".into(), Value::Object(content));
-            out.insert("x-parity-content-optional".into(), json!(true));
+        }
+        if !produces.is_empty() {
+            out.insert("x-parity-produces".into(), Value::Array(produces.to_vec()));
         }
         if object.contains_key("$ref") {
             return response.clone();

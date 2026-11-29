@@ -1252,14 +1252,27 @@ fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
 }
 
 /// What the description says the operation answers: every response it declares, with
-/// references followed, each as a kind of answer. A JSON media type is a promise of JSON
-/// with or without a schema or an example. A media range (`*/*`, `application/*`) is one only
-/// when its schema is that of an object or a list, which nothing but a document can be;
-/// otherwise it admits anything. A stream of documents (`application/x-ndjson`) is not one
-/// document. `x-parity-content-optional` marks a response converted from Swagger 2 that
-/// names no schema: its content, if it has any, is of the types `produces` lists.
+/// references followed, each as a kind of answer.
+///
+/// * A JSON media type is a promise of one JSON document, with or without a schema or an
+///   example. A stream of documents (`application/x-ndjson`) is not one document, and a
+///   schema of bytes (`format: binary`, Swagger 2's `type: file`) is not a document at all.
+/// * A media range (`*/*`, `application/*`) is such a promise only when its schema is that of
+///   an object or a list, which nothing but a document can be; otherwise it admits anything.
+/// * A response converted from Swagger 2 carries the operation's `produces` as
+///   `x-parity-produces`, and those are its media types. One without a schema declares no
+///   content of its own: the types say what its content is if it has any.
 fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
     use crate::answer::{essence, is_json_document, Origin, Promise, Promised, Statuses};
+    let structured = |schema: &Value| {
+        matches!(schema.get("type").and_then(Value::as_str), Some("object" | "array"))
+            || schema.get("properties").is_some()
+            || schema.get("items").is_some()
+    };
+    let bytes = |schema: &Value| {
+        schema.get("type").and_then(Value::as_str) == Some("file")
+            || matches!(schema.get("format").and_then(Value::as_str), Some("binary" | "byte"))
+    };
     let mut answers = Vec::new();
     for (code, response) in operation.get("responses").and_then(Value::as_object).into_iter().flatten() {
         let statuses = match code.as_str() {
@@ -1275,17 +1288,35 @@ fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
         };
         let response = spec.deref(response);
         let mut promised = Promised::new(statuses);
-        promised.may_be_empty = response.get("x-parity-content-optional").and_then(Value::as_bool) == Some(true);
-        for (media, body) in response.get("content").and_then(Value::as_object).into_iter().flatten() {
-            let kind = essence(media);
-            let schema = body.get("schema").map(|schema| spec.schema(schema, 0));
-            let structured = schema.as_ref().is_some_and(|schema| {
-                matches!(schema.get("type").and_then(Value::as_str), Some("object" | "array"))
-                    || schema.get("properties").is_some()
-                    || schema.get("items").is_some()
-            });
+        let content = response.get("content").and_then(Value::as_object);
+        // (media type, its schema as written) for everything the response names.
+        let mut named: Vec<(String, Option<&Value>)> = Vec::new();
+        match response.get("x-parity-produces").and_then(Value::as_array) {
+            Some(produces) => {
+                let schema = content.and_then(|content| content.values().find_map(|body| body.get("schema")));
+                promised.may_be_empty = schema.is_none();
+                named.extend(produces.iter().filter_map(Value::as_str).map(|kind| (essence(kind), schema)));
+            }
+            None => named.extend(
+                content
+                    .into_iter()
+                    .flatten()
+                    .map(|(media, body)| (essence(media), body.get("schema"))),
+            ),
+        }
+        for (kind, written) in named {
+            let schema = written.map(|schema| spec.schema(schema, 0));
             let range = kind == "*/*" || kind == "application/*";
-            if !(is_json_document(&kind) || (range && structured)) {
+            let document =
+                !schema.as_ref().is_some_and(bytes) && (is_json_document(&kind) || (range && schema.as_ref().is_some_and(structured)));
+            if !document {
+                // Bytes listed under a JSON media type are bytes: no document is promised, and
+                // no page either.
+                let kind = if is_json_document(&kind) {
+                    "application/octet-stream".to_string()
+                } else {
+                    kind
+                };
                 if !promised.other.contains(&kind) {
                     promised.other.push(kind);
                 }
@@ -1294,8 +1325,7 @@ fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
             promised.json = true;
             // The members one object must have. Alternatives (`oneOf`, `anyOf`) require
             // nothing that every answer has.
-            let alternatives = body
-                .get("schema")
+            let alternatives = written
                 .map(|schema| spec.deref(schema))
                 .is_some_and(|schema| schema.get("oneOf").is_some() || schema.get("anyOf").is_some());
             let object = schema.as_ref().filter(|schema| {
