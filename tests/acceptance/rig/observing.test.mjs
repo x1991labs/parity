@@ -346,7 +346,8 @@ test('from the flags of a trial to the tally: detected, then inconclusive, then 
 
 test('a block of identical runs: changed in ANY run counts; unstable and stochastic are told apart; the median is the median', () => {
   const first = {
-    summary: { total: 6, requests: 14, unchanged: 3, inconclusive: 2, errors: 0, skipped: 0, matched: { success: 2, expected_error: 1 } },
+    // Two more scenarios were generated than ran: S1 is counted over all of them, the skipped included.
+    summary: { total: 10, requests: 14, unchanged: 3, inconclusive: 2, errors: 0, skipped: 2, matched: { success: 2, expected_error: 1 } },
     suggestions: [{ rule: { id: 'r-1', kind: 'clock', operation: 'GET /a', path: '$.at' }, scenarios: ['a', 'b'] }],
     rules: [{ id: 'r-0', kind: 'volatile', applied: 2, operation: 'GET /z' }],
     scenarios: [
@@ -401,8 +402,9 @@ test('a block of identical runs: changed in ANY run counts; unstable and stochas
   assert.equal(stats.peak_memory_mb, 151);
   assert.equal(blockOf(runs.map((run) => ({ ...run, peak_mb: null })), first).stats.peak_memory_mb, null);
   assert.equal(blockOf(runs.slice(0, 4), first).stats.seconds_median, 29, 'of an even number, the lower of the two in the middle, as in round 1');
-  // The rest is the first report's own summary.
-  assert.deepEqual([stats.scenarios, stats.requests, stats.unchanged, stats.inconclusive, stats.errors, stats.skipped], [6, 14, 3, 2, 0, 0]);
+  // The rest is the first report's own summary. `scenarios`, S1's denominator, is every
+  // scenario generated (§7, amendment 2): neither the skipped nor the inconclusive are taken from it.
+  assert.deepEqual([stats.scenarios, stats.requests, stats.unchanged, stats.inconclusive, stats.errors, stats.skipped], [10, 14, 3, 2, 0, 2]);
   assert.deepEqual(stats.inconclusive_by_reason, { nondeterministic: 1, none: 1 });
   assert.deepEqual(stats.proposals, [{ id: 'r-1', kind: 'clock', operation: 'GET /a', path: '$.at', scenarios: 2 }]);
   assert.deepEqual(stats.rules_in_force, [{ id: 'r-0', kind: 'volatile', applied: 2 }]);

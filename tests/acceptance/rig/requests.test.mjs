@@ -442,14 +442,17 @@ test('a read sent again after a kept connection failed is on the record: the rou
   }
 });
 
-test('a request that changes something is never sent twice: a DELETE or a PUT the application acted on and dropped is 502, as in round 1', async () => {
-  for (const method of ['DELETE', 'PUT']) {
+test('a request that changes something is never sent twice: a DELETE, PUT, POST or PATCH the application acted on and dropped is 502, as in round 1', async () => {
+  // POST and PATCH are the ones that matter most: a POST sent twice creates a resource twice
+  // on one side. Each is sent on a kept connection, the one case in which the proxy sends
+  // anything again, and the application counts what it received.
+  for (const method of ['DELETE', 'PUT', 'POST', 'PATCH']) {
     const app = await keepingServer((socket, line, state) => { if (line.startsWith('DELETE')) state.deleted = true; socket.destroy(); });
     const state = { seen: new Map() };
     const through = await proxy(app.url, state);
     try {
       assert.equal((await ask(`${through.url}/api/things/4`)).status, 200);
-      const second = await ask(`${through.url}/api/things/4`, { method, ...(method === 'PUT' ? { body: '{"name":"south"}', headers: { 'content-type': 'application/json' } } : {}) });
+      const second = await ask(`${through.url}/api/things/4`, { method, ...(method === 'DELETE' ? {} : { body: '{"name":"south"}', headers: { 'content-type': 'application/json' } }) });
       // Not the 404 a second DELETE would get, and not a 200 the application never gave.
       assert.deepEqual(second, { status: 502, body: '' }, method);
       assert.deepEqual(app.state.received, ['GET /api/things/4', `${method} /api/things/4`], `${method}: received once`);

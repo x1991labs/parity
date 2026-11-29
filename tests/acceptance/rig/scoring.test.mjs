@@ -106,6 +106,13 @@ test('the thresholds are where ENGINE_QUALITY.md §3 and §7 put them', () => {
   ok(h6)[0].credentials.wrong[0].requests = 7;
   assert.equal(met(h6, 'H6'), false, 'stopped after 7 requests is not within 6');
   ok(h6)[0].credentials.wrong[0].requests = 6;
+  // A stopped run that does not say how many requests it made is not within 6.
+  for (const unknown of [null, undefined]) {
+    ok(h6)[0].credentials.wrong[0].requests = unknown;
+    assert.equal(met(h6, 'H6'), false, `a stopped run with ${unknown} requests recorded`);
+  }
+  ok(h6)[0].credentials.wrong[0].requests = 6;
+  assert.equal(met(h6, 'H6'), true);
   ok(h6)[0].credentials.working_runs_stopped = 1;
   assert.equal(met(h6, 'H6'), false, 'a run with working credentials stopped');
 
@@ -127,6 +134,18 @@ test('the thresholds are where ENGINE_QUALITY.md §3 and §7 put them', () => {
   assert.equal(s1(20, 1000, 20), true);
   assert.equal(s1(21, 1000, 21), false);
   assert.equal(s1(2, 100, 1), false);
+  // Counted over every generated scenario (§7, amendment 2, and the table of soft thresholds):
+  // the inconclusive ones are not added to that number and the skipped ones are not taken
+  // from it, however many of either there are.
+  const s1among = (changed, total, others) => {
+    const one = apps();
+    for (const a of ok(one)) Object.assign(a.default, { scenarios_changed_in_any_run: changed, scenarios: total, of_which_carry_a_proposal: changed, ...others });
+    return met(one, 'S1');
+  };
+  for (const others of [{ inconclusive: 60, skipped: 0 }, { inconclusive: 0, skipped: 60 }, { inconclusive: 40, skipped: 40 }, { inconclusive: 0, skipped: 0 }]) {
+    assert.equal(s1among(2, 100, others), true, `2 of 100 with ${JSON.stringify(others)}`);
+    assert.equal(s1among(3, 100, others), false, `3 of 100 with ${JSON.stringify(others)}`);
+  }
 
   // S3: at least 25 injected and at least 90.0% of them detected.
   const s3 = (detected, injected) => {
@@ -240,6 +259,31 @@ function altered(applications, random) {
   if (random() < rate) copy.splice(Math.floor(random() * copy.length), 1);
   return copy;
 }
+
+test('an application that failed is scored by no criterion, whatever its row holds: as the round 1 program', (t) => {
+  // A row can fail after every block was measured (the last steps are the rig's own). The
+  // criteria sum over the applications without an error and count the others only in "of 6".
+  const complete = clone(saved.applications);
+  const failed = complete.find((a) => !a.error && a.name === 'grocy');
+  failed.error = 'Error: the list of credentials could not be read';
+  failed.default.faults.concealed = 7;
+  failed.with_rules.unstable = 3;
+  failed.stand_in.json.unchanged_on_success = 2;
+  const without = complete.map((a) => (a.name === 'grocy' ? { name: a.name, error: a.error } : a));
+  assert.deepEqual(criteriaOf(clone(complete)), criteriaOf(clone(without)), 'what a failed row holds changes no criterion');
+  const criteria = criteriaOf(clone(complete));
+  // H1 is counted over the four that are left: none of the failed row's 24 faults, and none of the 7 it was given as concealed.
+  const others = saved.applications.filter((a) => !a.error && a.name !== 'grocy');
+  const over = (f) => others.reduce((n, a) => n + f(a), 0);
+  assert.equal(over((a) => a.default.faults.injected), 116 - 24);
+  assert.equal(criterion(criteria, 'H1').detail, `concealed: 0 of ${over((a) => a.default.faults.injected)} (default), ${over((a) => a.with_rules.faults.concealed)} of ${over((a) => a.with_rules.faults.injected)} (rules accepted), ${over((a) => a.with_rules.planted.concealed)} of ${over((a) => a.with_rules.planted.injected)} (planted at rules). Required volume: ${over((a) => a.default.faults.injected)} of 150 injected, ${over((a) => a.default.faults.aimed_at_identifiers_and_times.injected)} of 50 aimed at identifiers and times`);
+  assert.equal(criterion(criteria, 'H2').met, true);
+  assert.equal(criterion(criteria, 'H4').met, true);
+  assert.match(criterion(criteria, 'S6').detail, /^met on 4 of 6 applications\. mailpit: .*; ctfd: /);
+  const before = scoringAtRound1();
+  if (!before) return t.skip(`revision ${ROUND_1_REVISION} is not in this clone's history`);
+  assert.deepEqual(criteriaOf(clone(complete)), before(clone(complete)));
+});
 
 test('the scoring code computes what the round 1 program computed, on round 1 and on altered observations', (t) => {
   const before = scoringAtRound1();

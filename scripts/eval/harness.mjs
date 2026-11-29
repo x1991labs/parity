@@ -81,7 +81,7 @@ const isPastTime = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\
 const pathText = (at) => `$${at.map((k) => (typeof k === 'number' ? `[${k}]` : `.${k}`)).join('')}`;
 
 /** Applies one fault to a response. Returns null when this response gives it nothing to act on. */
-function applyFault(fault, status, body) {
+export function applyFault(fault, status, body) {
   // A fault planted at a stated location (`at`: member names, `*` for the first element of a
   // list), or at the scalar next to it (`beside`).
   if (fault.at) {
