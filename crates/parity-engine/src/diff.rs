@@ -236,8 +236,8 @@ pub struct Correlation {
     /// Members the scenario has sent a value of its own in, in any request so far. What an
     /// answer holds there is an attribute the caller set, and is never read as a reference.
     stated: Vec<String>,
-    /// Where a comparison that is reported met a created identifier nothing had confirmed
-    /// yet, with that identifier's number.
+    /// Where a comparison that is reported left a created identifier unsettled, with that
+    /// identifier's number.
     met: std::sync::Mutex<Vec<(usize, Met)>>,
 }
 
@@ -294,9 +294,13 @@ pub struct Uses {
 /// environments issued the same one.)
 ///
 /// One with no variable is the reading of a lone `201 Created`: each environment issued an
-/// identifier that no later request can confirm. It settles nothing and is consulted last
-/// ([`Correlation::open_at`]), where a difference would otherwise be an unexplained change:
-/// after whatever the configuration states about the two identifiers.
+/// identifier that no later request can confirm. It settles nothing, and says only that the
+/// difference is neither equal nor a change.
+///
+/// Both of these open questions ([`Correlation::open_at`]) come after a pair that is
+/// established for that very identifier (stated, declared by a key, recorded in the identity
+/// map), which settles the matter either way, and before whatever else is known about the two
+/// values.
 #[derive(Debug, Clone)]
 struct Created {
     /// Its number among the identifiers this scenario created.
@@ -333,7 +337,7 @@ struct Held {
     confirmed: bool,
 }
 
-/// A place where an unconfirmed created identifier was reported as unsettled.
+/// A place where a created identifier was reported as unsettled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Met {
     /// The step, by its position among the scenario's results.
@@ -347,8 +351,8 @@ pub struct Met {
     pub reference: bool,
 }
 
-/// What a difference that nothing else explains has to do with an identifier this scenario
-/// created. Either way it is neither equal nor a change.
+/// What a difference that no established pair explains has to do with an identifier this
+/// scenario created. Either way it is neither equal nor a change.
 #[derive(Debug, Clone, Copy)]
 enum Open {
     /// The identifier a lone request created, or its address: nothing can confirm it.
@@ -664,8 +668,8 @@ impl Correlation {
             .map(Created::held)
     }
 
-    /// What a difference that nothing else explains has to do with an identifier this scenario
-    /// created. `named` says the member at `path` is named as holding an identifier.
+    /// What a difference that no established pair explains has to do with an identifier this
+    /// scenario created. `named` says the member at `path` is named as holding an identifier.
     ///
     /// * The identifier a lone request created, in that request's own answer: where it was
     ///   found, wherever else exactly those two stand, and inside the created resource's

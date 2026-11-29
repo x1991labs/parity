@@ -2608,10 +2608,10 @@ async fn execute_step<T: Transport>(
     // whatever source the scenario came from. Where each issued its own identifier and the
     // scenario captures it nowhere, no later request can confirm it: the two are recorded as
     // what this request created, so that they are reported as that and not as a change of
-    // behaviour. Nothing else in the scenario is settled by them, and the comparison asks
-    // about them last, after whatever is stated about the two identifiers. An environment
-    // that answered with an identifier its own request carried (in its address, or in its
-    // body at the same member) issued none, and nothing is recorded.
+    // behaviour. Nothing else in the scenario is settled by them, and a pair that is
+    // established for the identifier (stated, declared, in the identity map) comes before
+    // them. An environment that answered with an identifier its own request carried (in its
+    // address, or in its body at the same member) issued none, and nothing is recorded.
     if step.compare && step.request.method.eq_ignore_ascii_case("POST") && observed_b.status == 201 && observed_c.status == 201 {
         if let (Some(Value::Object(b)), Some(Value::Object(c))) = (observed_b.json(), observed_c.json()) {
             if let Ok(Some(member)) = crate::identity::id_member(b, &ctx.config.identity.fields) {
