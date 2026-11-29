@@ -1437,7 +1437,9 @@ pub fn address_secrets(raw: &str) -> Vec<String> {
         Some(parsed) => {
             match parsed.password() {
                 Some(password) => out.extend([password.to_string(), decode(password)]),
-                None if !parsed.username().is_empty() => out.extend([parsed.username().to_string(), decode(parsed.username())]),
+                // A user with no password is a credential when it is a key (`https://KEY@host`),
+                // and a name when it is a word: `deploy` is not searched for in a whole report.
+                None if distinctive(&decode(parsed.username())) => out.extend([parsed.username().to_string(), decode(parsed.username())]),
                 None => {}
             }
             out.extend(
@@ -1451,8 +1453,11 @@ pub fn address_secrets(raw: &str) -> Vec<String> {
             let start = raw.find("://").map_or(0, |at| at + 3);
             if let Some(at) = raw.rfind('@').filter(|at| *at > start) {
                 let userinfo = &raw[start..at];
-                let secret = userinfo.split_once(':').map_or(userinfo, |(_, password)| password);
-                out.extend([secret.to_string(), decode(secret)]);
+                match userinfo.split_once(':') {
+                    Some((_, password)) => out.extend([password.to_string(), decode(password)]),
+                    None if distinctive(&decode(userinfo)) => out.extend([userinfo.to_string(), decode(userinfo)]),
+                    None => {}
+                }
             }
         }
     }
@@ -2471,6 +2476,8 @@ mod tests {
             ("https://ci:p%40ss@h.test/x", vec!["p%40ss", "p@ss"]),
             ("https://ci:pa ssWORD-1a2b@h.test", vec!["pa ssWORD-1a2b", "pa%20ssWORD-1a2b"]),
             ("https://KEYASUSER-1a2b3c@h.test", vec!["KEYASUSER-1a2b3c"]),
+            ("https://deploy@staging.example.test", vec![]),
+            ("deploy@staging.example.test", vec![]),
             ("ci:NOSCHEME-1a2b3c@h.test", vec!["NOSCHEME-1a2b3c"]),
             ("https://ci:Up/w#rd-1a2b@h.test:99999/x", vec!["Up/w#rd-1a2b"]),
             ("http://h.test/api?password=QPASS-1a2b3c&page=2", vec!["QPASS-1a2b3c"]),
