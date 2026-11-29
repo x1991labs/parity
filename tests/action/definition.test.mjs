@@ -57,7 +57,8 @@ function steps(text) {
     if (key[1] !== 'run') continue;
     if (/^[|>][+-]?$/.test(key[2])) {
       current.run = '';
-      current.block = indent;
+      // The column of the key itself: after `- ` when it is the first key of its step.
+      current.block = line.indexOf('run');
     } else {
       current.run = key[2];
     }
