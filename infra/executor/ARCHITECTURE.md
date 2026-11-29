@@ -332,7 +332,16 @@ This table is the executor's part. The combined table, with the control plane's 
 
 ### 6.4 Never executed anywhere
 
-- `nftables.conf` and `parity-executor.service`: written, not loaded, not syntax-checked.
+- `nftables.conf` and `parity-executor.service`: written, **not loaded and not run**. Checked for
+  syntax only, on 29 November 2026, in a throwaway Debian 13 container on the development machine
+  (arm64, kernel 6.8): `nft -c -f nftables.conf` (nftables 1.1.3) and
+  `systemd-analyze verify parity-executor.service` (systemd 257, with a stand-in executable at the
+  `ExecStart` path) both exit 0. The check found one thing: the input chain named ICMPv6 as
+  `ipv6-icmp`, which is resolved through `/etc/protocols`; on a host without that file the whole
+  ruleset failed to load ("Could not resolve protocol name"). It now uses nft's own keyword,
+  `icmpv6`. The ruleset also fails to load until the users `parity-run` and `parity-executor`
+  exist, which is by design and now said in the file. None of this is evidence about what the
+  rules do to traffic or whether the unit's sandboxing lets the service run.
 - A verification probe against anything but a TLS server on loopback, from a `test-hooks` build.
 - Running run processes as a separate user (`PARITY_EXECUTOR_RUN_UID`): compiled, never exercised.
 - Linux as a whole: every test ran on macOS. The code has no macOS-specific path, but that is a

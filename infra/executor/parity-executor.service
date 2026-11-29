@@ -1,8 +1,13 @@
 # parity-executor: systemd unit. DESIGN ONLY.
 #
-#   NOT YET RUN ON A REAL HOST. Written on macOS. It has not been loaded by systemd, checked
-#   with `systemd-analyze verify` or `systemd-analyze security`, or run. Directives that turn
-#   out to break the service on the chosen image must be fixed there and recorded here.
+#   NOT YET RUN ON A REAL HOST. Written on macOS. It has not been loaded by systemd or run,
+#   and `systemd-analyze security` has not been run on it. Directives that turn out to break
+#   the service on the chosen image must be fixed there and recorded here.
+#
+#   Checked for syntax only, on 29 November 2026: `systemd-analyze verify` (systemd 257,
+#   Debian 13, in a container, with a stand-in executable at the ExecStart path) has no
+#   complaint. That says the directives are spelled as systemd reads them; it does not say
+#   the service starts, or that the sandboxing leaves the executor able to work.
 #
 # Assumes:
 #   /usr/local/bin/parity-executor       a build WITHOUT the test-hooks feature
