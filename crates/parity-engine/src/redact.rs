@@ -166,7 +166,14 @@ fn written_as_a_time(value: &str) -> bool {
         return true;
     }
     let clock = digits(0..2) && bytes.get(2) == Some(&b':') && digits(3..5) && matches!(bytes.get(5), None | Some(b':'));
-    clock || crate::diff::moment(&Value::String(value.to_string()), None).is_some()
+    // `20260201T000000Z`, and the seconds or milliseconds since 1970 of a date in this century.
+    let compact = digits(0..8) && matches!(bytes.get(8), Some(b'T') | Some(b't'));
+    let epoch = matches!(bytes.len(), 10 | 13)
+        && bytes.iter().all(u8::is_ascii_digit)
+        && value[..10]
+            .parse::<u64>()
+            .is_ok_and(|seconds| (946_684_800..=4_102_444_800).contains(&seconds));
+    clock || compact || epoch || crate::diff::moment(&Value::String(value.to_string()), None).is_some()
 }
 
 /// One `@`, something before it, and a dotted name after it.
@@ -1421,7 +1428,12 @@ pub fn display_address(raw: &str) -> String {
 pub fn address_secrets(raw: &str) -> Vec<String> {
     let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
     let mut out = Vec::new();
-    match url::Url::parse(raw).ok().filter(url::Url::has_host) {
+    let parsed = url::Url::parse(raw).ok().filter(url::Url::has_host);
+    // Whether anything stands before the host at all. An `@` further on is a value's own.
+    let userinfo = parsed
+        .as_ref()
+        .map_or(true, |parsed| parsed.password().is_some() || !parsed.username().is_empty());
+    match parsed {
         Some(parsed) => {
             match parsed.password() {
                 Some(password) => out.extend([password.to_string(), decode(password)]),
@@ -1445,7 +1457,7 @@ pub fn address_secrets(raw: &str) -> Vec<String> {
         }
     }
     // As it was typed, too: a password with a space or a `#` in it is not sent as written.
-    if let Some(at) = raw.rfind('@') {
+    if let Some(at) = raw.rfind('@').filter(|_| userinfo) {
         let start = raw.find("://").map_or(0, |at| at + 3);
         if let Some((_, password)) = raw.get(start..at).and_then(|userinfo| userinfo.split_once(':')) {
             out.push(password.to_string());
@@ -2096,6 +2108,9 @@ mod tests {
             "2026-02-01T00:00:00.123+02:00",
             "2026-02-01 10:30:00",
             "23:59:59Z",
+            "20260201T000000Z",
+            "1764374400000",
+            "1764374400",
             // Parts of an address.
             "localhost",
             "/api/v1",
@@ -2460,6 +2475,7 @@ mod tests {
             ("https://ci:Up/w#rd-1a2b@h.test:99999/x", vec!["Up/w#rd-1a2b"]),
             ("http://h.test/api?password=QPASS-1a2b3c&page=2", vec!["QPASS-1a2b3c"]),
             ("http://h.test/api?email=a@b.c", vec![]),
+            ("http://h.test:8080/api?email=a@b.c", vec![]),
             ("http://h.test:8080/api", vec![]),
             ("not a url", vec![]),
         ] {
