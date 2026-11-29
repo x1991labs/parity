@@ -86,15 +86,21 @@ struct SideSeen {
     answers: usize,
     /// Method and path of every request answered, the query left out.
     addresses: std::collections::BTreeSet<String>,
-    /// One per distinct answer: status, media type and content together.
-    signatures: std::collections::BTreeSet<String>,
+    /// One per distinct status and media type among the answers.
+    kinds: std::collections::BTreeSet<(u16, String)>,
+    /// One per distinct content among the answers that could have content: every answer but
+    /// those to `HEAD`.
+    contents: std::collections::BTreeSet<String>,
     /// The addresses answered with the operation's own answer (content as promised, or none
     /// where none is).
     substantive: std::collections::BTreeSet<String>,
-    /// The first answer, to describe it by.
-    first: Option<(u16, String, usize)>,
-    /// Every answer was "not found", or a web page.
-    only_not_found_or_page: bool,
+    /// The first answer that could have content, or failing that the first: to describe the
+    /// one response by, when there was one. Status, media type, length.
+    first: Option<(u16, String, usize, bool)>,
+    /// How many answers were "not found" (404).
+    not_found: usize,
+    /// How many were a web page: content that is one, or what a page looks like to `HEAD`.
+    pages: usize,
 }
 
 pub fn now_rfc3339() -> String {
@@ -314,8 +320,8 @@ pub async fn run<T: Transport>(
     let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
     let seen = std::mem::take(&mut *ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-    // An environment that gave every request one and the same "not found" or page is not
-    // answering as the API: no difference with it says anything about an operation.
+    // An environment that gave every request "not found" or a page is not answering as the
+    // API: no difference with it says anything about an operation.
     let lopsided = one_answer_for_everything(&seen, &mut scenarios);
     // One environment under both names: every answer was compared with another answer from
     // the same place. Whatever the two showed, it says nothing about a candidate.
@@ -354,7 +360,11 @@ pub async fn run<T: Transport>(
         policy.verdict = crate::report::Verdict::Fail;
     }
     policy.warnings.extend(not_reached_warnings(&seen.not_reached, scenarios.len()));
-    policy.warnings.extend(same_answer_from_both(&seen));
+    // Where to look, for a run that verified nothing. A run that passed on what its author
+    // asked for (a page) or declared (an error) is not second-guessed.
+    if summary.matched.success == 0 && summary.declared == 0 {
+        policy.warnings.extend(same_answer_from_both(&seen));
+    }
     for rule in applied_rules.iter().filter(|r| r.applied == 0) {
         policy.warnings.push(format!(
             "approved rule {} ({} at `{}`{}) decided nothing in this run; the operation or the location it names may no longer exist (`parity rules remove {}`)",
@@ -482,48 +492,43 @@ fn same_environment_message(redactor: &Redactor, environment: &Environment) -> S
 }
 
 /// The run-level diagnosis of a wrong address on one side. When one environment answered
-/// every request of the scenarios with one and the same response, a "not found" or a web
-/// page, across at least two addresses, while the other told the requests apart and gave at
-/// least two addresses their operation's answer, that environment is not answering as the API:
-/// its URL or base path is wrong, or it serves none of what the run asks for (it lost its
-/// routes, or holds none of the resources the requests name). Which of these cannot be told
-/// from the answers, and a difference between "the answer" and "the same answer as to
-/// everything else" says nothing about the operation that was asked for. So
-/// each scenario reported as changed becomes inconclusive (not an environment error: the
-/// environment did answer, and a candidate that lost every route would look the same), its
-/// differences are kept, and the run is told what was seen.
+/// every request of the scenarios with "not found" or with a web page, across at least two
+/// addresses, while the other told the requests apart and gave at least two addresses their
+/// operation's answer, that environment is not answering as the API: its URL or base path is
+/// wrong, or it serves none of what the run asks for (it lost its routes, or holds none of
+/// the resources the requests name). Which of these cannot be told from the answers, and a
+/// difference between "the answer" and "what everything else was answered with" says nothing
+/// about the operation that was asked for. So each scenario reported as changed becomes
+/// inconclusive (not an environment error: the environment did answer, and a candidate that
+/// lost every route would look the same), its differences are kept, and the run is told what
+/// was seen.
+///
+/// What is looked at is the kind of each answer, never its bytes: a server at a wrong address
+/// answers `HEAD` without content and may repeat the requested path in its "not found", and
+/// is no more the API for that. Whether the answers were one and the same response is said,
+/// not required.
 fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> Option<String> {
     let names = ["baseline", "candidate"];
     let side = (0..2).find(|&side| {
         let (one, other) = (&seen.sides[side], &seen.sides[1 - side]);
-        one.answers >= 2
-            && one.addresses.len() >= 2
-            && one.signatures.len() == 1
-            && one.only_not_found_or_page
-            && other.signatures.len() > 1
-            && other.substantive.len() >= 2
+        one.nothing_but_not_found_or_a_page() && other.told_apart() && other.substantive.len() >= 2
     })?;
     let (one, other) = (&seen.sides[side], names[1 - side]);
-    let (status, kind, bytes) = one.first.clone()?;
-    let answer = format!(
-        "{}{}, {bytes} bytes",
-        diff::status_label(status),
-        if kind.is_empty() { String::new() } else { format!(", `{kind}`") }
-    );
+    let answer = one.described("")?;
     let name = names[side];
     let mut reclassified = 0usize;
     for scenario in scenarios.iter_mut().filter(|scenario| scenario.outcome == Outcome::Changed) {
         scenario.outcome = Outcome::Inconclusive;
         scenario.reason_code = Some(ReasonCode::SameAnswerToEverything);
         scenario.reason = Some(format!(
-            "The {name} gave this request the answer it gave every request of the run ({answer}), while the {other} answered them differently. That is what a server does at an address where the API is not served, so the difference says nothing about this operation. Check `environments.{name}.url` (and `base_path` on the source); if the address is right, the {name} serves none of what this run asks for."
+            "The {name} answered this request as it answered every request of the run: with {answer}. The {other} told them apart. That is what a server does at an address where the API is not served, so the difference says nothing about this operation. Check `environments.{name}.url` (and `base_path` on the source); if the address is right, the {name} serves none of what this run asks for."
         ));
         scenario.matched = None;
         scenario.equivalence = None;
         reclassified += 1;
     }
     Some(format!(
-        "the {name} environment answered all {} requests, to {} different addresses, with one and the same response ({answer}), while the {other} answered them differently: its URL or base path looks wrong, or it serves none of what this run asks for. {} not compared",
+        "the {name} environment answered all {} requests, to {} different addresses, with {answer}, while the {other} answered them differently: its URL or base path looks wrong, or it serves none of what this run asks for. {} not compared",
         one.answers,
         one.addresses.len(),
         match reclassified {
@@ -533,22 +538,18 @@ fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> O
     ))
 }
 
-/// Both environments answered every request of the scenarios with one and the same "not
-/// found" or web page, across at least two addresses. No scenario is reclassified for it (each
-/// already says what it matched on, and such a run is not a pass); the run says what to check.
+/// Both environments answered every request of the scenarios with "not found" or with a web
+/// page, across at least two addresses. No scenario is reclassified for it (each already says
+/// what it matched on, and such a run is not a pass); the run says what to check.
 fn same_answer_from_both(seen: &Seen) -> Option<String> {
-    let uniform =
-        |side: &SideSeen| side.answers >= 2 && side.addresses.len() >= 2 && side.signatures.len() == 1 && side.only_not_found_or_page;
-    if !seen.sides.iter().all(uniform) {
+    if !seen.sides.iter().all(SideSeen::nothing_but_not_found_or_a_page) {
         return None;
     }
-    let (status, kind, bytes) = seen.sides[0].first.clone()?;
     Some(format!(
-        "both environments answered every request ({} requests to {} different addresses) with one and the same response ({}{}, {bytes} bytes in the baseline): the requests are probably not reaching the API. Check the environment URLs and `base_path` on the source",
+        "both environments answered every request ({} requests to {} different addresses) with {}: the requests are probably not reaching the API. Check the environment URLs and `base_path` on the source",
         seen.sides[0].answers,
         seen.sides[0].addresses.len(),
-        diff::status_label(status),
-        if kind.is_empty() { String::new() } else { format!(", `{kind}`") }
+        seen.sides[0].described(" in the baseline")?
     ))
 }
 
@@ -2195,25 +2196,63 @@ impl SideSeen {
             .map(|parsed| parsed.path().to_string())
             .unwrap_or_else(|_| request.url.split('?').next().unwrap_or_default().to_string());
         let kind = observed.header("content-type").map(answer::essence).unwrap_or_default();
-        let mut digest = Sha256::new();
-        digest.update(raw.status.to_be_bytes());
-        digest.update(kind.as_bytes());
-        digest.update([0u8]);
-        digest.update(&raw.body);
-        self.signatures.insert(hex::encode(digest.finalize()));
+        // An answer to `HEAD` has no content whatever the server would have sent: it says
+        // nothing about whether the contents of the answers were the same.
+        let head = request.method.eq_ignore_ascii_case("HEAD");
+        if !head {
+            self.contents.insert(hex::encode(Sha256::digest(&raw.body)));
+        }
+        self.kinds.insert((raw.status, kind.clone()));
         let address = format!("{} {path}", request.method);
         if matches!(answer, Answer::Substantive | Answer::NoContent) {
             self.substantive.insert(address.clone());
         }
         self.addresses.insert(address);
-        let not_found_or_page = raw.status == 404 || ((200..300).contains(&raw.status) && answer::is_page(observed));
-        self.only_not_found_or_page = if self.answers == 0 {
-            not_found_or_page
-        } else {
-            self.only_not_found_or_page && not_found_or_page
-        };
+        if raw.status == 404 {
+            self.not_found += 1;
+        } else if ((200..300).contains(&raw.status) && answer::is_page(observed)) || (head && answer::announces_a_page(observed)) {
+            self.pages += 1;
+        }
         self.answers += 1;
-        self.first.get_or_insert((raw.status, kind, raw.body.len()));
+        match &self.first {
+            // Described by an answer that could have content, where there is one.
+            Some((.., true)) => {}
+            Some(_) if head => {}
+            _ => self.first = Some((raw.status, kind, raw.body.len(), !head)),
+        }
+    }
+
+    /// Every request was answered with "not found" or with a web page, across at least two
+    /// addresses: the environment told none of them apart as an API does.
+    fn nothing_but_not_found_or_a_page(&self) -> bool {
+        self.answers >= 2 && self.addresses.len() >= 2 && self.not_found + self.pages == self.answers
+    }
+
+    /// The answers were not all one response: the environment told requests apart.
+    fn told_apart(&self) -> bool {
+        self.kinds.len() > 1 || self.contents.len() > 1
+    }
+
+    /// What every request was answered with, for an environment that answered them all with
+    /// "not found" or a page: the one response, when it was one and the same (`in_which` is
+    /// added to its description), or else the kind every answer had.
+    fn described(&self, in_which: &str) -> Option<String> {
+        if !self.told_apart() {
+            let (status, kind, bytes, _) = self.first.clone()?;
+            return Some(format!(
+                "one and the same response ({}{}, {bytes} bytes{in_which})",
+                diff::status_label(status),
+                if kind.is_empty() { String::new() } else { format!(", `{kind}`") }
+            ));
+        }
+        Some(
+            match (self.not_found > 0, self.pages > 0) {
+                (true, false) => "404 Not Found and nothing else",
+                (false, true) => "a web page and nothing else",
+                _ => "404 Not Found or a web page and nothing else",
+            }
+            .to_string(),
+        )
     }
 }
 

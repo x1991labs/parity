@@ -327,6 +327,12 @@ pub fn is_page(observed: &Observed) -> bool {
     opening.starts_with("<!doctype html") || opening.starts_with("<html")
 }
 
+/// What a web page looks like in answer to `HEAD`: a success status that announces HTML, and
+/// no content, as no answer to `HEAD` has any.
+pub fn announces_a_page(observed: &Observed) -> bool {
+    (200..300).contains(&observed.status) && observed.header("content-type").is_some_and(is_html)
+}
+
 /// Text that is one JSON document, whatever it was sent as. Neither a byte order mark
 /// before it (RFC 8259 lets a reader ignore one) nor a guard some servers put before JSON so
 /// that it cannot be run as a script is part of the document.

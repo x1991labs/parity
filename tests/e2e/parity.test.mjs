@@ -1253,3 +1253,25 @@ test('a description whose response key is not a status is read, not crashed on',
   }
 });
 
+// F78
+test('a wrong base path is named whatever its "not found" looks like: without content to HEAD, or repeating the path', async () => {
+  const api = () => answering((req) => {
+    const known = { '/a': { id: 'a' }, '/b': { id: 'b' }, '/c': [1, 2, 3] }[req.url];
+    // As a framework's own "not found": the path it was asked for is in the body.
+    if (!known) return [404, { 'content-type': 'text/html; charset=utf-8' }, `<pre>Cannot ${req.method} ${req.url}</pre>`];
+    return [200, { 'content-type': 'application/json' }, req.method === 'HEAD' ? '' : JSON.stringify(known)];
+  });
+  const [b, c] = [await serve(api()), await serve(api())];
+  const json = { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } } };
+  const spec = JSON.stringify({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/a': { get: { responses: json }, head: { responses: { 200: { description: 'exists' } } } }, '/b': { get: { responses: json } }, '/c': { get: { responses: json } } } });
+  const dir = project(b, `${c}/v2`, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+  const run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.doesNotMatch(run.stdout, /Behaviour changed/);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
+  assert.match(run.stdout, /the candidate environment answered all 4 requests, to 4 different addresses, with 404 Not Found and nothing else, while the baseline answered them differently: its URL or base path looks wrong/);
+  const report = readReport(dir);
+  assert.equal(report.summary.changed, 0);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_answer_to_everything'));
+  assert.ok(report.summary.differences > 0, 'what differed stays in the report');
+});

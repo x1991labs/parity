@@ -1486,6 +1486,137 @@ async fn one_environment_answering_everything_with_the_same_not_found_is_not_a_c
     assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
 }
 
+/// F78 — the diagnosis does not depend on the answers being the same bytes. An environment at
+/// a wrong address answers "not found" to everything, and what that looks like varies: no
+/// content at all to a `HEAD` request, a body that repeats the path it was asked for. Every
+/// answer being a "not found" (or a page) is what is seen, and what is said.
+#[tokio::test]
+async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
+    let config = config(VALID_ONLY);
+    let described = generated(
+        &format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /products: {{ get: {{ responses: {JSON_200} }}, head: {{ responses: {{ '200': {{ description: exists }} }} }} }}\n  /health: {{ get: {{ responses: {JSON_200} }} }}\n  /categories: {{ get: {{ responses: {JSON_200} }} }}\n"
+        ),
+        &config,
+    );
+    assert_eq!(described.len(), 4);
+    type NotFound = fn(&str) -> Reply;
+    let not_founds: Vec<(&str, NotFound)> = vec![
+        ("one document for every address", |_| shop("/v2/anything")),
+        ("the path repeated in the body", |path| {
+            reply(
+                404,
+                Some("text/html; charset=utf-8"),
+                format!("<pre>Cannot GET /v2{path}</pre>").as_bytes(),
+            )
+        }),
+        ("a page for every address", |_| page()),
+    ];
+    for (case, not_found) in not_founds {
+        for wrong in [Side::Baseline, Side::Candidate] {
+            let name = if wrong == Side::Baseline { "baseline" } else { "candidate" };
+            let servers = Servers::new(move |side, request| {
+                let path = path_of(request);
+                if side == wrong {
+                    not_found(&path)
+                } else {
+                    shop(&path)
+                }
+            });
+            let report = execute(&config, &described, &servers).await;
+            let mut not_compared = 0;
+            for (scenario, verdict) in verdicts(&report) {
+                // A `HEAD` request that a page-serving environment answers 200 to, as the API
+                // does, has only its status to compare: it matched on that, and is no success.
+                if scenario.starts_with("HEAD") && case == "a page for every address" {
+                    assert_eq!(verdict, "unchanged:status_only", "{case}, {name}: {scenario}");
+                } else {
+                    assert_eq!(verdict, "inconclusive:same_answer_to_everything", "{case}, {name}: {scenario}");
+                    not_compared += 1;
+                }
+            }
+            assert_eq!(report.summary.changed, 0, "{case}, {name}");
+            assert_eq!(unchanged_on_success(&report), 0, "{case}, {name}");
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::INCONCLUSIVE, Verdict::Fail),
+                "{case}, {name}"
+            );
+            let said = &report.policy.violations[0];
+            assert!(
+                said.contains(&format!(
+                    "the {name} environment answered all 4 requests, to 4 different addresses, with"
+                )) && said.contains("its URL or base path looks wrong"),
+                "{case}: {said}"
+            );
+            assert!(
+                report.scenarios[0]
+                    .reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&format!("environments.{name}.url")),
+                "{case}, {name}"
+            );
+            let first_line = if not_compared == 4 {
+                "Nothing was compared".to_string()
+            } else {
+                format!("{not_compared} of 4 scenarios were not compared: one environment answered every request alike")
+            };
+            assert_eq!(headline(&report), first_line, "{case}, {name}");
+        }
+    }
+    // What is said follows what was seen: "one and the same response" only when it was one.
+    let echoing = Servers::new(|side, request| {
+        let path = path_of(request);
+        if side == Side::Candidate {
+            reply(404, Some("text/plain"), format!("Cannot GET /v2{path}").as_bytes())
+        } else {
+            shop(&path)
+        }
+    });
+    let report = execute(&config, &described, &echoing).await;
+    let said = &report.policy.violations[0];
+    assert!(
+        said.contains("with 404 Not Found and nothing else") && !said.contains("one and the same response"),
+        "{said}"
+    );
+}
+
+/// F78 — when the misaddressed environment and the other agree on something (a page both
+/// are asked for), the first line does not say "no behavioural changes" over a run that
+/// compared next to nothing: it says what was not compared, and why.
+#[tokio::test]
+async fn the_first_line_names_a_misaddressed_environment_even_beside_a_match() {
+    let mut scenarios = requests(&SHOP);
+    scenarios.extend(
+        parse_requests(
+            "requests:\n  - { name: Front page, path: /, headers: { Accept: text/html } }\n",
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap(),
+    );
+    let servers = Servers::new(|side, request| {
+        let path = path_of(request);
+        if side == Side::Candidate || path == "/" {
+            page()
+        } else {
+            shop(&path)
+        }
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    assert_eq!(unchanged_on_success(&report), 1, "{:?}", verdicts(&report));
+    assert_eq!(report.summary.inconclusive, 4);
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::INCONCLUSIVE, Verdict::Fail)
+    );
+    assert_eq!(
+        headline(&report),
+        "4 of 5 scenarios were not compared: one environment answered every request alike"
+    );
+}
+
 /// F78 — the diagnosis needs the whole run to look that way. A candidate that lost some of
 /// its routes, a single request, or an environment that answers "not found" where the other
 /// does too, is judged scenario by scenario as before: a route that is gone is a change.

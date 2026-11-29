@@ -148,8 +148,9 @@ export type ReasonCode =
   /** No step of the scenario is compared. */
   | 'nothing_compared'
   /**
-   * One environment gave every request of the run the same "not found" or web page while the
-   * other answered them differently: its address is wrong, or it does not serve the API.
+   * One environment answered every request of the run with "not found" or a web page (the same
+   * bytes or not) while the other told the requests apart: its address is wrong, or it serves
+   * none of what the run asks for.
    */
   | 'same_answer_to_everything'
   /** Baseline and candidate are one and the same environment. */

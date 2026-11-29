@@ -78,6 +78,15 @@ pub fn headline(report: &Report) -> String {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
+    } else if misaddressed(report) > 0 {
+        // One environment gave every request the same kind of non-answer, and the scenarios
+        // that differed for it were not compared. Whatever else matched, "no behavioural
+        // changes" is not what such a run showed.
+        format!(
+            "{} of {} were not compared: one environment answered every request alike",
+            misaddressed(report),
+            plural(s.total, "scenario", "scenarios")
+        )
     } else if s.matched.success == 0 && s.declared == 0 {
         // Equal errors, equal redirects and equal statuses with nothing behind them are not a
         // result worth the words "no changes".
@@ -120,6 +129,16 @@ pub fn headline(report: &Report) -> String {
         }
         text
     }
+}
+
+/// Scenarios not compared because one environment answered every request of the run with
+/// "not found" or a web page (the run's first violation names it).
+fn misaddressed(report: &Report) -> usize {
+    report
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario.reason_code == Some(crate::report::ReasonCode::SameAnswerToEverything))
+        .count()
 }
 
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.
