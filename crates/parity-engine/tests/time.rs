@@ -696,6 +696,11 @@ fn nested(record: Value) -> Value {
 /// by hand at each time), no fault the evaluation plants is reported as unchanged: not at a
 /// time, not beside one, not in an object, a list or a list inside a list. The fault that used
 /// to be hidden is a number that is a time, moved by one.
+///
+/// F46 — that fault is not called a change either, with or without a rule: two copies that
+/// each recorded the time a moment apart look exactly like it. It stays unsettled, with
+/// nothing proposed and the tolerance a person can write spelled out; everything else at and
+/// beside the time is a plain change.
 #[tokio::test]
 async fn f03_no_fault_at_or_beside_a_time_is_hidden_by_what_is_proposed() {
     let tasks = tokio::task::LocalSet::new();
