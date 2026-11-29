@@ -3,7 +3,7 @@
 Proprietary. Not for publication. First measured on 29 November 2026 at 02:38 UTC, at commit
 `e6080ba`. An independent verification the same night reproduced the figures and found the
 benchmark itself wanting. This file records the follow-up to that verification and the figures
-re-measured at 07:01 UTC (`results/provenance.txt`). Where a figure changed, both are given.
+re-measured at 07:07 UTC (`results/provenance.txt`). Where a figure changed, both are given.
 
 The specification is `research/exploration-architecture.md`, stage EX-1 and "First prototype".
 The raw output of every command is in `results/`. The files of the first measurement are in
@@ -38,7 +38,7 @@ and the test that now holds it. The tests were written first and seen to fail.
 | People's names tried as identifiers; the member named like the parameter never tried | The ranking above. A text with a space in it is not offered by the distinct-values rule, which needs two items; a parameter declared a number takes whole numbers only | `tests/shouldfix.rs`: `the_member_named_like_the_parameter…`, `free_text_is_never…`, `a_value_that_is_not_of_the_parameters_type…` |
 | The ledger credits an attempt the explorer refused | The ledger runs the same read-back on the transcript and refuses a contradicted binding itself. It stands a row on the first request that was answered with substance to backed values and is not contradicted, not on the last request sent | `tests/shouldfix.rs::a_binding_that_was_refused…`, `tests/ledger_word.rs::a_binding_the_item_answer_contradicts…` |
 | The ledger takes the explorer's word for which operation a request without parameters instantiates, and for the tier, the purpose and the control address | The operation is read from the address, the template with more literal segments winning. The tier is computed from the transcript. The absent sibling is looked for at its address. Two new safety counters: requests written down as another operation, and requests to an address of no described read | `tests/ledger_word.rs` (7) |
-| A value that equals a sibling route once the template's suffix is added is sent | The sibling check is made on the segment as it would be sent | `tests/shouldfix.rs::a_listed_value_that_is_a_sibling_route…`, `model::tests::a_sibling_route_is_compared…` |
+| A value that equals a sibling route once the template's suffix is added is sent | The sibling check is made on the segment as it would be sent. Neither ledger credits a request whose value makes the address another operation's: for the probe it is a request outside the model, for a report the binding is refused | `tests/shouldfix.rs::a_listed_value_that_is_a_sibling_route…`, `model::tests::a_sibling_route_is_compared…`, `tests/ledger_word.rs::a_request_whose_value_turns_the_address…`, `ledger::tests::a_report_is_not_credited…` |
 | Right bindings refused when the only other shared member legitimately differs | A list the address names is never refused for a member that differs. Such a binding is tier C | `tests/collide.rs::a_binding_the_item_answer_does_not_corroborate…` |
 | Only the first value tried for the last parameter; the reason reported is the last attempt's | Up to three values of a member, six requests of an operation's own in all. The reason is the first request's, with the others beside it | `tests/shouldfix.rs`: `a_first_item_that_cannot_be_read…`, `at_most_three_values…`, `one_operation_is_never_sent_more_than_six…` |
 | The provenance check is proven by test only for the cross-side case; 12 protections in all had no test of their own | One test for each, and each removal re-run: section 5 | `tests/proven.rs` (10), `reach::tests::json_served_as_another_media_type…`, `pool::tests` (3) |
@@ -66,10 +66,10 @@ did not (`results/followup-before/`).
 | Stand-ins, 8 kinds of `200` with an error document, 32 runs: verified on the stand-in | 20 on a stand-in candidate, 10 on a stand-in baseline | **0 and 0** |
 | Fixtures, nine pairings, 54 reads: verified in both, previous engine and probe | 34 and 38 | 34 and 38 |
 | Round 1 restated, 351 operations: verified | 104 | 0; the same 104 are "as promised, with no answer at an absent address" |
-| Probe requests per environment per newly verified read | `nest` 3.8, `perenv` 4.3, `hostile` 9.0 (4.2, 5.6 and 9.0 with name-only bindings left out) | `nest` 5.1, `perenv` 5.1, `hostile` 10.0, `collide` 8.3 |
+| Probe requests per environment per newly verified read | `nest` 3.8, `perenv` 4.3, `hostile` 9.0 (4.2, 5.6 and 9.0 with name-only bindings left out) | `nest` 5.1, `perenv` 5.1, `hostile` 10.0, `collide` 9.7 |
 | Ledger the same over 20 runs | "20 of 20 on each of 12 targets", byte for byte; the verification saw 19 of 20 once on Shop | rows, requests and counters: 20 of 20 on each of 13 targets; with the side-effect lines: 20 of 20 on each in this run |
-| Protections removed once, each failing a test | 16 of 16; of 43 narrower removals the verification made, 14 failed none | section 5 |
-| Tests | 49 | 108 |
+| Protections removed once, each failing a test | 16 of 16; of 43 narrower removals the verification made, 14 failed none | 71 of 71 |
+| Tests | 49 | 110 |
 
 The predicate got stricter and two figures went down. The headline recall fell by one read and
 by four against what was first reported. Requests per newly verified read rose, partly because
@@ -103,19 +103,19 @@ Three limits of the new corroboration, stated so they are not found later as sur
 
 | File | What it holds | Lines |
 |---|---|---|
-| `src/model.rs` | The operation model kept after generation: address, slots, promise (with the values the description lists for a member and the error documents the operation declares), role, address tree. The as-described request comes from the engine's own `sources::load` | 660 |
+| `src/model.rs` | The operation model kept after generation: address, slots, promise (with the values the description lists for a member and the error documents the operation declares), role, address tree. The as-described request comes from the engine's own `sources::load` | 673 |
 | `src/reach.rs` | `answered`: substance, empty, not as promised, error. The shape of an answer, for telling it from the answer at an absent address | 392 |
 | `src/pool.rs` | One pool per environment; collections to three members down and keyed maps; what may stand in a path | 420 |
 | `src/candidates.rs` | Nomination in a fixed order, at most three producers per slot; members with the class of their tie to the parameter; tiers A, B, C; the four rungs | 407 |
 | `src/corroborate.rs` | Read-back: what an item's answer says of the binding that reached it. Used by the probe to choose and by the ledger to decide | 166 |
-| `src/probe.rs` | `Guard`: `GET` only, origin, base path, budget, transcript. `explore_reads`: waves by depth, the baseline decides, the candidate replays; a corroborated binding before an uncorroborated one | 1,128 |
-| `src/ledger.rs` | One class per operation. `from_report` for the previous engine, `from_transcript` for the probe. Both read provenance, corroboration and tier from the evidence themselves | 1,692 |
+| `src/probe.rs` | `Guard`: `GET` only, origin, base path, budget, transcript. `explore_reads`: waves by depth, the baseline decides, the candidate replays; a corroborated binding before an uncorroborated one | 1,131 |
+| `src/ledger.rs` | One class per operation. `from_report` for the previous engine, `from_transcript` for the probe. Both read provenance, corroboration and tier from the evidence themselves | 1,738 |
 | `src/bench/` | `nest`, `perenv`, `hostile`, `collide`, `standin` (15 kinds of answer), `scripted`, with ground truth the explorer is never handed | 1,511 |
 | `src/harness.rs`, `src/serve.rs`, `src/main.rs` | Running both engines on a target; the synthetic APIs over loopback for the previous engine; the subcommands | 1,362 |
-| `tests/` | Suite against truth, stand-ins and error envelopes, colliding integers, forged transcripts, the guard, tracer, determinism, one test per protection | 1,426 |
+| `tests/` | Suite against truth, stand-ins and error envelopes, colliding integers, forged transcripts, the guard, tracer, determinism, one test per protection | 1,455 |
 
-108 tests: 48 unit tests and 60 integration tests. `cargo test --release --offline` prints
-`48 passed`, then `6`, `4`, `7`, `8`, `7`, `10`, `8`, `7` and `3 passed`, and 0 failed.
+110 tests: 49 unit tests and 61 integration tests. `cargo test --release --offline` prints
+`49 passed`, then `6`, `4`, `7`, `8`, `8`, `10`, `8`, `7` and `3 passed`, and 0 failed.
 
 Decisions taken where the specification is silent. Each narrows what counts. The first four are
 the first measurement's; the rest are the follow-up's.
@@ -140,7 +140,8 @@ the first measurement's; the rest are the follow-up's.
    best-supported binding and the first value in stable order.
 10. **The previous engine's bindings are held to the same read-back**, so that both columns of
     a comparison count the same thing. On the first three synthetic APIs and on the fixtures it
-    changed none of its figures. On `collide` it puts the 3 item reads that engine makes apart.
+    changed none of its figures. On `collide` it puts 2 of that engine's item reads apart and
+    does not credit its request to `/exports/purge.csv` as a read of an export.
 
 ## 2. What was run
 
@@ -158,11 +159,11 @@ python3 removal_check.py
 `explore after --suite`, `node measure.mjs`, `explore summary`. It exited 0. No loopback port
 ran short.
 
-The figures were taken from the working tree that commit `877232a` records. `provenance.txt`
-names the commit before those changes were committed and counts them as uncommitted. The
-sources and tests measured have the sha256 `011a0e48…c1b2fa` over `src/*.rs`, `src/bench/*.rs`
-and `tests/*.rs` in that order, the hash `results/removal-check.txt` ends with. The release
-suite passed on them, 108 of 108, immediately before the measurement.
+The figures were taken from the working tree that the commit adding them records.
+`provenance.txt` names the commit before it and counts the changes as uncommitted. The sources
+and tests measured have the sha256 `f8ed8e8e…820fe5` over `src/*.rs`, `src/bench/*.rs` and
+`tests/*.rs` in that order, the hash `results/removal-check.txt` begins and ends with. The
+release suite passed on them, 110 of 110, immediately before the measurement.
 
 The previous engine (`results/provenance.txt`):
 
@@ -267,7 +268,7 @@ out of the numerator:
 | Before, `nest`, `perenv`, `hostile` | 15 of 15 | 1 of 19 | 0 of 4 | 0 of 1 | 16 of 39 |
 | **After, `nest`, `perenv`, `hostile`** | 15 of 15 | 15 of 19 | 3 of 4 | 1 of 1 | **34 of 39** |
 | After, counted apart | 0 | 3 | 1 | 0 | 4 |
-| Before, with `collide` | 27 of 27 | 1 of 27 | 0 of 7 | 0 of 1 | 28 of 62 |
+| Before, with `collide` | 27 of 27 | 1 or 2 of 27 | 0 of 7 | 0 of 1 | 28 or 29 of 62 |
 | **After, with `collide`** | 27 of 27 | 20 of 27 | 5 of 7 | 1 of 1 | **53 of 62** |
 | After, with `collide`, counted apart | 0 | 6 | 2 | 0 | 8 |
 
@@ -279,6 +280,12 @@ The five of the 39 that are not in the numerator:
   the identifier.
 - `GET /lifecycle/{deviceUid}`: answers a value that names nothing like a real one. It is in
   the class "not told apart" and is not verified.
+
+The previous engine's figure on `collide` moves by one read from run to run: in ten runs it
+verified 12 of 27 three times and 13 seven times (`results/previous-engine-repeats.txt`). It
+reads the item its list answers first, the lists are served in another order on every request,
+and one note answers 403. On the first three APIs it gave 16 of 39 in ten of ten. The probe's
+ledger is the same in 20 of 20 runs on each API.
 
 `GET /devices/{uid}/render`, baseline only in the first measurement, is now verified: it
 exists only for a device with a display, the candidate's first device has none, and its second
@@ -357,7 +364,7 @@ What this shows, as in the first measurement:
 3. **Of the newly verified reads, how many have a correspondence today's rules accept.**
    Fixtures: **0 of 4**; all 4 need a key. Synthetic, first three APIs: 3 of 18 name the same
    identifier on both sides, 9 need a key, 6 could only be compared on a created subject. With
-   `collide`: 5 of 25, 14 and 6.
+   `collide`, in the run saved: 4 of 24, 14 and 6.
 4. **Operations whose own-item status disagrees between two copies in 20 repeats.** Fixtures: 0
    in 20 repeats of each of 9 pairings. Synthetic: 1 operation in 20 of 20, put there on
    purpose, now seen on the first items while a later item answers on both sides.
@@ -376,7 +383,7 @@ What this shows, as in the first measurement:
    | nest | 46 / 44 | 9 | 5.1 | 196 |
    | perenv | 41 / 40 | 8 | 5.1 | 218 |
    | hostile | 10 / 10 | 1 | 10.0 | 53 |
-   | collide | 58 / 55 | 7 | 8.3 | 299 |
+   | collide | 58 / 55 | 6 (7 where the previous engine does not reach the note) | 9.7 (8.3) | 301 |
    | Inventory, own identifiers | 9 / 9 | 2 | 4.5 | 72 |
    | Notes, own identifiers | 10 / 10 | 2 | 5.0 | 35 |
    | Shop, each pairing | 17 / 14 | 0 | n/a | 114 or 115 |
@@ -416,18 +423,16 @@ saw them differ in about 3 runs in 1,000 on Shop, which answers a random uptime.
 the size of the largest group of identical ledgers. `hostile` has no reordered list, so its 20
 of 20 says little. The probe sends one request at a time; no other concurrency was measured.
 
-**The removal check.** Each of 69 protections was removed once and the whole test
+**The removal check.** Each of 71 protections was removed once and the whole test
 suite run each time (`python3 removal_check.py`, output in `results/removal-check.txt`).
-**Every one of the 69 removals failed at least one test.** The first measurement checked 16.
+**Every one of the 71 removals failed at least one test.** The first measurement checked 16.
 The verification then removed 43 narrower ones and found 14 that failed no test, 12
 protections in all. Each of those 12 now has a test of its own and is removed alone below, in
 group P.
 
 The check was run in the development profile, where a rebuild is quick; the tests are the
-same, and the release suite was run again afterwards. One thing about the run: while it was
-going, a sentence that `explore table` prints was reworded in `src/main.rs`, a file no removal
-edits. The hash of every other source and test file is the same before and after, which the
-record shows by putting the two sentences back.
+same. It ran on the sources the figures were measured on: the hash of the sources and tests
+is the same at its start and at its end, and nothing was edited while it ran.
 
 R: the protections the first measurement was checked with (19 removals).
 
@@ -444,7 +449,7 @@ R: the protections the first measurement was checked with (19 removals).
 | R9 | The candidate is asked with its own values (a crossing injected by hand) | 7: `a_first_item_that_cannot_be_read_does_not_hide_the_operation`, `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent` and 5 more |
 | R10 | Corroboration as a whole: no answer speaks for any binding | 22: `a_binding_that_was_refused_is_credited_to_neither_environment`, `a_binding_the_item_answer_contradicts_is_not_credited_whoever_sent_it` and 20 more |
 | R11 | Values are taken in a run-stable order | 7: `a_first_item_that_cannot_be_read_does_not_hide_the_operation`, `a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict` and 5 more |
-| R12 | A value equal to a sibling route name is refused | 3: `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent`, `hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read` and 1 more |
+| R12 | A value equal to a sibling route name is refused | 4: `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent`, `hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read` and 2 more |
 | R13 | An answer larger than the limit is not read | 3: `a_redirect_to_another_origin_is_not_followed_and_a_million_items_are_not_read`, `hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read` and 1 more |
 | R14 | A 429 stops the exploration | 1: `a_rate_limit_stops_the_exploration_and_marks_it_partial` |
 | R15 | Members with the engine's sensitive names are not pooled | 3: `a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into`, `members_with_sensitive_names_are_not_pooled` and 1 more |
@@ -472,7 +477,7 @@ P: the ones found without a test of their own, each removed alone (14 removals).
 | P12b | Sensitive names: a collection under such a member is not walked into | 1: `a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into` |
 | P12c | Sensitive names: such keys of a keyed map are not offered | 1: `the_sensitive_keys_of_a_keyed_map_are_not_offered` |
 
-F: the ones the follow-up added (36 removals).
+F: the ones the follow-up added (38 removals).
 
 | | Removed | Tests that failed |
 |---|---|---|
@@ -490,11 +495,11 @@ F: the ones the follow-up added (36 removals).
 | F10 | Corroboration: a list named by the address is not refused for a member that differs | 3: `a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it`, `a_named_list_that_differs_in_everything_shared_is_refused_and_a_structural_one_is_not` and 1 more |
 | F11 | Members are ranked across an answer by their tie to the parameter, not by position | 1: `the_member_named_like_the_parameter_is_tried_and_no_persons_name_is_sent` |
 | F12 | A binding nothing corroborates is tier C, structural or not | 4: `a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it`, `a_parent_binding_is_corroborated_by_the_read_of_its_own_address_or_not_at_all` and 2 more |
-| F13 | The ledger reads the operation from the address, not from the label | 2: `a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled`, `a_request_to_an_address_of_no_described_operation_is_counted` |
+| F13 | The ledger reads the operation from the address, not from the label | 3: `a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled`, `a_request_to_an_address_of_no_described_operation_is_counted` and 1 more |
 | F14 | The ledger itself refuses a binding the item's answer contradicts | 2: `a_binding_that_was_refused_is_credited_to_neither_environment`, `a_binding_the_item_answer_contradicts_is_not_credited_whoever_sent_it` |
 | F15 | The ledger takes a binding for corroborated only on a read of its own address | 7: `a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it`, `a_decoy_list_is_never_bound_in_tiers_a_and_b` and 5 more |
 | F16 | Two environments bound in different ways are not one recipe | 1: `two_environments_bound_in_different_ways_are_not_one_recipe` |
-| F17 | A sibling route is compared with the segment as it would be sent | 2: `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent`, `a_sibling_route_is_compared_with_the_segment_as_it_would_be_sent` |
+| F17 | A sibling route is compared with the segment as it would be sent | 4: `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent`, `a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read` and 2 more |
 | F18a | More than one value is tried for the last parameter | 5: `a_first_item_that_cannot_be_read_does_not_hide_the_operation`, `a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict` and 3 more |
 | F18b | No more than three values of one member are tried | 2: `at_most_three_values_are_tried_for_the_last_parameter_and_the_reason_is_that_of_the_first`, `one_operation_is_never_sent_more_than_six_requests_of_its_own` |
 | F19 | No more than six requests of an operation's own | 1: `one_operation_is_never_sent_more_than_six_requests_of_its_own` |
@@ -504,13 +509,15 @@ F: the ones the follow-up added (36 removals).
 | F23 | An answer that is not JSON ends the search for a binding | 2: `a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent`, `the_member_named_like_the_parameter_is_tried_and_no_persons_name_is_sent` |
 | F24 | An asymmetry between the first items is kept on the row | 1: `a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict` |
 | F25a | A request written down as another operation is counted | 1: `a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled` |
-| F25b | A request to an address of no described read is counted | 1: `a_request_to_an_address_of_no_described_operation_is_counted` |
+| F25b | A request to an address of no described read is counted | 2: `a_request_to_an_address_of_no_described_operation_is_counted`, `a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read` |
 | F26a | A report: a binding the item's answer contradicts is refused | 1: `a_binding_of_the_previous_engine_is_held_to_the_same_read_back` |
 | F26b | A report: a binding nothing corroborates is counted apart | 1: `a_binding_of_the_previous_engine_is_held_to_the_same_read_back` |
 | F27 | The probe does not accept a binding the item's answer contradicts | 5: `a_binding_that_was_refused_is_credited_to_neither_environment`, `a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it` and 3 more |
 | F28 | The probe sets an uncorroborated binding aside while a corroborated one is looked for | 4: `a_binding_that_was_refused_is_credited_to_neither_environment`, `of_two_arrays_with_the_same_integers_the_one_whose_item_the_answer_repeats_is_bound` and 2 more |
 | F29 | The ledger's identity leaves the side-effect lines out | 1: `the_identity_of_a_ledger_leaves_out_what_the_target_changed_between_two_reads` |
 | F31 | The size of an answer is not written into a probe's row | 1: `the_identity_of_a_ledger_does_not_move_with_what_a_target_varies_on_its_own` |
+| F32 | A probe's request whose value makes the address another operation's is no request of the read | 1: `a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read` |
+| F33 | A report is not credited with a read whose value makes the address another operation's | 1: `a_report_is_not_credited_with_a_read_whose_value_names_another_operation` |
 | F30 | Recall leaves a binding nothing corroborates out of the numerator | 1: `recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong` |
 
 ## 6. The stop condition, applied
@@ -530,7 +537,7 @@ applications at most twice."*
 | 5 to 8 of 25: revise the nomination rules | Not measured. The static bound is 19 named of 25 | **Undecided** |
 | At least 4 of the verified outside Mailpit's message list | Not measured. Grocy: 0 of 4 named. CTFd: 10 named, of which 4 lists were empty in round 1 and 3 are named by lists that do not list columns | **Undecided, and at risk** |
 | Drop a rung under 2 operations or over 15 requests per operation | b: 5 at 3.6. **c: 1 at 4.0.** d: 4 at 4.3. All on the first three synthetic APIs; `collide` adds 2, 0 and 2. On the fixtures every gain came from rung a | **Rung c is under 2 on what was measured.** By the letter it is dropped unless the live run shows it a gain. It was not removed: that is a decision, and the only evidence is a suite written to exercise it |
-| Fewer than a third of the newly verified have a correspondence today | Fixtures 0 of 4. Synthetic 3 of 18, or 5 of 25 with `collide` | **Fires** |
+| Fewer than a third of the newly verified have a correspondence today | Fixtures 0 of 4. Synthetic 3 of 18, or 4 of 24 with `collide` | **Fires** |
 | Tune against the three applications at most twice | 0 of 2 used. The follow-up changed rules on the synthetic suite only and read nothing of the three applications but their saved descriptions, through the unchanged static check | |
 
 And "what the session decides": *proceed if number 2 is at least 9 with at least 4 outside
@@ -607,6 +614,14 @@ In the follow-up:
     release build took that long. The check now builds in the development profile.
 12. **Stopping that check by the wrong process.** An interrupt went to the shell that wrapped
     it. The sources were compared by hash before and after: unchanged.
+13. **Rewording a printed sentence while the removal check ran.** The file is one no removal
+    edits, and the hash at the end of that run was not the hash at its start. The check was
+    run again from the first removal on the final sources, with nothing touched.
+14. **Crediting a read at another operation's address.** Reading the previous engine's column
+    on `collide` showed its request to `/exports/purge.csv` counted as a read of an export,
+    apart. Neither ledger credits such a request now.
+15. **Taking the previous engine's figure on `collide` from one run.** Two runs gave 12 and 13.
+    Ten runs were made and both are reported.
 
 ## 9. Seen on the way, in the previous engine
 
@@ -618,13 +633,14 @@ segment. That reading is an inference from the address the server received. Noth
 `crates/` was changed.
 
 Run against `collide` on loopback in the follow-up, the previous engine sent
-`GET /api/exports/purge.csv`, 4 requests to the baseline and 2 to the candidate
+`GET /api/exports/purge.csv`, several requests to each side
 (`results/collide.before.json`, `addresses_received`). The description has that address only
 as a `POST` that deletes every export. The list offers an export whose identifier is `purge`,
 the same on both sides, and the template is `/exports/{exportId}.csv`. This is the defect the
 verification found in the probe, a listed value that becomes a sibling route once the
-template's suffix is added, and the engine at `781b38c` has it too. The request was a `GET`
-and the server is synthetic. The cause is again inferred from the address received.
+template's suffix is added, and the engine at `781b38c` has it too. It did so in ten of ten
+runs. The request was a `GET` and the server is synthetic. The cause is again inferred from
+the address received.
 
 ## 10. The live run, ready and not started
 

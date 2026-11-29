@@ -224,7 +224,7 @@
           "verified": true,
           "body_not_kept": false,
           "absent_like_real": false,
-          "bytes": 111
+          "bytes": 113
         },
         "candidate": {
           "sent": true,
@@ -679,7 +679,7 @@
     "requests": {
       "baseline": 28,
       "candidate": 28,
-      "engine_total": 115,
+      "engine_total": 114,
       "by_purpose": {}
     },
     "side_effects": [],

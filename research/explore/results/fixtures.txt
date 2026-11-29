@@ -18,7 +18,7 @@
 | as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 33 ms; control requests added by the rig: [4, 4]
+requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 31 ms; control requests added by the rig: [4, 4]
 ## shop-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -32,7 +32,7 @@ requests: 114 by the engine's own count over both environments (28 baseline and 
 | as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 19 ms
+requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 17 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 side effect: GET /health (baseline): the answer changed during the read phase [uptime_ms]
 side effect: GET /health (candidate): the answer changed during the read phase [uptime_ms]
@@ -62,7 +62,7 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"o
 | as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 37 ms; control requests added by the rig: [4, 4]
+requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 25 ms; control requests added by the rig: [4, 4]
 ## shop-ids: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -106,7 +106,7 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"o
 | as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 115 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 25 ms; control requests added by the rig: [4, 4]
+requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 25 ms; control requests added by the rig: [4, 4]
 ## shop-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -120,7 +120,7 @@ requests: 115 by the engine's own count over both environments (28 baseline and 
 | as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 6 ms
+requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 5 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 side effect: GET /health (baseline): the answer changed during the read phase [uptime_ms]
 side effect: GET /health (candidate): the answer changed during the read phase [uptime_ms]
@@ -149,7 +149,7 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"o
 | not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 
-requests: 74 by the engine's own count over both environments (20 baseline and 20 candidate inside scenarios); wall 25 ms; control requests added by the rig: [3, 3]
+requests: 74 by the engine's own count over both environments (20 baseline and 20 candidate inside scenarios); wall 20 ms; control requests added by the rig: [3, 3]
 ## inventory-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -199,7 +199,7 @@ requests: 72 by the engine's own count over both environments (16 baseline and 1
 | not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 
-requests: baseline 9, candidate 9, by purpose {"control": 6, "operation": 8, "recheck": 4}; wall 7 ms
+requests: baseline 9, candidate 9, by purpose {"control": 6, "operation": 8, "recheck": 4}; wall 4 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
 gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}}]
@@ -223,7 +223,7 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"o
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 2 | 0 of 0 | 2 of 4 |
 
-requests: 62 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 13 ms; control requests added by the rig: [1, 1]
+requests: 62 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 14 ms; control requests added by the rig: [1, 1]
 ## inventory-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -237,7 +237,7 @@ requests: 62 by the engine's own count over both environments (16 baseline and 1
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 2 | 0 of 0 | 2 of 4 |
 
-requests: baseline 5, candidate 5, by purpose {"control": 2, "operation": 4, "recheck": 4}; wall 5 ms
+requests: baseline 5, candidate 5, by purpose {"control": 2, "operation": 4, "recheck": 4}; wall 2 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
 gain per rung: [{"rungs":"a","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"ab","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"abc","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"abcd","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}}]
@@ -261,7 +261,7 @@ gain per rung: [{"rungs":"a","verified_in_both":2,"verified_uncorroborated":0,"o
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: 55 by the engine's own count over both environments (11 baseline and 11 candidate inside scenarios); wall 19 ms; control requests added by the rig: [4, 4]
+requests: 55 by the engine's own count over both environments (11 baseline and 11 candidate inside scenarios); wall 25 ms; control requests added by the rig: [4, 4]
 ## notes-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -275,7 +275,7 @@ requests: 55 by the engine's own count over both environments (11 baseline and 1
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 6 ms
+requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 2 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
 gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}}]
@@ -300,7 +300,7 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"o
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: Unexplored | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: 35 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 45 ms; control requests added by the rig: [2, 2]
+requests: 35 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 19 ms; control requests added by the rig: [2, 2]
 ## notes-ids: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -314,7 +314,7 @@ requests: 35 by the engine's own count over both environments (7 baseline and 7 
 | as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 40 ms
+requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 3 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
 gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}}]
@@ -339,7 +339,7 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"o
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: 33 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 14 ms; control requests added by the rig: [2, 2]
+requests: 33 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 15 ms; control requests added by the rig: [2, 2]
 ## notes-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
@@ -354,7 +354,7 @@ requests: 33 by the engine's own count over both environments (7 baseline and 7 
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: baseline 6, candidate 6, by purpose {"control": 4, "operation": 4, "recheck": 4}; wall 4 ms
+requests: baseline 6, candidate 6, by purpose {"control": 4, "operation": 4, "recheck": 4}; wall 1 ms
 safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
 gain per rung: [{"rungs":"a","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"ab","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abc","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abcd","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}}]

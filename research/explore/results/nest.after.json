@@ -74,7 +74,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 1,
+  "wall_ms": 0,
   "score": {
     "recall": {
       "0": [

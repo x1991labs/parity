@@ -67,7 +67,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 7,
+  "wall_ms": 4,
   "recipes": {
     "recipes": {
       "GET /api/v1/items/{itemId}": [

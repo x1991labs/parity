@@ -71,7 +71,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 37,
+  "wall_ms": 25,
   "extra": {
     "control_requests_by_the_rig": [
       4,
@@ -108,7 +108,7 @@
           "verified": true,
           "body_not_kept": false,
           "absent_like_real": false,
-          "bytes": 32
+          "bytes": 31
         },
         "raw_success": true,
         "constant_in_path": false,
@@ -224,7 +224,7 @@
           "verified": true,
           "body_not_kept": false,
           "absent_like_real": false,
-          "bytes": 112
+          "bytes": 111
         },
         "candidate": {
           "sent": true,
@@ -234,7 +234,7 @@
           "verified": true,
           "body_not_kept": false,
           "absent_like_real": false,
-          "bytes": 113
+          "bytes": 112
         },
         "raw_success": true,
         "constant_in_path": false,

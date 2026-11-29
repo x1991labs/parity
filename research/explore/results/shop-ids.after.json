@@ -433,7 +433,7 @@
         "operation": "GET /recommendations",
         "on_behalf": "GET /recommendations",
         "status": 200,
-        "bytes": 112,
+        "bytes": 113,
         "sources": []
       },
       {
@@ -443,7 +443,7 @@
         "operation": "GET /recommendations",
         "on_behalf": "GET /recommendations",
         "status": 200,
-        "bytes": 112,
+        "bytes": 113,
         "sources": []
       },
       {

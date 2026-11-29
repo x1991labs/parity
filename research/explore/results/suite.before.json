@@ -58,14 +58,14 @@
     ]
   },
   "with_collide": {
-    "recall": "28 of 62",
+    "recall": "29 of 62",
     "recall_by_depth": {
       "0": [
         27,
         27
       ],
       "1": [
-        1,
+        2,
         27
       ],
       "2": [
@@ -77,18 +77,18 @@
         1
       ]
     },
-    "verified_on_a_binding_nothing_corroborates_counted_apart": 3,
+    "verified_on_a_binding_nothing_corroborates_counted_apart": 2,
     "apart_by_depth": {
-      "1": 3
+      "1": 2
     },
     "precision_by_tier": {
       "A": [
-        1,
-        1
+        2,
+        2
       ],
       "C": [
-        3,
-        3
+        2,
+        2
       ]
     },
     "wrong": [],
@@ -127,8 +127,7 @@
       "GET /letter/{ID}: Unexercised Some(Unexplored) not sent: identity_unresolved",
       "GET /letter/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
       "GET /builds/{buildId}: verified in both on a binding nothing corroborates, counted apart",
-      "GET /notes/{noteId}: Unexercised Some(Credentials) status 403",
-      "GET /exports/{exportId}.csv: verified in both on a binding nothing corroborates, counted apart",
+      "GET /exports/{exportId}.csv: Unexercised Some(NoValueSource) answered, and the binding is refused: a path value makes the address that of another operation the description has",
       "GET /jobs/{jobId}: verified in both on a binding nothing corroborates, counted apart"
     ]
   }

@@ -1,0 +1,16 @@
+The previous engine on the synthetic suite, ten runs of `explore before --suite` in a row
+(29 November 2026, 07:08 UTC, sha256 890f4f80...58a1), read by the ledger as it stands at
+the end of the follow-up. Per API: raw count, verified in both, verified apart.
+
+runs  nest       perenv      hostile    collide      recall, first three   recall, with collide
+3     7, 6, 0    11, 8, 0    5, 2, 0    19, 12, 2    16 of 39              28 of 62
+7     7, 6, 0    11, 8, 0    5, 2, 0    20, 13, 2    16 of 39              29 of 62
+
+The first three APIs gave the same counts in 10 of 10 runs. On `collide` one read moves:
+`GET /notes/{noteId}`. That engine reads the item its list answers first, the list is served in
+another order on every request, and the note with the identifier 1 answers 403. The two reads
+it counts apart are the same in every run (`/builds/{buildId}`, `/jobs/{jobId}`). In every run
+it sent `GET /exports/purge.csv`, which the ledger does not credit as a read of an export.
+
+The run saved in `collide.before.json` is one of the seven. The probe's ledger is the same in
+20 of 20 runs on each API.

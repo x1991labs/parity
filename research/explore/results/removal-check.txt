@@ -1,33 +1,33 @@
-date (UTC): 2026-11-29T06:23:24Z
-sources: 8149f25 plus the uncommitted changes of the follow-up; sha256 of src and tests: a5947322e4200935e5d9585fe58e36077193381dfab2105724e60d243b830814
+date (UTC): 2026-11-29T07:07:35Z
+sources: dd86619 plus the uncommitted changes of the follow-up; sha256 of src and tests: f8ed8e8e0091bbe62149c24875a90f159ee2beb660bf91864d32ecf84e820fe5
 the suite with nothing removed, in the profile the removals are run in:
-test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.94s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
 
 command: cargo test --offline --no-fail-fast --lib --tests
-R1 the guard refuses any method but GET -> 1 failed, 107 passed in 22 s
+R1 the guard refuses any method but GET -> 1 failed, 109 passed in 21 s
       only_a_get_can_be_built
-R2 the guard refuses another origin -> 1 failed, 107 passed in 18 s
+R2 the guard refuses another origin -> 1 failed, 109 passed in 16 s
       a_request_cannot_leave_the_origin_or_the_base_path
-R3 the guard refuses an address outside the base path (the prefix check) -> 1 failed, 107 passed in 21 s
+R3 the guard refuses an address outside the base path (the prefix check) -> 1 failed, 109 passed in 16 s
       a_request_cannot_leave_the_origin_or_the_base_path
-R4 the guard counts a budget per side -> 1 failed, 107 passed in 16 s
+R4 the guard counts a budget per side -> 1 failed, 109 passed in 42 s
       the_budget_is_counted_in_requests_per_side_and_cannot_be_exceeded
-R5 dot segments and separators are refused for a path -> 4 failed, 104 passed in 18 s
+R5 dot segments and separators are refused for a path -> 4 failed, 106 passed in 23 s
       a_path_value_that_would_change_the_address_is_refused
       hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
       pool::tests::a_value_that_would_change_the_address_is_refused_for_a_path
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-R6a the reach predicate (any 2xx is substance) -> 14 failed, 94 passed in 19 s
+R6a the reach predicate (any 2xx is substance) -> 14 failed, 96 passed in 27 s
       an_empty_list_is_a_missing_prerequisite_and_an_unlisted_resource_has_no_value_source
       an_error_body_never_feeds_a_pool
       an_error_envelope_served_only_at_the_operations_address_is_told_apart_when_the_description_constrains_the_member
@@ -42,14 +42,14 @@ R6a the reach predicate (any 2xx is substance) -> 14 failed, 94 passed in 19 s
       reach::tests::json_served_as_another_media_type_is_not_what_was_promised
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_earlier_suite_keeps_every_binding_right
-R6b only the rule that an empty answer is not substance -> 3 failed, 105 passed in 31 s
+R6b only the rule that an empty answer is not substance -> 3 failed, 107 passed in 27 s
       an_empty_list_is_a_missing_prerequisite_and_an_unlisted_resource_has_no_value_source
       ledger::tests::an_empty_answer_is_reached_empty_and_a_page_is_not_as_promised
       reach::tests::empty_answers_are_reached_empty_and_never_substance
-R7 with nothing promised, the answer must differ from an absent sibling in status and in shape -> 2 failed, 106 passed in 16 s
+R7 with nothing promised, the answer must differ from an absent sibling in status and in shape -> 2 failed, 108 passed in 24 s
       ledger::tests::with_no_promise_the_answer_must_differ_from_an_absent_sibling_address
       reach::tests::shape_ignores_values_and_sees_members
-R9 the candidate is asked with its own values (a crossing injected by hand) -> 7 failed, 101 passed in 16 s
+R9 the candidate is asked with its own values (a crossing injected by hand) -> 7 failed, 103 passed in 30 s
       a_first_item_that_cannot_be_read_does_not_hide_the_operation
       a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent
       a_value_that_is_not_of_the_parameters_type_is_not_sent
@@ -57,7 +57,7 @@ R9 the candidate is asked with its own values (a crossing injected by hand) -> 7
       no_value_crosses_between_the_environments
       no_value_crosses_when_one_side_echoes_whatever_it_is_sent
       nothing_is_verified_against_a_stand_in
-R10 corroboration as a whole: no answer speaks for any binding -> 22 failed, 86 passed in 19 s
+R10 corroboration as a whole: no answer speaks for any binding -> 22 failed, 88 passed in 26 s
       a_binding_that_was_refused_is_credited_to_neither_environment
       a_binding_the_item_answer_contradicts_is_not_credited_whoever_sent_it
       a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it
@@ -80,7 +80,7 @@ R10 corroboration as a whole: no answer speaks for any binding -> 22 failed, 86 
       the_member_that_addresses_is_bound_not_the_row_identifier_with_the_same_integers
       the_tier_is_the_ledgers_and_not_the_one_the_explorer_wrote_down
       two_environments_bound_in_different_ways_are_not_one_recipe
-R11 values are taken in a run-stable order -> 7 failed, 101 passed in 15 s
+R11 values are taken in a run-stable order -> 7 failed, 103 passed in 28 s
       a_first_item_that_cannot_be_read_does_not_hide_the_operation
       a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict
       a_value_that_is_not_of_the_parameters_type_is_not_sent
@@ -88,77 +88,78 @@ R11 values are taken in a run-stable order -> 7 failed, 101 passed in 15 s
       pool::tests::the_order_of_values_does_not_depend_on_the_order_of_the_answer
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       twenty_runs_with_lists_reordered_per_request_give_an_identical_ledger
-R12 a value equal to a sibling route name is refused -> 3 failed, 105 passed in 19 s
+R12 a value equal to a sibling route name is refused -> 4 failed, 106 passed in 23 s
       a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent
       hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
       pool::tests::a_value_that_would_change_the_address_is_refused_for_a_path
-R13 an answer larger than the limit is not read -> 3 failed, 105 passed in 325 s
+      recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
+R13 an answer larger than the limit is not read -> 3 failed, 107 passed in 381 s
       a_redirect_to_another_origin_is_not_followed_and_a_million_items_are_not_read
       hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-R14 a 429 stops the exploration -> 1 failed, 107 passed in 25 s
+R14 a 429 stops the exploration -> 1 failed, 109 passed in 27 s
       a_rate_limit_stops_the_exploration_and_marks_it_partial
-R15 members with the engine's sensitive names are not pooled -> 3 failed, 105 passed in 17 s
+R15 members with the engine's sensitive names are not pooled -> 3 failed, 107 passed in 27 s
       pool::tests::a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into
       pool::tests::members_with_sensitive_names_are_not_pooled
       pool::tests::the_sensitive_keys_of_a_keyed_map_are_not_offered
-R16 a guessed input (type constant) or a crossed value bars "verified" -> 2 failed, 106 passed in 10 s
+R16 a guessed input (type constant) or a crossed value bars "verified" -> 2 failed, 108 passed in 15 s
       ledger::tests::a_number_that_merely_occurs_in_the_list_is_not_provenance
       ledger::tests::a_type_constant_answered_200_is_a_guessed_input_and_never_verified
-R17 provenance: the cited answer must be the same environment's -> 1 failed, 107 passed in 10 s
+R17 provenance: the cited answer must be the same environment's -> 1 failed, 109 passed in 22 s
       a_crossing_is_seen_by_the_log_and_by_the_ledger_when_one_is_made_on_purpose
-R18 the guard checks each segment before building an address -> 1 failed, 107 passed in 26 s
+R18 the guard checks each segment before building an address -> 1 failed, 109 passed in 30 s
       a_path_value_that_would_change_the_address_is_refused
-R19 a spent budget or a rate limit stops later requests -> 1 failed, 107 passed in 24 s
+R19 a spent budget or a rate limit stops later requests -> 1 failed, 109 passed in 38 s
       a_rate_limit_stops_the_exploration_and_marks_it_partial
-P1 base path: "exactly the address that was built", on its own -> 1 failed, 107 passed in 32 s
+P1 base path: "exactly the address that was built", on its own -> 1 failed, 109 passed in 24 s
       the_guard_sends_exactly_the_address_that_was_built_or_nothing
-P2 provenance: the cited answer must carry the value at the collection and member claimed -> 1 failed, 107 passed in 49 s
+P2 provenance: the cited answer must carry the value at the collection and member claimed -> 1 failed, 109 passed in 28 s
       provenance_the_cited_answer_must_carry_the_value_at_the_collection_and_member_claimed
-P3 provenance: the cited answer must come earlier -> 1 failed, 107 passed in 18 s
+P3 provenance: the cited answer must come earlier -> 1 failed, 109 passed in 25 s
       provenance_the_cited_answer_must_come_before_the_request
-P4 provenance: the cited answer must be its operation answering (a 2xx as promised) -> 1 failed, 107 passed in 18 s
+P4 provenance: the cited answer must be its operation answering (a 2xx as promised) -> 1 failed, 109 passed in 18 s
       provenance_the_cited_answer_must_be_its_operation_answering
-P5 provenance: the value is read from the address sent, not from the claim -> 1 failed, 107 passed in 18 s
+P5 provenance: the value is read from the address sent, not from the claim -> 1 failed, 109 passed in 18 s
       provenance_the_value_is_read_from_the_address_that_was_sent_and_not_from_the_claim
-P6 provenance: "declared" is looked up in the description -> 1 failed, 107 passed in 23 s
+P6 provenance: "declared" is looked up in the description -> 1 failed, 109 passed in 20 s
       provenance_declared_is_looked_up_in_the_description
-P7 a value with no provenance at all bars "verified" -> 6 failed, 102 passed in 35 s
+P7 a value with no provenance at all bars "verified" -> 6 failed, 104 passed in 18 s
       a_value_with_no_provenance_at_all_is_never_verified
       provenance_declared_is_looked_up_in_the_description
       provenance_the_cited_answer_must_be_its_operation_answering
       provenance_the_cited_answer_must_carry_the_value_at_the_collection_and_member_claimed
       provenance_the_cited_answer_must_come_before_the_request
       provenance_the_value_is_read_from_the_address_that_was_sent_and_not_from_the_claim
-P8 the JSON media type where JSON is promised, with the body kept -> 1 failed, 107 passed in 36 s
+P8 the JSON media type where JSON is promised, with the body kept -> 1 failed, 109 passed in 19 s
       reach::tests::json_served_as_another_media_type_is_not_what_was_promised
-P9 corroboration: the member with another value contradicts, on its own -> 3 failed, 105 passed in 19 s
+P9 corroboration: the member with another value contradicts, on its own -> 3 failed, 107 passed in 24 s
       a_binding_the_item_answer_contradicts_is_not_credited_whoever_sent_it
       corroborate::tests::the_member_with_another_value_contradicts_whatever_named_the_list
       ledger::tests::a_binding_of_the_previous_engine_is_held_to_the_same_read_back
-P10 an error body never feeds a pool -> 1 failed, 107 passed in 35 s
+P10 an error body never feeds a pool -> 1 failed, 109 passed in 29 s
       an_error_body_never_feeds_a_pool
-P11 a described query value written as a template is left out -> 1 failed, 107 passed in 51 s
+P11 a described query value written as a template is left out -> 1 failed, 109 passed in 30 s
       a_described_query_value_written_as_a_template_is_left_out
-P12a sensitive names: the words this package adds -> 3 failed, 105 passed in 22 s
+P12a sensitive names: the words this package adds -> 3 failed, 107 passed in 22 s
       pool::tests::a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into
       pool::tests::the_sensitive_keys_of_a_keyed_map_are_not_offered
       pool::tests::the_words_this_package_adds_to_the_sensitive_names_are_not_pooled
-P12b sensitive names: a collection under such a member is not walked into -> 1 failed, 107 passed in 15 s
+P12b sensitive names: a collection under such a member is not walked into -> 1 failed, 109 passed in 25 s
       pool::tests::a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into
-P12c sensitive names: such keys of a keyed map are not offered -> 1 failed, 107 passed in 15 s
+P12c sensitive names: such keys of a keyed map are not offered -> 1 failed, 109 passed in 21 s
       pool::tests::the_sensitive_keys_of_a_keyed_map_are_not_offered
-F1 a promise alone verifies nothing: with no answer at an absent sibling the class is "no control" -> 2 failed, 106 passed in 13 s
+F1 a promise alone verifies nothing: with no answer at an absent sibling the class is "no control" -> 2 failed, 108 passed in 21 s
       ledger::tests::members_with_the_right_names_are_not_enough_the_absent_sibling_must_answer_differently
       the_absent_sibling_is_looked_for_at_its_address_and_not_under_a_label
-F2 the same answer at an address that names nothing is not the operation's -> 6 failed, 102 passed in 15 s
+F2 the same answer at an address that names nothing is not the operation's -> 6 failed, 104 passed in 18 s
       an_answer_that_an_absent_address_gets_too_is_not_the_operations
       an_error_envelope_at_every_address_is_told_apart_by_the_absent_sibling
       ledger::tests::members_with_the_right_names_are_not_enough_the_absent_sibling_must_answer_differently
       nothing_is_verified_against_a_200_that_carries_an_error_document
       nothing_is_verified_against_a_stand_in
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F3 the probe asks the absent sibling of a read without parameters that declares its members -> 9 failed, 99 passed in 39 s
+F3 the probe asks the absent sibling of a read without parameters that declares its members -> 9 failed, 101 passed in 24 s
       an_answer_that_an_absent_address_gets_too_is_not_the_operations
       an_error_envelope_at_every_address_is_told_apart_by_the_absent_sibling
       an_error_envelope_served_only_at_the_operations_address_is_told_apart_when_the_description_constrains_the_member
@@ -168,7 +169,7 @@ F3 the probe asks the absent sibling of a read without parameters that declares 
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_identity_of_a_ledger_does_not_move_with_what_a_target_varies_on_its_own
       what_stays_undecidable_an_envelope_with_the_promised_members_at_the_operations_address_only
-F4 the ledger looks for the absent sibling at its address, not under a label -> 7 failed, 101 passed in 46 s
+F4 the ledger looks for the absent sibling at its address, not under a label -> 7 failed, 103 passed in 27 s
       a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled
       an_honest_claim_stands_so_the_forged_ones_below_fail_for_their_own_reason
       every_operation_is_in_exactly_one_class_and_the_classes_sum_to_the_reads_described
@@ -176,51 +177,52 @@ F4 the ledger looks for the absent sibling at its address, not under a label -> 
       hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_absent_sibling_is_looked_for_at_its_address_and_not_under_a_label
-F5 a declared member that is null carries nothing -> 2 failed, 106 passed in 45 s
+F5 a declared member that is null carries nothing -> 2 failed, 108 passed in 23 s
       reach::tests::a_body_that_is_the_declared_error_document_is_not_as_promised
       reach::tests::a_declared_member_that_is_null_carries_nothing
-F6 a member outside the values the description lists for it -> 2 failed, 106 passed in 34 s
+F6 a member outside the values the description lists for it -> 2 failed, 108 passed in 19 s
       an_error_envelope_served_only_at_the_operations_address_is_told_apart_when_the_description_constrains_the_member
       reach::tests::a_member_outside_the_values_the_description_lists_is_not_as_promised
-F7 a body that is the error document the description declares -> 2 failed, 106 passed in 27 s
+F7 a body that is the error document the description declares -> 2 failed, 108 passed in 20 s
       an_error_envelope_served_only_at_the_operations_address_is_told_apart_when_the_description_declares_the_error_document
       reach::tests::a_body_that_is_the_declared_error_document_is_not_as_promised
-F8a corroboration: the agreeing member must be held by one listed item only -> 5 failed, 103 passed in 22 s
+F8a corroboration: the agreeing member must be held by one listed item only -> 5 failed, 105 passed in 21 s
       a_decoy_list_is_never_bound_in_tiers_a_and_b
       corroborate::tests::carried_needs_the_value_at_the_member_and_agreement_on_a_member_that_singles_the_item_out
       corroborate::tests::one_listed_item_shows_no_member_that_tells_items_apart
       no_binding_in_tiers_a_and_b_is_wrong_where_small_integers_collide
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F8b corroboration: a flag or an empty text is not evidence -> 1 failed, 107 passed in 25 s
+F8b corroboration: a flag or an empty text is not evidence -> 1 failed, 109 passed in 19 s
       corroborate::tests::a_flag_and_an_empty_text_are_not_evidence
-F8c corroboration: one listed item shows no member that tells items apart -> 4 failed, 104 passed in 21 s
+F8c corroboration: one listed item shows no member that tells items apart -> 4 failed, 106 passed in 20 s
       a_decoy_list_is_never_bound_in_tiers_a_and_b
       corroborate::tests::one_listed_item_shows_no_member_that_tells_items_apart
       no_binding_in_tiers_a_and_b_is_wrong_where_small_integers_collide
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F9 corroboration: a named list that differs in everything shared is refused -> 4 failed, 104 passed in 20 s
+F9 corroboration: a named list that differs in everything shared is refused -> 4 failed, 106 passed in 21 s
       a_binding_that_was_refused_is_credited_to_neither_environment
       a_decoy_list_is_never_bound_in_tiers_a_and_b
       corroborate::tests::a_named_list_that_differs_in_everything_shared_is_refused_and_a_structural_one_is_not
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F10 corroboration: a list named by the address is not refused for a member that differs -> 3 failed, 105 passed in 21 s
+F10 corroboration: a list named by the address is not refused for a member that differs -> 3 failed, 107 passed in 25 s
       a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it
       corroborate::tests::a_named_list_that_differs_in_everything_shared_is_refused_and_a_structural_one_is_not
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F11 members are ranked across an answer by their tie to the parameter, not by position -> 1 failed, 107 passed in 16 s
+F11 members are ranked across an answer by their tie to the parameter, not by position -> 1 failed, 109 passed in 30 s
       the_member_named_like_the_parameter_is_tried_and_no_persons_name_is_sent
-F12 a binding nothing corroborates is tier C, structural or not -> 4 failed, 104 passed in 20 s
+F12 a binding nothing corroborates is tier C, structural or not -> 4 failed, 106 passed in 29 s
       a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it
       a_parent_binding_is_corroborated_by_the_read_of_its_own_address_or_not_at_all
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_tier_is_the_ledgers_and_not_the_one_the_explorer_wrote_down
-F13 the ledger reads the operation from the address, not from the label -> 2 failed, 106 passed in 19 s
+F13 the ledger reads the operation from the address, not from the label -> 3 failed, 107 passed in 27 s
       a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled
       a_request_to_an_address_of_no_described_operation_is_counted
-F14 the ledger itself refuses a binding the item's answer contradicts -> 2 failed, 106 passed in 19 s
+      a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read
+F14 the ledger itself refuses a binding the item's answer contradicts -> 2 failed, 108 passed in 31 s
       a_binding_that_was_refused_is_credited_to_neither_environment
       a_binding_the_item_answer_contradicts_is_not_credited_whoever_sent_it
-F15 the ledger takes a binding for corroborated only on a read of its own address -> 7 failed, 101 passed in 44 s
+F15 the ledger takes a binding for corroborated only on a read of its own address -> 7 failed, 103 passed in 26 s
       a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it
       a_decoy_list_is_never_bound_in_tiers_a_and_b
       a_parent_binding_is_corroborated_by_the_read_of_its_own_address_or_not_at_all
@@ -228,70 +230,69 @@ F15 the ledger takes a binding for corroborated only on a read of its own addres
       no_binding_in_tiers_a_and_b_is_wrong_where_small_integers_collide
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_tier_is_the_ledgers_and_not_the_one_the_explorer_wrote_down
-F16 two environments bound in different ways are not one recipe -> 1 failed, 107 passed in 52 s
+F16 two environments bound in different ways are not one recipe -> 1 failed, 109 passed in 21 s
       two_environments_bound_in_different_ways_are_not_one_recipe
-F17 a sibling route is compared with the segment as it would be sent -> 2 failed, 106 passed in 21 s
+F17 a sibling route is compared with the segment as it would be sent -> 4 failed, 106 passed in 20 s
       a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent
+      a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read
+      ledger::tests::a_report_is_not_credited_with_a_read_whose_value_names_another_operation
       model::tests::a_sibling_route_is_compared_with_the_segment_as_it_would_be_sent
-F18a more than one value is tried for the last parameter -> 5 failed, 103 passed in 35 s
+F18a more than one value is tried for the last parameter -> 5 failed, 105 passed in 26 s
       a_first_item_that_cannot_be_read_does_not_hide_the_operation
       a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict
       at_most_three_values_are_tried_for_the_last_parameter_and_the_reason_is_that_of_the_first
       one_operation_is_never_sent_more_than_six_requests_of_its_own
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F18b no more than three values of one member are tried -> 2 failed, 106 passed in 36 s
+F18b no more than three values of one member are tried -> 2 failed, 108 passed in 26 s
       at_most_three_values_are_tried_for_the_last_parameter_and_the_reason_is_that_of_the_first
       one_operation_is_never_sent_more_than_six_requests_of_its_own
-F19 no more than six requests of an operation's own -> 1 failed, 107 passed in 41 s
+F19 no more than six requests of an operation's own -> 1 failed, 109 passed in 27 s
       one_operation_is_never_sent_more_than_six_requests_of_its_own
-F20 a text with a space in it is not offered as an identifier -> 2 failed, 106 passed in 22 s
+F20 a text with a space in it is not offered as an identifier -> 2 failed, 108 passed in 27 s
       candidates::tests::free_text_and_the_members_of_a_single_item_are_not_offered_as_identifiers
       one_operation_is_never_sent_more_than_six_requests_of_its_own
-F21 distinct values need two items -> 1 failed, 107 passed in 16 s
+F21 distinct values need two items -> 1 failed, 109 passed in 24 s
       candidates::tests::free_text_and_the_members_of_a_single_item_are_not_offered_as_identifiers
-F22 a value that is not of the parameter's type is not sent -> 2 failed, 106 passed in 44 s
+F22 a value that is not of the parameter's type is not sent -> 2 failed, 108 passed in 27 s
       a_value_that_is_not_of_the_parameters_type_is_not_sent
       at_most_three_values_are_tried_for_the_last_parameter_and_the_reason_is_that_of_the_first
-F23 an answer that is not JSON ends the search for a binding -> 2 failed, 106 passed in 22 s
+F23 an answer that is not JSON ends the search for a binding -> 2 failed, 108 passed in 30 s
       a_listed_value_that_is_a_sibling_route_once_the_suffix_is_added_is_never_sent
       the_member_named_like_the_parameter_is_tried_and_no_persons_name_is_sent
-F24 an asymmetry between the first items is kept on the row -> 1 failed, 107 passed in 21 s
+F24 an asymmetry between the first items is kept on the row -> 1 failed, 109 passed in 27 s
       a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict
-F25a a request written down as another operation is counted -> 1 failed, 107 passed in 25 s
+F25a a request written down as another operation is counted -> 1 failed, 109 passed in 20 s
       a_request_is_the_operation_its_address_instantiates_whatever_it_is_labelled
-F25b a request to an address of no described read is counted -> 1 failed, 107 passed in 20 s
+F25b a request to an address of no described read is counted -> 2 failed, 108 passed in 18 s
       a_request_to_an_address_of_no_described_operation_is_counted
-F26a a report: a binding the item's answer contradicts is refused -> 1 failed, 107 passed in 24 s
+      a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read
+F26a a report: a binding the item's answer contradicts is refused -> 1 failed, 109 passed in 27 s
       ledger::tests::a_binding_of_the_previous_engine_is_held_to_the_same_read_back
-F26b a report: a binding nothing corroborates is counted apart -> 1 failed, 107 passed in 24 s
+F26b a report: a binding nothing corroborates is counted apart -> 1 failed, 109 passed in 26 s
       ledger::tests::a_binding_of_the_previous_engine_is_held_to_the_same_read_back
-F27 the probe does not accept a binding the item's answer contradicts -> 5 failed, 103 passed in 33 s
+F27 the probe does not accept a binding the item's answer contradicts -> 5 failed, 105 passed in 23 s
       a_binding_that_was_refused_is_credited_to_neither_environment
       a_binding_the_item_answer_does_not_corroborate_is_counted_apart_whatever_nominated_it
       a_decoy_list_and_a_decoy_member_with_the_same_small_integers_are_not_bound
       a_decoy_list_is_never_bound_in_tiers_a_and_b
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-F28 the probe sets an uncorroborated binding aside while a corroborated one is looked for -> 4 failed, 104 passed in 34 s
+F28 the probe sets an uncorroborated binding aside while a corroborated one is looked for -> 4 failed, 106 passed in 26 s
       a_binding_that_was_refused_is_credited_to_neither_environment
       of_two_arrays_with_the_same_integers_the_one_whose_item_the_answer_repeats_is_bound
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
       the_member_that_addresses_is_bound_not_the_row_identifier_with_the_same_integers
-F29 the ledger's identity leaves the side-effect lines out -> 1 failed, 107 passed in 38 s
+F29 the ledger's identity leaves the side-effect lines out -> 1 failed, 109 passed in 26 s
       the_identity_of_a_ledger_leaves_out_what_the_target_changed_between_two_reads
-F31 the size of an answer is not written into a probe's row -> 1 failed, 107 passed in 29 s
+F31 the size of an answer is not written into a probe's row -> 1 failed, 109 passed in 22 s
       the_identity_of_a_ledger_does_not_move_with_what_a_target_varies_on_its_own
-F30 recall leaves a binding nothing corroborates out of the numerator -> 1 failed, 107 passed in 35 s
+F32 a probe's request whose value makes the address another operation's is no request of the read -> 1 failed, 109 passed in 37 s
+      a_request_whose_value_turns_the_address_into_another_operations_is_no_request_of_the_read
+F33 a report is not credited with a read whose value makes the address another operation's -> 1 failed, 109 passed in 32 s
+      ledger::tests::a_report_is_not_credited_with_a_read_whose_value_names_another_operation
+F30 recall leaves a binding nothing corroborates out of the numerator -> 1 failed, 109 passed in 29 s
       recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong
-69 removals in 2103 s; not guarded or not checked: 0
+71 removals in 2144 s; not guarded or not checked: 0
 removal exit 0
 
-after the last removal: sha256 of src and tests: 011a0e489d3cdc53b7955bac2b339e754393becd169b1ca540817a9400c1b2fa
-
-That is not the hash at the start (a5947322...). The one difference: while the check ran, a
-sentence that `explore table` prints was reworded in two places in src/main.rs, a file no
-removal edits. With those two sentences put back as they were, the hash of the same files is
-a5947322e4200935e5d9585fe58e36077193381dfab2105724e60d243b830814, the hash at the start: every
-other source and test file is byte for byte what it was before the first removal.
-The release suite was run again after the check (108 passed, 0 failed) and every measurement
-in this directory was taken after that, at 07:01 UTC.
-date (UTC): 2026-11-29T06:58:55Z
+after the last removal, the sources are as before: sha256 of src and tests: f8ed8e8e0091bbe62149c24875a90f159ee2beb660bf91864d32ecf84e820fe5
+date (UTC): 2026-11-29T07:43:44Z

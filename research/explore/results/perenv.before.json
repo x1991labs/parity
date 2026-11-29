@@ -75,7 +75,7 @@
       "raw_success_with_constant": 3
     }
   },
-  "wall_ms": 74,
+  "wall_ms": 44,
   "score": {
     "recall": {
       "0": [
@@ -171,9 +171,9 @@
       "baseline GET /api/tickets": 5,
       "baseline GET /api/tickets/-1": 2,
       "baseline GET /api/tickets/0": 2,
-      "baseline GET /api/tickets/1": 6,
       "baseline GET /api/tickets/2147483000": 1,
       "baseline GET /api/tickets/2147483648": 2,
+      "baseline GET /api/tickets/3": 6,
       "baseline GET /api/tickets/not-a-number": 2,
       "baseline GET /api/users": 6,
       "baseline GET /api/users/-1": 2,
@@ -235,9 +235,9 @@
       "candidate GET /api/tickets": 3,
       "candidate GET /api/tickets/-1": 1,
       "candidate GET /api/tickets/0": 1,
-      "candidate GET /api/tickets/1": 4,
       "candidate GET /api/tickets/2147483000": 1,
       "candidate GET /api/tickets/2147483648": 1,
+      "candidate GET /api/tickets/3": 4,
       "candidate GET /api/tickets/not-a-number": 1,
       "candidate GET /api/users": 4,
       "candidate GET /api/users/-1": 1,

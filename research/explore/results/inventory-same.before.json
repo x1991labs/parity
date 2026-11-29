@@ -67,7 +67,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 25,
+  "wall_ms": 20,
   "extra": {
     "control_requests_by_the_rig": [
       3,
