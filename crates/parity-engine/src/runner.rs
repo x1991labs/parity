@@ -3131,6 +3131,13 @@ impl Pace {
 /// candidate answer differs from it (1 in 2, `LOOKS` times): 1 in 2^(2 × `LOOKS` + 1), which
 /// is 1 in 2048. A member that is one value nine times in ten: about 1 in a million.
 const LOOKS: usize = 5;
+/// How many more times the baseline alone is asked where, after [`LOOKS`], a difference would
+/// be called a change of which the candidate was seen to give different answers to the same
+/// request and the baseline was not. That the candidate varies there is evidence that the
+/// location is one that varies; saying that the baseline does not then takes more than six
+/// answers that agree. A member that both environments fill at random from three values
+/// agrees with itself six times running once in 243, and eighteen times once in 129 million.
+const STEADY_LOOKS: usize = 12;
 /// How many times a scenario that writes is replayed, at most (`execution.replay_mutating`).
 const MAX_REPLAYS: usize = 3;
 /// Pause between two looks, so values derived from a millisecond clock have moved on.
@@ -3154,6 +3161,9 @@ struct Open {
     clocks: bool,
     /// Other differences that are not counted as changes and were not seen to vary.
     other: bool,
+    /// Differences that would make the scenario changed, where the candidate was seen to
+    /// answer differently from one request to the next and the baseline was not.
+    varying: bool,
 }
 
 impl Open {
@@ -3165,6 +3175,7 @@ impl Open {
             digits: false,
             clocks: false,
             other: false,
+            varying: false,
         };
         // What a clock that counts in seconds could be behind: two numbers, or two texts with
         // digits in them. Not two times the engine reads that are further apart than two
@@ -3182,6 +3193,7 @@ impl Open {
                 None | Some(Unsettled::Intermittent) => {
                     if difference.unsettled.is_none() {
                         open.changes = true;
+                        open.varying |= difference.candidate_varies;
                     } else {
                         open.wavering = true;
                     }
@@ -3201,6 +3213,9 @@ impl Open {
 /// not (`candidate_varies`), the candidate's answers there include the baseline's own
 /// (`Intermittent`). Returns `false` when a look that was needed could not be completed, in
 /// which case the differences are left as they were found.
+///
+/// Where the candidate was seen to vary and the baseline was not, the baseline alone is asked
+/// up to [`STEADY_LOOKS`] times more before that is called a change.
 ///
 /// A scenario that only reads is looked at up to [`LOOKS`] times while a difference remains
 /// that would be reported as a change, the last time no sooner than [`SECOND_LOOK`] after the
@@ -3243,6 +3258,10 @@ async fn mark_nondeterministic<'a, T: Transport>(
             true
         } else if open.other && looks < 2 {
             false
+        } else if open.varying && looks < LOOKS + STEADY_LOOKS {
+            // Only the baseline is asked from here on: what is still to be learnt is whether
+            // it varies as the candidate was seen to.
+            false
         } else {
             return true;
         };
@@ -3265,7 +3284,7 @@ async fn mark_nondeterministic<'a, T: Transport>(
         // once the clocks have moved on, where a time that lies within the run has not been
         // seen to move on the baseline: whether the candidate holds its value too is what
         // tells a recorded time from the time of the request.
-        if (Open::of(steps).changes || (delayed && readings_open(kept, steps)))
+        if ((Open::of(steps).changes && looks <= LOOKS) || (delayed && readings_open(kept, steps)))
             && replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps))
                 .await
                 .is_none()

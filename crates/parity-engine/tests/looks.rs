@@ -256,6 +256,49 @@ async fn f39_of_all_two_valued_answer_sequences_two_in_4096_are_called_a_change(
     assert_eq!(outcomes["inconclusive:nondeterministic"], 4096 - 1024 - 2, "{outcomes:?}");
 }
 
+/// F39 — a member that both environments fill at random from more than two values. The
+/// candidate is seen to answer differently from one request to the next, and never as the
+/// baseline first did; the baseline repeats its first answer six times by luck. That used to
+/// be called a change ("the candidate gave different answers to the same request; the
+/// baseline did not"): one scenario in 600 in the review's own script with four values.
+/// Where the candidate is seen to vary, the baseline alone is asked up to twelve times more
+/// before it is said not to, and here its ninth answer shows that it varies too.
+#[tokio::test]
+async fn f39_where_the_candidate_is_seen_to_vary_the_baseline_is_asked_longer_before_it_is_called_steady() {
+    let api = Script::new(|side, _, nth| {
+        let node = if side == Side::Baseline {
+            if nth == 8 {
+                "node-c"
+            } else {
+                "node-a"
+            }
+        } else if nth % 2 == 0 {
+            "node-b"
+        } else {
+            "node-d"
+        };
+        (200, json!({"served_by": node, "status": "ok"}))
+    });
+    let report = compare(&config(QUIET), &read("/health"), &api).await;
+    assert_eq!(verdict(&report.scenarios[0]), "inconclusive:nondeterministic");
+    assert_eq!(marks(&report), ["$.served_by nondeterministic"]);
+    // The candidate is asked no more than before; the baseline until it showed that it varies.
+    assert_eq!(api.times_asked(Side::Candidate, "GET /health"), 6);
+    assert_eq!(api.times_asked(Side::Baseline, "GET /health"), 9);
+
+    // A candidate that varies where the baseline never does is still the change it is, and
+    // the budget is what it says: eighteen answers of the baseline, six of the candidate.
+    let api = Script::new(|side, _, nth| {
+        let rank = if side == Side::Baseline { 1 } else { 100 + nth };
+        (200, json!({"rank": format!("r{rank}"), "status": "ok"}))
+    });
+    let report = compare(&config(QUIET), &read("/quote"), &api).await;
+    assert_eq!(verdict(&report.scenarios[0]), "changed");
+    assert_eq!(marks(&report), ["$.rank candidate_varies"]);
+    assert_eq!(api.times_asked(Side::Candidate, "GET /quote"), 6);
+    assert_eq!(api.times_asked(Side::Baseline, "GET /quote"), 18);
+}
+
 /// F39 — an environment that limits the rate of a replay, or is unavailable for it, has not
 /// shown that its answer varies. The look could not be made, and the report says so; the
 /// difference is left as it was found.
