@@ -1259,6 +1259,16 @@ async fn a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors() {
         )
     );
 
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.contains("both environments answered every request") && w.contains("404 Not Found") && w.contains("base_path")),
+        "a wall of the same 404 from both says where to look: {:?}",
+        report.policy.warnings
+    );
+
     // Edge cases whose validity the description does not settle.
     let unsettled: Vec<Scenario> = generated(document, &config(""))
         .into_iter()

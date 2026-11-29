@@ -354,6 +354,7 @@ pub async fn run<T: Transport>(
         policy.verdict = crate::report::Verdict::Fail;
     }
     policy.warnings.extend(not_reached_warnings(&seen.not_reached, scenarios.len()));
+    policy.warnings.extend(same_answer_from_both(&seen));
     for rule in applied_rules.iter().filter(|r| r.applied == 0) {
         policy.warnings.push(format!(
             "approved rule {} ({} at `{}`{}) decided nothing in this run; the operation or the location it names may no longer exist (`parity rules remove {}`)",
@@ -529,6 +530,25 @@ fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> O
             1 => "1 scenario was".to_string(),
             n => format!("{n} scenarios were"),
         }
+    ))
+}
+
+/// Both environments answered every request of the scenarios with one and the same "not
+/// found" or web page, across at least two addresses. No scenario is reclassified for it (each
+/// already says what it matched on, and such a run is not a pass); the run says what to check.
+fn same_answer_from_both(seen: &Seen) -> Option<String> {
+    let uniform =
+        |side: &SideSeen| side.answers >= 2 && side.addresses.len() >= 2 && side.signatures.len() == 1 && side.only_not_found_or_page;
+    if !seen.sides.iter().all(uniform) {
+        return None;
+    }
+    let (status, kind, bytes) = seen.sides[0].first.clone()?;
+    Some(format!(
+        "both environments answered every request ({} requests to {} different addresses) with one and the same response ({}{}, {bytes} bytes in the baseline): the requests are probably not reaching the API. Check the environment URLs and `base_path` on the source",
+        seen.sides[0].answers,
+        seen.sides[0].addresses.len(),
+        diff::status_label(status),
+        if kind.is_empty() { String::new() } else { format!(", `{kind}`") }
     ))
 }
 
