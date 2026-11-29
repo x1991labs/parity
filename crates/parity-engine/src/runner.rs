@@ -982,7 +982,7 @@ impl ClockEvidence {
         );
         if self.in_run > 0 {
             text.push_str(&format!(
-                " For {}, each value lies between the start of this run and its own answer on the clock of the server that gave it: each environment took it from its own clock during the run, so the two agree only by coincidence.",
+                " For {}, each value lies between the start of this run and its own answer on the clock of the server that gave it: it was taken from a clock during the run, and two environments that each take their own agree only by coincidence.",
                 of(self.in_run)
             ));
         }
@@ -2590,7 +2590,7 @@ async fn execute_step<T: Transport>(
 
     // 2. Send both, concurrently, noting how long the run had been going when the requests
     //    left and when each answer had arrived.
-    let sent = ctx.pace.began.elapsed();
+    let sent_at = ctx.pace.began.elapsed();
     let ((raw_b, arrived_b), (raw_c, arrived_c)) = tokio::join!(
         async {
             (
@@ -2808,12 +2808,25 @@ async fn execute_step<T: Transport>(
 
     // 5. Compare.
     if step.compare {
-        // The span of this run on each environment's own clock, as its answer shows it.
-        let spans = (
-            ctx.pace.span(&observed_b, sent, arrived_b),
-            ctx.pace.span(&observed_c, sent, arrived_c),
-        );
-        let (mut differences, normalized) = diff::compare_in_run(&observed_b, &observed_c, rules, corr, Some(spans));
+        // What the run knows about the two answers: its span on each environment's own
+        // clock, as the answer shows it, and what each request carried.
+        let sent = |prepared: &PreparedRequest| {
+            format!(
+                "{}\n{}\n{}",
+                prepared.url,
+                percent_encoding::percent_decode_str(&prepared.url).decode_utf8_lossy(),
+                prepared.body.as_deref().map(String::from_utf8_lossy).unwrap_or_default()
+            )
+        };
+        let (sent_b, sent_c) = (sent(&built_b.prepared), sent(&built_c.prepared));
+        let in_run = diff::InRun {
+            spans: (
+                ctx.pace.span(&observed_b, sent_at, arrived_b),
+                ctx.pace.span(&observed_c, sent_at, arrived_c),
+            ),
+            sent: (&sent_b, &sent_c),
+        };
+        let (mut differences, normalized) = diff::compare_in_run(&observed_b, &observed_c, rules, corr, Some(in_run));
         if !normalized.is_empty() {
             result.normalized = Some(normalized);
         }

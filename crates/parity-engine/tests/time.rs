@@ -30,6 +30,8 @@ struct Asked<'a> {
     side: Side,
     method: &'a str,
     path: &'a str,
+    /// The body of the request, as text.
+    sent: &'a str,
     now: OffsetDateTime,
 }
 
@@ -117,6 +119,7 @@ impl Transport for Api {
             side,
             method: &request.method,
             path: &path,
+            sent: &request.body.as_deref().map(String::from_utf8_lossy).unwrap_or_default(),
             now,
         });
         let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
@@ -519,6 +522,42 @@ async fn recorded_before_the_run(form: Form, age: i64, apart: bool) {
                     assert!(report.suggestions.is_empty(), "{form:?} {age} s old: {:?}", proposals(&report));
                 }
             }
+        }
+    }
+}
+
+/// F02 — a time the request itself carried is not a reading of the server's clock, although
+/// it lies within the run: the run's own `{{$now}}`, sent in the body or in the address and
+/// repeated by both answers under the member it was sent as, is a match.
+#[tokio::test]
+async fn f02_a_time_the_request_carried_is_not_the_servers_clock() {
+    let scenarios = workflows(
+        "name: schedule\nsteps:\n  - request: { method: POST, path: /events, body: { title: launch, at: \"{{$now}}\" } }\n  - request: { path: /events, query: { at: \"{{$now}}\" } }\n",
+    );
+    for stamped in [false, true] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let at = match asked.method {
+                "POST" => serde_json::from_str::<Value>(asked.sent).unwrap()["at"].clone(),
+                _ => json!(asked.path.split("at=").nth(1).unwrap_or_default().replace("%3A", ":")),
+            };
+            let mut event = json!({"id": 7, "title": "launch", "at": at});
+            if stamped {
+                event["created_at"] = Form::Rfc3339Seconds.stamp(asked, false);
+            }
+            (200, event)
+        });
+        let report = compare(&config(""), &scenarios, &api).await;
+        if stamped {
+            // Beside it, the server's own clock is still recognised as one.
+            assert_eq!(verdicts(&report), ["inconclusive:rule_needed"]);
+            assert!(
+                unsettled(&report).iter().all(|d| d == "$.created_at clock"),
+                "{:?}",
+                unsettled(&report)
+            );
+        } else {
+            assert_eq!(verdicts(&report), ["unchanged"], "{:?}", unsettled(&report));
+            assert!(report.suggestions.is_empty(), "{:?}", proposals(&report));
         }
     }
 }
@@ -1046,7 +1085,7 @@ async fn f23_a_write_that_was_sent_once_is_not_said_to_have_been_asked_again() {
     );
     assert!(!text.contains("gave the same value") && !text.contains("every time"), "{text}");
     // What was observed: each value is a reading of its own server's clock made in this run.
-    assert!(text.contains("took it from its own clock during the run"), "{text}");
+    assert!(text.contains("it was taken from a clock during the run"), "{text}");
 }
 
 /// F23 — the same write with `execution.replay_mutating`: it was sent again, and the value
