@@ -3331,6 +3331,64 @@ mod tests {
         assert_eq!(apart(&json!(1795951736), &json!("1795951736"), Some("updated_at")), None);
     }
 
+    /// F02 — a text is split into the times in it and the rest, whatever else it holds.
+    #[test]
+    fn a_text_is_split_into_the_times_in_it_and_the_rest() {
+        let split = |text: &str| -> Vec<String> {
+            pieces(text)
+                .into_iter()
+                .map(|(time, piece)| format!("{}{piece}", if time { "T:" } else { "" }))
+                .collect()
+        };
+        assert_eq!(split("W/\"1795951736123\""), ["W/\"", "T:1795951736123", "\""]);
+        assert_eq!(split("req-1795951736"), ["req-", "T:1795951736"]);
+        assert_eq!(
+            split("généré 2026-11-28T23:22:26.120Z à Paris"),
+            ["généré ", "T:2026-11-28T23:22:26.120Z", " à Paris"]
+        );
+        assert_eq!(split("2026-11-28 23:22:26+02:00;x"), ["T:2026-11-28 23:22:26+02:00", ";x"]);
+        assert_eq!(
+            split("2026-11-28 23:22:26 and 2026-11-28T23:22:27-0500"),
+            ["T:2026-11-28 23:22:26", " and ", "T:2026-11-28T23:22:27-0500"]
+        );
+        assert_eq!(split("日本1795951736語"), ["日本", "T:1795951736", "語"]);
+        // Fewer than ten digits, or a date and time cut short, are text.
+        assert_eq!(split("v12 build 345"), ["v12 build 345"]);
+        assert_eq!(split("2026-11-28T23:22:2"), ["2026-11-28T23:22:2"]);
+        assert_eq!(split("2026-11-28T23:22:26."), ["T:2026-11-28T23:22:26", "."]);
+        assert!(split("").is_empty());
+        assert_eq!(split("é"), ["é"]);
+    }
+
+    /// F02 — two texts that are the same but for times in them that lie within the run.
+    #[test]
+    fn times_inside_two_texts_are_read_only_where_the_rest_is_the_same() {
+        let began = time::OffsetDateTime::now_utc();
+        // The answer arrived five seconds into the run.
+        let span = RunSpan::of(None, began, std::time::Duration::from_secs(1), std::time::Duration::from_secs(5));
+        let now = (began + time::Duration::milliseconds(500)).unix_timestamp();
+        let gap = |x: &str, y: &str| within_text(x, y, (span, span));
+        assert_eq!(gap(&format!("W/\"{now}\""), &format!("W/\"{now}\"")), Some(0.0));
+        assert_eq!(gap(&format!("req-{now}"), &format!("req-{}", now + 1)), Some(1.0));
+        // Seconds with a fraction: the fraction belongs to the reading.
+        assert_eq!(gap(&format!("t={now}.250;a"), &format!("t={now}.750;a")), Some(0.0));
+        // Anything else that differs, and there is no reading to speak of.
+        assert_eq!(gap(&format!("req-{now}"), &format!("job-{now}")), None);
+        assert_eq!(gap(&format!("req-{now}-7"), &format!("req-{now}-8")), None);
+        assert_eq!(gap(&format!("req-{now}"), &format!("req-{now}x")), None);
+        assert_eq!(gap(&format!("t={now}.250;a"), &format!("t={now}.750;b")), None);
+        // Digits that are not a time of this run are text: equal, they are no reading.
+        assert_eq!(gap("order-1234567890123", "order-1234567890123"), None);
+        assert_eq!(gap("order-1234567890123", "order-1234567890124"), None);
+        assert_eq!(gap(&format!("req-{}", now - 86_400), &format!("req-{}", now - 86_400)), None);
+        // A time of this run beside digits that are equal on both sides.
+        assert_eq!(
+            gap(&format!("1234567890123/{now}"), &format!("1234567890123/{}", now + 2)),
+            Some(2.0)
+        );
+        assert_eq!(gap("", ""), None);
+    }
+
     /// F83 — which numbers are kept as written, and when two of them are the same number.
     #[test]
     fn numbers_beyond_a_float_are_kept_as_written() {
