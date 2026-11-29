@@ -454,7 +454,12 @@ export function driftLines(row) {
     if ((drift.drift ?? 0) > 6) lines.push(`  - and ${drift.drift - Math.min(6, (drift.examples ?? []).length)} more that drifted, in the results`);
     // Every one of them, as the amendment asks: these are not explained by anything the rig saw.
     for (const s of drift.unexplained ?? []) {
-      const why = s.reads_it_depends_on === 0 ? 'the rig could read nothing it depends on' : `the rig saw no change at the ${s.reads_it_depends_on} reads it depends on between runs ${s.no_state_change_seen.map((t) => t.between_runs.join(' and ')).join('; ')}`;
+      const missing = s.no_state_change_seen.filter((t) => t.missing_outcome_between_runs).map((t) => t.between_runs.join(' and '));
+      const observed = s.no_state_change_seen.filter((t) => !t.missing_outcome_between_runs).map((t) => t.between_runs.join(' and '));
+      const why = [
+        missing.length > 0 && `intervening reports omitted the scenario between runs ${missing.join('; ')}`,
+        observed.length > 0 && (s.reads_it_depends_on === 0 ? 'the rig could read nothing it depends on' : `the rig saw no change at the ${s.reads_it_depends_on} reads it depends on between runs ${observed.join('; ')}`),
+      ].filter(Boolean).join('; ');
       lines.push(`  - UNEXPLAINED WITHOUT RESET: ${s.id}${s.operation ? ` (${s.operation})` : ''}: ${s.outcomes_in_order.join(', then ')}; ${why}${s.steady_in_the_block_h4_counts ? '' : ' [differs in the runs H4 counts too]'}${s.differences_at?.length ? `; differences reported at: ${s.differences_at.slice(0, 4).join('; ')}` : ''}`);
     }
     // Where nothing was restored for the runs H4 counts either, what it counts may be this.

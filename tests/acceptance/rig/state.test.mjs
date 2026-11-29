@@ -363,6 +363,28 @@ test('drift is a scenario whose outcome changed between two runs between which t
   assert.deepEqual([bare.state_reset_taken_out, bare.drift, bare.unexplained_without_reset], [false, 2, 3]);
 });
 
+test('drift uses the actual run numbers and leaves gaps in a scenario’s outcomes unexplained', () => {
+  const runs = [
+    { outcomes: { gap: 'unchanged' } },
+    { outcomes: { late: 'unchanged', aligned: 'unchanged' } },
+    { outcomes: { gap: 'changed', late: 'changed', aligned: 'changed' } },
+  ].map((run) => ({ seconds: 0, ...run }));
+  const ids = ['gap', 'late', 'aligned'];
+  const drift = driftOf({
+    runs, first: firstOf(ids), places: [{}, {}, {}], restored: runs, reset: true,
+    depends: { gap: ['baseline /notes'], late: ['baseline /notes'], aligned: ['candidate /notes'] },
+    changes: seen({ 'baseline /notes': ['$.items'] }, { 'candidate /notes': ['$.items'] }, {}),
+  });
+  assert.deepEqual(drift.drift_scenarios, ['aligned']);
+  assert.equal(drift.scenarios_differing, drift.by_the_rule_of_h4);
+  assert.deepEqual(drift.examples[0].state_changed[0].between_runs, [2, 3]);
+  assert.deepEqual(drift.unexplained.map((entry) => [entry.id, entry.no_state_change_seen[0]]), [
+    ['gap', { between_runs: [1, 3], outcomes: ['unchanged', 'changed'], missing_outcome_between_runs: true }],
+    ['late', { between_runs: [2, 3], outcomes: ['unchanged', 'changed'] }],
+  ]);
+  assert.match(driftLines({ state_drift: drift }).join('\n'), /intervening reports omitted the scenario between runs 1 and 3/);
+});
+
 // ───────────────────────────── what is said of it, and of what was not measured ─────────────────────────────
 
 const completed = () => clone(saved.applications).filter((a) => !a.error);

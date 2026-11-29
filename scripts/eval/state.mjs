@@ -98,12 +98,12 @@ export function withoutReset(dir, reset) {
   return () => writeFileSync(file, text);
 }
 
-/** For each scenario, the outcomes it had over the runs, in the order of the runs. `runs` as `runOf` gives them. */
+/** For each scenario, the outcomes it reported and the zero-based indexes of those runs. */
 function outcomesByScenario(runs) {
   const by = new Map();
-  for (const run of runs) for (const [id, outcome] of Object.entries(run.outcomes)) {
+  for (const [index, run] of runs.entries()) for (const [id, outcome] of Object.entries(run.outcomes)) {
     if (!by.has(id)) by.set(id, []);
-    by.get(id).push(outcome);
+    by.get(id).push({ index, outcome });
   }
   return by;
 }
@@ -115,7 +115,7 @@ function outcomesByScenario(runs) {
 export function unstableIn(runs) {
   const out = new Set();
   for (const [id, outcomes] of outcomesByScenario(runs)) {
-    const set = new Set(outcomes);
+    const set = new Set(outcomes.map(({ outcome }) => outcome));
     if (set.size < 2) continue;
     if ([...set].filter((outcome) => outcome !== 'inconclusive:nondeterministic').length > 1) out.add(id);
   }
@@ -296,6 +296,25 @@ export function stateChange(before, after, volatile = new Set()) {
   return [...differing(x, y, '$', new Set())].slice(0, 6);
 }
 
+/** A reset can be verified only when each planned state read succeeded in both snapshots. */
+export function compareStateReadings(before, after, volatile = new Map()) {
+  const reads = new Set([...before.keys(), ...after.keys()]);
+  const changed = [];
+  const unobserved = [];
+  for (const read of reads) {
+    const initial = before.get(read);
+    const current = after.get(read);
+    if (!initial || !current || initial.failed || current.failed) {
+      unobserved.push({ read, before: initial?.failed ?? (initial ? null : 'missing'), after: current?.failed ?? (current ? null : 'missing') });
+      continue;
+    }
+    const places = stateChange(initial, current, volatile.get(read));
+    if (places.length > 0) changed.push({ read, places });
+  }
+  const complete = reads.size > 0 && unobserved.length === 0;
+  return { reads: reads.size, changed, unobserved, complete, equivalent: complete && changed.length === 0 };
+}
+
 /**
  * What three readings of everything, made one after the other with nothing between them,
  * show of each read (the readings are Maps from a read to what `read` gave):
@@ -384,17 +403,23 @@ export function driftOf({ runs, first, places, restored, reset, started = null, 
     const changed = [];
     const unseen = [];
     for (let j = 1; j < list.length; j++) {
-      if (list[j] === list[j - 1]) continue;
-      const at = mine.filter((read) => (changes[j - 1]?.get(read) ?? []).length > 0).map((read) => ({ read, places: changes[j - 1].get(read) }));
-      if (at.length > 0) changed.push({ between_runs: [j, j + 1], outcomes: [list[j - 1], list[j]], at: at.slice(0, 8) });
-      else unseen.push({ between_runs: [j, j + 1], outcomes: [list[j - 1], list[j]] });
+      const [before, after] = [list[j - 1], list[j]];
+      if (before.outcome === after.outcome) continue;
+      const transition = { between_runs: [before.index + 1, after.index + 1], outcomes: [before.outcome, after.outcome] };
+      if (after.index !== before.index + 1) {
+        unseen.push({ ...transition, missing_outcome_between_runs: true });
+        continue;
+      }
+      const at = mine.filter((read) => (changes[before.index]?.get(read) ?? []).length > 0).map((read) => ({ read, places: changes[before.index].get(read) }));
+      if (at.length > 0) changed.push({ ...transition, at: at.slice(0, 8) });
+      else unseen.push(transition);
     }
     return {
       id,
       operation: seen[0]?.operation ?? null,
       cause: unseen.length === 0 && changed.length > 0 ? DRIFT : UNEXPLAINED,
       // Run after run, as a user who ran the comparison again and again would see it.
-      outcomes_in_order: inOrder(list),
+      outcomes_in_order: inOrder(list.map(({ outcome }) => outcome)),
       // Where the runs that reported differences reported them.
       differences_at: [...new Set(seen.flatMap((s) => s.differences))].slice(0, 12),
       // What the rig read itself, and between which runs it was not the same.
