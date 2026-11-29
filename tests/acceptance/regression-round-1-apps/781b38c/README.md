@@ -81,6 +81,49 @@ The comparison with round 1, measure by measure and fault by fault, is `../COMPA
 
 "Met" and "not met" above are the rig's arithmetic on applications the engine was developed against. They say what changed since round 1 on these five; they are not an acceptance result. Two of the rig's own summary lines need reading with care: S3 "met on 0 of 5" counts an application only when at least 25 faults were injected on it, and none reached 25 (22 to 24 of 30 draws had something to act on, as in round 1), so Grocy, CTFd and Traccar, at 22 of 24, 22 of 22 and 23 of 23, are not counted; and H1 stays "no" on volume alone (116 of the 150 faults the criterion requires), with no fault concealed.
 
+## What moved since round 1, and how it is known
+
+The comparison is exact where it matters: both runs generated the same 819 scenarios, reached the
+same routes, and were given the same 150 fault draws (`../COMPARISON.md` rebuilds the draws from
+the seed and checks them against each run's own counts), of which the same 116 had something to
+act on. A fault with a different outcome is therefore the engine's doing, not a different sample.
+
+**Scenario by scenario**, first report of each block: 56 scenarios that round 1 reported as
+changed between identical copies are no longer reported as changed, and 12 that round 1 counted
+as unchanged are no longer counted. No scenario moved towards "changed", and no scenario
+unchanged on a success moved at all.
+
+| Application | Moved (default configuration) | After accepting the proposed rules |
+|---|---|---|
+| Mailpit | 10 of 68: changed → inconclusive (identifiers differ and nothing pairs them) | the same 10 stay inconclusive |
+| Grocy | 43 of 282: changed → inconclusive (42 for a time that needs a rule, each with a `clock` proposal; 1 for an unpaired identifier) | the 42 are unchanged on a success; the 1 stays inconclusive |
+| CTFd | 12 of 446: unchanged on an error → inconclusive ("lists nothing in either environment, so there is no item to read"; the request is no longer sent) | the same |
+| Traccar | none of 12 | none |
+| Planka | 3 of 11: changed → inconclusive (a request that names a resource by the baseline's own identifier is not sent) | the same |
+
+**Improvements**
+
+- Identical copies reported as changed, before any rule: 66 of 819 → 10 of 819 (Mailpit 11 → 1 of 68, Grocy 44 → 1 of 282, CTFd 5 → 5 of 446, Traccar 0 → 0 of 12, Planka 6 → 3 of 11).
+- Faults detected in the default configuration: 77 → 89 of 116. All 12 are on Grocy (10 → 22 of 24): the same 12 faults that round 1 lost in scenarios which reported a change anyway (masked) are detected, because those scenarios no longer report a change between identical copies. Faults masked: 25 → 9.
+- Faults concealed after accepting the proposed rules: 4 → 0 of 116. The four are draws 2, 8, 15 and 20 on CTFd's `GET /api/v1/scoreboard/top/{count}`; round 1 had accepted a `volatile` rule for the whole answer there, and this engine proposes no such rule (rules accepted on CTFd: 9, three of them `volatile` at `$` → 6, all `clock`). Detected after accepting rules: 77 → 93 of 116.
+- Faults planted at and beside rules, concealed: 17 of 68 → 0 of 80.
+- Runs with rejected credentials stopped within six requests: 5 of 9 → 9 of 9 (Traccar and Planka, 0 of 2 each → 2 of 2 each). Runs with working credentials stopped: 0 of 200 in both.
+- Grocy after accepting rules: unchanged on a success 99 → 141 of 282.
+
+**The price, and what did not move**
+
+- Inconclusive scenarios in the first run: 25 → 93 of 819 (Mailpit 0 → 10, Grocy 2 → 45, CTFd 20 → 32, Traccar 0 → 0, Planka 3 → 6). After accepting everything proposed: 10 → 36 of 819 (Mailpit 10, Grocy 2, CTFd 19, Planka 5).
+- Rules a person is asked to review: 20 → 36 proposed in the first run (Grocy 1 → 20), 20 → 39 accepted in all; Planka now needs two accept commands (9 rules, then 3 more that only appear after the first nine are in force).
+- Four Mailpit faults moved from masked to inconclusive, not to detected (draws 9, 21, 24 and 27, all on `GET /api/v1/messages`): Mailpit stays at 12 of 23 detected, and the seven faults on `GET /api/v1/info` are still masked by the one scenario that still reports a change there. Planka is unchanged at 10 of 24 (14 inconclusive), and 14 of 24 after rules.
+- Identical runs still reporting a change after accepting the proposed rules: 80 of 100 in both runs, on the same four applications. What still reports a change has no proposal: Mailpit 1 scenario (`$.Database`, a path, and `$.RuntimeStats.Memory`), Grocy 1 (`$.url`, a calendar link holding a secret of the installation), CTFd 5 (three on `$.data[24].value` of the configuration, a number of seconds two apart; two on `$.data.value`, an issued token), Planka 3 (cards requested by the baseline's identifier, 200 against 404).
+- Unchanged: scenarios generated (819), read operations answered successfully (73 of 132 on the three applications that serve a description), commands and hand-written lines (14 and 40 over the five), scenarios unchanged on success against the stand-in candidate (0 of 1638), wrong pairs (0; pairs that could be judged 3 → 4 of 51), credentials in outputs (0 of 16 in 64).
+
+**Within noise, or not attributable**
+
+- Run times. Every median is higher (0.05 → 0.10 s, 3.26 → 3.90 s, 2.62 → 5.33 s, 0.10 → 0.24 s, 0.17 → 1.37 s). The load was 13 to 29 on ten cores and round 1's is not recorded; the same binary took 3.34 s and 12.67 s for one comparison of CTFd six minutes apart (below). Nothing here separates the engine from the machine. Peak memory moved by at most 0.7 MB (13.1 to 27.7 MB).
+- Scenarios that alternated only with "inconclusive: varies" across the 20 identical runs: 1 → 6 (Grocy 1 → 5, Traccar 0 → 1). The rig keeps their number and not their names, so which they are, and whether the engine or the load moved them, cannot be told from the results. None counts against H4 as the rig computes it (0 of 1638 in both runs).
+- Grocy's external barcode lookup: reported as changed in one of two separately started first runs (below). The rig's block did not see it.
+
 ## Onboarding, measured
 
 Measured twice with this binary, at 05:46 and at 05:52 UTC, each time on freshly started and

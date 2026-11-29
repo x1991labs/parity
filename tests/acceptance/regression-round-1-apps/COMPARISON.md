@@ -223,6 +223,23 @@ Settings: round 1 (95de69f): 20 identical runs, 30 fault draws, seed 7; 781b38c:
 | S5 | NOT met: met on 4 of 6 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines | NOT met: met on 4 of 5 applications. mailpit: 3 commands, 4 lines; grocy: 3 commands, 4 lines; ctfd: 2 commands, 5 lines; traccar: 3 commands, 14 lines; planka: 3 commands, 13 lines |
 | S6 | met: met on 5 of 6 applications. mailpit: 0.05 s, 17.2 MB; grocy: 3.26 s, 23.4 MB; ctfd: 2.62 s, 27.8 MB; traccar: 0.1 s, 13 MB; planka: 0.17 s, 13.8 MB | met: met on 5 of 5 applications. mailpit: 0.1 s, 17.8 MB; grocy: 3.9 s, 23.7 MB; ctfd: 5.33 s, 27.7 MB; traccar: 0.24 s, 13.1 MB; planka: 1.37 s, 13.1 MB |
 
+## Scenario by scenario
+
+How the outcome of each scenario moved from the first column to each later one, in the first report of each block of identical runs. A scenario not listed has the same outcome in both.
+
+| Application | Block | From → to | Scenarios |
+|---|---|---|---|
+| mailpit | default | round 1 (95de69f) → 781b38c | 10: changed → inconclusive: identity_unresolved (of 68) |
+| mailpit | rules accepted | round 1 (95de69f) → 781b38c | 10: changed → inconclusive: identity_unresolved (of 68) |
+| grocy | default | round 1 (95de69f) → 781b38c | 42: changed → inconclusive: rule_needed; 1: changed → inconclusive: identity_unresolved (of 282) |
+| grocy | rules accepted | round 1 (95de69f) → 781b38c | 42: changed → unchanged (on success); 1: changed → inconclusive: identity_unresolved (of 282) |
+| ctfd | default | round 1 (95de69f) → 781b38c | 6: unchanged (on an error: unexpected_error) → inconclusive: prerequisite_missing; 6: unchanged (on an error: unsettled_error) → inconclusive: prerequisite_missing (of 446) |
+| ctfd | rules accepted | round 1 (95de69f) → 781b38c | 6: unchanged (on an error: unexpected_error) → inconclusive: prerequisite_missing; 6: unchanged (on an error: unsettled_error) → inconclusive: prerequisite_missing (of 446) |
+| traccar | default | round 1 (95de69f) → 781b38c | none moved (of 12) |
+| traccar | rules accepted | round 1 (95de69f) → 781b38c | none moved (of 12) |
+| planka | default | round 1 (95de69f) → 781b38c | 3: changed → inconclusive: identity_unresolved (of 11) |
+| planka | rules accepted | round 1 (95de69f) → 781b38c | 3: changed → inconclusive: identity_unresolved (of 11) |
+
 ## Fault by fault
 
 Each outcome is the rig's: detected, inconclusive, masked (reported as changed only by a scenario that reports a change between identical copies too) or concealed. The reasons are read from the first report of the block concerned, which is the report the rig keeps; the reports of the fault runs themselves are not kept.

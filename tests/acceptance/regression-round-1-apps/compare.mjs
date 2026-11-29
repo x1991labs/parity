@@ -108,6 +108,45 @@ for (const id of columns[0].results.criteria.map((c) => c.id)) {
   console.log(`| ${id} | ${columns.map((c) => { const x = c.results.criteria.find((k) => k.id === id); return x ? `${x.met ? 'met' : 'NOT met'}: ${x.detail}` : 'n/a'; }).join(' | ')} |`);
 }
 
+// ───────────────────────────── scenario by scenario ─────────────────────────────
+
+// Scenarios are matched by their identifier; an identifier an installation generated (a run of
+// 15 or more digits in a hand-written request) is replaced by a placeholder, and scenarios that
+// then share a name are matched in order.
+const outcomeOf = (s) => `${s.outcome}${s.reason_code ? `: ${s.reason_code}` : ''}${s.outcome === 'unchanged' ? ` (${s.matched === 'success' ? 'on success' : `on an error: ${s.matched}`})` : ''}`;
+function keyed(report) {
+  const seen = {};
+  const map = new Map();
+  for (const s of report.scenarios) {
+    const base = s.id.replace(/\d{15,}/g, '{id}');
+    seen[base] = (seen[base] ?? 0) + 1;
+    map.set(`${base}#${seen[base]}`, s);
+  }
+  return map;
+}
+console.log('\n## Scenario by scenario\n');
+console.log('How the outcome of each scenario moved from the first column to each later one, in the first report of each block of identical runs. A scenario not listed has the same outcome in both.\n');
+console.log('| Application | Block | From → to | Scenarios |');
+console.log('|---|---|---|---|');
+for (const name of names) for (const [block, title] of [['default', 'default'], ['with-rules', 'rules accepted']]) {
+  const first = firstReport(columns[0], name, block);
+  for (const c of columns.slice(1)) {
+    const later = firstReport(c, name, block);
+    if (!first || !later) { console.log(`| ${name} | ${title} | ${columns[0].label} → ${c.label} | no kept report |`); continue; }
+    const [a, b] = [keyed(first), keyed(later)];
+    const moves = {};
+    let unmatched = 0;
+    for (const [key, s] of b) {
+      const o = a.get(key);
+      if (!o) { unmatched += 1; continue; }
+      if (outcomeOf(o) !== outcomeOf(s)) moves[`${outcomeOf(o)} → ${outcomeOf(s)}`] = (moves[`${outcomeOf(o)} → ${outcomeOf(s)}`] ?? 0) + 1;
+    }
+    const gone = [...a.keys()].filter((k) => !b.has(k)).length;
+    const text = Object.entries(moves).map(([k, v]) => `${v}: ${k}`).join('; ') || 'none moved';
+    console.log(`| ${name} | ${title} | ${columns[0].label} → ${c.label} | ${text} (of ${b.size}${unmatched || gone ? `; ${unmatched} scenarios only in the later run, ${gone} only in the first` : ''}) |`);
+  }
+}
+
 // ───────────────────────────── fault by fault ─────────────────────────────
 
 const pathOf = (url) => new URL(url ?? 'http://x/').pathname;
