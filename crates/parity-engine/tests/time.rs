@@ -2283,3 +2283,90 @@ async fn f83_numbers_beyond_a_float_are_compared_where_they_are_and_within_a_tol
         assert_eq!(verdicts(&report), [expected], "{baseline} / {candidate} with {extra:?}");
     }
 }
+
+// ───────────────────────────── F02: what one answer cannot tell ─────────────────────────────
+
+/// F02 — the limit of this fix, stated and pinned. A scenario that writes is sent once (unless
+/// `execution.replay_mutating` says otherwise), so there is no second answer to tell these
+/// apart, and each is judged on the one pair of answers:
+///
+/// 1. A time recorded in the few seconds before the run began lies within the run as a `Date`
+///    header places it, and is reported as a time taken during the run would be: unsettled.
+///    The same value a few seconds older is a match. (A read is asked again, which settles it:
+///    `f02_a_time_recorded_just_before_the_run_is_a_stored_value_however_shortly_before`.)
+/// 2. A time worked out from the clock that is not the time of the request (an expiry an hour
+///    ahead) lies outside the run: equal readings are a match, readings a tick apart are
+///    unsettled with a rule proposed.
+///
+/// Whoever closes one of these changes this test.
+#[tokio::test]
+async fn f02_what_the_one_answer_to_a_write_cannot_tell() {
+    let write = scenarios_for(Shape::Write);
+    // 1. The answer to a write repeats a time recorded before the run, the same on both sides:
+    //    at the start of the second the request is answered in (so within the second before
+    //    the run began, and within the run as the `Date` header places it), and six seconds
+    //    earlier.
+    for (before, expected) in [(0, "inconclusive:rule_needed"), (6, "unchanged")] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let recorded = asked.now.replace_nanosecond(0).unwrap() - time::Duration::seconds(before);
+            (
+                201,
+                json!({"id": 7, "text": "note", "archived_at": Form::Rfc3339Millis.write(recorded)}),
+            )
+        });
+        let report = compare(&config(""), &write, &api).await;
+        assert_eq!(verdicts(&report), [expected], "recorded {before} s before the second of the answer");
+        if before == 0 {
+            // What is said of it is what was observed, and that it was not asked again.
+            let text = evidence(&report);
+            assert!(
+                text.contains("a time recorded in the few seconds before the run began looks like this too"),
+                "{text}"
+            );
+            assert!(text.contains("was not asked again"), "{text}");
+        }
+    }
+    // 2. An expiry an hour after the request.
+    for (tick_apart, expected, proposed) in [(false, "unchanged", 0), (true, "inconclusive:rule_needed", 1)] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let behind = tick_apart && asked.side == Side::Baseline;
+            let now = if behind {
+                asked.now - time::Duration::MILLISECOND
+            } else {
+                asked.now
+            };
+            (
+                201,
+                json!({"id": 7, "token": "abc", "expires_at": Form::Rfc3339Millis.write(now + time::Duration::hours(1))}),
+            )
+        });
+        let report = compare(&config(""), &write, &api).await;
+        assert_eq!(verdicts(&report), [expected], "tick apart {tick_apart}");
+        assert_eq!(report.suggestions.len(), proposed, "tick apart {tick_apart}");
+    }
+    // The same expiry in the answer to a read is asked for again. A tick apart, it is seen to
+    // move and is called varying; equal, it is called varying too unless the second answer
+    // fell in the same millisecond as the first, and then it is a match: the one alternation
+    // the evaluation allows (varying against one other outcome).
+    for tick_apart in [false, true] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let behind = tick_apart && asked.side == Side::Baseline;
+            let now = if behind {
+                asked.now - time::Duration::MILLISECOND
+            } else {
+                asked.now
+            };
+            (
+                200,
+                json!({"token": "abc", "expires_at": Form::Rfc3339Millis.write(now + time::Duration::hours(1))}),
+            )
+        });
+        let seen = verdicts(&compare(&config(""), &read("/token"), &api).await);
+        let allowed: &[&str] = if tick_apart {
+            &["inconclusive:nondeterministic"]
+        } else {
+            &["inconclusive:nondeterministic", "unchanged"]
+        };
+        assert!(allowed.contains(&seen[0].as_str()), "tick apart {tick_apart}: {seen:?}");
+    }
+}
