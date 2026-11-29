@@ -2772,6 +2772,7 @@ fn created_uses(request: &crate::scenario::RequestSpec) -> diff::Uses {
     let mut uses = diff::Uses::default();
     let address = request.path.split(['?', '#']).next().unwrap_or_default();
     uses.addressed = address.split('/').filter_map(sole_variable).collect();
+    uses.target = address.trim_end_matches('/').rsplit('/').next().and_then(sole_variable);
     crate::template::references(&request.path, &mut uses.all);
     for (name, value) in &request.query {
         members(value, Some(name), &mut uses.sent);

@@ -857,6 +857,44 @@ async fn a_write_that_creates_nothing_pairs_nothing() {
     }
 }
 
+/// F01 — an environment is held to the identifier it issued, whatever is known about the
+/// two environments' identifiers. Declared independent, they would leave any two identifiers
+/// that differ unresolved; an update answered with another row's identifier is still a
+/// change, because the candidate was asked for one resource and answered with another.
+#[tokio::test]
+async fn an_answer_under_another_identifier_is_a_change_between_independent_environments() {
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://127.0.0.1:1\" }\n  candidate: { url: \"http://127.0.0.1:2\" }\nidentity: { environments: independent }\n";
+    let config = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    for (candidate, expected) in [
+        (SAME.first(500), "unchanged"),
+        (SAME.first(500).bug(Bug::PutAnswersAnotherRow), "changed"),
+    ] {
+        let app = App::new(SAME, candidate);
+        let scenarios: Vec<Scenario> = generated(DESCRIPTION)
+            .into_iter()
+            .filter(|s| s.name == "PUT /things/{id} · valid request")
+            .collect();
+        let report: Report = run(
+            &config,
+            &scenarios,
+            &app,
+            &RunOptions::default(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        let report = serde_json::to_value(&report).unwrap();
+        let valid = named(&report, "PUT /things/{id} · valid request");
+        assert_eq!(outcome(valid), expected, "{}", summary(&[valid]));
+        if expected == "changed" {
+            assert_eq!(differences(valid), ["request value_changed $.id"]);
+            let message = valid["steps"][1]["differences"][0]["message"].as_str().unwrap();
+            assert!(message.contains("the candidate was asked"), "{message}");
+        }
+    }
+}
+
 /// F01 — a key the caller chose is not an identifier either environment created. The answer
 /// is compared with it: a candidate that stores `new-checkout` as `NEW-CHECKOUT` has changed.
 #[tokio::test]

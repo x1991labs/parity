@@ -241,6 +241,9 @@ pub struct Correlation {
 pub struct Uses {
     /// Variables that are a whole segment of the address: `/orders/{{order_id}}/items`.
     pub addressed: Vec<String>,
+    /// The variable that is the last segment of the address, when one is: the request is
+    /// addressed to that resource itself (`/orders/{{order_id}}`).
+    pub target: Option<String>,
     /// Members of the body, and query parameters, that hold exactly one variable, as
     /// `(member, variable)`: `customer_id: "{{customer_id}}"`.
     pub sent: Vec<(String, String)>,
@@ -264,6 +267,12 @@ pub struct Uses {
 ///
 /// Anywhere else the two values are compared as any two values: a quantity of 3 against 4 is
 /// a change whether or not the scenario created rows 3 and 4.
+///
+/// It is also what each environment is held to. A request addressed to the created resource
+/// that one environment answers under the identifier it was asked for, and the other under a
+/// different one, is a change in the one that contradicts itself, whatever else is known about
+/// the two environments' identifiers. (For that the identifier is kept even when both
+/// environments issued the same one.)
 #[derive(Debug, Clone)]
 struct Created {
     /// Its number among the identifiers this scenario created.
@@ -283,8 +292,10 @@ struct Created {
     /// The request of the step being compared is built from it, directly or through a
     /// resource created from it.
     in_use: bool,
-    /// The request of the step being compared is addressed to the created resource.
+    /// The address of the request of the step being compared has it as a segment.
     addressed: bool,
+    /// The request of the step being compared is addressed to the created resource itself.
+    target: bool,
     /// Members the scenario has sent it in.
     names: Vec<String>,
     /// A later request built from it was answered by both environments with success.
@@ -439,7 +450,7 @@ impl Correlation {
             self.lineage.retain(|(n, _)| n != name);
             self.lineage.push((name.to_string(), from));
         }
-        if baseline == candidate || !pairable(baseline, candidate) || pointer.is_empty() {
+        if !pairable(baseline, candidate) || pointer.is_empty() || (baseline == candidate && name.is_empty()) {
             return false;
         }
         self.issued += 1;
@@ -454,10 +465,11 @@ impl Correlation {
             step: self.step,
             in_use: false,
             addressed: false,
+            target: false,
             names: Vec::new(),
             confirmed: false,
         });
-        true
+        baseline != candidate
     }
 
     /// Moves to the step at `index` of the scenario's results, whose request is built from the
@@ -469,6 +481,7 @@ impl Correlation {
             let named = !pair.name.is_empty();
             pair.in_use = named && reach.contains(&pair.name);
             pair.addressed = named && uses.addressed.contains(&pair.name);
+            pair.target = named && uses.target.as_ref() == Some(&pair.name);
             for (member, variable) in &uses.sent {
                 if named && *variable == pair.name && !pair.names.contains(member) {
                     pair.names.push(member.clone());
@@ -522,7 +535,7 @@ impl Correlation {
 
     /// Whether a created identifier is still waiting for a later request to confirm it.
     pub fn awaits_confirmation(&self) -> bool {
-        self.created.iter().any(|pair| !pair.confirmed)
+        self.created.iter().any(|pair| pair.baseline != pair.candidate && !pair.confirmed)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -536,6 +549,21 @@ impl Correlation {
             .iter()
             .find(|pair| pair.baseline == *baseline && pair.candidate == *candidate && pair.expected_at(self.step, path))
             .map(Created::held)
+    }
+
+    /// Whether one environment contradicts itself about a resource this scenario created: the
+    /// request was addressed to that resource, and at the member that holds its identifier
+    /// one answer has the identifier that environment was asked for and the other has a
+    /// different one. `Some(true)` when it is the candidate that answers with another.
+    fn contradicted_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<bool> {
+        self.created
+            .iter()
+            .filter(|pair| pair.target && path == pair.pointer.as_slice())
+            .find_map(|pair| match (pair.baseline == *baseline, pair.candidate == *candidate) {
+                (true, false) if pairable(&pair.candidate, candidate) => Some(true),
+                (false, true) if pairable(&pair.baseline, baseline) => Some(false),
+                _ => None,
+            })
     }
 
     /// The created resource whose address makes two texts the same text: `/orders/17/items`
@@ -1149,6 +1177,8 @@ impl Walker<'_> {
                     .or_else(|| self.corr.created_in_address(x, y, self.rules))
                 {
                     self.held(held, path, b, c);
+                } else if let Some(by_candidate) = self.corr.contradicted_at(path, b, c) {
+                    self.contradicted(by_candidate, path, b, c);
                 } else if self.same_moment(x, y) {
                     // `normalize: [clock]` in the configuration.
                     if !self.probe {
@@ -1254,6 +1284,10 @@ impl Walker<'_> {
             self.held(held, path, b, c);
             return;
         }
+        if let Some(by_candidate) = self.corr.contradicted_at(path, b, c) {
+            self.contradicted(by_candidate, path, b, c);
+            return;
+        }
         // Two numbers under a member named as a time, both plausible as seconds (or both as
         // milliseconds) since 1970, a moment apart: two clocks, or a time that is slightly wrong.
         let key = path.iter().rev().find_map(|elem| match elem {
@@ -1354,6 +1388,22 @@ impl Walker<'_> {
         }
     }
 
+    /// One environment answered a request for the resource this scenario created under
+    /// another identifier, where the other answered under the one it was asked for.
+    fn contradicted(&mut self, by_candidate: bool, path: &[PathElem], b: &Value, c: &Value) {
+        let (who, got, other) = if by_candidate {
+            ("candidate", c, "baseline")
+        } else {
+            ("baseline", b, "candidate")
+        };
+        let message = format!(
+            "`{}`: the {who} was asked for the resource this scenario created there and answered with another identifier ({}); the {other} answered with the one it was asked for.",
+            render(path),
+            preview(got)
+        );
+        self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+    }
+
     /// Two identifiers that differ, with nothing established about either.
     fn unresolved(&mut self, path: &[PathElem], b: &Value, c: &Value) {
         let message = format!(
@@ -1399,7 +1449,7 @@ impl Walker<'_> {
                 // differs inside it is compared as it is, and is not left as unsettled as the
                 // identifier may be.
                 path.push(PathElem::Key(field.to_string()));
-                let created = self.corr.created_at(path, x, y).is_some();
+                let created = self.corr.created_at(path, x, y).is_some() || self.corr.contradicted_at(path, x, y).is_some();
                 path.pop();
                 if created {
                     return None;
@@ -2417,7 +2467,7 @@ mod tests {
         assert!(!corr.created("order_id", &json!(17), &json!("17"), key("id"), Some("order"), None));
         assert!(!corr.created("order_id", &json!(true), &json!(false), key("id"), Some("order"), None));
         assert!(!corr.created("order_id", &json!(17), &json!(17), key("id"), Some("order"), None));
-        assert!(corr.is_empty());
+        assert!(!corr.awaits_confirmation());
         let address = Some(("/orders/17".to_string(), "/orders/23".to_string()));
         assert!(corr.created("order_id", &json!(17), &json!(23), key("id"), Some("order"), address));
 
@@ -2439,6 +2489,7 @@ mod tests {
             1,
             Uses {
                 addressed: order(),
+                target: Some("order_id".to_string()),
                 sent: Vec::new(),
                 all: order(),
             },
@@ -2475,9 +2526,9 @@ mod tests {
         corr.begin_step(
             2,
             Uses {
-                addressed: Vec::new(),
                 sent: vec![("parent".to_string(), "order_id".to_string())],
                 all: order(),
+                ..Uses::default()
             },
         );
         let same = |b: Value, c: Value| same_under(&corr, b, c);
@@ -2498,8 +2549,8 @@ mod tests {
             3,
             Uses {
                 addressed: line.clone(),
-                sent: Vec::new(),
                 all: line,
+                ..Uses::default()
             },
         );
         let same = |b: Value, c: Value| same_under(&corr, b, c);
@@ -2541,6 +2592,60 @@ mod tests {
         );
     }
 
+    /// F01: each environment is held to the identifier it issued. A request addressed to the
+    /// created resource that one environment answers under the identifier it was asked for,
+    /// and the other under a different one, is a change, also where both issued the same one.
+    #[test]
+    fn an_environment_that_answers_under_another_identifier_contradicts_itself() {
+        let r = rules(Comparison::default());
+        for (b, c) in [(json!(17), json!(23)), (json!(17), json!(17)), (json!("ord_a"), json!("ord_b"))] {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses::default());
+            corr.created("order_id", &b, &c, vec![PathElem::Key("id".into())], Some("order"), None);
+            let order = vec!["order_id".to_string()];
+            corr.begin_step(
+                1,
+                Uses {
+                    addressed: order.clone(),
+                    target: Some("order_id".to_string()),
+                    all: order.clone(),
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+            let other = if b.is_string() { json!("ord_z") } else { json!(1) };
+            // The candidate answers under another identifier; then the baseline does.
+            for (left, right, who) in [
+                (b.clone(), other.clone(), "the candidate was asked"),
+                (other.clone(), c.clone(), "the baseline was asked"),
+            ] {
+                let d = compare_json(&json!({"id": left, "name": "a"}), &json!({"id": right, "name": "a"}), &r, &corr);
+                assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.id")], "{b} {c}");
+                assert_eq!(d[0].unsettled, None);
+                assert!(d[0].message.contains(who), "{}", d[0].message);
+            }
+            // Only where the request is addressed to the resource itself, and only at the
+            // member that holds its identifier.
+            let d = compare_json(
+                &json!({"owner": {"id": b.clone()}}),
+                &json!({"owner": {"id": other.clone()}}),
+                &r,
+                &corr,
+            );
+            assert!(!d[0].message.contains("was asked"), "{}", d[0].message);
+            corr.begin_step(
+                2,
+                Uses {
+                    addressed: order.clone(),
+                    all: order,
+                    ..Uses::default()
+                },
+            );
+            let d = compare_json(&json!({"id": b.clone()}), &json!({"id": other}), &r, &corr);
+            assert!(!d[0].message.contains("was asked"), "{}", d[0].message);
+        }
+    }
+
     /// F01: every place an unconfirmed created identifier was reported is remembered, so that
     /// the runner can settle it once the scenario has run.
     #[test]
@@ -2576,8 +2681,8 @@ mod tests {
             4,
             Uses {
                 addressed: thing.clone(),
-                sent: Vec::new(),
                 all: thing,
+                ..Uses::default()
             },
         );
         corr.confirm();
