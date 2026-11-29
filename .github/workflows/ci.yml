@@ -48,12 +48,29 @@ jobs:
     name: Web (tests, typecheck, build)
     runs-on: ubuntu-latest
     env:
-      # No external service is contacted: local identity, in-process Postgres, local adapters.
+      # No external service is contacted: local identity, local adapters, and a database that
+      # lives and dies with this job (in-process for the first run, the service below for the second).
       PARITY_AUTH: local
       BILLING_PROVIDER: local
       EMAIL_PROVIDER: local
       ANALYTICS_PROVIDER: none
       BLOB_STORE: postgres
+    services:
+      # Real PostgreSQL for the second run of the hosted suite. The in-process database has one
+      # connection, so what must hold when several sessions race (spending reservations above
+      # all) can only be proven here.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: parity
+          POSTGRES_DB: parity_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d parity_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,7 +79,17 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test -w @x1991/email
+      # The suite as `npm test` runs it everywhere: in-process database, files in parallel.
       - run: npm test -w @x1991/parity-web
+      # The same suite on real PostgreSQL. One database is shared by every file, so files run
+      # one after another. PARITY_TEST_REQUIRE_POSTGRES makes the tests that are skipped
+      # without real PostgreSQL fail instead, so they cannot be skipped here unnoticed.
+      - name: Hosted suite on real PostgreSQL (serial)
+        working-directory: apps/web
+        run: npx vitest run --no-file-parallelism
+        env:
+          PARITY_TEST_DATABASE_URL: postgres://postgres:parity@127.0.0.1:5432/parity_test
+          PARITY_TEST_REQUIRE_POSTGRES: "1"
       - run: npm run typecheck -w @x1991/parity-web
       - run: npm run build -w @x1991/parity-web
 

@@ -285,13 +285,20 @@ describe('hard spending limit', () => {
   });
 });
 
+/**
+ * The embedded database has one connection, so nothing is concurrent on it and there is nothing
+ * to prove. The two tests that need separate database sessions are therefore SKIPPED, and
+ * reported as skipped, unless the suite runs on real PostgreSQL (PARITY_TEST_DATABASE_URL).
+ * Where skipping would hide the proof (CI sets PARITY_TEST_REQUIRE_POSTGRES=1) they run
+ * regardless, and fail if the database is not the real one.
+ */
+const REAL_POSTGRES = Boolean(process.env.PARITY_TEST_DATABASE_URL);
+const onSeparateSessions = REAL_POSTGRES || process.env.PARITY_TEST_REQUIRE_POSTGRES === '1' ? test : test.skip;
+const NOT_REAL_POSTGRES = 'this test proves nothing without real PostgreSQL: set PARITY_TEST_DATABASE_URL';
+
 describe('atomic reservations under concurrency', () => {
-  test('40 concurrent reservations on separate connections cannot hold more than the limit', async () => {
-    if ((await getDb()).driver !== 'pg') {
-      // The embedded database has one connection: there is nothing concurrent to prove on it.
-      console.warn('skipped: needs PARITY_TEST_DATABASE_URL (real PostgreSQL)');
-      return;
-    }
+  onSeparateSessions('40 concurrent reservations on separate connections cannot hold more than the limit', async () => {
+    expect((await getDb()).driver, NOT_REAL_POSTGRES).toBe('pg');
     const org = await proOrg();
     const limit = 10_000; // room for exactly 10 reservations of 20 runner-seconds
     await setLimit(org.orgId, limit);
@@ -307,9 +314,8 @@ describe('atomic reservations under concurrency', () => {
     expect(await verifyOpenReservations()).toEqual([]);
   });
 
-  test('the race is real: the reservations ran in several database sessions at once', async () => {
-    const db = await getDb();
-    if (db.driver !== 'pg') return;
+  onSeparateSessions('the race is real: the reservations ran in several database sessions at once', async () => {
+    expect((await getDb()).driver, NOT_REAL_POSTGRES).toBe('pg');
     const org = await proOrg();
     await setLimit(org.orgId, 10_000);
     // Hold the account lock from a separate session, start the reservations, and watch them

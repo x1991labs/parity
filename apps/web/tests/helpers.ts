@@ -4,12 +4,14 @@
  * store, the local billing provider and the local email provider — no
  * credentials, no network. Set PARITY_TEST_DATABASE_URL to run the same suite
  * against a real (local, disposable!) PostgreSQL through the `pg` driver —
- * run with --no-file-parallelism in that case.
+ * run with --no-file-parallelism in that case. Tests that only mean something
+ * on real PostgreSQL are skipped without it; PARITY_TEST_REQUIRE_POSTGRES=1
+ * (set in CI) turns that skip into a failure.
  *
  * Requests go through the real route handlers in src/app/api.
  */
 for (const name of Object.keys(process.env)) {
-  if (/^(CLERK_|NEXT_PUBLIC_CLERK_|STRIPE_|R2_|POSTHOG_|RESEND_|PARITY_|EMAIL_|BILLING_|ANALYTICS_|BLOB_|CRON_)/.test(name) && name !== 'PARITY_TEST_DATABASE_URL') {
+  if (/^(CLERK_|NEXT_PUBLIC_CLERK_|STRIPE_|R2_|POSTHOG_|RESEND_|PARITY_|EMAIL_|BILLING_|ANALYTICS_|BLOB_|CRON_)/.test(name) && name !== 'PARITY_TEST_DATABASE_URL' && name !== 'PARITY_TEST_REQUIRE_POSTGRES') {
     delete process.env[name];
   }
 }
