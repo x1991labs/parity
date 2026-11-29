@@ -58,12 +58,12 @@ fn things(kind: &str, readable: fn(i64) -> u16) -> Scripted {
         "things",
         BASE,
         vec![
-            ("/things", get(vec![], array_of(&["id", "label", "code"]))),
+            ("/things", get(vec![], array_of(&["id", "label", "code", "sku"]))),
             ("/things/{thingId}", get(vec![path_parameter("thingId", kind)], object(&["id", "label"], &["id"]))),
         ],
     );
     Scripted::new("things", description, move |request, _| match request.path()[..] {
-        ["things"] => Answer::json(200, Value::Array((1..=6).map(|k| json!({ "id": k, "label": format!("Thing number {k}"), "code": format!("t{k}") })).collect())),
+        ["things"] => Answer::json(200, Value::Array((1..=6).map(|k| json!({ "id": k, "label": format!("Thing number {k}"), "code": format!("t{k}"), "sku": format!("s{k}") })).collect())),
         ["things", id] => match id.parse::<i64>().ok().filter(|k| (1..=6).contains(k)) {
             Some(k) if readable(k) == 200 => Answer::json(200, json!({ "id": k, "label": format!("Thing number {k}"), "code": format!("t{k}") })),
             Some(k) => Answer::json(readable(k), json!({ "error": "no" })),
@@ -90,9 +90,9 @@ fn at_most_three_values_are_tried_for_the_last_parameter_and_the_reason_is_that_
 
 #[test]
 fn one_operation_is_never_sent_more_than_six_requests_of_its_own() {
-    // A text parameter may also be filled from the one other member that is distinct and a
-    // single token. Three values of each, and the free-text label never: six requests, the
-    // limit for one operation whatever is left to try.
+    // A text parameter may also be filled from the two other members that are distinct and a
+    // single token; the free-text label is never offered. Three members of three values would
+    // be nine requests. Six is the limit for one operation whatever is left to try.
     let run = run_in_process(things("string", |_| 404), Rungs::ALL, Limits::default());
     assert_eq!(received(&run, "baseline", "/things/"), vec!["/things/1", "/things/2", "/things/3", "/things/t1", "/things/t2", "/things/t3"]);
     assert_eq!(run.ledger.row("GET /things/{thingId}").unwrap().class, Class::Unexercised);

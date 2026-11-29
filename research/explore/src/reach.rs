@@ -342,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn json_served_as_another_media_type_is_not_what_was_promised() {
+        // The body parses and carries the declared members. It was not served as JSON: a page
+        // route or a proxy answered, and the promise is of a JSON answer.
+        let p = promise("object", &["id"], &["id", "name"]);
+        for media in ["text/html", "text/html; charset=utf-8", "text/plain", "application/octet-stream"] {
+            assert!(
+                matches!(answered_parts(&p, 200, Some(media), br#"{"id":1,"name":"a"}"#), Reach::NotPromised(why) if why.contains("media type")),
+                "{media}"
+            );
+        }
+        assert!(matches!(answered_parts(&p, 200, None, br#"{"id":1,"name":"a"}"#), Reach::NotPromised(_)), "no media type at all");
+        assert!(matches!(answered_parts(&Promise::Undeclared, 200, Some("text/html"), br#"{"status":"ok"}"#), Reach::NotPromised(_)));
+        assert_eq!(answered_parts(&p, 200, Some("application/vnd.api+json"), br#"{"id":1,"name":"a"}"#), Reach::Substance);
+    }
+
+    #[test]
     fn an_error_status_is_an_error_whatever_the_body() {
         let p = promise("object", &[], &["id"]);
         assert_eq!(answered_parts(&p, 404, JSON, br#"{"id":1}"#), Reach::Error(404));

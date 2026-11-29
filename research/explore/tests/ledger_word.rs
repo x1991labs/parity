@@ -6,11 +6,12 @@
 //! explorer writes beside a request is a hint to look somewhere, never a fact.
 
 use parity_engine::transport::Side;
-use parity_explore::bench::{mark, nest::Nest, perenv::PerEnv, Api, InProcess};
+use parity_explore::bench::{array_of, document, get, mark, nest::Nest, object, path_parameter, perenv::PerEnv, scripted::Scripted, Answer, Api, InProcess, BASE};
 use parity_explore::candidates::{Rungs, Tier};
 use parity_explore::harness::{run_in_process, synthetic_target, Target};
 use parity_explore::ledger::{self, Class, Ledger};
 use parity_explore::probe::{Exploration, Guard, InputClaim, Limits, Meta, Purpose, Source};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 struct Forgery<A: Api> {
@@ -190,4 +191,40 @@ fn a_parent_binding_is_corroborated_by_the_read_of_its_own_address_or_not_at_all
     }
     let row = forgery.ledger().row("GET /orgs/{orgKey}/teams/{teamId}").cloned().unwrap();
     assert_eq!((row.class, row.tier.as_deref()), (Class::Verified, Some("A")), "{row:?}");
+}
+
+#[test]
+fn two_environments_bound_in_different_ways_are_not_one_recipe() {
+    // Two members of the list hold the same value. The baseline's request says it read one,
+    // the candidate's the other: each stands on its own, and together they are not the
+    // baseline's recipe replayed on the candidate.
+    let twins = || {
+        let description = document(
+            "twins",
+            BASE,
+            vec![
+                ("/things", get(vec![], array_of(&["id", "code", "name"]))),
+                ("/things/{thingId}", get(vec![path_parameter("thingId", "string")], object(&["id", "code", "name"], &["id"]))),
+            ],
+        );
+        Scripted::new("twins", description, |request, _| match request.path()[..] {
+            ["things"] => Answer::json(200, json!([{ "id": "a1", "code": "a1", "name": "one" }, { "id": "a2", "code": "a2", "name": "two" }])),
+            ["things", "a1"] => Answer::json(200, json!({ "id": "a1", "code": "a1", "name": "one" })),
+            _ => Answer::not_found(),
+        })
+    };
+    let read = |candidate_member: &str| {
+        let forgery = Forgery::new(twins());
+        for (side, member) in [(Side::Baseline, "id"), (Side::Candidate, candidate_member)] {
+            let list = forgery.send(side, &["things"], Purpose::Operation, "GET /things", Vec::new());
+            forgery.send(side, &["things", "a1"], Purpose::Operation, "GET /things/{thingId}", vec![claim("thingId", "a1", list, "", member)]);
+            forgery.send(side, &["things", "parity-absent-0"], Purpose::Control, "GET /things/{thingId}", Vec::new());
+        }
+        forgery.ledger().row("GET /things/{thingId}").cloned().unwrap()
+    };
+    let same = read("id");
+    assert_eq!((same.class, same.tier.as_deref()), (Class::Verified, Some("A")), "{same:?}");
+    let different = read("code");
+    assert_eq!((different.class, different.tier.as_deref()), (Class::Verified, Some("C")), "{different:?}");
+    assert!(different.detail.contains("bound in different ways"), "{}", different.detail);
 }

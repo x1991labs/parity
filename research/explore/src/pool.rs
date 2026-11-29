@@ -380,6 +380,33 @@ mod tests {
     }
 
     #[test]
+    fn the_words_this_package_adds_to_the_sensitive_names_are_not_pooled() {
+        let found = collections(&json!([{ "name": "ci", "session": "s1", "client_credential": "c1", "csrf-cookie": "k1", "requestSignature": "g1" }]));
+        let names: Vec<&String> = found[0].items[0].members.keys().collect();
+        assert_eq!(names, vec!["name"]);
+        for name in ["session", "Session", "client_credential", "csrf-cookie", "requestSignature", "X-Signature"] {
+            assert!(sensitive(name), "{name}");
+        }
+        assert!(!sensitive("name") && !sensitive("sessions_count"));
+    }
+
+    #[test]
+    fn a_collection_under_a_member_with_a_sensitive_name_is_not_walked_into() {
+        let found = collections(&json!({ "refresh_token": [{ "id": "t1" }, { "id": "t2" }], "session": { "devices": [{ "id": "d1" }] }, "items": [{ "id": 1 }] }));
+        let pointers: Vec<&str> = found.iter().map(|c| c.pointer.as_str()).collect();
+        assert_eq!(pointers, vec!["/items"]);
+    }
+
+    #[test]
+    fn the_sensitive_keys_of_a_keyed_map_are_not_offered() {
+        let found = collections(&json!({ "alpha": { "value": 1 }, "api_key": { "value": 2 }, "session": { "value": 3 }, "beta": { "value": 4 } }));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].keyed);
+        let keys: Vec<&Value> = found[0].items.iter().map(|item| &item.members[KEY]).collect();
+        assert_eq!(keys, vec![&json!("alpha"), &json!("beta")]);
+    }
+
+    #[test]
     fn the_order_of_values_does_not_depend_on_the_order_of_the_answer() {
         struct B;
         let mut a: Pool<B> = Pool::default();
