@@ -4,7 +4,9 @@
 //! structure is kept in the scenario id and tags. Scripts, auth helpers and
 //! per-request tests are not executed; authentication comes from each
 //! environment's `auth` block instead, so `Authorization` headers stored in
-//! the collection are dropped.
+//! the collection are dropped. What is kept is the fact: a request that carried a credential
+//! (an `auth` block of its own, its folder's or the collection's, a credential header, a key
+//! in its query) is marked as needing credentials, without the value.
 
 use crate::config::ConfigError;
 use crate::scenario::{slug, Body, RequestSpec, Scenario, Source, SourceKind, Step};
@@ -31,6 +33,7 @@ pub fn import(root: &Value, label: &str) -> Result<(Vec<Scenario>, Vec<String>),
     walk(
         root.get("item").and_then(Value::as_array).map(|v| v.as_slice()).unwrap_or(&[]),
         &mut folders,
+        sends_credentials(root.get("auth")).unwrap_or(false),
         label,
         &variables,
         &mut out,
@@ -48,9 +51,19 @@ pub fn import(root: &Value, label: &str) -> Result<(Vec<Scenario>, Vec<String>),
     Ok((out, warnings))
 }
 
+/// What an `auth` member says: `Some(true)` for a scheme that sends a credential,
+/// `Some(false)` for `noauth`, `None` when there is none and the enclosing folder's or the
+/// collection's applies.
+fn sends_credentials(auth: Option<&Value>) -> Option<bool> {
+    let kind = auth?.get("type").and_then(Value::as_str)?;
+    Some(!kind.eq_ignore_ascii_case("noauth"))
+}
+
 fn walk(
     items: &[Value],
     folders: &mut Vec<String>,
+    // Whether the enclosing folder, or the collection, sends a credential with its requests.
+    inherited: bool,
     label: &str,
     variables: &IndexMap<String, Value>,
     out: &mut Vec<Scenario>,
@@ -60,12 +73,13 @@ fn walk(
         let name = item.get("name").and_then(Value::as_str).unwrap_or("Untitled").to_string();
         if let Some(children) = item.get("item").and_then(Value::as_array) {
             folders.push(name);
-            walk(children, folders, label, variables, out, warnings);
+            let inherited = sends_credentials(item.get("auth")).unwrap_or(inherited);
+            walk(children, folders, inherited, label, variables, out, warnings);
             folders.pop();
             continue;
         }
         let Some(request) = item.get("request") else { continue };
-        match convert(&name, request, folders, label, variables) {
+        match convert(&name, request, folders, inherited, label, variables) {
             Ok(scenario) => out.push(scenario),
             Err(reason) => warnings.push(format!("{label}: skipped request `{name}` — {reason}")),
         }
@@ -79,7 +93,14 @@ fn translate(text: &str) -> String {
         .replace("{{$isoTimestamp}}", "{{$now}}")
 }
 
-fn convert(name: &str, request: &Value, folders: &[String], label: &str, variables: &IndexMap<String, Value>) -> Result<Scenario, String> {
+fn convert(
+    name: &str,
+    request: &Value,
+    folders: &[String],
+    inherited: bool,
+    label: &str,
+    variables: &IndexMap<String, Value>,
+) -> Result<Scenario, String> {
     // A request may be just a URL string (implicit GET).
     let (method, url) = match request {
         Value::String(url) => ("GET".to_string(), Value::String(url.clone())),
@@ -93,6 +114,10 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
     }
     let (path, query) = split_url(&url)?;
 
+    // The request carried a credential: by its own `auth`, or the one it inherits; by a
+    // header that is one; by a key in its query. The mark is kept, never the value.
+    let mut credentialed = sends_credentials(request.get("auth")).unwrap_or(inherited)
+        || query.iter().any(|(name, _)| crate::redact::is_default_sensitive_field(name));
     let mut headers = Vec::new();
     for header in request.get("header").and_then(Value::as_array).into_iter().flatten() {
         if header.get("disabled").and_then(Value::as_bool) == Some(true) {
@@ -102,6 +127,7 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
             header.get("key").and_then(Value::as_str),
             header.get("value").and_then(Value::as_str),
         ) {
+            credentialed |= crate::sources::import::is_credential(key);
             if !DROPPED_HEADERS.contains(&key.to_ascii_lowercase().as_str()) {
                 headers.push((key.to_string(), translate(value)));
             }
@@ -167,7 +193,7 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
         serial: false,
         expects: crate::scenario::Expectation::Success,
         bindings: Vec::new(),
-        secured: false,
+        secured: credentialed,
     })
 }
 

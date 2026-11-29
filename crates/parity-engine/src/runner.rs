@@ -65,6 +65,10 @@ struct Ctx<'a, T: Transport> {
     nonce: String,
     now: String,
     requests: AtomicUsize,
+    /// Per environment: the check made before the run showed it accepting its credentials
+    /// (answered with them, refused without). A refusal from it afterwards is not put down
+    /// to its credentials.
+    accepts_credentials: [bool; 2],
 }
 
 pub fn now_rfc3339() -> String {
@@ -153,6 +157,7 @@ pub async fn run<T: Transport>(
         nonce: nonce.clone(),
         now: started_at.clone(),
         requests: AtomicUsize::new(0),
+        accepts_credentials: [false; 2],
     };
 
     let deadline = config.execution.max_duration_s.map(|s| {
@@ -210,6 +215,10 @@ pub async fn run<T: Transport>(
         nonce,
         now: started_at.clone(),
         requests: AtomicUsize::new(preparing.requests.load(Ordering::SeqCst)),
+        accepts_credentials: credentials.as_ref().map_or([false; 2], |check| {
+            use crate::report::CredentialOutcome::Accepted;
+            [check.baseline == Accepted, check.candidate == Accepted]
+        }),
     };
     let stopped: Option<(ReasonCode, String)> = state
         .as_ref()
@@ -316,9 +325,11 @@ pub async fn run<T: Transport>(
         ));
     }
     if let Some(check) = credentials.as_ref().filter(|_| preflight.is_none()) {
-        use crate::report::CredentialOutcome::NotEstablished;
-        let configured = config.environments.baseline.auth.is_some() || config.environments.candidate.auth.is_some();
-        if configured && (check.baseline == NotEstablished || check.candidate == NotEstablished) {
+        // Not established, for an environment that has credentials: said, never passed over.
+        // With none configured there is nothing to establish and nothing to warn about.
+        use crate::report::{CredentialOutcome::NotEstablished, CredentialReason::NoneConfigured};
+        let open = |outcome, reason| outcome == NotEstablished && reason != Some(NoneConfigured);
+        if open(check.baseline, check.baseline_reason) || open(check.candidate, check.candidate_reason) {
             policy.warnings.push(check.message.clone());
         }
     }
@@ -413,235 +424,8 @@ fn scrubbed(report: Report, redactor: &Redactor) -> Report {
 
 // ───────────────────────────── credentials, before anything else ─────────────────────────────
 
-/// Before any scenario: whether each environment accepts the configured credentials. At most
-/// six requests. Three answers are possible for an environment, and they are kept apart:
-///
-/// * **rejected**: it does not recognise the caller on what the run depends on. The run stops.
-///   That is: 401 to every operation known to need credentials, where those are most of the
-///   run or credentials are configured; or, where nothing says which operations need
-///   credentials, 401 to most of what was asked with credentials configured; or it refuses
-///   what the other environment accepts.
-/// * **accepted**: an operation that needs credentials was answered. Known to need them from
-///   the description or the recording, or shown to by the same request being refused without
-///   them.
-/// * **not established**: neither. An operation that answers anyone answering proves nothing
-///   about the credentials, and is never reported as a successful check.
-///
-/// A run is not stopped by 403 on both sides (signed in, not allowed: possibly the behaviour
-/// under test), nor when the protected operations are a minority of an API that is otherwise
-/// open and no credentials are configured.
-async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Option<crate::report::CredentialCheck> {
-    use crate::report::{CredentialCheck, CredentialOutcome, PreflightProbe};
-    let environments = &ctx.config.environments;
-    let mut seen = std::collections::HashSet::new();
-    let mut reads: Vec<(&Scenario, &Step, String)> = scenarios
-        .iter()
-        .filter(|s| !s.is_mutating() && s.expects == crate::scenario::Expectation::Success && s.setup.is_empty() && s.bindings.is_empty())
-        .filter_map(|s| {
-            let step = s.steps.first()?;
-            if !step.request.method.eq_ignore_ascii_case("GET") || step.expect_status.is_some() {
-                return None;
-            }
-            let vars = initial_vars(ctx, s, &environments.baseline);
-            let built = build_request(ctx, s, step, &environments.baseline, &vars).ok()?;
-            seen.insert(built.prepared.url.clone()).then_some((s, step, built.prepared.url))
-        })
-        .collect();
-    if reads.is_empty() {
-        return None;
-    }
-    // What is known about an operation needing credentials: a description that declares it is
-    // evidence; a recording in which the request carried a credential is a hint (people send
-    // their token with every request, public ones included).
-    let declared = |s: &Scenario| s.secured && s.source.kind == crate::scenario::SourceKind::Openapi;
-    let rank = |s: &Scenario| {
-        if declared(s) {
-            0
-        } else if s.secured {
-            1
-        } else {
-            2
-        }
-    };
-    // Declared first, then hinted, then the rest; the shortest address among equals.
-    reads.sort_by(|a, b| rank(a.0).cmp(&rank(b.0)).then(a.2.len().cmp(&b.2.len())).then(a.2.cmp(&b.2)));
-    let knows = reads.iter().any(|r| declared(r.0));
-    let mostly_protected = reads.iter().filter(|r| declared(r.0)).count() * 2 > reads.len();
-    let configured = |env: &Environment| env.auth.is_some();
-    let any_configured = configured(&environments.baseline) || configured(&environments.candidate);
-
-    let mut requests = 0usize;
-    let mut probes: Vec<PreflightProbe> = Vec::new();
-    // Sends one read to both environments, with or without their credentials.
-    let ask = |scenario: &'_ Scenario, step: &'_ Step, with_credentials: bool| {
-        let (mut b_env, mut c_env) = (environments.baseline.clone(), environments.candidate.clone());
-        if !with_credentials {
-            b_env.auth = None;
-            c_env.auth = None;
-        }
-        let secured = declared(scenario);
-        let request = format!("{} {}", step.request.method, step.request.path);
-        let (scenario, step) = (scenario.clone(), step.clone());
-        async move {
-            let vars_b = initial_vars(ctx, &scenario, &environments.baseline);
-            let vars_c = initial_vars(ctx, &scenario, &environments.candidate);
-            let built_b = build_request(ctx, &scenario, &step, &b_env, &vars_b).ok()?;
-            let built_c = build_request(ctx, &scenario, &step, &c_env, &vars_c).ok()?;
-            let (raw_b, raw_c) = tokio::join!(
-                send(ctx, Side::Baseline, &built_b.prepared, false),
-                send(ctx, Side::Candidate, &built_c.prepared, false)
-            );
-            Some(PreflightProbe {
-                request,
-                with_credentials,
-                secured,
-                baseline: raw_b.ok().map(|r| r.status),
-                candidate: raw_c.ok().map(|r| r.status),
-            })
-        }
-    };
-    let answered = |status: Option<u16>| matches!(status, Some(s) if s < 400);
-
-    if knows || !any_configured {
-        // The description (or the recording) says which operations need credentials, or there
-        // are no credentials to learn anything about: ask up to three, protected ones first.
-        for (scenario, step, _) in reads.iter().take(3) {
-            if let Some(probe) = ask(scenario, step, true).await {
-                requests += 2;
-                probes.push(probe);
-            }
-        }
-    } else {
-        // Nothing says which operations need credentials. Ask one; if it answers, ask it again
-        // without credentials, to learn whether it answers anyone; then ask another.
-        let mut candidates = reads.iter();
-        let mut controlled = false;
-        while requests < 6 {
-            let Some((scenario, step, _)) = candidates.next() else { break };
-            let Some(probe) = ask(scenario, step, true).await else { continue };
-            requests += 2;
-            let worth_a_control = !controlled && requests < 6 && (answered(probe.baseline) || answered(probe.candidate));
-            probes.push(probe);
-            if worth_a_control {
-                if let Some(control) = ask(scenario, step, false).await {
-                    requests += 2;
-                    controlled = true;
-                    probes.push(control);
-                }
-            }
-        }
-    }
-    if probes.is_empty() {
-        return None;
-    }
-
-    let judge = |of: &dyn Fn(&PreflightProbe) -> Option<u16>,
-                 other: &dyn Fn(&PreflightProbe) -> Option<u16>,
-                 has_credentials: bool|
-     -> CredentialOutcome {
-        let with: Vec<&PreflightProbe> = probes.iter().filter(|p| p.with_credentials).collect();
-        let relevant: Vec<&PreflightProbe> = with.iter().copied().filter(|p| !knows || p.secured).collect();
-        if relevant.is_empty() {
-            return CredentialOutcome::NotEstablished;
-        }
-        // It refuses what the other environment accepts.
-        if relevant.iter().all(|p| matches!(of(p), Some(401 | 403)) && answered(other(p))) {
-            return CredentialOutcome::Rejected;
-        }
-        let unrecognised = relevant.iter().filter(|p| of(p) == Some(401)).count();
-        if knows {
-            // An operation declared to need credentials was answered, with credentials sent.
-            if has_credentials && relevant.iter().any(|p| answered(of(p))) {
-                return CredentialOutcome::Accepted;
-            }
-            if unrecognised == relevant.len() && (mostly_protected || has_credentials) {
-                return CredentialOutcome::Rejected;
-            }
-            return if has_credentials && unrecognised > 0 {
-                CredentialOutcome::Rejected
-            } else {
-                CredentialOutcome::NotEstablished
-            };
-        }
-        if has_credentials {
-            // Answered with credentials and refused without: the operation needs them, and has them.
-            let shown = with.iter().any(|p| {
-                answered(of(p))
-                    && probes
-                        .iter()
-                        .any(|control| !control.with_credentials && control.request == p.request && matches!(of(control), Some(401 | 403)))
-            });
-            if shown {
-                return CredentialOutcome::Accepted;
-            }
-            // Working credentials are never answered with "who are you?". One 401 with the
-            // credentials sent, and nothing showing them accepted anywhere, is a rejection:
-            // an operation that answers anyone answering as well does not change that.
-            return if unrecognised > 0 {
-                CredentialOutcome::Rejected
-            } else {
-                CredentialOutcome::NotEstablished
-            };
-        }
-        // No credentials configured, nothing known: only a wall of 401 says anything.
-        if unrecognised == relevant.len() {
-            CredentialOutcome::Rejected
-        } else {
-            CredentialOutcome::NotEstablished
-        }
-    };
-    let baseline = judge(&|p| p.baseline, &|p| p.candidate, configured(&environments.baseline));
-    let candidate = judge(&|p| p.candidate, &|p| p.baseline, configured(&environments.candidate));
-
-    let asked: Vec<String> = {
-        let mut seen: Vec<String> = Vec::new();
-        for probe in probes.iter().filter(|p| p.with_credentials) {
-            if !seen.contains(&probe.request) {
-                seen.push(probe.request.clone());
-            }
-        }
-        seen
-    };
-    let rejected: Vec<&str> = [("baseline", baseline), ("candidate", candidate)]
-        .into_iter()
-        .filter(|(_, outcome)| *outcome == CredentialOutcome::Rejected)
-        .map(|(name, _)| name)
-        .collect();
-    let message = if !rejected.is_empty() {
-        let who = match rejected.as_slice() {
-            [one] => format!("the {one} environment rejects"),
-            _ => "both environments reject".to_string(),
-        };
-        format!(
-            "{who} the credentials (asked: {}). No scenario was run. Check `auth` under `environments` for {}; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
-            asked.join(", "),
-            if rejected.len() == 1 { format!("the {}", rejected[0]) } else { "each environment".to_string() }
-        )
-    } else if baseline == CredentialOutcome::Accepted && candidate == CredentialOutcome::Accepted {
-        format!(
-            "both environments accepted the credentials on an operation that needs them (asked: {})",
-            asked.join(", ")
-        )
-    } else if !any_configured {
-        format!(
-            "no credentials are configured, so there was nothing to check (asked: {}). Operations that need them will say so in their own results",
-            asked.join(", ")
-        )
-    } else {
-        format!(
-            "whether the credentials work was not established: {} answered, and nothing shows that {} credentials. An operation that answers anyone proves nothing about them. Scenarios that are refused will say so in their own results",
-            asked.join(", "),
-            if asked.len() == 1 { "it needs" } else { "they need" }
-        )
-    };
-    Some(CredentialCheck {
-        baseline,
-        candidate,
-        message,
-        probes,
-        requests,
-    })
-}
+mod credentials;
+use credentials::check_credentials;
 
 // ───────────────────────────── rules: what is in force, and what is proposed ─────────────────────────────
 
@@ -2452,7 +2236,10 @@ async fn execute_step<T: Transport>(
         );
     }
 
-    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) {
+    // Not where the check made before the run showed the refusing environment accepting its
+    // credentials: its refusal here is then a difference in what it does, and is compared as one.
+    let refusing = usize::from(rejected(observed_c.status));
+    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) && !ctx.accepts_credentials[refusing] {
         // One side lets the request in and the other does not. Far more often a credential or
         // permission that differs between the environments than a change in behaviour, and the
         // bodies behind it were never comparable. Declaring the status makes it the behaviour under test.

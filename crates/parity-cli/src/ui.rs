@@ -485,6 +485,9 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     if let Some(state) = render::state_line(report) {
         style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
     }
+    if let Some(credentials) = render::credentials_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("credentials: {credentials}"))));
+    }
     style.line(&format!(
         "  {}",
         style.dim(&format!(
