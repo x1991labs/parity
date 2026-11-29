@@ -268,7 +268,7 @@ sources:
   let stopped = readReport(dir);
   assert.equal(run.code, 2, run.stdout);
   assert.deepEqual(stopped.preflight.rejected, ['baseline', 'candidate']);
-  assert.match(stopped.preflight.message, /both environments reject the credentials \(401 to GET \/admin\/stats\)/);
+  assert.match(stopped.preflight.message, /both environments reject the credentials \(asked: GET \/admin\/stats\)/);
   assert.equal(stopped.summary.requests, 2, 'one probe, two requests');
   assert.equal(stopped.scenarios[0].outcome, 'skipped');
   assert.equal(stopped.scenarios[0].reason_code, 'preflight_rejected');

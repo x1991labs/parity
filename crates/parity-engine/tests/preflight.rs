@@ -125,7 +125,9 @@ async fn rejected_credentials_stop_the_run_before_any_scenario() {
         .iter()
         .all(|s| s.outcome == Outcome::Skipped && s.reason_code == Some(ReasonCode::PreflightRejected)));
     assert!(
-        preflight.message.contains("both environments reject the credentials (401"),
+        preflight
+            .message
+            .contains("both environments reject the credentials (asked: GET /orders"),
         "{}",
         preflight.message
     );
@@ -238,4 +240,107 @@ async fn one_sided_rejection_is_recognised_without_a_description() {
     .await
     .unwrap();
     assert_eq!(report.preflight.unwrap().rejected, ["candidate"]);
+}
+
+// ───────────────────────────── three answers, and requests with no description ─────────────────────────────
+
+use parity_engine::report::CredentialOutcome;
+
+async fn imported(requests: &str, baseline: &str, candidate: &str, api: &Api) -> Report {
+    let scenarios = parity_engine::scenario::parse_requests(requests, Path::new("calls.yaml"), "calls.yaml").unwrap();
+    let token = |t: &str| {
+        if t.is_empty() {
+            String::new()
+        } else {
+            format!(", auth: {{ bearer: \"{t}\" }}")
+        }
+    };
+    let raw = format!(
+        "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\"{} }}\n  candidate: {{ url: \"http://candidate.test\"{} }}\nidentity: {{ discover: 0 }}\n",
+        token(baseline),
+        token(candidate)
+    );
+    let config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    run(&config, &scenarios, api, &RunOptions::default(), &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap()
+}
+
+/// Acceptance round 1, in small: requests imported from curl commands, the first of them to an
+/// operation that answers anyone. Wrong credentials were not noticed, because that one answer
+/// was taken to mean nothing could be concluded.
+const RECORDED: &str = "requests:\n  - { name: server, path: /public/server, credentials: true }\n  - { name: devices, path: /devices, credentials: true }\n  - { name: groups, path: /groups, credentials: true }\n  - { name: drivers, path: /drivers, credentials: true }\n";
+const UNMARKED: &str =
+    "requests:\n  - { name: server, path: /public/server }\n  - { name: devices, path: /devices }\n  - { name: groups, path: /groups }\n";
+
+#[tokio::test]
+async fn a_public_operation_answering_does_not_hide_rejected_credentials_in_imported_requests() {
+    for requests in [RECORDED, UNMARKED] {
+        for (baseline, candidate, rejected) in [(BAD, BAD, vec!["baseline", "candidate"]), (GOOD, BAD, vec!["candidate"])] {
+            let api = api();
+            let report = imported(requests, baseline, candidate, &api).await;
+            let preflight = report
+                .preflight
+                .unwrap_or_else(|| panic!("{baseline}/{candidate} was not stopped: {:?}", report.credentials));
+            assert_eq!(preflight.rejected, rejected);
+            assert!(api.sent.load(Ordering::SeqCst) <= 6, "{} requests", api.sent.load(Ordering::SeqCst));
+            assert_eq!(report.summary.skipped, report.summary.total);
+        }
+    }
+}
+
+/// Working credentials on the same imported requests: accepted, and shown to be, by the same
+/// request being refused without them. Not merely "nothing went wrong".
+#[tokio::test]
+async fn working_credentials_are_established_not_assumed() {
+    for requests in [RECORDED, UNMARKED] {
+        let api = api();
+        let report = imported(requests, GOOD, GOOD, &api).await;
+        assert!(report.preflight.is_none(), "{:?}", report.preflight);
+        let check = report.credentials.as_ref().expect("the check ran");
+        assert_eq!(
+            (check.baseline, check.candidate),
+            (CredentialOutcome::Accepted, CredentialOutcome::Accepted),
+            "{check:#?}"
+        );
+        assert!(check.requests <= 6);
+        assert!(
+            check.probes.iter().any(|p| !p.with_credentials),
+            "a request was sent without credentials to find out"
+        );
+        assert!(report.summary.unchanged >= 3);
+    }
+}
+
+/// Only operations that answer anyone: nothing is established, the run goes ahead, and it is
+/// said in so many words. It is not reported as a successful check.
+#[tokio::test]
+async fn a_public_operation_succeeding_is_not_proof_that_credentials_work() {
+    let public = "requests:\n  - { name: health, path: /public/health }\n  - { name: version, path: /public/version }\n";
+    for token in [GOOD, BAD] {
+        let report = imported(public, token, token, &api()).await;
+        assert!(report.preflight.is_none());
+        let check = report.credentials.as_ref().unwrap();
+        assert_eq!(
+            (check.baseline, check.candidate),
+            (CredentialOutcome::NotEstablished, CredentialOutcome::NotEstablished)
+        );
+        assert!(check.message.contains("was not established"), "{}", check.message);
+        assert!(
+            report.policy.warnings.iter().any(|w| w.contains("was not established")),
+            "{:?}",
+            report.policy.warnings
+        );
+        assert!(
+            !serde_json::to_string(&report).unwrap().contains(token),
+            "the credential is in nothing the run wrote"
+        );
+    }
+    // With no credentials configured there is nothing to establish, and no warning about it.
+    let none = imported(public, "", "", &api()).await;
+    assert!(
+        none.policy.warnings.iter().all(|w| !w.contains("not established")),
+        "{:?}",
+        none.policy.warnings
+    );
 }

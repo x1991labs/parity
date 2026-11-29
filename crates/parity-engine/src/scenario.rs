@@ -259,6 +259,10 @@ struct RawWorkflow {
     teardown: Vec<RawStep>,
     #[serde(default)]
     compare: Option<ComparisonOverride>,
+    /// The requests need credentials (they were recorded carrying one, or the author says so).
+    /// Used by the check made before a run to tell protected operations from public ones.
+    #[serde(default)]
+    credentials: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,6 +389,9 @@ struct RawManualRequest {
     body_text: Option<String>,
     #[serde(default)]
     compare: Option<ComparisonOverride>,
+    /// The request needs credentials (it was recorded carrying one, or the author says so).
+    #[serde(default)]
+    credentials: bool,
     #[serde(default)]
     expect: Option<RawExpect>,
     #[serde(default)]
@@ -586,7 +593,7 @@ fn build_workflow(raw: RawWorkflow, file_label: &str, file_stem: &str, single: b
         serial: raw.serial,
         expects: Expectation::Success,
         bindings: Vec::new(),
-        secured: false,
+        secured: raw.credentials,
     };
     let mut seen = Vec::new();
     for step in scenario.all_steps() {
@@ -665,7 +672,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
         serial: false,
         expects: Expectation::Success,
         bindings: Vec::new(),
-        secured: false,
+        secured: raw.credentials,
     })
 }
 

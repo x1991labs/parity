@@ -92,6 +92,10 @@ pub struct Imported {
     pub status: Option<u16>,
     /// The recorded JSON response, used only to find identifiers that later requests reuse.
     pub response: Option<Value>,
+    /// The request was recorded carrying a credential (an `Authorization` header, a cookie, an
+    /// API key, `curl -u`). The credential itself is never kept; that it was there is, because
+    /// it is the only evidence of which operations need one.
+    pub credentialed: bool,
 }
 
 /// The result of an import: files to write, and what the person should know.
@@ -271,6 +275,7 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
                 method: method.to_string(),
                 path,
                 query,
+                credentialed: headers.iter().any(|(name, _)| is_credential(name)),
                 headers: keep_headers(headers, &mut dropped),
                 body,
                 body_text,
@@ -442,6 +447,8 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
         let mut data: Vec<String> = Vec::new();
         let mut json_flag = false;
         let mut get = false;
+        // `-u` and `-b`: a credential that is not a header.
+        let mut carried = false;
         let mut i = 1;
         while i < words.len() {
             let word = words[i].as_str();
@@ -471,12 +478,14 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                 "-G" | "--get" => get = true,
                 "-I" | "--head" => method = Some("HEAD".to_string()),
                 "-u" | "--user" => {
+                    carried = true;
                     value(&mut i);
                     if !dropped.contains(&"-u".to_string()) {
                         dropped.push("-u".to_string());
                     }
                 }
                 "-b" | "--cookie" => {
+                    carried = true;
                     value(&mut i);
                     if !dropped.contains(&"cookie".to_string()) {
                         dropped.push("cookie".to_string());
@@ -548,6 +557,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             method,
             path,
             query,
+            credentialed: carried || headers.iter().any(|(name, _)| is_credential(name)),
             headers: keep_headers(headers, &mut dropped),
             body,
             body_text,
@@ -774,11 +784,15 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
         for index in &members {
             used[*index] = true;
         }
-        workflows.push(json!({
+        let mut workflow = json!({
             "name": format!("{} and what follows", requests[creator].name),
             "tags": ["imported"],
             "steps": steps,
-        }));
+        });
+        if members.iter().any(|index| requests[*index].credentialed) {
+            workflow["credentials"] = json!(true);
+        }
+        workflows.push(workflow);
     }
 
     let mut names: Vec<String> = Vec::new();
@@ -808,6 +822,9 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
             item.extend(fields);
         }
         item.insert("tags".into(), json!(["imported"]));
+        if request.credentialed {
+            item.insert("credentials".into(), json!(true));
+        }
         stand_alone.push(Value::Object(item));
     }
 

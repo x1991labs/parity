@@ -171,7 +171,11 @@ paths:
 #[tokio::test]
 async fn configured_credentials_win_over_generated_headers() {
     let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", auth: { header: { name: X-API-Key, value: real-key-000001 } } }\n  candidate: { url: \"http://candidate.test\", auth: { header: { name: X-API-Key, value: real-key-000002 } } }\n";
-    let cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let mut cfg = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    // The credential check deliberately sends one request without the credential, to learn
+    // whether the operation answers anyone (`tests/preflight.rs`). This test is about every
+    // other request.
+    cfg.execution.preflight = false;
     let scenarios = generated(KEYED, &cfg);
     assert!(!scenarios.is_empty());
     let transport = Scripted::new(|_, _| Ok((200, json!({"ok": true}))));

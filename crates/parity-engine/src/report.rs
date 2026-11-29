@@ -640,10 +640,17 @@ pub struct Report {
     /// The credential check made before any scenario ran, when it stopped the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<Preflight>,
+    /// What that check established for each environment, whether or not it stopped the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<CredentialCheck>,
     /// Whether both environments started from the same state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateReport>,
     pub scenarios: Vec<ScenarioResult>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -654,10 +661,40 @@ pub struct Preflight {
     pub probes: Vec<PreflightProbe>,
 }
 
+/// What the check made before a run established about the credentials of one environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialOutcome {
+    /// The environment does not recognise the caller. The run stops.
+    Rejected,
+    /// An operation that needs credentials was answered: they work.
+    Accepted,
+    /// Neither. Only operations that answer anyone were reached, or nothing is known about
+    /// which operations need credentials. This is not a successful check.
+    NotEstablished,
+}
+
+/// The credential check of a run, whatever it found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CredentialCheck {
+    pub baseline: CredentialOutcome,
+    pub candidate: CredentialOutcome,
+    /// In words: what was asked, what answered, and what that does and does not show.
+    pub message: String,
+    pub probes: Vec<PreflightProbe>,
+    /// Requests the check sent (never more than six).
+    pub requests: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreflightProbe {
     pub request: String,
-    /// Whether the description says this operation needs credentials.
+    /// Whether the request was sent with the configured credentials (`false` for the one sent
+    /// without them, to find out whether the operation answers anyone).
+    #[serde(default = "yes")]
+    pub with_credentials: bool,
+    /// Whether the description, or the recording it was imported from, says this operation
+    /// needs credentials.
     pub secured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<u16>,
