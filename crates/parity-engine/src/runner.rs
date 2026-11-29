@@ -315,10 +315,23 @@ pub async fn run<T: Transport>(
         .filter(|failed| !failed.is_empty())
     {
         policy.warnings.push(format!(
-            "{} made to establish which resource is which could not be answered ({}); what depends on {} is not compared in this run, and nothing about the candidate follows from it",
+            "{} made to establish which resource is which could not be answered ({}); a request that names a resource of {} by an identifier is not sent in this run, and nothing about the candidate follows from it",
             if failed.len() == 1 { "1 read".to_string() } else { format!("{} reads", failed.len()) },
             failed.iter().map(|address| format!("`{address}`")).collect::<Vec<_>>().join(", "),
-            if failed.len() == 1 { "it" } else { "them" }
+            if failed.len() == 1 { "that list" } else { "those lists" }
+        ));
+    }
+    if let Some(failed) = identity
+        .as_deref()
+        .map(|map| map.failed_confirmations())
+        .filter(|failed| !failed.is_empty())
+    {
+        policy.warnings.push(format!(
+            "{} made to confirm what a declared key paired could not be answered ({}{}); what {} would have confirmed stays unconfirmed in this run, and nothing about the candidate follows from it",
+            if failed.len() == 1 { "1 read".to_string() } else { format!("{} reads", failed.len()) },
+            failed.iter().take(5).map(|address| format!("`{address}`")).collect::<Vec<_>>().join(", "),
+            if failed.len() > 5 { ", …" } else { "" },
+            if failed.len() == 1 { "it" } else { "they" }
         ));
     }
     if !suggestions.is_empty() {
@@ -956,13 +969,21 @@ async fn discover_identity<T: Transport>(
                     builder.problem(problem);
                 }
             }
-            (b, c) => match failure(&b, &c) {
-                Some((side, why, unreachable)) => builder.failed(&rule.request, side, &why, unreachable),
-                None => builder.problem(format!(
-                    "`{}` was not answered with JSON and a 2xx status by both environments, so `{}` could not be paired",
-                    rule.request, rule.name
-                )),
-            },
+            (b, c) => {
+                // What the environment that did answer lists is still known.
+                for answer in [&b, &c] {
+                    if let Read::Json(answer) = answer {
+                        builder.answered(&rule.request, answer, Some(rule));
+                    }
+                }
+                match failure(&b, &c) {
+                    Some((side, why, unreachable)) => builder.failed(&rule.request, side, &why, unreachable),
+                    None => builder.problem(format!(
+                        "`{}` was not answered with JSON and a 2xx status by both environments, so `{}` could not be paired",
+                        rule.request, rule.name
+                    )),
+                }
+            }
         }
     }
 
@@ -1035,6 +1056,13 @@ async fn discover_identity<T: Transport>(
             match answer {
                 (Read::Json(b), Read::Json(c)) => builder.observe(&source, &b, &c),
                 (b, c) => {
+                    // Nothing is paired from one answer. What it shows about the request
+                    // alone is kept: which values are identifiers of what it lists.
+                    for answer in [&b, &c] {
+                        if let Read::Json(answer) = answer {
+                            builder.answered(&source, answer, None);
+                        }
+                    }
                     if let Some((side, why, unreachable)) = failure(&b, &c) {
                         builder.failed(&source, side, &why, unreachable);
                     }
@@ -1113,10 +1141,11 @@ const IDENTITY_RETRY_PAUSE: Duration = Duration::from_millis(250);
 /// Both answers to one read made to establish identity. `addresses` replaces the address of
 /// the step, one for each environment: each is asked for an item under its own identifier.
 ///
-/// A read that fails for a reason that says nothing about the application (no connection, a
-/// timeout, a status the configuration lists as infrastructure, a rate limit) is tried once
-/// more, after a short pause or what `Retry-After` asks for, up to two seconds. Only reads
-/// are made here, so trying again repeats nothing. Any other answer is taken as it is.
+/// A read that fails for a reason that says nothing about identifiers (no connection, a
+/// timeout, a rate limit, a status the configuration lists as infrastructure, any other server
+/// error) is tried once more, after a short pause or what `Retry-After` asks for, up to two
+/// seconds. Only reads are made here, so trying again repeats nothing. Any other answer
+/// ("not found", "not signed in", a page) is taken as it is.
 async fn identity_read<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenario: &Scenario,
@@ -1173,7 +1202,10 @@ async fn identity_read_one<T: Transport>(
                 return Read::Refused(0)
             }
             Err(error) => (ctx.redactor.text(&error.message), true, None),
-            Ok(raw) if raw.status == 429 || ctx.config.execution.infrastructure_statuses.contains(&raw.status) => {
+            // A rate limit, a status the configuration lists as infrastructure, or any other
+            // server error. None of them is an answer about identifiers, and one of them once
+            // is not a reason to conclude anything: the read is made a second time.
+            Ok(raw) if raw.status == 429 || raw.status >= 500 || ctx.config.execution.infrastructure_statuses.contains(&raw.status) => {
                 let wait = raw
                     .headers
                     .iter()
@@ -1182,9 +1214,6 @@ async fn identity_read_one<T: Transport>(
                     .map(Duration::from_secs);
                 (format!("status {}", raw.status), false, wait)
             }
-            // Any other server error is the application's own. It is not tried again, and it
-            // is no more an answer about identifiers than the others are.
-            Ok(raw) if raw.status >= 500 => return Read::Failed(format!("status {}", raw.status), false),
             Ok(raw) => {
                 return match observe(raw).body {
                     ObservedBody::Json(value) if (200..300).contains(&raw.status) => Read::Json(value),
@@ -2165,12 +2194,14 @@ fn resolve_identifiers(
     };
     let (mut spliced, mut resolved, mut unresolved) = (Vec::new(), Vec::new(), None);
     // The mark to put in place of `written`, a value standing where an identifier of `kind`
-    // is named, when the candidate is to be sent its own.
-    let mut settle = |kind: Option<usize>, written: &str| -> Option<String> {
+    // is named, when the candidate is to be sent its own. `named` says the place itself calls
+    // the value an identifier (a parameter named `board_id`): a segment of an address may
+    // also be a word of the route (`/users/me`).
+    let mut settle = |kind: Option<usize>, written: &str, named: bool| -> Option<String> {
         if written.is_empty() || written.contains("{{") {
             return None;
         }
-        match identity.resolve_in(kind, written) {
+        match identity.resolve_in(kind, written, named) {
             Resolution::Counterpart(counterpart, label) => {
                 if !for_candidate {
                     return None;
@@ -2226,7 +2257,7 @@ fn resolve_identifiers(
             let place = at.checked_sub(1).and_then(|before| identity.segment_place(segments[before]));
             place
                 .zip(literal(&Value::String(segment.to_string())))
-                .and_then(|(kind, written)| settle(kind, &written))
+                .and_then(|(kind, written)| settle(kind, &written, false))
                 .unwrap_or_else(|| segment.to_string())
         })
         .collect::<Vec<_>>()
@@ -2244,7 +2275,7 @@ fn resolve_identifiers(
         }
         let written = literal(value)?;
         let kind = identity.parameter_place(name, &written)?;
-        settle(kind, &written).map(Value::String)
+        settle(kind, &written, true).map(Value::String)
     };
     settled.query = request
         .query

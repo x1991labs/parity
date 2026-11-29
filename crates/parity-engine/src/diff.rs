@@ -804,7 +804,9 @@ impl Walker<'_> {
             }
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
-                if self.corr.strings_equal(x, y) {
+                if x == y && self.same_identifier(path, b) {
+                    // Reported: the same identifier, naming a different resource in each.
+                } else if self.corr.strings_equal(x, y) {
                     if x == y && !self.probe && self.rules.points_at_baseline(x) {
                         tally(|t| t.points_at_baseline.push(render(path)));
                     } else if x != y && !self.probe {
@@ -891,6 +893,7 @@ impl Walker<'_> {
             _ => None,
         };
         if exact_equal == Some(true) {
+            self.same_identifier(path, b);
             return;
         }
         let (xf, yf) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
@@ -977,6 +980,39 @@ impl Walker<'_> {
             diff.delta = Some(delta);
         }
         self.out.push(diff);
+    }
+
+    /// Where both environments write the same identifier: whether, by what is established
+    /// about identifiers, it names the same resource in both. Reports it and returns `true`
+    /// when it does not, or when that cannot be told.
+    ///
+    /// Only in the comparison between the two environments. When the engine compares one
+    /// environment with itself (a replay), every value is in that environment's own terms,
+    /// and a correspondence between the two environments has nothing to say.
+    fn same_identifier(&mut self, path: &[PathElem], value: &Value) -> bool {
+        if !tallying() {
+            return false;
+        }
+        let Some(identity) = self.rules.identity.as_ref() else {
+            return false;
+        };
+        match at_site(self.rules, path, |site| identity.same_value_at(site, value)) {
+            Judgement::Different(why) => {
+                let message = format!("`{}` refers to a different resource: {why}.", render(path));
+                self.push(DifferenceKind::ValueChanged, path, Some(value), Some(value), message);
+                true
+            }
+            Judgement::Unsettled(why) => {
+                let message = format!(
+                    "`{}` holds the same identifier in both environments ({}): {why}.",
+                    render(path),
+                    preview(value)
+                );
+                self.unsettle(path, value, value, Unsettled::Identity, message);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Two identifiers that differ, with nothing established about either.

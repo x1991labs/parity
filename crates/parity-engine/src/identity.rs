@@ -37,7 +37,14 @@
 //! serving that identifier in each environment, or another request referring to the resource
 //! by it. An identifier nothing confirms is unsettled; an environment that lists a resource
 //! under one identifier and serves or refers to it under another, where the other environment
-//! does not, has changed.
+//! does not, has changed. That holds whether or not the two identifiers differ: a resource the
+//! key finds under the same identifier in both environments is checked in the same way, since
+//! an identifier altered to the other environment's value is as wrong as any other.
+//!
+//! **The same value is not thereby the same resource.** Where a place names a kind of resource
+//! and the baseline's `1` is the resource the candidate holds as `2`, a candidate that says `1`
+//! refers to another resource, or to none. Two answers that agree value for value there
+//! disagree about what they refer to, and are reported so.
 //!
 //! A value that would have to correspond to two different values is a conflict: it is paired
 //! with neither.
@@ -663,11 +670,23 @@ pub struct IdentityMap {
     references: HashMap<(usize, String), usize>,
     /// Addresses that list resources.
     collections: HashSet<String>,
-    /// Kinds whose list could not be read, and the address whose read failed.
-    unread: HashMap<usize, String>,
+    /// Kinds whose list could not be read: the address whose read failed, and what is known
+    /// to be an identifier of that kind all the same.
+    unread: HashMap<usize, Unread>,
     /// Addresses whose read failed for a reason that says nothing about the application: the
     /// side that gave no usable answer, when it could not be reached at all.
     failed: HashMap<String, Option<String>>,
+    /// Reads of one item, made to confirm what a key paired, that got no usable answer.
+    unconfirmed_reads: Vec<String>,
+    /// Identifiers under which a declared key found the same resource in both environments,
+    /// and which one environment contradicts where the other does not: the resource, and how.
+    refuted: HashMap<Key, (String, String)>,
+    /// Every value that is one side of a pair of different identifiers, or is refuted: the
+    /// only values for which two environments holding the same one needs a second look.
+    suspect: HashSet<String>,
+    /// Pairs made by a key that are contradicted by how the candidate refers to the resource
+    /// elsewhere, and by nothing that says which of the two places is wrong.
+    disputed: HashSet<usize>,
     /// `identity.environments: shared` was written by a person.
     stated_shared: bool,
     /// Nothing could be read that says whether the environments share identifiers.
@@ -700,6 +719,16 @@ pub struct IdentityMap {
 }
 
 const SHARED: usize = usize::MAX;
+
+/// A list that could not be read while identity was being established.
+#[derive(Debug, Default, Clone)]
+struct Unread {
+    address: String,
+    /// What is known to be an identifier of one of its resources all the same, as an address
+    /// writes it: what the environment that did answer lists, and what an address under the
+    /// list was answered with as the identifier of the resource served there.
+    identifiers: HashSet<String>,
+}
 
 /// What to send the candidate where a request names a resource by the baseline's identifier.
 #[derive(Debug, Clone, PartialEq)]
@@ -786,6 +815,15 @@ impl IdentityMap {
     pub fn failed_reads(&self) -> Vec<String> {
         let mut addresses: Vec<String> = self.failed.keys().cloned().collect();
         addresses.sort();
+        addresses
+    }
+
+    /// The addresses of single items whose read, made to confirm what a declared key paired,
+    /// got no usable answer (and none at a second try), in order.
+    pub fn failed_confirmations(&self) -> Vec<String> {
+        let mut addresses = self.unconfirmed_reads.clone();
+        addresses.sort();
+        addresses.dedup();
         addresses
     }
 
@@ -921,6 +959,11 @@ impl IdentityMap {
             other => other.to_string(),
         };
         let has = |set: &HashSet<Key>, key: &Option<Key>| key.as_ref().is_some_and(|k| set.contains(k));
+        // An identifier one environment lists a resource under and does not itself keep to.
+        let refuted = |key: &Option<Key>| key.as_ref().and_then(|k| self.refuted.get(k));
+        if let Some((label, why)) = refuted(&kb).or_else(|| refuted(&kc)) {
+            return (Judgement::Different(format!("{label} {why}")), None);
+        }
         if has(&self.only_b, &kb) || has(&self.only_c, &kc) {
             let (which, value, other) = if has(&self.only_b, &kb) {
                 ("baseline", baseline, "candidate")
@@ -1090,8 +1133,14 @@ impl IdentityMap {
         self.text(&Site::nowhere(), &place, baseline, candidate, count)
     }
 
+    /// Why two different identifiers of a kind whose list could not be read are unsettled.
+    /// Not where a person said the environments share their identifiers: there an identifier
+    /// that differs is a difference, read or not.
     fn unread_reason(&self, place: &Place) -> Option<String> {
-        let address = self.unread.get(&place.kind?)?;
+        if self.stated_shared {
+            return None;
+        }
+        let address = &self.unread.get(&place.kind?)?.address;
         Some(format!(
             "the list at `{address}` could not be read while establishing which resource is which (see `identity.problems`), so nothing is known about its identifiers in this run"
         ))
@@ -1120,7 +1169,10 @@ impl IdentityMap {
             (Judgement::Unresolved, _) if issued.is_some() => return Judgement::Unsettled(issued.unwrap_or_default()),
             (other, _) => return other,
         }
-        if let Some(why) = self.unread_reason(place) {
+        // Only what is held as an identifier depends on a list that could not be read: a name
+        // or a status under a member that merely shares the kind's noun is compared as written.
+        let held_as_identifier = place.identifier || (collision_proof(baseline) && collision_proof(candidate));
+        if let Some(why) = self.unread_reason(place).filter(|_| held_as_identifier) {
             return Judgement::Unsettled(why);
         }
         if let Some(why) = issued {
@@ -1184,6 +1236,81 @@ impl IdentityMap {
         }
     }
 
+    /// What the map says about one value that both environments write in the same place.
+    ///
+    /// Two answers that write the same identifier agree only if it names the same resource in
+    /// both. Where the baseline's `1` is a resource the candidate holds as `2`, a candidate
+    /// that says `1` names another resource, or none: `Different`. So does an identifier one
+    /// environment lists a resource under and does not itself keep to. Where the pair rests on
+    /// a key alone, the same value on both sides contradicts it and nothing says which of the
+    /// two is wrong: `Unsettled`. `Unknown` everywhere else: outside a place for an identifier
+    /// or one named for a kind of resource, and wherever nothing is established about the value.
+    pub fn same_value_at(&self, site: &Site, value: &Value) -> Judgement {
+        if self.suspect.is_empty() {
+            return Judgement::Unknown;
+        }
+        let Some(text) = typed(value) else { return Judgement::Unknown };
+        if !self.suspect.contains(&text) {
+            return Judgement::Unknown;
+        }
+        let place = self.place(site);
+        if !place.identifier && (place.kind.is_none() || value.is_number()) {
+            return Judgement::Unknown;
+        }
+        let Some(key) = scoped(place.kind, value) else {
+            return Judgement::Unknown;
+        };
+        if let Some((label, why)) = self.refuted.get(&key) {
+            return Judgement::Different(format!("{label} {why}"));
+        }
+        let show = |v: &Value| match v {
+            Value::String(s) => format!("`{s}`"),
+            other => other.to_string(),
+        };
+        // (the pair, the side whose identifier this value is, the other side's for the same resource)
+        let paired = |known: &HashMap<Key, usize>, baseline_side: bool| {
+            let index = *known.get(&key).filter(|index| **index != SHARED)?;
+            let mapping = &self.mappings[index];
+            let other = if baseline_side { &mapping.candidate } else { &mapping.baseline };
+            (matches!(mapping.evidence, Evidence::Explicit | Evidence::NaturalKey) && other != value).then_some((
+                index,
+                baseline_side,
+                other,
+            ))
+        };
+        let Some((index, baseline_side, other)) = paired(&self.forward, true).or_else(|| paired(&self.backward, false)) else {
+            return Judgement::Unknown;
+        };
+        let (mine, theirs) = if baseline_side {
+            ("baseline", "candidate")
+        } else {
+            ("candidate", "baseline")
+        };
+        let mapping = &self.mappings[index];
+        let said = format!(
+            "both environments have {}, which in the {mine} is {} and in the {theirs} is not: the {theirs} holds that resource as {}",
+            show(value),
+            mapping.label,
+            show(other)
+        );
+        match mapping.standing {
+            Some(Standing::Stated | Standing::Confirmed) => Judgement::Different(said),
+            Some(Standing::Unconfirmed) => Judgement::Unsettled(format!(
+                "{said}, by a pair made from the two lists alone that nothing else in this run confirms. Either the list or this value is wrong, and nothing here says which"
+            )),
+            // The candidate lists the resource under one identifier and refers to it under
+            // another: this is the other place, and nothing says which of the two is wrong.
+            Some(Standing::Contradicted) if self.disputed.contains(&index) => Judgement::Different(format!(
+                "{} {}",
+                mapping.label,
+                self.doubt[index].clone().unwrap_or_default()
+            )),
+            // A pair contradicted where it was made (the environment does not serve the
+            // identifier it lists) says nothing about a value both environments agree on.
+            Some(Standing::Contradicted) | None => Judgement::Unknown,
+        }
+    }
+
     /// What is established about two objects whose identifiers `x` and `y` differ, `site`
     /// being where the identifier stands: the same resource under each environment's own
     /// identifier (`Same`), or nothing (`Unresolved`). `None` when they are different
@@ -1240,7 +1367,9 @@ impl IdentityMap {
         (kind.is_some() && collision_proof(value)).then_some(kind)
     }
 
-    fn lookup(&self, kind: Option<usize>, written: &str) -> (Resolution, Option<usize>) {
+    /// `named` says the place itself calls the value an identifier (a parameter named
+    /// `board_id`), as opposed to a segment of an address, which may be a word of the route.
+    fn lookup(&self, kind: Option<usize>, written: &str, named: bool) -> (Resolution, Option<usize>) {
         let mut forms = vec![Value::String(written.to_string())];
         if let Ok(number @ Value::Number(_)) = serde_json::from_str::<Value>(written) {
             forms.push(number);
@@ -1292,14 +1421,21 @@ impl IdentityMap {
                 );
             }
         }
-        if let Some(address) = kind.and_then(|k| self.unread.get(&k)) {
-            let why = format!(
-                "and the list at `{address}` could not be read while establishing which resource is which (see `identity.problems`), so it is not known which of the candidate's resources is meant,"
-            );
-            return match self.failed.get(address).cloned().flatten() {
-                Some(side) => (Resolution::Unreachable(side, why), None),
-                None => (Resolution::Unresolved(why), None),
-            };
+        // A list that could not be read: what depends on it is a request that names one of its
+        // resources by an identifier, and nothing else. `/users/me`, `/users/search` and
+        // `/users/count` name no resource that way, and are sent as they are written. Where a
+        // person said the environments share their identifiers, so is everything.
+        if let Some(unread) = kind.and_then(|k| self.unread.get(&k)).filter(|_| !self.stated_shared) {
+            if named || identifier_like(written) || unread.identifiers.contains(written) {
+                let address = &unread.address;
+                let why = format!(
+                    "and the list at `{address}` could not be read while establishing which resource is which (see `identity.problems`), so it is not known which of the candidate's resources is meant,"
+                );
+                return match self.failed.get(address).cloned().flatten() {
+                    Some(side) => (Resolution::Unreachable(side, why), None),
+                    None => (Resolution::Unresolved(why), None),
+                };
+            }
         }
         (Resolution::AsWritten, None)
     }
@@ -1308,9 +1444,11 @@ impl IdentityMap {
     /// names in a place for an identifier of `kind`: send the candidate its own
     /// (`Counterpart`), say that it cannot be known which resource is meant there
     /// (`Unresolved`), or send it as written. Only a pair that was stated, declared or
-    /// accepted is used.
-    pub fn resolve_in(&self, kind: Option<usize>, written: &str) -> Resolution {
-        let (resolution, index) = self.lookup(kind, written);
+    /// accepted is used. `named` says the place itself calls the value an identifier (a
+    /// parameter named `board_id`); a segment of an address may also be a word of the route,
+    /// which matters where the list of the kind could not be read.
+    pub fn resolve_in(&self, kind: Option<usize>, written: &str, named: bool) -> Resolution {
+        let (resolution, index) = self.lookup(kind, written, named);
         if let Some(counter) = index.and_then(|i| self.uses.get(i)) {
             counter.fetch_add(1, Ordering::Relaxed);
         }
@@ -1328,7 +1466,12 @@ impl IdentityMap {
         parts
             .into_iter()
             .filter(|part| word(part))
-            .find(|part| matches!(self.lookup(kind, part).0, Resolution::Counterpart(..) | Resolution::Unresolved(_)))
+            .find(|part| {
+                matches!(
+                    self.lookup(kind, part, false).0,
+                    Resolution::Counterpart(..) | Resolution::Unresolved(_)
+                )
+            })
             .map(str::to_string)
     }
 
@@ -1464,19 +1607,27 @@ pub struct Probe {
     pub candidate: String,
 }
 
-/// What a pair made by a key rests on: the two items it joined.
+/// What a declared key found to be one resource in both environments: the two items it joined.
 #[derive(Debug, Clone)]
 struct Joined {
-    mapping: usize,
+    /// The pair, where the two identifiers differ. Where the key joined two items that have
+    /// the same identifier there is no pair to make, and there is as much to check: that each
+    /// environment keeps to the identifier it lists.
+    mapping: Option<usize>,
+    /// What the resource is called (`users[email=ada@example.com]`).
+    label: String,
+    /// The address of the list the two items were found in.
+    origin: String,
     collection: usize,
     baseline: usize,
     candidate: usize,
 }
 
-/// A value seen somewhere that names the baseline resource of a pair made by a key.
+/// A value seen somewhere that names the baseline resource of something a key joined.
 #[derive(Debug)]
 struct Seen {
-    mapping: usize,
+    /// Which, in [`Builder::joined`].
+    joined: usize,
     agrees: bool,
     address: String,
     source: String,
@@ -1508,9 +1659,22 @@ pub struct Builder<'a> {
     answers: Vec<(String, Value, Value)>,
     labels: HashSet<String>,
     joined: Vec<Joined>,
+    /// The baseline's identifier of each joined resource, where it is looked up → `joined`.
+    claims: HashMap<Key, usize>,
     seen: Vec<Seen>,
     probing: Vec<usize>,
+    /// What the read of one item said about a joined resource, by its place in `joined`.
     served: HashMap<usize, Served>,
+    /// Why such a read said nothing, where it was made and did not.
+    unanswered: HashMap<usize, String>,
+    /// The addresses the reads asked for were sent to, by their place in `probing`.
+    probed: Vec<(String, String)>,
+    /// Answers that only one environment gave as JSON: the request, the answer, and the
+    /// declared resource it was read for.
+    partial: Vec<(String, Value, Option<ResourceRule>)>,
+    /// Addresses an environment answered with one resource identified by the last segment
+    /// of the address: the address before that segment, and the segment.
+    self_named: HashSet<(String, String)>,
     /// Identifiers found on both sides that say the environments share identifiers.
     shared_in_lists: usize,
     established: bool,
@@ -1530,9 +1694,14 @@ impl<'a> Builder<'a> {
             answers: Vec::new(),
             labels: HashSet::new(),
             joined: Vec::new(),
+            claims: HashMap::new(),
             seen: Vec::new(),
             probing: Vec::new(),
             served: HashMap::new(),
+            unanswered: HashMap::new(),
+            probed: Vec::new(),
+            partial: Vec::new(),
+            self_named: HashSet::new(),
             shared_in_lists: 0,
             established: false,
         };
@@ -1659,12 +1828,33 @@ impl<'a> Builder<'a> {
     /// with an error: what depends on the read is then an environment error like any other.
     pub fn failed(&mut self, source: &str, side: &str, why: &str, unreachable: bool) {
         self.problem(format!(
-            "`{source}` could not be read while establishing which resource is which: {} did not give a usable answer ({why}). Nothing is concluded from that read, and what depends on it is not compared in this run",
-            if side == "both" { "neither environment".to_string() } else { format!("the {side}") }
+            "`{source}` could not be read while establishing which resource is which: {} ({why}). Nothing is concluded from that read, and a request that names one of its resources by an identifier is not sent in this run",
+            if side == "both" {
+                "neither environment gave a usable answer".to_string()
+            } else {
+                format!("the {side} did not give a usable answer")
+            }
         ));
         self.map
             .failed
             .insert(pathname(source).to_string(), unreachable.then(|| side.to_string()));
+    }
+
+    /// One environment's answer to a read whose other answer was not usable JSON: it failed,
+    /// or the application refused it. Nothing is paired from one side. The answer is kept for
+    /// what it shows about the request alone: which values are identifiers of the resources
+    /// it lists, and whether it is the address of one resource named by its identifier.
+    pub fn answered(&mut self, source: &str, answer: &Value, rule: Option<&ResourceRule>) {
+        self.note_self_named(source, answer);
+        if self.partial.len() < 200 {
+            self.partial.push((source.to_string(), answer.clone(), rule.cloned()));
+        }
+    }
+
+    fn note_self_named(&mut self, source: &str, answer: &Value) {
+        if let Some(named) = named_by_address(source, answer, &self.config.fields) {
+            self.self_named.insert(named);
+        }
     }
 
     fn unique_label(&mut self, wanted: String) -> String {
@@ -1891,6 +2081,8 @@ impl<'a> Builder<'a> {
             collection.envelope = wrapper.clone();
         }
         self.collections.extend(found);
+        self.note_self_named(source, baseline);
+        self.note_self_named(source, candidate);
         self.answers.push((source.to_string(), baseline.clone(), candidate.clone()));
         for problem in problems {
             self.problem(problem);
@@ -2083,9 +2275,29 @@ impl<'a> Builder<'a> {
             };
             let name = noun(last);
             let kind = self.map.kinds.register(&name, std::slice::from_ref(&name));
-            if !collections.iter().any(|c| c.kind == kind && c.list) {
-                self.map.unread.insert(kind, address);
+            if collections.iter().any(|c| c.kind == kind && c.list) {
+                continue;
             }
+            // What is known to be an identifier of one of its resources all the same: what
+            // the environment that did answer lists, and what an address under the list was
+            // answered with as the identifier of the resource served there.
+            let list = address.trim_end_matches('/');
+            let mut identifiers: HashSet<String> = HashSet::new();
+            for (source, answer, rule) in &self.partial {
+                if pathname(source).trim_end_matches('/') == list {
+                    identifiers.extend(listed_identifiers(answer, rule.as_ref(), &self.config.fields));
+                }
+            }
+            identifiers.extend(
+                self.self_named
+                    .iter()
+                    .filter(|(under, _)| under == list)
+                    .map(|(_, segment)| segment.clone()),
+            );
+            // The address is still one that lists resources, as far as an answer under it
+            // goes: `/users/me` is one of them, whatever it is called.
+            self.map.collections.insert(list.to_string());
+            self.map.unread.insert(kind, Unread { address, identifiers });
         }
 
         // Identifiers that are literally the same string on both sides are the same resource.
@@ -2158,23 +2370,54 @@ impl<'a> Builder<'a> {
                     ) else {
                         continue;
                     };
+                    let label = format!("{name}[{}={shown}]", key.join(","));
                     let made = self.pair(
                         &[collection.kind],
                         &b,
                         &c,
-                        format!("{name}[{}={shown}]", key.join(",")),
+                        label.clone(),
                         Evidence::NaturalKey,
                         format!("natural key {} = {shown}", key.join(", ")),
                         Some(collection.source.clone()),
                     );
+                    let origin = pathname(&collection.source).to_string();
                     let Some(index) = made
                         .filter(|index| self.map.origin[*index].is_none() && self.map.mappings[*index].evidence == Evidence::NaturalKey)
                     else {
+                        // The key joined two items that have the same identifier. There is no
+                        // pair to make of that, and as much to check: an environment that
+                        // lists the resource under an identifier it does not itself keep to
+                        // has the same value here for another reason than being the same.
+                        // (A pair another declaration already made is the same claim, here
+                        // for this kind of resource as well.)
+                        if let Some(known) = made.and_then(|index| self.joined.iter().position(|joined| joined.mapping == Some(index))) {
+                            for claim in Self::keys(&[collection.kind], &b) {
+                                self.claims.entry(claim).or_insert(known);
+                            }
+                        }
+                        let claim = scoped(Some(collection.kind), &b)
+                            .filter(|claim| b == c && self.map.forward.get(claim) == Some(&SHARED) && !self.claims.contains_key(claim));
+                        if let Some(claim) = claim {
+                            self.claims.insert(claim, self.joined.len());
+                            self.joined.push(Joined {
+                                mapping: None,
+                                label,
+                                origin,
+                                collection: at,
+                                baseline: at_b[0],
+                                candidate: at_c[0],
+                            });
+                        }
                         continue;
                     };
-                    self.map.origin[index] = Some(pathname(&collection.source).to_string());
+                    self.map.origin[index] = Some(origin.clone());
+                    for claim in Self::keys(&[collection.kind], &b) {
+                        self.claims.entry(claim).or_insert(self.joined.len());
+                    }
                     self.joined.push(Joined {
-                        mapping: index,
+                        mapping: Some(index),
+                        label: self.map.mappings[index].label.clone(),
+                        origin,
                         collection: at,
                         baseline: at_b[0],
                         candidate: at_c[0],
@@ -2406,12 +2649,15 @@ impl<'a> Builder<'a> {
         // A further identifier on a resource: `stock_id` on stock entry 4, a different value in
         // each environment. It is never paired from the answers: a value the candidate gets
         // consistently wrong looks exactly like one it generated for itself. What can be told
-        // from one list is narrower. Where every resource of the list (two or more, each the
-        // same resource on both sides by its own identifier) has a different value in each
-        // environment, no value occurs on both sides, and none is the identifier of anything
-        // that was listed, each environment evidently issues its own: the difference is
-        // unsettled, for that member of that kind of resource. One resource that differs among
-        // others that do not is a difference like any other.
+        // from one list is narrower. Where every resource of the list that has a value for it
+        // (two or more, each the same resource on both sides by its own identifier) has a
+        // different value in each environment, no value occurs on both sides, and none is the
+        // identifier of anything that was listed, each environment evidently issues its own:
+        // the difference is unsettled, for that member of that kind of resource. A resource
+        // that has no value for it on either side (null, empty, absent) is evidence of
+        // neither; one that has the same value on both sides is evidence that values are
+        // shared. One resource that differs among others that do not is a difference like any
+        // other.
         let listed: HashSet<String> = collections
             .iter()
             .flat_map(|c| c.baseline.iter().chain(&c.candidate).filter_map(|item| id(item, &c.id_field)))
@@ -2425,7 +2671,7 @@ impl<'a> Builder<'a> {
         for collection in &collections {
             for (items, baseline_side) in [(&collection.baseline, true), (&collection.candidate, false)] {
                 for (member, value) in items.iter().flatten() {
-                    if let Some(text) = value.as_str() {
+                    if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
                         let entry = shown.entry((collection.kind, member.as_str())).or_default();
                         if baseline_side {
                             entry.0.insert(text);
@@ -2439,10 +2685,9 @@ impl<'a> Builder<'a> {
         // (Not where a person said the environments share their identifiers: there a second
         // identifier that differs is a difference.)
         for collection in collections.iter().filter(|c| c.list && !self.map.stated_shared) {
-            // For each such member: whether every resource of the list differs in it, and how
-            // many do.
+            // For each such member: whether every resource of the list that has a value for it
+            // differs in it, and how many do.
             let mut members: IndexMap<&str, (bool, usize)> = IndexMap::new();
-            let mut matched = 0usize;
             for b in &collection.baseline {
                 let Some(own) = id(b, &collection.id_field) else { continue };
                 let wanted = self.map.counterpart_in(Some(collection.kind), &own).cloned().unwrap_or(own);
@@ -2453,15 +2698,20 @@ impl<'a> Builder<'a> {
                 else {
                     continue;
                 };
-                matched += 1;
                 for (member, x) in b {
                     if *member == collection.id_field || !identifier_named(member, &self.config.fields) || (self.sensitive)(member) {
                         continue;
                     }
                     let entry = members.entry(member.as_str()).or_insert((true, 0));
+                    // No value at all: null, an empty string, or nothing.
+                    let none = |value: Option<&Value>| value.map_or(true, |v| v.is_null() || v.as_str().is_some_and(str::is_empty));
                     match (x.as_str(), c.get(member).and_then(Value::as_str)) {
                         (Some(xs), Some(ys)) if xs != ys && !xs.is_empty() && !ys.is_empty() => entry.1 += 1,
-                        // The same on both sides, or not two strings, for one resource: not this.
+                        // A resource that has no value for it on either side says nothing
+                        // about where the values of the others come from.
+                        _ if none(Some(x)) && none(c.get(member)) => {}
+                        // The same value on both sides, a value on one side only, or not two
+                        // strings, for one resource: not this.
                         _ => entry.0 = false,
                     }
                 }
@@ -2472,7 +2722,7 @@ impl<'a> Builder<'a> {
                 };
                 let apart = theirs_b.is_disjoint(theirs_c);
                 let unlisted = theirs_b.iter().chain(theirs_c).all(|value| !listed.contains(&format!("s:{value}")));
-                if every && matched >= 2 && differing == matched && apart && unlisted {
+                if every && differing >= 2 && apart && unlisted {
                     self.map.generated_members.insert((collection.kind, member.to_string()));
                     // Such a value of a form that cannot recur by accident is that identifier
                     // wherever it is written: in another answer it is unsettled too, and a
@@ -2542,38 +2792,53 @@ impl<'a> Builder<'a> {
         self.seen = seen;
         self.answers = answers;
 
-        // The reads of single items that would confirm the pairs nothing else has confirmed.
+        // The reads of single items that would confirm what a key joined and nothing else
+        // has confirmed. Pairs of different identifiers first: unconfirmed, they are unsettled
+        // where they are listed. Then the resources a key found under the same identifier in
+        // both environments, where the read can only show that one environment does not
+        // serve what it lists.
         let confirmed: HashSet<usize> = self
             .seen
             .iter()
-            .filter(|s| s.agrees && self.map.origin[s.mapping].as_deref() != Some(s.address.as_str()))
-            .map(|s| s.mapping)
+            .filter(|s| s.agrees && self.joined[s.joined].origin != s.address)
+            .map(|s| s.joined)
             .collect();
         let mut probes = Vec::new();
         let mut beyond = 0usize;
         let joined = self.joined.clone();
-        for (at, joined) in joined.iter().enumerate() {
-            let mapping = &self.map.mappings[joined.mapping];
-            if mapping.standing == Some(Standing::Contradicted) || confirmed.contains(&joined.mapping) {
+        let paired_first = joined
+            .iter()
+            .enumerate()
+            .filter(|(_, joined)| joined.mapping.is_some())
+            .chain(joined.iter().enumerate().filter(|(_, joined)| joined.mapping.is_none()));
+        for (at, joined) in paired_first {
+            let contradicted = joined
+                .mapping
+                .is_some_and(|index| self.map.mappings[index].standing == Some(Standing::Contradicted));
+            if contradicted || confirmed.contains(&at) {
                 continue;
             }
             let collection = &collections[joined.collection];
             let Some((read, template)) = item_address(collection, reads, &collections) else {
                 continue;
             };
+            let (Some(baseline), Some(candidate)) = (
+                collection.baseline[joined.baseline].get(&collection.id_field).and_then(written),
+                collection.candidate[joined.candidate].get(&collection.id_field).and_then(written),
+            ) else {
+                continue;
+            };
             if probes.len() >= budget {
-                beyond += 1;
+                beyond += usize::from(joined.mapping.is_some());
                 continue;
             }
-            let text = |value: &Value| match value {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
+            self.probed
+                .push((template.replace('\u{0}', &baseline), template.replace('\u{0}', &candidate)));
             probes.push(Probe {
                 read,
                 template,
-                baseline: text(&mapping.baseline),
-                candidate: text(&mapping.candidate),
+                baseline,
+                candidate,
             });
             self.probing.push(at);
         }
@@ -2588,7 +2853,11 @@ impl<'a> Builder<'a> {
 
     /// Takes the two answers to one of the reads [`Builder::establish`] asked for.
     pub fn confirm(&mut self, probe: usize, baseline: &Read, candidate: &Read) {
-        let Some(joined) = self.probing.get(probe).and_then(|at| self.joined.get(*at)).cloned() else {
+        let Some((at, joined)) = self
+            .probing
+            .get(probe)
+            .and_then(|at| self.joined.get(*at).cloned().map(|joined| (*at, joined)))
+        else {
             return;
         };
         self.map.requests += 1;
@@ -2626,14 +2895,47 @@ impl<'a> Builder<'a> {
             serves(baseline, &collection.baseline[joined.baseline]),
             serves(candidate, &collection.candidate[joined.candidate]),
         ) {
-            (Some(true), Some(true)) => Served::Both,
-            (Some(true), Some(false)) => Served::Not("candidate"),
-            (Some(false), Some(true)) => Served::Not("baseline"),
-            (Some(false), Some(false)) => Served::Neither,
-            // A read that failed says nothing either way.
-            _ => return,
+            (Some(true), Some(true)) => Some(Served::Both),
+            (Some(true), Some(false)) => Some(Served::Not("candidate")),
+            (Some(false), Some(true)) => Some(Served::Not("baseline")),
+            (Some(false), Some(false)) => Some(Served::Neither),
+            _ => None,
         };
-        self.served.insert(joined.mapping, outcome);
+        if let Some(outcome) = outcome {
+            self.served.insert(at, outcome);
+            return;
+        }
+        // A read that said nothing either way is not a read that was not made: what was asked,
+        // of which environment, and what came back is said wherever the pair is doubted. One
+        // that failed for a reason that says nothing about the application is a problem of
+        // the run, like any other read that failed while identity was being established.
+        let (asked_b, asked_c) = self.probed.get(probe).cloned().unwrap_or_default();
+        let mut said = Vec::new();
+        let mut failures = Vec::new();
+        for (side, read, asked) in [("baseline", baseline, &asked_b), ("candidate", candidate, &asked_c)] {
+            match read {
+                Read::Failed(why, _) => {
+                    said.push(format!("the {side} did not give a usable answer for `{asked}` ({why})"));
+                    failures.push((side, asked.clone(), why.clone()));
+                }
+                Read::Refused(status) if !matches!(status, 404 | 410) => said.push(if *status == 0 {
+                    format!("the request for `{asked}` could not be sent to the {side}")
+                } else {
+                    format!("the {side} answered `{asked}` with status {status} and no resource")
+                }),
+                _ => {}
+            }
+        }
+        for (side, asked, why) in failures {
+            self.problem(format!(
+                "`{asked}` could not be read to confirm {}: the {side} did not give a usable answer ({why}). Nothing is concluded from that read; the resource stays unconfirmed in this run",
+                joined.label
+            ));
+            if !self.map.unconfirmed_reads.contains(&asked) {
+                self.map.unconfirmed_reads.push(asked);
+            }
+        }
+        self.unanswered.insert(at, said.join("; "));
     }
 
     /// Marks a pair made by a key as one that an environment contradicts.
@@ -2651,47 +2953,106 @@ impl<'a> Builder<'a> {
         self.map.doubt[index] = Some(why);
     }
 
+    /// Records that one environment does not itself keep to the identifier under which both
+    /// list a resource the key joined, where the other does.
+    fn refute(&mut self, joined: &Joined, side: &str, why: String) {
+        let collection = &self.collections[joined.collection];
+        let Some(value) = collection.baseline[joined.baseline].get(&collection.id_field).cloned() else {
+            return;
+        };
+        let keys = Self::keys(&[collection.kind], &value);
+        if keys.is_empty() || keys.iter().any(|key| self.map.refuted.contains_key(key)) {
+            return;
+        }
+        for key in keys {
+            self.map.refuted.insert(key, (joined.label.clone(), why.clone()));
+        }
+        self.map.conflicts.push(Conflict {
+            value,
+            side: side.to_string(),
+            claims: Vec::new(),
+            explanation: format!(
+                "{} {why}; the identifier is not taken to name the same resource in both environments",
+                joined.label
+            ),
+        });
+    }
+
     pub fn finish(mut self) -> IdentityMap {
         self.establish(&[], 0);
-        let collections = std::mem::take(&mut self.collections);
         let id = |item: &Map<String, Value>, field: &str| item.get(field).filter(|v| scalar(v)).cloned();
 
-        // How far each pair made by a key can be relied on.
+        // How far each resource a key joined can be relied on.
         let seen = std::mem::take(&mut self.seen);
-        for joined in self.joined.clone() {
-            let index = joined.mapping;
-            if self.map.mappings[index].standing == Some(Standing::Contradicted) {
+        for (at, joined) in self.joined.clone().into_iter().enumerate() {
+            if joined
+                .mapping
+                .is_some_and(|index| self.map.mappings[index].standing == Some(Standing::Contradicted))
+            {
                 continue;
             }
-            let origin = self.map.origin[index].clone();
-            let about: Vec<&Seen> = seen.iter().filter(|s| s.mapping == index).collect();
-            let agreed = about.iter().any(|s| s.agrees && Some(&s.address) != origin.as_ref());
+            let about: Vec<&Seen> = seen.iter().filter(|s| s.joined == at).collect();
+            let agreed = about.iter().any(|s| s.agrees && s.address != joined.origin);
             let disputed = about.iter().find(|s| !s.agrees && !s.another);
-            match (self.served.get(&index).copied(), agreed, disputed) {
+            // (which environment contradicts itself, and how), or whether it is confirmed.
+            let contradiction = match (self.served.get(&at).copied(), agreed, disputed) {
                 (Some(Served::Not(side)), _, _) => {
                     let other = if side == "candidate" { "baseline" } else { "candidate" };
-                    self.contradict(
-                        index,
+                    Some((
+                        side,
                         format!("is listed by the {side} under an identifier that the {side} does not serve at the address of one item, where the {other} serves the one it lists"),
-                        Vec::new(),
-                    );
+                    ))
                 }
-                (Some(Served::Both), _, _) | (_, true, _) => self.map.mappings[index].standing = Some(Standing::Confirmed),
-                (_, false, Some(dispute)) => {
-                    let why = format!(
+                (Some(Served::Both), _, _) | (_, true, _) => {
+                    if let Some(index) = joined.mapping {
+                        self.map.mappings[index].standing = Some(Standing::Confirmed);
+                    }
+                    continue;
+                }
+                (_, false, Some(dispute)) => Some((
+                    "candidate",
+                    format!(
                         "is listed by the candidate under one identifier and referred to under another in `{}`, where the baseline uses one identifier for it",
                         dispute.source
-                    );
+                    ),
+                )),
+                _ => None,
+            };
+            let by_reference = !matches!(self.served.get(&at), Some(Served::Not(_)));
+            match (joined.mapping, contradiction) {
+                (Some(index), Some((_, why))) => {
                     self.contradict(index, why, Vec::new());
+                    if by_reference {
+                        self.map.disputed.insert(index);
+                    }
                 }
-                _ => {
-                    self.map.doubt[index] = Some(
-                        "the two resources were paired by their declared key from the two lists alone, and nothing else in this run confirms the candidate's identifier for it: no read of the item by that identifier, and no other request that refers to it. Until something does, the two identifiers are neither equal nor a change"
-                            .to_string(),
-                    );
+                (None, Some((side, why))) => self.refute(&joined, side, why),
+                (Some(index), None) => {
+                    // What would have confirmed it, and why it did not.
+                    let read = match self.unanswered.get(&at) {
+                        Some(said) => format!("the read of the item by that identifier said nothing ({said})"),
+                        None => "no read of the item by that identifier".to_string(),
+                    };
+                    self.map.doubt[index] = Some(format!(
+                        "the two resources were paired by their declared key from the two lists alone, and nothing else in this run confirms the candidate's identifier for it: {read}, and no other request that refers to it. Until something does, the two identifiers are neither equal nor a change"
+                    ));
                 }
+                // The same identifier in both lists, and nothing against it: it is what it
+                // is observed to be.
+                (None, None) => {}
             }
         }
+        let collections = std::mem::take(&mut self.collections);
+
+        // The values for which two environments writing the same one needs a second look.
+        for mapping in &self.map.mappings {
+            if matches!(mapping.evidence, Evidence::Explicit | Evidence::NaturalKey) && mapping.baseline != mapping.candidate {
+                self.map.suspect.extend(typed(&mapping.baseline));
+                self.map.suspect.extend(typed(&mapping.candidate));
+            }
+        }
+        let refuted: Vec<String> = self.map.refuted.keys().map(|(_, text)| text.clone()).collect();
+        self.map.suspect.extend(refuted);
 
         // Independent or shared?
         let established = self
@@ -2912,18 +3273,21 @@ impl<'a> Builder<'a> {
                 if b.is_number() && !place.identifier {
                     return;
                 }
-                let Some(&index) = scoped(place.kind, b).as_ref().and_then(|k| self.map.forward.get(k)) else {
+                let Some(&at) = scoped(place.kind, b).as_ref().and_then(|k| self.claims.get(k)) else {
                     return;
                 };
-                if index == SHARED || self.map.mappings[index].evidence != Evidence::NaturalKey {
+                let joined = &self.joined[at];
+                if own && joined.origin == address {
                     return;
                 }
-                if own && self.map.origin[index].as_deref() == Some(address) {
-                    return;
-                }
+                // The identifier the candidate lists the same resource under.
+                let theirs = match joined.mapping {
+                    Some(index) => &self.map.mappings[index].candidate,
+                    None => b,
+                };
                 out.push(Seen {
-                    mapping: index,
-                    agrees: *c == self.map.mappings[index].candidate,
+                    joined: at,
+                    agrees: c == theirs,
                     address: address.to_string(),
                     source: source.to_string(),
                     another: scoped(place.kind, c).is_some_and(|k| self.map.backward.contains_key(&k)),
@@ -3046,9 +3410,12 @@ impl<'a> Builder<'a> {
 
 /// The address at which one item of a keyed list is read, with `\u{0}` where its identifier
 /// goes, and the read of the scenarios it is taken from. Only on evidence that such an address
-/// exists: a read bound to the list by the source that described it; a read the scenarios
-/// make of `<list>/<identifier the list holds>`; or a read of `<list>/<something>` that was
-/// answered with one of the resources the list holds, in each environment.
+/// exists: a read bound to the list by the source that described it, whose one parameter is
+/// the last segment of its address (`/users/{id}`, not `/users/{id}/tasks`, which is bound to
+/// the same list and is the address of something else); a read the scenarios make of
+/// `<list>/<identifier the list holds>`; or a read of `<list>/<something>` that was answered
+/// with one of the resources the list holds, in each environment. Where several reads offer
+/// one, the first by its address: the order of the scenarios has no say.
 fn item_address(collection: &Collection, reads: &[ItemRead], collections: &[Collection]) -> Option<(usize, String)> {
     if !collection.top() {
         return None;
@@ -3062,11 +3429,15 @@ fn item_address(collection: &Collection, reads: &[ItemRead], collections: &[Coll
             .collect()
     };
     let (ids_b, ids_c) = (ids(&collection.baseline), ids(&collection.candidate));
+    let mut found: Option<(String, &str, usize)> = None;
     for (at, read) in reads.iter().enumerate() {
         if read.path.contains('?') {
             continue;
         }
         let parts: Vec<&str> = read.path.split('/').collect();
+        let Some(last_part) = parts.iter().rposition(|part| !part.is_empty()) else {
+            continue;
+        };
         let filled: Vec<usize> = parts
             .iter()
             .enumerate()
@@ -3081,45 +3452,97 @@ fn item_address(collection: &Collection, reads: &[ItemRead], collections: &[Coll
                 .collect::<Vec<_>>()
                 .join("/")
         };
-        match &read.collection {
-            Some(bound) => {
-                if pathname(bound).trim_end_matches('/') == list && filled.len() == 1 {
-                    return Some((at, template(filled[0])));
-                }
-            }
-            None => {
-                let Some((prefix, last)) = read.path.trim_end_matches('/').rsplit_once('/') else {
-                    continue;
-                };
-                if prefix != list || !filled.is_empty() || last.is_empty() {
-                    continue;
-                }
-                let names_an_item = ids_b.contains(&format!("s:{last}")) || ids_b.contains(&format!("n:{last}"));
-                let answered_with_one = collections.iter().any(|other| {
-                    !other.list
-                        && other.top()
-                        && pathname(&other.source) == read.path
-                        && other.id_field == collection.id_field
-                        && other
-                            .baseline
-                            .iter()
-                            .filter_map(|item| item.get(&other.id_field))
-                            .filter_map(typed)
-                            .all(|k| ids_b.contains(&k))
-                        && other
-                            .candidate
-                            .iter()
-                            .filter_map(|item| item.get(&other.id_field))
-                            .filter_map(typed)
-                            .all(|k| ids_c.contains(&k))
-                });
-                if names_an_item || answered_with_one {
-                    return Some((at, template(parts.len() - 1)));
-                }
+        let offered = match &read.collection {
+            Some(bound) => (pathname(bound).trim_end_matches('/') == list && filled == [last_part]).then(|| template(last_part)),
+            None => read
+                .path
+                .trim_end_matches('/')
+                .rsplit_once('/')
+                .filter(|(prefix, last)| *prefix == list && filled.is_empty() && !last.is_empty())
+                .filter(|(_, last)| {
+                    let names_an_item = ids_b.contains(&format!("s:{last}")) || ids_b.contains(&format!("n:{last}"));
+                    let answered_with_one = collections.iter().any(|other| {
+                        !other.list
+                            && other.top()
+                            && pathname(&other.source) == read.path
+                            && other.id_field == collection.id_field
+                            && other
+                                .baseline
+                                .iter()
+                                .filter_map(|item| item.get(&other.id_field))
+                                .filter_map(typed)
+                                .all(|k| ids_b.contains(&k))
+                            && other
+                                .candidate
+                                .iter()
+                                .filter_map(|item| item.get(&other.id_field))
+                                .filter_map(typed)
+                                .all(|k| ids_c.contains(&k))
+                    });
+                    names_an_item || answered_with_one
+                })
+                .map(|_| template(last_part)),
+        };
+        if let Some(template) = offered {
+            let earlier = found.as_ref().map_or(true, |(known, path, _)| {
+                (template.as_str(), read.path.as_str()) < (known.as_str(), *path)
+            });
+            if earlier {
+                found = Some((template, read.path.as_str(), at));
             }
         }
     }
-    None
+    found.map(|(template, _, at)| (at, template))
+}
+
+/// An identifier as an address writes it.
+fn written(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// When the answer to a request is one resource whose identifier is the last segment of the
+/// request's address (`/users/usr_1` answered with `{"id": "usr_1", …}`): the address before
+/// that segment, and the segment. That segment is then an identifier, whatever it looks like;
+/// `/users/me` answered with user `usr_1` is not such an address.
+fn named_by_address(source: &str, answer: &Value, fields: &[String]) -> Option<(String, String)> {
+    let path = pathname(source).trim_end_matches('/');
+    let (list, last) = path.rsplit_once('/')?;
+    if list.is_empty() || last.is_empty() || parameter(last) {
+        return None;
+    }
+    let object = answer.as_object()?;
+    let object = match id_member(object, fields) {
+        Ok(Some(_)) => object,
+        _ => answer.get(envelope(answer, fields)?)?.as_object()?,
+    };
+    let member = id_member(object, fields).ok().flatten()?;
+    (written(object.get(member)?)? == last).then(|| (list.to_string(), last.to_string()))
+}
+
+/// The identifiers of the resources one environment's answer lists, as an address writes them.
+fn listed_identifiers(answer: &Value, rule: Option<&ResourceRule>, fields: &[String]) -> Vec<String> {
+    let at = match rule.and_then(|rule| rule.items.as_deref()) {
+        Some(path) => lookup(answer, path.trim_start_matches('$').trim_start_matches('.')),
+        None => first_list(answer),
+    };
+    let Some(Value::Array(items)) = at else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_object)
+        .filter_map(|item| {
+            let member = match rule.and_then(|rule| rule.id.as_deref()) {
+                Some(member) => member,
+                None => id_member(item, fields).ok().flatten()?,
+            };
+            written(item.get(member)?)
+        })
+        .collect()
 }
 
 fn lookup<'a>(doc: &'a Value, dotted: &str) -> Option<&'a Value> {
@@ -3458,7 +3881,7 @@ mod tests {
         assert_eq!((report.only_in_baseline, report.only_in_candidate), (1, 1));
         assert!(report.conflicts.is_empty() && report.ambiguous.is_empty());
         assert_eq!(
-            map.resolve_in(map.segment_place("issues").unwrap(), "2"),
+            map.resolve_in(map.segment_place("issues").unwrap(), "2", false),
             Resolution::AsWritten,
             "missing there: sent as written"
         );
@@ -3734,10 +4157,10 @@ mod tests {
         // And in a request: the segment after `users`, a parameter named for a user.
         let after = |segment: &str| map.segment_place(segment).unwrap();
         assert_eq!(
-            map.resolve_in(after("users"), "1"),
+            map.resolve_in(after("users"), "1", false),
             Resolution::Counterpart(json!(9), "users[email=ada@example.com]".to_string())
         );
-        assert_eq!(map.resolve_in(after("boards"), "1"), Resolution::AsWritten);
+        assert_eq!(map.resolve_in(after("boards"), "1", false), Resolution::AsWritten);
         assert_eq!(map.parameter_place("user_id", "1"), Some(map.segment_place("users").unwrap()));
         assert_eq!(map.parameter_place("limit", "1"), None);
         assert_eq!(
@@ -3842,7 +4265,10 @@ mod tests {
         // Not for another member, not for another kind of resource, and not in a request.
         assert_eq!(judge(&map, "/stock", "$[0].batch_id", b[0], c[0]), Judgement::Unknown);
         assert_eq!(judge(&map, "/orders", "$[0].stock_id", b[0], c[0]), Judgement::Unknown);
-        assert_eq!(map.resolve_in(map.segment_place("stock").unwrap(), b[0]), Resolution::AsWritten);
+        assert_eq!(
+            map.resolve_in(map.segment_place("stock").unwrap(), b[0], false),
+            Resolution::AsWritten
+        );
         // Seen once: the same.
         let once = built(&Identity::default(), &[("GET /stock", entries(b), entries(c))]);
         assert!(once.report().mappings.is_empty());
@@ -3925,10 +4351,13 @@ mod tests {
         assert_eq!(judged(&map, "/users/17", "$.id", true, json!(17), json!(23)), Judgement::Same);
         assert_ne!(judged(&map, "/boards/17", "$.id", true, json!(17), json!(23)), Judgement::Same);
         assert_eq!(
-            map.resolve_in(map.segment_place("users").unwrap(), "17"),
+            map.resolve_in(map.segment_place("users").unwrap(), "17", false),
             Resolution::Counterpart(json!(23), "mapping 1".to_string())
         );
-        assert_eq!(map.resolve_in(map.segment_place("boards").unwrap(), "17"), Resolution::AsWritten);
+        assert_eq!(
+            map.resolve_in(map.segment_place("boards").unwrap(), "17", false),
+            Resolution::AsWritten
+        );
         // A pair of generated identifiers needs no resource: each names one thing.
         let mut generated = Identity::default();
         generated.map.push(ExplicitMapping {
@@ -3942,5 +4371,166 @@ mod tests {
         let mut dangling = keyed(&[("policies", "GET /policies", &["name", "role"])]);
         dangling.resources[0].references.insert("role".into(), "roles".into());
         assert!(dangling.check().unwrap_err().contains("not the name of a declared resource"));
+    }
+
+    // F08
+    /// One value that both answers write, where the place names a paired kind of resource:
+    /// the same number is the same resource only if no pair says it is not.
+    #[test]
+    fn the_same_value_on_both_sides_is_judged_by_what_it_names() {
+        let users = |ids: [u64; 2]| json!([{"id": ids[0], "email": "ada@example.test"}, {"id": ids[1], "email": "bob@example.test"}]);
+        let held = |map: &IdentityMap, path: &str, own: bool, value: Value| {
+            let path = at(path);
+            map.same_value_at(
+                &Site {
+                    request: Some("/boards"),
+                    envelope: None,
+                    path: &path,
+                    own,
+                },
+                &value,
+            )
+        };
+        // Stated outright: the baseline's 1 is the candidate's 2, so 1 in both is two users.
+        let mut stated = Identity::default();
+        for (b, c) in [(1, 2), (2, 3)] {
+            stated.map.push(ExplicitMapping {
+                name: None,
+                resource: Some("users".into()),
+                baseline: json!(b),
+                candidate: json!(c),
+            });
+        }
+        let map = built(&stated, &[]);
+        assert!(matches!(held(&map, "$[0].user_id", false, json!(1)), Judgement::Different(_)));
+        // The candidate's 3 is the baseline's 2: 3 in both is two users as well.
+        assert!(matches!(held(&map, "$[0].user_id", false, json!(3)), Judgement::Different(_)));
+        // Not where the place names no user: a size, the board's own number, a count of users.
+        assert_eq!(held(&map, "$[0].size", false, json!(1)), Judgement::Unknown);
+        assert_eq!(held(&map, "$[0].id", true, json!(1)), Judgement::Unknown);
+        assert_eq!(held(&map, "$.users", false, json!(1)), Judgement::Unknown);
+        // Not a number that is no one's identifier, and not the same number as a string.
+        assert_eq!(held(&map, "$[0].user_id", false, json!(7)), Judgement::Unknown);
+        assert_eq!(held(&map, "$[0].user_id", false, json!("1")), Judgement::Unknown);
+
+        // Paired by a key from the two lists alone: the same value on both sides contradicts
+        // the pair, and nothing says which of the two is wrong. Neither equal nor a change.
+        let config = keyed(&[("users", "GET /users", &["email"])]);
+        let map = built(&config, &[("GET /users", users([1, 2]), users([2, 3]))]);
+        assert!(matches!(held(&map, "$[0].user_id", false, json!(1)), Judgement::Unsettled(_)));
+        assert_eq!(held(&map, "$[0].size", false, json!(1)), Judgement::Unknown);
+
+        // Identifiers that are the same in both environments, by the key as well: nothing to say.
+        let map = built(&config, &[("GET /users", users([1, 2]), users([1, 2]))]);
+        assert_eq!(held(&map, "$[0].user_id", false, json!(1)), Judgement::Unknown);
+
+        // An environment compared with nothing established says nothing either.
+        let map = built(&Identity::default(), &[("GET /users", users([1, 2]), users([2, 3]))]);
+        assert_eq!(held(&map, "$[0].user_id", false, json!(1)), Judgement::Unknown);
+    }
+
+    // F08
+    /// A resource the key finds under the same identifier in both environments is checked
+    /// like a pair: where the candidate refers to it under another identifier that is no
+    /// one else's, and the baseline does not, the identifier is not taken to be shared.
+    #[test]
+    fn the_same_identifier_in_both_lists_is_not_shared_when_one_environment_does_not_keep_to_it() {
+        let config = keyed(&[("users", "GET /users", &["email"])]);
+        let users = |ids: [u64; 2]| json!([{"id": ids[0], "email": "ada@example.test"}, {"id": ids[1], "email": "bob@example.test"}]);
+        let boards = |owners: [u64; 2]| json!([{"id": 7, "user_id": owners[0]}, {"id": 8, "user_id": owners[1]}]);
+        // The candidate lists ada as 1, like the baseline, and refers to her as 2.
+        let map = built(
+            &config,
+            &[
+                ("GET /users", users([1, 2]), users([1, 3])),
+                ("GET /boards", boards([1, 2]), boards([2, 3])),
+            ],
+        );
+        assert_eq!(map.conflicts.len(), 1, "{:?}", map.conflicts);
+        let listed = at("$[0].id");
+        let site = Site {
+            request: Some("/users"),
+            envelope: None,
+            path: &listed,
+            own: true,
+        };
+        assert!(matches!(map.same_value_at(&site, &json!(1)), Judgement::Different(_)));
+        assert!(matches!(
+            judged(&map, "/boards", "$[0].user_id", false, json!(1), json!(2)),
+            Judgement::Different(_)
+        ));
+        // Bob, whose pair the boards confirm, is untouched.
+        assert_eq!(judged(&map, "/boards", "$[1].user_id", false, json!(2), json!(3)), Judgement::Same);
+
+        // Where the candidate refers to another user it lists, that is a wrong reference and
+        // says nothing against the identifier both list.
+        let map = built(
+            &config,
+            &[
+                ("GET /users", users([1, 2]), users([1, 3])),
+                ("GET /boards", boards([1, 2]), boards([3, 3])),
+            ],
+        );
+        assert!(map.conflicts.is_empty(), "{:?}", map.conflicts);
+        assert_eq!(map.same_value_at(&site, &json!(1)), Judgement::Unknown);
+        assert!(matches!(
+            judged(&map, "/boards", "$[0].user_id", false, json!(1), json!(3)),
+            Judgement::Different(_)
+        ));
+    }
+
+    // F38
+    /// What depends on a list that could not be read: a segment that can only be an
+    /// identifier, one the environment that did answer lists, or one that an address under the
+    /// list was answered with as the identifier of the resource served there. Not a word.
+    #[test]
+    fn a_list_that_could_not_be_read_makes_only_identifiers_unresolvable() {
+        let listed = json!([{"id": "usr_1", "name": "Ada"}, {"id": "usr_2", "name": "Bob"}]);
+        let unread = |answered: Option<&Value>, shared: bool| {
+            let mut config = Identity::default();
+            if shared {
+                config.environments = IdentitySpaces::Shared;
+            }
+            let mut builder = Builder::new(&config, &|_| false);
+            builder.note_request();
+            if let Some(answer) = answered {
+                builder.answered("GET /users", answer, None);
+            }
+            builder.failed("GET /users", "candidate", "status 503", false);
+            // What each environment answered at two addresses under the list.
+            builder.answered("GET /users/usr_7", &json!({"id": "usr_7", "name": "Eve"}), None);
+            builder.answered("GET /users/me", &json!({"id": "usr_1", "name": "Ada"}), None);
+            builder.finish()
+        };
+        let resolved = |map: &IdentityMap, written: &str| map.resolve_in(map.segment_place("users").unwrap(), written, false);
+        let map = unread(Some(&listed), false);
+        for identifier in ["usr_1", "usr_2", "usr_7", "17", A1] {
+            assert!(
+                matches!(resolved(&map, identifier), Resolution::Unresolved(_)),
+                "{identifier}: {:?}",
+                resolved(&map, identifier)
+            );
+        }
+        for word in ["me", "search", "count", "login", "usr_3"] {
+            assert_eq!(resolved(&map, word), Resolution::AsWritten, "{word}");
+        }
+        // A parameter named as an identifier says what its value is.
+        assert!(matches!(
+            map.resolve_in(map.parameter_place("user_id", "ada").unwrap(), "ada", true),
+            Resolution::Unresolved(_)
+        ));
+        // Another kind of resource has nothing to do with it.
+        assert_eq!(
+            map.resolve_in(map.segment_place("boards").unwrap(), "17", false),
+            Resolution::AsWritten
+        );
+        // With no answer from either side, only the form of a segment says anything.
+        let map = unread(None, false);
+        assert!(matches!(resolved(&map, "17"), Resolution::Unresolved(_)));
+        assert_eq!(resolved(&map, "usr_1"), Resolution::AsWritten);
+        // Where a person said the environments share their identifiers, nothing depends on it.
+        let map = unread(Some(&listed), true);
+        assert_eq!(resolved(&map, "usr_1"), Resolution::AsWritten);
+        assert_eq!(resolved(&map, "17"), Resolution::AsWritten);
     }
 }

@@ -1079,19 +1079,21 @@ async fn a_keyed_list_is_verified_when_each_environment_serves_what_it_lists() {
                 "{own}: {:?}",
                 run.mappings()
             );
-            // What confirming costs: one read of each paired user by its own identifier, in
-            // each environment. (The other two reads of one user are the scenario's own, and
-            // the one made beforehand, as written, to see what exists.)
+            // What confirming costs: one read of each user the key joined by its own
+            // identifier, in each environment: the paired ones, and the one that has the
+            // same identifier in both, which is checked like the others. (The other two
+            // reads of one user are the scenario's own, and the one made beforehand, as
+            // written, to see what exists.)
             let items = api
                 .received(Side::Candidate)
                 .iter()
                 .filter(|sent| sent.starts_with("GET /users/"))
                 .count();
-            assert_eq!(items, own + 2, "{own}: {:?}", api.received(Side::Candidate));
+            assert_eq!(items, own + 1 + 2, "{own}: {:?}", api.received(Side::Candidate));
             assert_eq!(
                 run.json["identity"]["requests"],
-                3 + own,
-                "the declared list, the two reads of the scenarios, and one per pair"
+                3 + own + 1,
+                "the declared list, the two reads of the scenarios, and one per user the key joined"
             );
             seen.insert(format!("{:?}", outcomes(&run)));
         }
@@ -1197,6 +1199,349 @@ async fn the_standing_of_a_pair_does_not_depend_on_order_or_concurrency() {
                 .as_array()
                 .map(|m| m.iter().map(|x| x["standing"].clone()).collect::<Vec<_>>())
         ));
+    }
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+}
+
+/// What the candidate gets wrong in [`numbered`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slip {
+    Nothing,
+    /// Its list shows the first user under the number the baseline has for that user.
+    ListedAsTheBaselineListsIt,
+    /// The first board names its user by the number the baseline has for that user.
+    BoardNamesTheBaselinesNumber,
+    /// The last user has the role whose number the baseline writes there, which in the
+    /// candidate is the other role.
+    UserHasTheBaselinesRoleNumber,
+}
+
+/// `users` users and two roles under numbers, and boards that refer to both. The baseline
+/// numbers its users from 1 and the candidate from 2; roles are 1 admin and 2 viewer in the
+/// baseline and the other way round in the candidate. Otherwise identical copies. Boards have
+/// the same numbers in both, and those numbers are numbers of users too. `items` says the
+/// users and roles are served one by one.
+fn numbered(slip: Slip, users: usize, items: bool) -> Api {
+    Api::new(move |call| {
+        let b = call.side == Side::Baseline;
+        let slipped = |wanted: Slip| !b && slip == wanted;
+        let number = |n: usize| if b { n as u64 + 1 } else { n as u64 + 2 };
+        let role = |admin: bool| if admin == b { 1 } else { 2 };
+        let user = |n: usize, listed: bool| {
+            let id = if n == 0 && listed && slipped(Slip::ListedAsTheBaselineListsIt) {
+                1
+            } else {
+                number(n)
+            };
+            let role_id = if n == users - 1 && slipped(Slip::UserHasTheBaselinesRoleNumber) {
+                2
+            } else {
+                role(n == 0)
+            };
+            json!({"id": id, "email": format!("user{n}@example.test"), "role_id": role_id})
+        };
+        let roles = json!([{"id": role(true), "name": "admin"}, {"id": role(false), "name": "viewer"}]);
+        let board = |n: usize| {
+            let user_id = if n == 0 && slipped(Slip::BoardNamesTheBaselinesNumber) {
+                1
+            } else {
+                number(n)
+            };
+            json!({"id": n + 1, "name": format!("board {n}"), "user_id": user_id, "size": n + 1})
+        };
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match segments.as_slice() {
+            ["users"] => ok(Value::Array((0..users).map(|n| user(n, true)).collect())),
+            ["users", id] if items => (0..users)
+                .find(|n| *id == number(*n).to_string())
+                .map_or_else(missing, |n| ok(user(n, false))),
+            ["roles"] => ok(roles),
+            ["roles", id] if items => roles
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| is_id(&r["id"], id))
+                .map_or_else(missing, |r| ok(r.clone())),
+            ["boards"] => ok(Value::Array((0..users).map(board).collect())),
+            ["boards", "1"] => {
+                let mut one = board(0);
+                one["members"] = Value::Array(
+                    (0..users)
+                        .map(|n| json!({"user_id": number(n), "role_id": user(n, false)["role_id"]}))
+                        .collect(),
+                );
+                ok(one)
+            }
+            _ => missing(),
+        }
+    })
+}
+
+const NUMBERED_KEYS: &str =
+    "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n    - { name: roles, request: GET /roles, key: [name] }\n";
+
+// F08
+/// The candidate's list shows a keyed user under the very number the baseline has for that
+/// user, where the candidate serves and refers to that user under its own. The two lists are
+/// then the same at that place, value for value, and that is not agreement: the candidate
+/// lists an identifier it does not itself keep to, and the baseline does not. It is a change
+/// where it is listed, and on record, whenever anything else in the run shows it.
+#[tokio::test]
+async fn an_identifier_listed_as_the_baseline_lists_it_is_a_change_where_it_is_listed() {
+    for users in [2, 3] {
+        // (the users are served one by one, the boards are read)
+        for (items, boards) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut paths = vec!["/users"];
+            if items {
+                paths.extend(["/users/1", "/users/2"]);
+            }
+            if boards {
+                paths.push("/boards");
+            }
+            let label = format!("{users} users, items {items}, boards {boards}");
+            // One pair is left once the first user is listed alike: see `checked`.
+            let config = config(NUMBERED_KEYS, checked(users - 1));
+            let run = compare(&numbered(Slip::ListedAsTheBaselineListsIt, users, items), &config, &reads(&paths)).await;
+            assert!(!run.outcome("/users").starts_with("unchanged"), "{label}\n{}", run.summary());
+            if items || boards {
+                assert_eq!(run.outcome("/users"), "changed", "{label}\n{}", run.summary());
+                assert_eq!(run.changes("/users"), ["$[0].id"], "{label}\n{}", run.summary());
+                assert!(run.conflicts() >= 1, "{label}: on record\n{}", run.summary());
+                assert_ne!(run.report.policy.exit_code, 0, "{label}");
+            } else {
+                // Nothing else in the run: what is left is the other users, whose pairs
+                // nothing confirms. Not equal, and not called a change.
+                assert_eq!(
+                    run.outcome("/users"),
+                    "inconclusive:identity_unresolved",
+                    "{label}\n{}",
+                    run.summary()
+                );
+            }
+            // The same run without the fault is equal, and says nothing of the kind.
+            let clean = compare(&numbered(Slip::Nothing, users, items), &config, &reads(&paths)).await;
+            assert_eq!(clean.report.summary.changed, 0, "{label}\n{}", clean.summary());
+            assert_eq!(clean.conflicts(), 0, "{label}\n{}", clean.summary());
+            if items && checked(users) {
+                assert_eq!(clean.outcome("/users"), "unchanged", "{label}\n{}", clean.summary());
+            }
+        }
+    }
+    // The same outcome on every run, whatever the order and the concurrency.
+    let mut seen = std::collections::BTreeSet::new();
+    for (concurrency, reversed) in [(1, false), (8, false), (1, true), (8, true), (4, false)] {
+        let mut config = config(NUMBERED_KEYS, true);
+        config.execution.concurrency = concurrency;
+        let mut scenarios = reads(&["/users", "/users/1", "/users/2", "/boards"]);
+        if reversed {
+            scenarios.reverse();
+        }
+        let run = compare(&numbered(Slip::ListedAsTheBaselineListsIt, 2, true), &config, &scenarios).await;
+        let mut all = outcomes(&run);
+        all.sort();
+        seen.insert(format!("{all:?} {:?}", run.changes("/users")));
+    }
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+}
+
+// F08
+/// Where a place names a paired kind of resource, the same number in both answers is not the
+/// same resource: the baseline's 1 is the user the candidate holds as 2, so a candidate that
+/// says 1 refers to another user, or to none. Reported where it is seen, with the pairs made
+/// by a key or stated outright; and nothing is reported between identical copies, where
+/// boards, sizes and users all have a number 1.
+#[tokio::test]
+async fn the_same_number_in_both_answers_is_not_the_same_resource_where_identifiers_differ() {
+    let stated = "identity:\n  map:\n    - { resource: users, baseline: 1, candidate: 2 }\n    - { resource: users, baseline: 2, candidate: 3 }\n    - { resource: users, baseline: 3, candidate: 4 }\n    - { resource: roles, baseline: 1, candidate: 2 }\n    - { resource: roles, baseline: 2, candidate: 1 }\n";
+    let paths = ["/users", "/users/1", "/roles", "/boards", "/boards/1"];
+    for (way, extra) in [("declared keys", NUMBERED_KEYS), ("stated pairs", stated)] {
+        let config = config(extra, false);
+        let clean = compare(&numbered(Slip::Nothing, 3, true), &config, &reads(&paths)).await;
+        for path in paths {
+            assert_eq!(clean.outcome(path), "unchanged", "{way} {path}\n{}", clean.summary());
+            assert!(clean.differences(path).is_empty(), "{way} {path}\n{}", clean.summary());
+        }
+        assert_eq!(clean.conflicts(), 0, "{way}");
+
+        let run = compare(&numbered(Slip::BoardNamesTheBaselinesNumber, 3, true), &config, &reads(&paths)).await;
+        assert_eq!(run.outcome("/boards"), "changed", "{way}\n{}", run.summary());
+        assert_eq!(run.changes("/boards"), ["$[0].user_id"], "{way}\n{}", run.summary());
+        assert_eq!(run.changes("/boards/1"), ["$.user_id"], "{way}\n{}", run.summary());
+        assert!(
+            run.messages("/boards").contains("refers to a different resource"),
+            "{way}: {}",
+            run.messages("/boards")
+        );
+        // The routes that are right are not blamed for it.
+        for path in ["/users", "/users/1", "/roles"] {
+            assert_eq!(run.outcome(path), "unchanged", "{way} {path}\n{}", run.summary());
+        }
+
+        let run = compare(&numbered(Slip::UserHasTheBaselinesRoleNumber, 3, true), &config, &reads(&paths)).await;
+        assert_eq!(run.changes("/users"), ["$[2].role_id"], "{way}\n{}", run.summary());
+        assert_eq!(run.changes("/boards/1"), ["$.members[2].role_id"], "{way}\n{}", run.summary());
+        assert_eq!(run.outcome("/roles"), "unchanged", "{way}\n{}", run.summary());
+        assert_eq!(run.outcome("/boards"), "unchanged", "{way}\n{}", run.summary());
+    }
+
+    // With nothing to confirm the pairs by (no user is served one by one, and the only other
+    // place that names the user is the one that is wrong), the candidate lists that user
+    // under one number and refers to it under another, where the baseline does neither.
+    // Which of the two places is wrong cannot be told; both report it, and neither is equal.
+    let run = compare(
+        &numbered(Slip::BoardNamesTheBaselinesNumber, 3, false),
+        &config(NUMBERED_KEYS, false),
+        &reads(&["/users", "/boards"]),
+    )
+    .await;
+    assert_eq!(run.outcome("/boards"), "changed", "{}", run.summary());
+    assert!(run.changes("/boards").contains(&"$[0].user_id".to_string()), "{}", run.summary());
+    assert!(!run.outcome("/users").starts_with("unchanged"), "{}", run.summary());
+    assert!(run.conflicts() >= 1, "{}", run.summary());
+}
+
+// F08
+/// The read made to confirm a pair is a read like any other: tried again once when it fails
+/// for a reason that says nothing about the application, and, when it fails twice, on record.
+/// The pair it would have confirmed is unsettled, and the report does not say that no read was
+/// made.
+#[tokio::test]
+async fn a_confirming_read_that_fails_is_on_record_and_is_not_called_a_read_never_made() {
+    // Three users under each environment's own identifiers, served one by one. `trouble`
+    // hits the reads of the second user on one side: the first `times` of them.
+    let api = |trouble: Option<(Trouble, Side, usize)>| {
+        Api::new(move |call| {
+            let p = if call.side == Side::Baseline { "0b0e7c1f" } else { "9a1d2e3f" };
+            let id = |n: usize| format!("{p}-1111-4a6b-9c1d-00000000000{n}");
+            let user = |n: usize| json!({"id": id(n), "email": format!("user{n}@example.test")});
+            if call.path == "/users" {
+                return ok(Value::Array((1..=3).map(user).collect()));
+            }
+            if let Some((trouble, side, times)) = trouble {
+                if call.path == format!("/users/{}", id(2)) && call.side == side && call.nth < times {
+                    return trouble.answer();
+                }
+            }
+            (1..=3)
+                .find(|n| call.path == format!("/users/{}", id(*n)))
+                .map_or_else(missing, |n| ok(user(n)))
+        })
+    };
+    let item = "/users/0b0e7c1f-1111-4a6b-9c1d-000000000001";
+    let scenarios = reads(&["/users", item]);
+    let config = config(USERS_KEY, false);
+    let undisturbed = compare(&api(None), &config, &scenarios).await;
+    assert_eq!(undisturbed.outcome("/users"), "unchanged", "{}", undisturbed.summary());
+    for side in [Side::Baseline, Side::Candidate] {
+        let side_name = if side == Side::Baseline { "baseline" } else { "candidate" };
+        for trouble in [Trouble::Status(503), Trouble::Status(500), Trouble::RateLimited, Trouble::Reset] {
+            let label = format!("{trouble:?} {side:?}");
+            // Once: the second attempt answers, and nothing is different or said.
+            let run = compare(&api(Some((trouble, side, 1))), &config, &scenarios).await;
+            assert_eq!(outcomes(&run), outcomes(&undisturbed), "{label}\n{}", run.summary());
+            assert!(run.problems().is_empty(), "{label}: {:?}", run.problems());
+
+            // Every time: the pair is not confirmed, and the run says which read failed.
+            let run = compare(&api(Some((trouble, side, usize::MAX))), &config, &scenarios).await;
+            assert_eq!(
+                run.outcome("/users"),
+                "inconclusive:identity_unresolved",
+                "{label}\n{}",
+                run.summary()
+            );
+            assert_eq!(run.report.summary.changed, 0, "{label}\n{}", run.summary());
+            assert!(
+                run.problems()
+                    .iter()
+                    .any(|p| p.contains("000000000002") && p.contains(side_name) && p.contains("could not be read to confirm")),
+                "{label}: {:?}",
+                run.problems()
+            );
+            assert!(
+                run.report
+                    .policy
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("made to confirm") && w.contains("could not be answered")),
+                "{label}: {:?}",
+                run.report.policy.warnings
+            );
+            assert!(
+                parity_engine::render::identity_lines(&run.report)
+                    .iter()
+                    .any(|line| line.contains("could not be read to confirm")),
+                "{label}: the terminal says so too"
+            );
+            let said = run.messages("/users");
+            assert!(said.contains("nothing else in this run confirms"), "{label}: {said}");
+            assert!(said.contains("said nothing"), "{label}: {said}");
+            assert!(!said.contains("no read of the item"), "{label}: {said}");
+        }
+        // An answer that is the application's own ("not allowed") is not a failure of the
+        // run: no problem, no warning. It confirms nothing either, and the report says what
+        // was answered instead of saying that nothing was asked.
+        let run = compare(&api(Some((Trouble::Status(403), side, usize::MAX))), &config, &scenarios).await;
+        assert_eq!(run.outcome("/users"), "inconclusive:identity_unresolved", "{}", run.summary());
+        assert!(run.problems().is_empty(), "{:?}", run.problems());
+        assert!(run.messages("/users").contains("status 403"), "{}", run.messages("/users"));
+    }
+}
+
+// F08
+/// The address of one item is the one whose parameter is its last segment, whatever order
+/// the description lists its operations in. A read of something under the item
+/// (`/users/{id}/tasks`) is bound to the same list and confirms nothing about the item.
+#[tokio::test]
+async fn the_address_of_one_item_does_not_depend_on_the_order_of_the_description() {
+    let api = || {
+        Api::new(|call| {
+            let first = if call.side == Side::Baseline { 1 } else { 2 };
+            let users: Vec<Value> = (0..3)
+                .map(|n| json!({"id": first + n, "email": format!("user{n}@example.test")}))
+                .collect();
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match segments.as_slice() {
+                ["users"] => ok(Value::Array(users)),
+                ["users", id] => users.iter().find(|u| is_id(&u["id"], id)).map_or_else(missing, |u| ok(u.clone())),
+                ["users", id, "tasks"] if users.iter().any(|u| is_id(&u["id"], id)) => ok(json!([{"title": "write"}])),
+                _ => missing(),
+            }
+        })
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for order in [
+        ["/users", "/users/{id}", "/users/{id}/tasks"],
+        ["/users", "/users/{id}/tasks", "/users/{id}"],
+        ["/users/{id}/tasks", "/users/{id}", "/users"],
+    ] {
+        let api = api();
+        let mut config = config(
+            &format!("generation: {{ variations: [valid], random_valid: 0 }}\n{USERS_KEY}"),
+            false,
+        );
+        config.execution.preflight = false;
+        let run = compare(&api, &config, &described(&order)).await;
+        assert_eq!(run.outcome("GET /users ·"), "unchanged", "{order:?}\n{}", run.summary());
+        assert_eq!(run.equivalence("GET /users ·"), "verified", "{order:?}");
+        assert!(
+            run.mappings().iter().all(|m| m["standing"] == "confirmed"),
+            "{order:?}: {:?}",
+            run.mappings()
+        );
+        // Each of the candidate's three users is asked for by its own number, once to
+        // confirm it; none of those reads goes to the tasks of a user.
+        let candidate = api.received(Side::Candidate);
+        for id in [2, 3, 4] {
+            assert!(candidate.contains(&format!("GET /users/{id}")), "{order:?}: {candidate:?}");
+        }
+        assert_eq!(
+            candidate.iter().filter(|sent| sent.ends_with("/tasks")).count(),
+            1,
+            "{order:?}: the scenario's own read and no other: {candidate:?}"
+        );
+        let mut all = outcomes(&run);
+        all.sort();
+        seen.insert(format!("{all:?}"));
     }
     assert_eq!(seen.len(), 1, "{seen:#?}");
 }
@@ -1506,6 +1851,92 @@ async fn a_second_identifier_of_each_installation_is_unsettled_and_stable() {
         seen.insert(format!("{:?}", outcomes(&run)));
     }
     assert_eq!(seen.len(), 1);
+}
+
+// F10, F18
+/// A second identifier that each installation issues for itself, on identical copies where
+/// one resource has none: null on both sides, absent, or empty. That resource says nothing
+/// about where the values of the others come from, and the others are unsettled as before:
+/// never a change. A resource with the same value on both sides does say something: values
+/// are shared there, and one that differs is a difference.
+#[tokio::test]
+async fn a_resource_without_the_second_identifier_says_nothing_about_the_others() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Third {
+        Null,
+        Absent,
+        Empty,
+        SameInBoth,
+    }
+    let products = |third: Third, side: Side| {
+        let p = if side == Side::Baseline { "aaaa1111" } else { "cccc3333" };
+        let rows: Vec<Value> = (1..=4)
+            .map(|n| {
+                let mut row = json!({"id": n, "name": format!("p{n}"), "sync_id": format!("{p}-2222-4a6b-9c1d-00000000000{n}")});
+                if n == 3 {
+                    match third {
+                        Third::Null => row["sync_id"] = Value::Null,
+                        Third::Absent => {
+                            row.as_object_mut().unwrap().remove("sync_id");
+                        }
+                        Third::Empty => row["sync_id"] = json!(""),
+                        Third::SameInBoth => row["sync_id"] = json!("system"),
+                    }
+                }
+                row
+            })
+            .collect();
+        rows
+    };
+    let api = |third: Third| {
+        Api::new(move |call| {
+            let rows = products(third, call.side);
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match segments.as_slice() {
+                ["products"] => ok(Value::Array(rows)),
+                ["products", id] => rows
+                    .iter()
+                    .find(|row| is_id(&row["id"], id))
+                    .map_or_else(missing, |row| ok(row.clone())),
+                _ => missing(),
+            }
+        })
+    };
+    let paths = ["/products", "/products/1", "/products/3"];
+    for third in [Third::Null, Third::Absent, Third::Empty] {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..5 {
+            let run = compare(&api(third), &config("", true), &reads(&paths)).await;
+            assert!(run.mappings().is_empty(), "{third:?}: {:?}", run.pairs());
+            assert_eq!(run.report.summary.changed, 0, "{third:?}\n{}", run.summary());
+            assert_eq!(
+                run.outcome("/products"),
+                "inconclusive:identity_unresolved",
+                "{third:?}\n{}",
+                run.summary()
+            );
+            assert_eq!(
+                run.unsettled("/products"),
+                ["$[0].sync_id", "$[1].sync_id", "$[3].sync_id"],
+                "{third:?}"
+            );
+            assert_eq!(
+                run.outcome("/products/1"),
+                "inconclusive:identity_unresolved",
+                "{third:?}\n{}",
+                run.summary()
+            );
+            // The resource that has none is the same in both, and says so.
+            assert_eq!(run.outcome("/products/3"), "unchanged", "{third:?}\n{}", run.summary());
+            seen.insert(format!("{:?}", outcomes(&run)));
+        }
+        assert_eq!(seen.len(), 1, "{third:?}: {seen:?}");
+    }
+    // One resource with the same value in both environments: the member is not one that each
+    // installation issues for itself, and the three that differ are differences.
+    let run = compare(&api(Third::SameInBoth), &config("", true), &reads(&paths)).await;
+    assert_eq!(run.outcome("/products"), "changed", "{}", run.summary());
+    assert_eq!(run.outcome("/products/3"), "unchanged", "{}", run.summary());
 }
 
 // F36
@@ -1821,16 +2252,22 @@ async fn an_answer_that_is_not_a_failure_is_neither_retried_nor_reported() {
         assert_eq!(run.outcome("/projects/prj_alpha"), "changed", "{refusal}\n{}", run.summary());
         assert_eq!(run.json["identity"]["environments"], "shared");
     }
-    // A server error that is the application's own (500) is not tried again, and is not taken
-    // for an answer either: the list is unread, and nothing is called a change on that account.
+    // A server error that is the application's own (500) is no more an answer about
+    // identifiers than a gateway's is. Once, it is tried again and changes nothing; twice, the
+    // list is unread, and nothing is called a change on that account.
     let scenarios = reads(&["/users", ADA_IN_THE_BASELINE]);
+    let undisturbed = compare(&flaky(None, false), &config("", false), &scenarios).await;
     let api = flaky(Some((Trouble::Status(500), Side::Baseline, 1)), false);
     let run = compare(&api, &config("", false), &scenarios).await;
     assert_eq!(
         api.received(Side::Baseline).iter().filter(|sent| *sent == "GET /users").count(),
-        2,
-        "not retried"
+        3,
+        "the read that establishes identity, its second attempt, and the scenario's own"
     );
+    assert_eq!(outcomes(&run), outcomes(&undisturbed), "{}", run.summary());
+    assert!(run.problems().is_empty(), "{:?}", run.problems());
+    let api = flaky(Some((Trouble::Status(500), Side::Baseline, 2)), false);
+    let run = compare(&api, &config("", false), &scenarios).await;
     assert_eq!(run.report.summary.changed, 0, "{}", run.summary());
     assert_ne!(run.json["identity"]["environments"], "shared", "{}", run.summary());
     assert!(run.problems().iter().any(|p| p.contains("status 500")), "{:?}", run.problems());
@@ -1845,6 +2282,134 @@ async fn an_answer_that_is_not_a_failure_is_neither_retried_nor_reported() {
     assert_eq!(run.outcome("/users"), "error:gateway_error", "{}", run.summary());
     assert_eq!(run.report.summary.unchanged, 0, "{}", run.summary());
     assert_ne!(run.report.policy.exit_code, 0);
+}
+
+/// Two users under short identifiers, and addresses under `/users` that name no user: `me`,
+/// `search`, `count`, `login`. Both environments have the same identifiers unless `own` says
+/// each has its own. `trouble` hits the first `times` reads of `/users` on the sides it
+/// names. With `fault`, the candidate answers the addresses that name no user differently.
+fn directory(own: bool, trouble: Option<(Trouble, &'static [Side], usize)>, fault: bool) -> Api {
+    Api::new(move |call| {
+        let b = call.side == Side::Baseline;
+        let ids = if own && !b { ["usr_8", "usr_9"] } else { ["usr_1", "usr_2"] };
+        let users = json!([{"id": ids[0], "name": "Ada", "team": "core"}, {"id": ids[1], "name": "Bob", "team": "core"}]);
+        let wrong = fault && !b;
+        if let Some((trouble, sides, times)) = trouble {
+            if call.method == "GET" && call.path == "/users" && sides.contains(&call.side) && call.nth < times {
+                return trouble.answer();
+            }
+        }
+        match (call.method.as_str(), call.path.as_str()) {
+            ("GET", "/users") => ok(users),
+            ("GET", "/users/me") => ok(json!({"id": ids[0], "name": "Ada", "team": if wrong { "guests" } else { "core" }})),
+            ("GET", "/users/search") => ok(json!({"results": users, "total": if wrong { 99 } else { 2 }})),
+            ("GET", "/users/count") => ok(json!({"count": if wrong { 3 } else { 2 }})),
+            ("POST", "/users/login") => ok(json!({"signed_in": !wrong})),
+            ("GET", "/health") => ok(json!({"ok": true})),
+            ("GET", path) => users
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|user| path == format!("/users/{}", user["id"].as_str().unwrap()))
+                .map_or_else(missing, |user| ok(user.clone())),
+            _ => missing(),
+        }
+    })
+}
+
+const DIRECTORY: &str = "requests:\n  - { name: list, path: /users }\n  - { name: me, path: /users/me }\n  - { name: search, path: /users/search, query: { q: A } }\n  - { name: count, path: /users/count }\n  - { name: one user, path: /users/usr_1 }\n  - { name: sign in, method: POST, path: /users/login, body: { name: Ada } }\n  - { name: health, path: /health }\n";
+
+// F38
+/// What depends on a list that could not be read is a request that names one of its resources
+/// by an identifier, and nothing else. `/users/me`, `/users/search`, `/users/count` and
+/// `POST /users/login` name no user that way: they are sent and compared, and what the
+/// candidate gets wrong there is reported, whichever environment failed to list its users.
+#[tokio::test]
+async fn a_list_that_could_not_be_read_withholds_only_the_requests_that_name_one_of_its_resources() {
+    let scenarios = requests(DIRECTORY);
+    let faulted = compare(&directory(false, None, true), &config("", false), &scenarios).await;
+    static SIDES: [&[Side]; 3] = [&[Side::Candidate], &[Side::Baseline], &[Side::Baseline, Side::Candidate]];
+    for sides in SIDES {
+        for trouble in [Trouble::Status(503), Trouble::Status(500), Trouble::RateLimited] {
+            let label = format!("{trouble:?} on {sides:?}");
+            let api = directory(false, Some((trouble, sides, 2)), true);
+            let run = compare(&api, &config("", false), &scenarios).await;
+            // Everything that names no user by an identifier: as in the run nothing disturbed.
+            for name in ["me", "search", "count", "sign in"] {
+                assert_eq!(run.outcome(name), "changed", "{label}: {name}\n{}", run.summary());
+                assert_eq!(run.changes(name), faulted.changes(name), "{label}: {name}");
+            }
+            assert_eq!(run.outcome("health"), "unchanged", "{label}");
+            assert_eq!(run.outcome("list"), "unchanged", "{label}: read by its own scenario");
+            assert_eq!(run.report.policy.exit_code, faulted.report.policy.exit_code, "{label}");
+            // The one request that names a user by an identifier is not sent.
+            assert_eq!(
+                run.outcome("one user"),
+                "inconclusive:identity_unresolved",
+                "{label}\n{}",
+                run.summary()
+            );
+            let reason = run.scenario("one user")["reason"].as_str().unwrap().to_string();
+            assert!(
+                reason.contains("`usr_1`") && reason.contains("could not be read"),
+                "{label}: {reason}"
+            );
+            for side in [Side::Baseline, Side::Candidate] {
+                assert_eq!(
+                    api.received(side).iter().filter(|sent| *sent == "GET /users/usr_1").count(),
+                    1,
+                    "{label}: only the read made beforehand, as written, to see what exists"
+                );
+            }
+            assert!(run.problems().iter().any(|p| p.contains("/users")), "{label}: {:?}", run.problems());
+        }
+    }
+
+    // Each environment has its own short identifiers, and it is the baseline's list that
+    // could not be read. That `usr_1` is an identifier is known from what the baseline
+    // answered at that very address: the user `usr_1`. It is not sent to the candidate to
+    // be answered "not found", and nothing is called a change.
+    let api = directory(true, Some((Trouble::Status(503), &[Side::Baseline], 2)), false);
+    let run = compare(
+        &api,
+        &config("", false),
+        &reads(&["/users", "/users/usr_1", "/users/me", "/users/count"]),
+    )
+    .await;
+    assert_eq!(run.outcome("/users/usr_1"), "inconclusive:identity_unresolved", "{}", run.summary());
+    assert_eq!(run.report.summary.changed, 0, "{}", run.summary());
+    assert_eq!(run.outcome("/users/count"), "unchanged", "{}", run.summary());
+    // The user `me` is, is under each environment's own identifier: unsettled, not a change.
+    assert_eq!(run.outcome("/users/me"), "inconclusive:identity_unresolved", "{}", run.summary());
+
+    // Where a person said the environments share their identifiers, nothing depends on the
+    // list: the request is sent as it is written.
+    let api = directory(false, Some((Trouble::Status(503), &[Side::Candidate], 2)), false);
+    let run = compare(&api, &config("identity: { environments: shared }\n", false), &scenarios).await;
+    assert_eq!(run.outcome("one user"), "unchanged", "{}", run.summary());
+}
+
+// F38
+/// One server error on the read that establishes identity, in some runs of twenty and not in
+/// others: every run gives every scenario the same outcome, and the candidate's faults are
+/// reported in all of them.
+#[tokio::test]
+async fn one_server_error_on_an_identity_read_changes_no_outcome_in_twenty_runs() {
+    let scenarios = requests(DIRECTORY);
+    let mut seen = std::collections::BTreeSet::new();
+    for run in 0..20 {
+        let trouble: Option<(Trouble, &'static [Side], usize)> = match run % 7 {
+            2 => Some((Trouble::Status(500), &[Side::Candidate], 1)),
+            5 => Some((Trouble::Status(500), &[Side::Baseline], 1)),
+            _ => None,
+        };
+        let api = directory(false, trouble, true);
+        let report = compare(&api, &config("", false), &scenarios).await;
+        assert_eq!(report.outcome("me"), "changed", "run {run}\n{}", report.summary());
+        assert!(report.problems().is_empty(), "run {run}: {:?}", report.problems());
+        seen.insert(format!("{:?} exit {}", outcomes(&report), report.report.policy.exit_code));
+    }
+    assert_eq!(seen.len(), 1, "{seen:#?}");
 }
 
 // ───────────────────────────── keys, where they are and what they need ─────────────────────────────
