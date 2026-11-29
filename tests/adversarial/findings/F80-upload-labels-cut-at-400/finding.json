@@ -4,7 +4,11 @@
  "severity": "medium",
  "criterion": "docs/identity.md:120; H5-adjacent",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "test": "an_upload_names_no_pair_however_many_there_are"
+ },
  "verification": "unverified",
  "statement": "With 450 pairs, a difference message naming pair 430 is uploaded at the default level with two e-mail addresses. Predates round 2.",
  "mechanism": "`REPORTED_MAPPINGS = 400` (identity.rs:357, :726-728); upload.rs:39-46 collects labels from the truncated list; :75-90 replaces only those.",

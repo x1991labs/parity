@@ -4,7 +4,16 @@
  "severity": "blocker",
  "criterion": "H5; owner: redaction mandatory",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "a_redacted_member_of_a_listed_item_is_never_put_in_an_address",
+   "a_member_redacted_by_path_never_fills_an_address_whatever_it_holds",
+   "an_identifier_below_a_redacted_place_of_a_list_answer_fills_no_address",
+   "no secret of a deployment is in anything the binary writes or prints, for any source"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "Confirmed in the default configuration, with these corrections.\n\nWhat holds: when a description has `GET /tokens` and `GET /tokens/{token}` and the list's items carry a scalar member `token`, the engine fills the path parameter from that member, sends it to each environment as a path segment (each environment gets its own value; nothing crosses over), and records the address in clear. The value appears twice (`baseline.request.url`, `candidate.request.url`) in `.parity/report.json`, in `parity report --format json`, in the HTML report, and in the upload payload.\n\nCorrections and additions:\n- **No difference is needed.** With two identical servers the scenario is `unchanged (matched: success)` and the secret is still in all of those outputs. The `\"token\":\"[REDACTED]\"` body beside it is only visible when the scenario is changed, because bodies of unchanged scenarios are not kept.\n- **The upload leaks at every level, not only the default.** `--upload-data outline` (\"no returned values at all\") carries it twice too, as do `differences` and `full`.\n- **Not everywhere.** Terminal output, `pretty`, `markdown` and `junit` showed 0 occurrences, including when the candidate dropped the connection on the item read.\n- **Any name the redactor classes sensitive is affected.** I reproduced `password`, `api_key`, `access_token` (suffix match), `{Token}` against member `token`, a user-declared `redaction.fields: [iban]`, and a user-declared `redaction.paths` on `email` (written percent-encoded as `%40`).\n- **A second arm leaks the same way.** With `identity: { fields: [id, token] }` and items without `id`, `/tokens/{id}` is filled with the token through the identifier arm of `existing_for`.\n- **\"New in 781b38c\" is true only for the read-only list binding, and only by code trace.** Before that commit `initial_vars` used `existing()`, which holds identifier-member values only (default `id`, `_id`, `uuid`). No binary of the parent commit exists, so I did not run it.\n- **The same class already existed in the create-then-read chain.** With a `POST /tokens` in the description, `id_pointer` (openapi.rs:1088-1096) prefers the response member named like the parameter. The issued token is extracted into `token_id`, shown in clear under `extracted`, and used as the address: 4 of 4 issued tokens were in report.json.\n- **The credential in use is sent as a path segment as well.** When it is URL-safe the known-literal scrub hides it in the report (`/sessions/[REDACTED]`, 0 literal occurrences), but the server still receives it in the request line.\n\nCited locations are accurate: identity.rs:448-461, :1317, runner.rs:1790-1804 (and the pre-check at :1157-1193), redact.rs:168-187, upload.rs:22-35. HEAD is actually 71fb304, a records-only commit on top of 781b38c; `git diff 781b38c 71fb304 -- crates scripts` is empty.",

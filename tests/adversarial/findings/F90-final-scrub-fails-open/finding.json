@@ -4,7 +4,15 @@
  "severity": "low",
  "criterion": "H5 (defence in depth)",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "the_last_pass_runs_whatever_the_credentials_are_called",
+   "a_document_that_cannot_be_sealed_is_an_error_not_the_document",
+   "text_is_scrubbed_and_what_is_not_text_is_left_alone"
+  ]
+ },
  "verification": "unverified",
  "statement": "With a credential equal to an enum word (`secret`), deserialisation after scrubbing fails and the unscrubbed report is returned: another registered secret appears 4 times in report.json, once on the terminal and once in the summary.",
  "mechanism": "runner.rs:402-411: `from_value(value).unwrap_or(report)`; `scrub` rewrites enum tags.",

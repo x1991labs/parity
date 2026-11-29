@@ -36,6 +36,7 @@
   },
   {
    "path": "11-resolved-prints-and-rewrites-a-query-credential.mjs",
+   "note": "Decides F37 as well, and exits 0 only when both hold: the credential in the query was rewritten for the candidate (this finding), and `resolved` and the upload print it (F37). It stopped with the secrets package on F37's half: `resolved` reads `` `[REDACTED]` → `[REDACTED]` (keys[name=ci]) `` and the upload at `outline` holds neither key. This finding's half still shows in its lines: the scenario wrote the baseline's key and the candidate received a request with the candidate's own, rewritten through a pair of another resource. This finding still reproduces through its other scripts.",
    "origin": "h5-secrets/11-resolved-prints-and-rewrites-a-query-credential.mjs"
   },
   {

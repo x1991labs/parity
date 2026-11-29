@@ -5,7 +5,16 @@
  "claimed_severity": "high",
  "criterion": "H5 (default-level upload); docs/identity.md:120; owner item 4",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "an_upload_says_that_a_request_was_resolved_and_not_through_which_values",
+   "what_is_said_about_a_resolved_value_never_shows_what_the_address_withholds",
+   "a_known_secret_and_a_redacted_key_stay_out_of_resolved",
+   "an upload below `full` carries no key value, and `outline` carries no returned value"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "When a request is rewritten for the candidate through an established pair, `candidate.request.resolved` holds a free-text line \"`<baseline id>` → `<candidate id>` (<full pair label>)\". `disclose()` does not touch `written` or `resolved`, so `parity upload` at the default `differences` level and at `outline` sends that line unchanged. I reproduced this.\n\nWhat `resolved` uniquely adds to the upload:\n- **The natural-key value.** `users[email=ada.lovelace@corp.example]` appears once in the uploaded body, only in `resolved[0]`, while `identity.mappings` in the same copy reads `users[…]` / `[REDACTED]`.\n- **Query values the URL redactor withholds by parameter name.** With `?api_key=…` rewritten, `url` shows `api_key=%5BREDACTED%5D` and `resolved` prints both values in clear, at every upload level.\n\nThree limits the claim omits:\n1. **The final scrub does reach `resolved`.** A key the run knows as a secret (`${ENV}` in parity.yaml, `auth:`) or one with a recognised shape (`sk_live_…`) comes out as \"`[REDACTED]` → `[REDACTED]` (keys[name=ci])\" locally and in every upload. \"Including both API keys\" holds only for a key that is literal in the scenario, unshaped, and itself a paired identifier.\n2. **The paired identifiers are not carried by `resolved` alone.** For a path rewrite they are also in `baseline.request.url`, `candidate.request.url`, `written`, `scenario.source.operation` and `credentials.probes[].request` / `credentials.message`. docs/security.md documents redacted URLs as sent.\n3. **`redaction.fields: [email]` suppresses the natural-key value.** The label, and therefore `resolved`, reads `users[email=[REDACTED]]`.\n\nIt is a breach of the documented upload contract (docs/identity.md:120), not an H5 miss as H5 is defined: the value that always leaks is a natural-key value such as an email, not a planted credential. Not by design. Acceptance round 2 as scripted cannot observe it under any criterion.",
@@ -23,6 +32,7 @@
   },
   {
    "path": "09-report-surfaces-for-a-rewritten-request.mjs",
+   "note": "Decides F64 as well, and exits 0 only when everything it asserts holds. It stopped with the secrets package on what this finding states: `the natural key value (an email address) is in the uploaded copy: false`, and the line of `resolved` for the query parameter redacted as a credential reads `` `[REDACTED]` → `[REDACTED]` ``. Its last line is a fixed sentence and still says the uploaded copy carries the key value; the lines above it are what was measured. The rest of what it prints is F64's and still holds: the terminal, the Markdown summary, the HTML report and JUnit do not show that a request was rewritten. F64 still reproduces through `16-resolved-request-shown-only-in-json.mjs`.",
    "origin": "h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
   },
   {

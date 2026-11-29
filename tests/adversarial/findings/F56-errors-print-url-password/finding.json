@@ -4,7 +4,15 @@
  "severity": "medium",
  "criterion": "H5 (terminal); docs/configuration.md",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "an_address_is_shown_without_its_credentials",
+   "a_configuration_error_names_an_address_without_its_password",
+   "a configuration error and `init` never print the password in an environment URL"
+  ]
+ },
  "verification": "unverified",
  "statement": "`validate`, `compare`, `compare --ci` and `--dry-run` print an unparsable URL including the `${ENV}` password; `init` prints a URL password three times.",
  "mechanism": "config.rs:1289-1300 formats the raw URL (ui.rs:111-113); init.rs:305-308, :368; sources/discover.rs:282.",
@@ -16,7 +24,7 @@
  "scripts": [
   {
    "path": "06-config-error-prints-url-password.mjs",
-   "note": "Stopped reproducing when the command line package was merged, before the package this finding belongs to. The command line now refuses an address it cannot use before the engine sees it and names it without its credentials (`check_address` and `shown_address` in crates/parity-cli/src/project.rs), and `init` prints addresses the same way, so none of the five commands this script runs prints the password (end-to-end test `G: an address that carries credentials is refused, and named, without them`). The engine's own messages named under `mechanism` (config.rs `validate_url`, sources/discover.rs) are unchanged and still repeat the address as written to a caller that is not the command line. The finding stays open for those and is recorded as not reproducing.",
+   "note": "Stopped reproducing when the command line package was merged, before the package this finding belongs to: the command line refuses an address it cannot use before the engine sees it and names it without its credentials (`check_address` and `shown_address` in crates/parity-cli/src/project.rs), and `init` prints addresses the same way (end-to-end test `G: an address that carries credentials is refused, and named, without them`). The finding stayed open then for the engine's own messages named under `mechanism`. With the secrets package those are fixed too: config.rs `validate_url` and sources/discover.rs show an address through `redact::display_address`, every line the command prints passes one guard, and `init` registers what the addresses it was given carry before it prints anything and says when the file it wrote holds a password. The script's five commands still answer in the command line's words, which come first and name the address as `https://…`; what the engine says of the same address to a caller that is not the command line is asserted by `a_configuration_error_names_an_address_without_its_password`.",
    "origin": "h5-secrets/06-config-error-prints-url-password.mjs"
   }
  ]

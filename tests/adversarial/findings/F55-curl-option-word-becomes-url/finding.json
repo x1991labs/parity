@@ -4,7 +4,14 @@
  "severity": "medium",
  "criterion": "H5 (terminal output)",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "the_value_of_a_curl_option_is_never_taken_for_the_address_or_repeated",
+   "an import leaves every credential of a recording out of what it writes and says"
+  ]
+ },
  "verification": "unverified",
  "statement": "`--proxy-user u:p` prints 'command 15: `puser:PROXYPASS-...` is not a URL and was skipped'; `--oauth2-bearer TOKEN` becomes the host in the hosts note and the real URL is lost. Split from the h5-secrets composite (F11).",
  "mechanism": "import.rs:499-513; notes at :527 and :571-576.",

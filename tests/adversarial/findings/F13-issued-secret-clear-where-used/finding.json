@@ -5,7 +5,17 @@
  "claimed_severity": "blocker",
  "criterion": "H5; owner: credentials redacted throughout",
  "area": "disclosure",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "an_issued_secret_is_withheld_wherever_a_later_step_uses_it",
+   "a_value_taken_from_a_redacted_place_is_withheld_whatever_the_variable_is_called",
+   "a_value_taken_from_a_redacted_header_is_withheld",
+   "a_generated_chain_that_addresses_a_resource_by_its_secret_does_not_write_it",
+   "no secret of a deployment is in anything the binary writes or prints, for any source"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "The claim holds as stated, and I could not refute it. A value an environment returns under a member or header that Parity redacts by name is withheld where it is returned and written in clear wherever a later request carries it at a location no name covers.\n\nWith the reviewer's flow the counts are exact:\n- report.json: 8 occurrences (path segment, header `x-reset`, query `code`, body member `code`, on each side).\n- Upload at `differences` (the default): 4, the two URL uses on each side.\n- Upload at `outline`: 4, the same two URLs.\n- Upload at `full`: 8.\n- Also in `parity report --format html` and `--format json` (8 each).\n- Not in terminal output, summary.md, junit.xml, or the markdown, junit and pretty renderings (0 each).\n\nIt is wider than claimed in three ways:\n1. **No hand-written workflow is needed.** From an OpenAPI description alone, in the default configuration, an API that addresses a resource by a secret it issued (POST /invitations returns `{token}`; GET and DELETE /invitations/{token}) leaks through the generator's own chain. That run gave 34 occurrences in report.json, 16 in the default upload and 16 at `outline`.\n2. **`extracted` itself shows the value** whenever the variable has an ordinary name. Every generated variable does (`created_invitation_id`, `invitation_id`, `created_id`). The same happens for a value extracted from a redacted response header (`x-auth-token` into `session`).\n3. **No configuration closes the path case.** `redaction.headers` and `redaction.fields` cover the header, query and body uses; nothing covers a URL path segment or a variable's value.\n\nIt is narrower in one way: it is not an H5 miss as the frozen protocol counts it. H5 counts credentials planted in both environments; those are configured, registered as literals and scrubbed. The rig searches only for them and never uploads, so round 2 as scripted would not observe this. It falls under the owner's release criteria, not under H5's count.\n\nIt predates round 2: the same code is at engine-freeze-0 and engine-freeze-1.",
