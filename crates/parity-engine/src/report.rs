@@ -272,9 +272,10 @@ pub enum Matched {
     /// Both redirected to the same place, and nothing names a redirect as the operation's
     /// answer. Redirects are not followed, so the operation behind it was not exercised.
     Redirect,
-    /// Both answered with the same status and there was nothing else to compare: a `HEAD`
-    /// request with no header compared, a read answered without content where nothing says
-    /// it has none, a write acknowledged without the document promised for it, 304.
+    /// Both answered with the same status and nothing else was compared: a `HEAD` request
+    /// with no header compared, a read answered without content where nothing says it has
+    /// none, content the step's own `compare` rules leave out, a write acknowledged without
+    /// the document promised for it, 304.
     StatusOnly,
 }
 
@@ -649,7 +650,7 @@ impl PolicyResult {
         );
         if summary.matched.status_only > 0 {
             warnings.push(format!(
-                "{} matched on a status alone: the answers had no content to compare (a `HEAD` request, a request answered without content where nothing says it has none, 304), so {} not counted as a successful match",
+                "{} matched on a status alone: nothing else of the answers was compared (a `HEAD` request, a request answered without content where nothing says it has none, a body the step's `compare` rules leave out, 304), so {} not counted as a successful match",
                 plural(summary.matched.status_only, "scenario", "scenarios"),
                 if summary.matched.status_only == 1 { "it is" } else { "they are" }
             ));

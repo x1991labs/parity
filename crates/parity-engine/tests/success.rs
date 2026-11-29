@@ -1292,6 +1292,76 @@ async fn a_named_status_does_not_make_a_stand_ins_page_a_success() {
     );
 }
 
+/// H2, principle D — a step whose `compare` rules leave the body out compared the status and
+/// nothing else. Two answers that compare equal that way are matched on a status alone, not
+/// on a success: a candidate that answers every request with `200 {}` matches any of them.
+/// Naming the status with `expect` says that the status is the behaviour under test, and the
+/// report records it; a header named for comparison is something compared too.
+#[tokio::test]
+async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
+    let scenarios = parse_requests(
+        "requests:\n  - { name: \"stats, body ignored\", path: /admin/stats, compare: { body: ignore } }\n  - { name: \"stats, status named, body ignored\", path: /admin/stats, expect: { status: 200 }, compare: { body: ignore } }\n",
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    // A real baseline, and a candidate that knows nothing.
+    let stand_in = || {
+        Servers::new(|side, _| {
+            if side == Side::Candidate {
+                reply(200, Some("application/json"), b"{}")
+            } else {
+                document(json!({"orders": 12, "customers": 3}))
+            }
+        })
+    };
+    let report = execute(&config(""), &scenarios, &stand_in()).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["stats, body ignored"], "unchanged:status_only");
+    assert_eq!(by["stats, status named, body ignored"], "unchanged:success");
+    assert_eq!(
+        as_json(&report)["summary"]["declared"],
+        1,
+        "the one that counts rests on its author's declaration"
+    );
+    let said = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(
+        said.contains("leave the body out of the comparison") && said.contains("expect: { status: 200 }"),
+        "{said}"
+    );
+
+    // On its own it is not a pass: nothing but a status was compared in the whole run.
+    let report = execute(&config(""), &scenarios[..1], &stand_in()).await;
+    assert_eq!(unchanged_on_success(&report), 0);
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::INCONCLUSIVE, Verdict::Fail)
+    );
+    assert_eq!(headline(&report), "Nothing was verified: 1 scenario matched on a status alone");
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.contains("a body the step's `compare` rules leave out")),
+        "{:?}",
+        report.policy.warnings
+    );
+
+    // The same between two working environments: what was compared is still only the status.
+    let working = Servers::both(|_| document(json!({"orders": 12, "customers": 3})));
+    let report = execute(&config(""), &scenarios[..1], &working).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
+    // A header named for comparison, carried by both answers, is something compared.
+    let with_headers = config("comparison: { headers: [content-type] }\n");
+    let report = execute(&with_headers, &scenarios[..1], &working).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+    assert_eq!(report.policy.exit_code, exit::PASS);
+    // And a body that is compared is, of course.
+    let report = execute(&config(""), &requests(&["/admin/stats"]), &working).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+}
+
 /// F16 — two different pages where a recording saw JSON are a change, as they were. A
 /// recording is one observation of one environment, not a statement about the operation:
 /// answers that differ are reported as differing, and only answers that compared equal are

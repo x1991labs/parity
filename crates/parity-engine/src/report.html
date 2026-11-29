@@ -122,7 +122,7 @@ function renderDetail(s){wrap.classList.add("detail-open");main.textContent="";
   if(s.mutating)sub.appendChild(el("span","tag","mutating"));if(s.state_verified===false)sub.appendChild(el("span","tag","state not read back"));(s.tags||[]).forEach(function(t){sub.appendChild(el("span","tag",t))});main.appendChild(sub);
   if(s.matched==="unexpected_error")main.appendChild(el("div","note","Both environments returned the same error, and nothing declared an error as expected. The responses match, but the behaviour behind the error was not exercised."));
   if(s.matched==="redirect")main.appendChild(el("div","note","Both environments redirected to the same place, and nothing names a redirect as this operation's answer. Redirects are not followed, so the operation behind it was not exercised."));
-  if(s.matched==="status_only")main.appendChild(el("div","note","Both environments answered with the same status and there was nothing else to compare. This is not counted as a successful match."));
+  if(s.matched==="status_only")main.appendChild(el("div","note","Both environments answered with the same status and nothing else was compared. This is not counted as a successful match."));
   if(s.noise_check==="not_run_mutating")main.appendChild(el("div","note","Not checked for nondeterminism: this scenario makes mutating requests."));
   if(s.noise_check==="failed")main.appendChild(el("div","note","The nondeterminism check could not be completed."));
   if(s.reason)main.appendChild(el("div","note",s.reason));

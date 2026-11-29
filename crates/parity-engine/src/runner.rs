@@ -1853,11 +1853,17 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
             step.name, answer.status, answer.status
         ));
     }
-    let (step, promised) = steps
+    let (step, promised, left_out) = steps
         .iter()
         .zip(judged)
         .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == Answer::StatusOnly))
-        .map(|(step, judged)| (step, judged.as_ref().is_some_and(|judged| judged.basis.promised())))?;
+        .map(|(step, judged)| {
+            (
+                step,
+                judged.as_ref().is_some_and(|judged| judged.basis.promised()),
+                judged.as_ref().is_some_and(|judged| judged.body_left_out),
+            )
+        })?;
     let answer = response(step)?;
     let method = step
         .baseline
@@ -1869,6 +1875,11 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
         "304 says the content was not sent again. Send the request without its conditional headers".to_string()
     } else if method == "HEAD" {
         "the answer to `HEAD` has no content and no header is compared. Name the headers that matter under `comparison.headers`".to_string()
+    } else if left_out {
+        format!(
+            "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. If the status is what this step is meant to check, name it on the step: `expect: {{ status: {} }}`; a header named under `comparison.headers` is compared as well",
+            answer.status
+        )
     } else if promised {
         "the answer has no content, where a JSON document is promised for it, so the status is all there was. If the request does answer without content, the description (or the request's `recorded`) is what to correct".to_string()
     } else {
@@ -1878,7 +1889,7 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
         )
     };
     Some(format!(
-        "Step `{}` was answered by both environments with the same status ({}) and there was nothing else to compare: {why}. It is not counted as a successful match.",
+        "Step `{}` was answered by both environments with the same status ({}) and nothing else was compared: {why}. It is not counted as a successful match.",
         step.name, answer.status
     ))
 }
@@ -2216,6 +2227,8 @@ struct Judged {
     candidate: Answer,
     /// What they were measured against.
     basis: answer::Basis,
+    /// The answers have content, and the step's own `compare` rules leave it out.
+    body_left_out: bool,
 }
 
 impl Judged {
@@ -3030,6 +3043,7 @@ async fn execute_step<T: Transport>(
             .headers
             .iter()
             .any(|name| observed_b.header(name).is_some() && observed_c.header(name).is_some()),
+        body_compared: rules.body != crate::config::BodyMode::Ignore,
         named: expected(observed_b.status),
     };
     let asked_c = Asked {
@@ -3041,6 +3055,8 @@ async fn execute_step<T: Transport>(
         baseline: answer::classify(&asked_b, &observed_b),
         candidate: answer::classify(&asked_c, &observed_c),
         basis: answer::basis(&asked_b, observed_b.status),
+        body_left_out: !asked_b.body_compared
+            && !(matches!(observed_b.body, ObservedBody::Empty) && matches!(observed_c.body, ObservedBody::Empty)),
     };
     if let (Ok(raw_b), Ok(raw_c)) = (&raw_b, &raw_c) {
         let mut seen = ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

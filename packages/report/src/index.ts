@@ -202,7 +202,7 @@ export type Matched =
   | 'unexpected_error'
   /** Both redirected to the same place, and nothing names a redirect as the operation's answer: not exercised. */
   | 'redirect'
-  /** Both answered with the same status and there was nothing else to compare (`HEAD`, an empty answer nothing declares, 304). */
+  /** Both answered with the same status and nothing else was compared (`HEAD`, an empty answer nothing declares, a body the step's `compare` rules leave out, 304). */
   | 'status_only';
 
 export type NoiseCheck = 'checked' | 'not_run_mutating' | 'failed' | 'off';

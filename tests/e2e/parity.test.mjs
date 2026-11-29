@@ -1353,3 +1353,27 @@ test('a wrong base path is named whatever its "not found" looks like: without co
   assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_answer_to_everything'));
   assert.ok(report.summary.differences > 0, 'what differed stays in the report');
 });
+
+// H2
+test('a body left out of the comparison is matched on the status alone, unless the status is what the step names', async () => {
+  // A real baseline, and a candidate that answers every request with `200 {}`.
+  const [b, c] = [await serve(answering(things)), await serve(answering(() => [200, { 'content-type': 'application/json' }, '{}']))];
+  const calls = (expect) => `requests:\n  - { name: things, path: /things${expect}, compare: { body: ignore } }\n`;
+  let dir = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': calls('') });
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was verified: 1 scenario matched on a status alone');
+  let report = readReport(dir);
+  assert.equal(report.scenarios[0].matched, 'status_only');
+  assert.match(report.scenarios[0].reason, /leave the body out of the comparison/);
+  assert.equal(report.summary.matched.success, 0);
+
+  // Naming the status says that the status is the behaviour under test, and the report records it.
+  dir = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': calls(', expect: { status: 200 }') });
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(dir);
+  assert.equal(report.scenarios[0].matched, 'success');
+  assert.equal(report.summary.declared, 1);
+  assert.deepEqual(report.scenarios[0].steps[0].expected_status, [200]);
+});

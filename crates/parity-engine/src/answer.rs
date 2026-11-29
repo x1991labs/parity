@@ -22,6 +22,9 @@
 //! * A status the step's author named with `expect` settles what turns on the status alone
 //!   (a redirect, an answer without content). It says nothing about content: a page under a
 //!   named status is still a page.
+//! * What was not compared is not what matched. A `HEAD` answer, and content the step's own
+//!   `compare` rules leave out, matched on the status: a success only where the step names
+//!   that status, or a header was compared as well.
 //! * The classification never decides whether two answers are equal. It is applied to
 //!   answers that already compared equal, and says what that equality is worth.
 
@@ -195,6 +198,9 @@ pub struct Asked<'a> {
     /// A header named for comparison (`comparison.headers`) is carried by both answers, so
     /// something of the answer besides its status was compared.
     pub headers_compared: bool,
+    /// The content of the answer is compared. `false` when the step's `compare` rules leave
+    /// the body out (`body: ignore`): what was not compared is not what matched.
+    pub body_compared: bool,
     /// The step's `expect` names the status of this answer: its author said that this status
     /// is the behaviour under test.
     pub named: bool,
@@ -208,12 +214,13 @@ pub enum Answer {
     /// a web page sent in place of an API answer.
     Substantive,
     /// No content, where none is promised: 204 or 205 to a write or where the status is
-    /// named, a status the description names without content, a write answered without one,
-    /// a status without content that the step itself names.
+    /// named, a status the description names without content, a write answered without one.
+    /// Or a status the step itself names, where the status is all there is to compare.
     NoContent,
-    /// Nothing but a status to compare, and nothing names that status: a `HEAD` request with
-    /// no header compared, a read answered without content where nothing says it has none,
-    /// 304. Or a write acknowledged without the document promised for it.
+    /// Nothing but a status was compared, and nothing names that status: a `HEAD` request
+    /// with no header compared, a read answered without content where nothing says it has
+    /// none, content the step's own comparison leaves out, 304. Or a write acknowledged
+    /// without the document promised for it.
     StatusOnly,
     /// A redirect nothing names as the operation's answer: not the description, not the
     /// recording, not the step.
@@ -454,6 +461,17 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
             _ => status_alone,
         };
     }
+    match of_content(asked, observed, declared) {
+        // Content the step's own comparison leaves out was not compared, so it is not what
+        // matched: the status is, unless a header was compared as well. What the content is
+        // (a page, not the JSON promised) does not depend on whether it was compared.
+        Answer::Substantive if !asked.body_compared && !asked.headers_compared => status_alone,
+        class => class,
+    }
+}
+
+/// What the content of an answer with a success status is, measured against what is known.
+fn of_content(asked: &Asked<'_>, observed: &Observed, declared: Option<&Promised>) -> Answer {
     if is_page(observed) {
         // A status the step names says nothing about content: a page is a page under it.
         let by_request = asked.accept.is_some_and(asks_for_a_page);
@@ -699,7 +717,47 @@ mod tests {
                 accept: *accept,
                 promise,
                 headers_compared: *headers_compared,
+                body_compared: true,
                 named: false,
+            };
+            let got = classify(&asked, &observed(*status, *content_type, body));
+            if got != *expected {
+                wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        // What leaving the body out of the comparison (`compare: { body: ignore }`) does: content
+        // that was not compared is not what matched. The status is, or a header that was compared.
+        // (what the case is, a header compared, the step names the status, what is known, status, content type, body, the class)
+        #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
+        let left_out: Vec<(&str, bool, bool, &Promise, u16, Option<&str>, &[u8], Answer)> = vec![
+            ("a document, not compared", false, false, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::StatusOnly),
+            ("a document where JSON is described, not compared", false, false, &json_200, 200, Some("application/json"), br#"{"id":1}"#, Answer::StatusOnly),
+            ("text, not compared", false, false, &nothing, 200, Some("text/plain"), b"pong", Answer::StatusOnly),
+            ("a document, not compared, a header compared", true, false, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
+            ("a document, not compared, the step names the status", false, true, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::NoContent),
+            // What the answer is does not depend on whether it was compared.
+            ("a page, not compared", false, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, not compared, the step names the status", false, true, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("zero bytes where JSON is described, not compared", false, false, &json_200, 200, None, b"", Answer::Hollow),
+            ("words where JSON is described, not compared", false, false, &json_200, 200, Some("text/plain"), b"maintenance", Answer::NotJson),
+            ("the failure's members, not compared", false, false, &shaped, 200, Some("application/json"), br#"{"code":404,"message":"no such user"}"#, Answer::ErrorDocument),
+            ("404, not compared", false, false, &nothing, 404, Some("application/json"), br#"{"error":"gone"}"#, Answer::ClientError),
+            ("a redirect the step names, not compared", false, true, &nothing, 302, None, b"", Answer::Substantive),
+            ("204 to a write, not compared", false, false, &nothing, 204, None, b"", Answer::NoContent),
+        ];
+        let mut wrong = Vec::new();
+        for (case, headers_compared, named, promise, status, content_type, body, expected) in &left_out {
+            let method = if case.contains("write") { "DELETE" } else { "GET" };
+            let asked = Asked {
+                method,
+                accept: None,
+                promise,
+                headers_compared: *headers_compared,
+                body_compared: false,
+                named: *named,
             };
             let got = classify(&asked, &observed(*status, *content_type, body));
             if got != *expected {
@@ -751,6 +809,7 @@ mod tests {
                     accept: *accept,
                     promise,
                     headers_compared: false,
+                    body_compared: true,
                     named,
                 };
                 let got = classify(&asked, &observed(*status, *content_type, body));
@@ -788,6 +847,7 @@ mod tests {
             accept,
             promise,
             headers_compared: false,
+            body_compared: true,
             named: false,
         };
         assert_eq!(basis(&asked(&described, None), 200), Basis::Description);
