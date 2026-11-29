@@ -20,14 +20,25 @@
 // It always reports one applied pair of identifiers (a → b), and a second one (c → x) once a
 // rule is in force: enough for the rig's judging of pairs to have something to judge.
 //
-// State, in the manner of the product's `state.reset`: when `parity.yaml` has a `state:`
-// section with `reset:` and lines `- request: METHOD /path`, each of those requests is sent
-// to the baseline and then to the candidate before any scenario, and the report says
-// `state.status: prepared`; a reset request answered 400 or above stops the run with status 2
-// and no report. An operation the description gives a `post` is one more scenario, made after
-// the reads, that changes something (`mutating: true`); and an item whose list is empty on
-// either side is `inconclusive` (`prerequisite_missing`). So a description with a list, an
-// item and a create gives a scenario whose outcome depends on what earlier runs left behind.
+// State, in the manner of the product's `state.reset` (crates/parity-engine/src/runner.rs,
+// `prepare_state`), as far as the rig depends on it: when `parity.yaml` has a `state:` section
+// with `reset:`, its steps are carried out in order BEFORE the credentials are checked and
+// before any scenario, each on the baseline and then on the candidate. A step is `- request:
+// METHOD /path`, sent with the environment's credentials and failed by an answer of 400 or
+// above, or `- command: TEXT`, run through `sh -c` from the project's directory with
+// PARITY_ENVIRONMENT (`baseline` or `candidate`) and PARITY_URL exported and no input, and
+// failed by any exit status but 0. The report then says `state.status: prepared`. A step
+// that fails stops the run with status 2: nothing more is sent, the credentials are not
+// checked, every scenario is `skipped` (`state_preparation_failed`) and the report says
+// `state.status: failed` and which step failed on which environment. An operation the
+// description gives a `post` is one more scenario, made after the reads, that changes
+// something (`mutating: true`); and an item whose list is empty on either side is
+// `inconclusive` (`prerequisite_missing`). So a description with a list, an item and a create
+// gives a scenario whose outcome depends on what earlier runs left behind.
+//
+// `compare --filter PATTERN` keeps the scenarios whose name or id holds PATTERN (`*` for
+// anything), as the product's does; when none is kept the state is prepared all the same and
+// nothing is compared.
 //
 // More modes, for the tests of what must not read as a pass: STAND_IN_PANICS_AGAINST_A_STAND_IN
 // stops with status 101 and no report whenever `--candidate` names another candidate;
@@ -37,8 +48,13 @@
 // comparison (it needs STAND_IN_COUNTER); STAND_IN_PANICS_WITHOUT_STATE stops with status 101
 // and no report when `parity.yaml` has no `state:` section; STAND_IN_SKIPS_RESET_AT=2 leaves
 // the reset out in its second comparison, and its report then says `state.status: not_verified`.
+//
+// With STAND_IN_LOG naming a file, every comparison adds a line to it: its arguments, what its
+// report says of the state, and the outcome of every scenario as the rig reads it (outcome and
+// reason code). A test compares what the rig made of a block with what was reported, run by run.
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 const valueOf = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : null);
@@ -134,32 +150,52 @@ if (argv[0] === '--version') {
     return { request: { method, url: `${from.url}${route}` }, response: { status: res.status, body: answer } };
   };
   const get = (from, route) => send(from, 'GET', route);
-  // `state.reset`, as far as the stand-in understands it: `- request: METHOD /path` lines.
+  // `state.reset`, as far as the stand-in understands it: `- request: METHOD /path` and `- command: TEXT` lines.
   const stateSection = /^state:\n((?: .*\n?)*)/m.exec(config)?.[1] ?? null;
-  const resets = stateSection === null ? [] : [...stateSection.matchAll(/^ {4}- request: ([A-Z]+) (\S+)$/gm)].map(([, method, route]) => ({ method, route }));
+  const resets = stateSection === null ? [] : [...stateSection.matchAll(/^ {4}- (?:request: ([A-Z]+) (\S+)|command: (.+))$/gm)].map(([, method, route, command]) => (command ? { command: command.trim() } : { method, route }));
   const report = { schema: 'parity.report/v1', summary: null, identity: { mappings: [], mappings_total: 0 }, rules: [], suggestions: [], scenarios: [] };
-  // The credentials, first: an environment that refuses them stops the run.
-  const rejected = [];
-  for (const from of sides) if ((await get(from, operations.find((o) => !o.includes('{') && !o.endsWith('/status')).slice(4))).response.status === 401) rejected.push(from.name);
-  if (numbered('STAND_IN_STOPS_AT') && rejected.length === 0) rejected.push('candidate');
-  // The starting state, before any scenario: the baseline, then the candidate.
+  // The starting state, before anything else: each step on the baseline, then on the candidate.
   const resetLeftOut = numbered('STAND_IN_SKIPS_RESET_AT');
-  if (rejected.length === 0 && resets.length > 0 && !resetLeftOut) {
+  let notPrepared = null;
+  if (resets.length > 0 && !resetLeftOut) {
     report.state = { status: 'prepared', steps: [] };
-    for (const from of sides) for (const { method, route } of resets) {
-      const answered = await send(from, method, route);
-      report.state.steps.push({ phase: 'reset', name: `${method} ${route}`, environment: from.name, status: answered.response.status, ok: answered.response.status < 400 });
-      if (answered.response.status >= 400) {
-        console.error(`state.reset: ${method} ${route} answered ${answered.response.status} on the ${from.name}. No scenario was sent.`);
-        process.exit(2);
+    for (const step of resets) {
+      const recorded = { phase: 'reset', name: step.command ?? `${step.method} ${step.route}`, baseline: null, candidate: null, ok: true };
+      report.state.steps.push(recorded);
+      for (const from of sides) {
+        if (step.command) {
+          const ran = spawnSync('sh', ['-c', step.command], { cwd: process.cwd(), env: { ...process.env, PARITY_ENVIRONMENT: from.name, PARITY_URL: from.url }, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+          const last = String(ran.stderr ?? '').split('\n').map((line) => line.trim()).filter(Boolean).at(-1);
+          recorded[from.name] = ran.status === 0 ? 'exit 0' : `exit ${ran.status ?? 'by signal'}${last ? `: ${last.slice(0, 200)}` : ''}`;
+          if (ran.status !== 0) notPrepared = `\`${recorded.name}\` failed for the ${from.name} environment: ${recorded[from.name]}`;
+        } else {
+          const answered = await send(from, step.method, step.route);
+          recorded[from.name] = String(answered.response.status);
+          if (answered.response.status >= 400) notPrepared = `\`${recorded.name}\` did not succeed on the ${from.name} environment (${answered.response.status})`;
+        }
+        if (notPrepared) break;
       }
+      if (notPrepared) { recorded.ok = false; break; }
     }
+    if (notPrepared) Object.assign(report.state, { status: 'failed', message: notPrepared });
   } else if ((stateSection === null || resetLeftOut) && creations.length > 0) {
     report.state = { status: 'not_verified' };
   }
+  // Then the credentials: an environment that refuses them stops the run. Not looked at when the state could not be prepared.
+  const rejected = [];
+  if (!notPrepared) for (const from of sides) if ((await get(from, operations.find((o) => !o.includes('{') && !o.endsWith('/status')).slice(4))).response.status === 401) rejected.push(from.name);
+  if (numbered('STAND_IN_STOPS_AT') && rejected.length === 0 && !notPrepared) rejected.push('candidate');
+  // `--filter`: only the scenarios whose name or id holds the pattern.
+  const pattern = valueOf('--filter');
+  const kept = (operation) => {
+    if (pattern === null) return true;
+    const glob = new RegExp(`^${(pattern.includes('*') ? pattern : `*${pattern}*`).split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+    return glob.test(`${operation} · valid request`) || glob.test(`openapi:${operation}#valid`);
+  };
   const scenarios = [];
-  for (const operation of operations) {
+  for (const operation of operations.filter(kept)) {
     const id = `openapi:${operation}#valid`;
+    if (notPrepared) { scenarios.push({ id, name: id, outcome: 'skipped', reason_code: 'state_preparation_failed', source: { kind: 'openapi', operation }, steps: [] }); continue; }
     if (rejected.length > 0) { scenarios.push({ id, name: id, outcome: 'skipped', source: { kind: 'openapi', operation }, steps: [] }); continue; }
     // An item is read by the identifier its own environment lists first.
     const answers = [];
@@ -217,8 +253,9 @@ if (argv[0] === '--version') {
     scenarios.push({ id, name: `${operation} · valid request`, outcome: changed ? 'changed' : 'unchanged', matched: changed ? undefined : fabricated || success ? 'success' : 'expected_error', equivalence: Object.keys(normalized.approved).length > 0 ? 'approved' : 'observed', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
   }
   // What creates something, once per run and on both sides: what the next run will find there.
-  for (const operation of creations) {
+  for (const operation of creations.filter(kept)) {
     const id = `openapi:${operation}#valid`;
+    if (notPrepared) { scenarios.push({ id, name: id, outcome: 'skipped', reason_code: 'state_preparation_failed', mutating: true, source: { kind: 'openapi', operation }, steps: [] }); continue; }
     if (rejected.length > 0) { scenarios.push({ id, name: id, outcome: 'skipped', mutating: true, source: { kind: 'openapi', operation }, steps: [] }); continue; }
     const [a, b] = [await send(sides[0], 'POST', operation.slice(5), { text: 'a note of the stand-in' }), await send(sides[1], 'POST', operation.slice(5), { text: 'a note of the stand-in' })];
     const same = a.response.status === b.response.status && JSON.stringify(a.response.body) === JSON.stringify(b.response.body);
@@ -237,7 +274,8 @@ if (argv[0] === '--version') {
   }
   mkdirSync('.parity', { recursive: true });
   writeFileSync('.parity/report.json', JSON.stringify(report));
-  process.exitCode = report.summary.changed > 0 || rejected.length > 0 ? 1 : 0;
+  if (process.env.STAND_IN_LOG) appendFileSync(process.env.STAND_IN_LOG, `${JSON.stringify({ argv: argv.slice(1), state: report.state?.status ?? null, preflight: Boolean(report.preflight), outcomes: Object.fromEntries(scenarios.map((s) => [s.id, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`])) })}\n`);
+  process.exitCode = notPrepared ? 2 : report.summary.changed > 0 || rejected.length > 0 ? 1 : 0;
 } else if (argv[0] === 'rules' && argv[1] === 'accept') {
   const suggestions = JSON.parse(readFileSync('.parity/report.json', 'utf8')).suggestions;
   let text = existsSync(RULES) ? readFileSync(RULES, 'utf8') : 'version: 1\nrules:\n';
@@ -247,6 +285,7 @@ if (argv[0] === '--version') {
     text += `- id: ${rule.id}\n  kind: ${rule.kind}\n  operation: ${rule.operation}\n  path: ${rule.path}\n`;
   }
   writeFileSync(RULES, text);
+  if (process.env.STAND_IN_LOG) appendFileSync(process.env.STAND_IN_LOG, `${JSON.stringify({ argv })}\n`);
 } else if (argv[0] === 'report') {
   console.log(`stand-in report, format ${valueOf('--format')}: ${JSON.parse(readFileSync('.parity/report.json', 'utf8')).summary.total} scenarios`);
   if (process.env.STAND_IN_LEAKS && valueOf('--format') === 'junit') {

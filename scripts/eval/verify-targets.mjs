@@ -2,7 +2,7 @@
 // Checks the acceptance targets WITHOUT Parity: nothing here runs the engine, so running this
 // does not expose an application to it.
 //
-//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--burst 300] [--json out.json]
+//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--burst 300] [--reads] [--reset] [--json out.json]
 //
 // `--round 1` (the default) checks scripts/eval/targets-acceptance-1.mjs; `--round 2` checks all
 // ten targets of scripts/eval/targets-acceptance-2.mjs, the six selected and the four reserves.
@@ -47,7 +47,32 @@
 //     found no description, to show that it runs and what it would count. The real file is
 //     only ever seen in the acceptance run.
 //
+//   - with `--reads` (ENGINE_QUALITY.md §10: does anything a run sends change the
+//     application's state?): every read the rig can make of the application is made on both
+//     copies: for an application with a description every GET operation of it, the ones with
+//     a parameter under identifiers found in the lists above them; for one without, the
+//     hand-written commands; and what `seeded` names. That is read twice with nothing in
+//     between (what differs then varies by itself), then three times over as a run would,
+//     with ten requests under wrong credentials, then read again, and once more after a
+//     pause. What is not the same after the reads and is the same after the pause was
+//     changed by reading. Nothing is decided here: what was found is printed and saved, and
+//     the target says what follows from it (`stateReset` or `noStateReset`);
+//   - with `--reset`: the target's state.reset configuration, WITHOUT Parity. It is written
+//     into a project as the acceptance run writes it, the commands a user runs once are run,
+//     the state is read, changed through the application's own API (`disturb()`), and every
+//     `command` step is then run exactly as Parity runs one: through `sh -c` from the
+//     project's directory, once for the baseline and once for the candidate, with
+//     PARITY_ENVIRONMENT and PARITY_URL exported (PARITY_URL is the address Parity is given,
+//     which in the acceptance run is the rig's proxy) and no input. The state read back must
+//     be what it was before the change, on both copies, at every read; nothing of the reset
+//     may have passed the rig's proxy (a planted fault could land on it); the first request
+//     through that proxy afterwards must be answered. The same again with the credentials
+//     spoiled as the runs for H6 spoil them, to see whether the reset depends on them. A
+//     `request` step cannot be carried out without Parity, and is said to be unverified. A
+//     target with neither a reset nor a reason for having none fails the check.
+//
 // Then the containers are removed (unless `--keep`). Exit status 1 if any check failed.
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -55,6 +80,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker, proxy, relayRecord, removeContainers } from './harness.mjs';
 import { again, requestRetries } from './rig.mjs';
+import { resetOf, stateChange, volatileIn, withResetCommands, writeReset } from './state.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -69,6 +95,8 @@ const BURST = Number(option('--burst', '0'));
 const ONLY = option('--only', '').split(',').filter(Boolean);
 const KEEP = args.includes('--keep');
 const DRY_ONBOARD = args.includes('--dry-onboard');
+const READS = args.includes('--reads');
+const RESET = args.includes('--reset');
 
 function cleanup() {
   if (KEEP) return;
@@ -169,6 +197,79 @@ async function throughTheProxy(upstream, route, headers, n, connections) {
   relay.close();
   return { statuses, ...relayRecord(state) };
 }
+
+// ───────────────────────────── state: what reading changes, and the reset (ENGINE_QUALITY.md §10) ─────────────────────────────
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** One read of the rig's own, never waited for longer than Parity would wait (its default is ten seconds). */
+async function readOne(url, headers) {
+  try {
+    const res = await fetch(url, { headers: { accept: 'application/json', ...headers }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    const text = await res.text();
+    if (text.length > 2_000_000) return { status: res.status, body: `(${text.length} characters)` };
+    try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
+  } catch (error) {
+    return { failed: String(error?.name === 'TimeoutError' ? 'no answer in ten seconds' : error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
+  }
+}
+/** Scalars that name something in an answer: members called `id`, `…Id`, `uuid`, `key`, and anything shaped like a UUID. At most `most`. */
+function identifiersIn(body, most = 3) {
+  const found = new Set();
+  const walk = (value, key) => {
+    if (found.size >= most) return;
+    if (Array.isArray(value)) return value.slice(0, 20).forEach((item) => walk(item, key));
+    if (value !== null && typeof value === 'object') return Object.entries(value).forEach(([name, member]) => walk(member, name));
+    if ((typeof value === 'string' || typeof value === 'number') && value !== '' && String(value).length <= 64 && (/^(id|uuid|key|slug|shortCode|name)$/i.test(key ?? '') || /(Id|_id|ID)$/.test(key ?? '') || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(value)))) found.add(String(value));
+  };
+  walk(body, null);
+  return [...found];
+}
+/**
+ * Every read the rig can make of one copy: `[route, …]`, each a path with its query. From the
+ * description (`referenceText`) every GET operation, one with a parameter under the
+ * identifiers found in the answer of the list above it; from the target the hand-written
+ * commands and what `seeded` names. `answers(route)` reads one.
+ */
+async function readsOf(target, which, base, env, referenceText, answers) {
+  const routes = new Set();
+  for (const probe of target.seeded ?? []) routes.add(typeof probe.path === 'function' ? probe.path(target.ids(which)) : probe.path);
+  if (!referenceText) {
+    // The candidate is asked what the baseline is asked, as Parity asks it; where its own identifiers differ, `seeded` above has them.
+    const token = Object.entries(env).find(([k]) => k.endsWith('_BASELINE'))?.[1] ?? Object.values(env)[0] ?? '';
+    for (const line of target.calls ?? []) routes.add(asRequest(line, base, token).url.slice(base.length));
+    return [...routes];
+  }
+  const doc = JSON.parse(referenceText);
+  let prefix = doc.basePath ?? '';
+  try { if (!prefix && doc.servers?.[0]?.url) prefix = new URL(doc.servers[0].url, base).pathname; } catch {}
+  prefix = prefix.replace(/\/$/, '');
+  const templated = [];
+  for (const [route, item] of Object.entries(doc.paths ?? {})) {
+    if (!item?.get) continue;
+    if (route.includes('{')) templated.push(`${prefix}${route}`);
+    else routes.add(`${prefix}${route}`);
+  }
+  const listed = new Map();
+  for (const route of templated) {
+    const above = route.split('/{')[0];
+    if (!listed.has(above)) listed.set(above, routes.has(above) ? identifiersIn((await answers(above)).body) : []);
+    const ids = listed.get(above).length > 0 ? listed.get(above) : ['1'];
+    for (const id of ids) routes.add(route.replace(/\{[^}]+\}/g, encodeURIComponent(id)));
+  }
+  return [...routes];
+}
+/** `command`, run as Parity runs a `command` step of `state`: through the shell, from the project, with the two variables exported and no input. */
+function asParityRuns(command, dir, env, environment, url) {
+  return new Promise((resolve) => {
+    const began = Date.now();
+    const child = spawn('sh', ['-c', command], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env, PARITY_ENVIRONMENT: environment, PARITY_URL: url }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let errors = '';
+    child.stderr.on('data', (chunk) => { errors += chunk; });
+    child.on('error', (error) => resolve({ status: null, ms: Date.now() - began, said: String(error?.message ?? error) }));
+    child.on('close', (status) => resolve({ status, ms: Date.now() - began, said: errors.split('\n').map((line) => line.trim()).filter(Boolean).at(-1)?.slice(0, 200) ?? '' }));
+  });
+}
+const middle = (values) => [...values].sort((x, y) => x - y)[Math.floor((values.length - 1) / 2)];
 
 const results = [];
 let failed = 0;
@@ -308,6 +409,125 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         row.onboard = { commands: steps.commands, lines: steps.lines, notes: steps.notes, after: steps.after ?? null, stand_in_file: true };
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    // ── State (ENGINE_QUALITY.md §10) ──
+    if (READS || RESET) {
+      const referenceText = target.reference ? await target.reference(a, env) : null;
+      const reads = {};
+      const state = async () => {
+        const seen = new Map();
+        for (const [which, base] of sides) for (const route of reads[which]) seen.set(`${which} ${route}`, await readOne(`${base}${route}`, target.authHeaders(env, which)));
+        return seen;
+      };
+      for (const [which, base] of sides) reads[which] = await readsOf(target, which, base, env, referenceText, (route) => readOne(`${base}${route}`, target.authHeaders(env, which)));
+      const changedBetween = (before, after, volatile) => [...after.keys()].map((key) => ({ read: key, places: stateChange(before.get(key), after.get(key), volatile?.get(key)) })).filter((entry) => entry.places.length > 0);
+      const told = (list) => list.slice(0, 12).map((entry) => `${entry.read} (${entry.places.slice(0, 3).join(', ')})`).join('; ') + (list.length > 12 ? `; and ${list.length - 12} more` : '');
+
+      if (READS) {
+        const first = await state();
+        const answered = [...first.values()].filter((seen) => !seen.failed);
+        const statuses = {};
+        for (const seen of first.values()) statuses[seen.failed ?? seen.status] = (statuses[seen.failed ?? seen.status] ?? 0) + 1;
+        await sleep(2000);
+        const second = await state();
+        // What differs between two reads with nothing but two seconds between them varies by itself: a clock, or a count of the reads themselves.
+        const bare = new Map([...second.keys()].map((key) => [key, new Set()]));
+        const byItself = changedBetween(first, second, bare);
+        const volatile = new Map([...second.keys()].map((key) => [key, volatileIn(first.get(key), second.get(key))]));
+        // As a run would: everything read three times over, and ten requests with credentials the application refuses.
+        const began = Date.now();
+        for (let n = 0; n < 3; n++) await state();
+        for (let n = 0; n < 10; n++) for (const [which, base] of sides) await readOne(`${base}${where(probe, which)}`, target.authHeaders(wrong, which));
+        const took = Date.now() - began;
+        const afterReads = await state();
+        await sleep(Math.min(Math.max(took, 3000), 20_000));
+        const afterPause = await state();
+        const byReads = changedBetween(second, afterReads, volatile);
+        const byPause = changedBetween(afterReads, afterPause, volatile);
+        check(answered.length > 0, `reads: ${reads.baseline.length} on the baseline and ${reads.candidate.length} on the candidate, answered ${Object.entries(statuses).map(([status, n]) => `${status} ×${n}`).join(', ')}`);
+        console.log(`  note varies by itself (two reads two seconds apart) at ${byItself.length} reads${byItself.length ? `: ${told(byItself)}` : ''}`);
+        console.log(`  note after everything was read three times more and ten requests were refused (${(took / 1000).toFixed(1)} s): ${byReads.length} reads are not what they were, outside what varies by itself${byReads.length ? `: ${told(byReads)}` : ''}`);
+        console.log(`  note after a pause with nothing sent: ${byPause.length} reads are not what they were${byPause.length ? `: ${told(byPause)}` : ''}`);
+        row.reads = { reads: { baseline: reads.baseline.length, candidate: reads.candidate.length }, answered: statuses, varies_by_itself: byItself, changed_after_the_reads: byReads, changed_after_a_pause: byPause, seconds_of_reading: Number((took / 1000).toFixed(1)) };
+      }
+
+      if (RESET) {
+        const dir = mkdtempSync(path.join(tmpdir(), `acc${ROUND}-${target.name}-state-`));
+        const stateA = { seen: new Map() };
+        const stateB = { seen: new Map() };
+        const proxies = [await proxy(a, stateA, { connections: target.connections }), await proxy(b, stateB, { connections: target.connections })];
+        const urls = { baseline: proxies[0].url, candidate: proxies[1].url };
+        try {
+          writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\n\nenvironments:\n  baseline:\n    url: ${urls.baseline}\n  candidate:\n    url: ${urls.candidate}\n\nsources:\n  - workflows: ./tests/parity/\n\ngeneration:\n  seed: 42\n`);
+          const reset = resetOf(await target.stateReset?.(dir, urls, env));
+          if (!reset) {
+            check(typeof target.noStateReset === 'string' && target.noStateReset.length > 40, `reset configuration: 0 lines: ${target.noStateReset ? `none is needed: ${target.noStateReset}` : 'THE TARGET SAYS NEITHER WHAT RESTORES ITS STATE NOR WHY NOTHING NEEDS TO'}`);
+            if (target.traits?.writes) check(false, 'compared with writes and no state.reset configuration: the round refuses to start');
+            row.reset = { lines: 0, none_because: target.noStateReset ?? null };
+          } else {
+            writeReset(dir, reset);
+            const written = readFileSync(path.join(dir, 'parity.yaml'), 'utf8') + Object.values(reset.files).join('\n');
+            check(target.secrets.filter((secret) => written.includes(secret)).length === 0, `reset configuration: ${reset.lines} lines (${reset.lines_of_configuration} of state.reset in parity.yaml${Object.entries(reset.lines_by_file).map(([name, n]) => `, ${n} in ${name}`).join('')}), ${reset.commands.length} commands run once by hand${reset.commands.length ? ` (${reset.commands.join(', ')})` : ''}; no credential is written in any of it`);
+            const once = [];
+            for (const command of reset.commands) once.push({ command, ...(await asParityRuns(command, dir, env, '', '')) });
+            if (once.length > 0) check(once.every((ran) => ran.status === 0), `run once by hand: ${once.map((ran) => `${ran.command}: exit ${ran.status} in ${ran.ms} ms${ran.said ? ` (${ran.said})` : ''}`).join('; ')}`);
+            const steps = reset.config.filter((line) => /^ {4}- /.test(line)).map((line) => ({ command: /^ {4}- command: (.+)$/.exec(line)?.[1]?.trim() ?? null, line: line.trim() }));
+            const requests = steps.filter((step) => !step.command);
+            if (requests.length > 0) check(false, `${requests.length} steps of the reset are not commands (${requests.map((step) => step.line).join('; ')}): only Parity can carry them out, and they are NOT VERIFIED here`);
+            const times = [];
+            // The reset, as Parity carries it out: each step on the baseline and then on the candidate.
+            const carryOut = async (more = {}) => {
+              const ran = [];
+              for (const step of steps.filter((entry) => entry.command)) for (const which of ['baseline', 'candidate']) ran.push({ which, ...(await asParityRuns(step.command, dir, { ...env, ...more }, which, urls[which])) });
+              return ran;
+            };
+            // Once before anything is changed: the state every comparison starts from is the one after a reset.
+            const initial = await carryOut();
+            check(initial.every((ran) => ran.status === 0), `the reset on the application as seeded: ${initial.map((ran) => `${ran.which} exit ${ran.status} in ${ran.ms} ms${ran.said ? ` (${ran.said})` : ''}`).join(', ')}`);
+            const restored = await state();
+            await sleep(1500);
+            const again = await state();
+            const volatile = new Map([...again.keys()].map((key) => [key, volatileIn(restored.get(key), again.get(key))]));
+            const rounds = [];
+            for (const [n, more] of [[1, {}], [2, {}], [3, target.wrongCredentials('both')]]) {
+              const did = (await target.disturb?.(a, b, env)) ?? [];
+              const changed = changedBetween(again, await state(), volatile);
+              const sides2 = new Set(changed.map((entry) => entry.read.split(' ')[0]));
+              const ran = await carryOut(more);
+              times.push(...ran.filter((r) => r.status === 0).map((r) => r.ms));
+              const back = changedBetween(again, await state(), volatile);
+              rounds.push({ round: n, spoiled: n === 3, did, changed: changed.length, both_changed: sides2.size === 2, ran, left: back });
+              if (n < 3) {
+                check(did.length > 0 && sides2.size === 2, `change ${n} through the application's own API (${did.slice(0, 6).join(', ') || 'the target has no disturb()'}): ${changed.length} reads are not what they were, on ${[...sides2].join(' and ') || 'neither copy'}`);
+                check(ran.every((r) => r.status === 0) && back.length === 0, `reset ${n}, run as Parity runs it (${ran.map((r) => `${r.which} exit ${r.status} in ${r.ms} ms${r.said ? `: ${r.said}` : ''}`).join(', ')}): ${back.length === 0 ? `the state read back is what it was before the change, at all ${again.size} reads` : `${back.length} READS ARE NOT WHAT THEY WERE: ${told(back)}`}`);
+              } else {
+                const ok = ran.every((r) => r.status === 0);
+                // Either is a fact to record, and neither is a failure of the target.
+                console.log(`  note reset 3, with the credentials spoiled as the runs for H6 spoil them: ${ran.map((r) => `${r.which} exit ${r.status}${r.said ? `: ${r.said}` : ''}`).join(', ')}. ${ok ? 'The reset does not depend on the credentials Parity is given: such a run reaches the preflight.' : 'THE RESET NEEDS THE CREDENTIALS: with rejected credentials Parity stops at the state.reset and never reaches its preflight, and H6 counts that run as not stopped.'}`);
+                row.reset_needs_the_credentials = !ok;
+                if (ok) check(back.length === 0, `reset 3: the state read back is what it was${back.length ? `: NOT at ${told(back)}` : ''}`);
+                else {
+                  // Put back for what follows, with the right credentials.
+                  const repaired = await carryOut();
+                  check(repaired.every((r) => r.status === 0) && changedBetween(again, await state(), volatile).length === 0, 'after that failed reset, a reset with the right credentials gives the state back');
+                }
+              }
+            }
+            const passed = { baseline: relayRecord(stateA), candidate: relayRecord(stateB) };
+            check(passed.baseline.requests + passed.candidate.requests === 0, `of the reset, ${passed.baseline.requests + passed.candidate.requests} requests passed the rig's proxy, which is the address Parity is given (PARITY_URL): a fault the rig plants could land on one, and none may`);
+            // What Parity's first request after a reset meets, through the rig's proxy.
+            const firstThrough = [];
+            for (const which of ['baseline', 'candidate']) firstThrough.push(await get(`${urls[which]}${where(probe, which)}`, target.authHeaders(env, which)));
+            const after = { baseline: relayRecord(stateA), candidate: relayRecord(stateB) };
+            check(firstThrough.every((res) => res.status === 200) && ['baseline', 'candidate'].every((name) => after[name].sent_again.times + after[name].not_answered_by_the_application.times === 0), `the first request through the rig's proxy after a reset: ${firstThrough.map((res) => res.status).join(', ')}; sent again ${after.baseline.sent_again.times + after.candidate.sent_again.times}, not answered ${after.baseline.not_answered_by_the_application.times + after.candidate.not_answered_by_the_application.times}`);
+            console.log(`  note the reset takes ${middle(times)} ms for one environment (the middle of ${times.length}); Parity carries it out inside every comparison, so S6 times it with the run`);
+            row.reset = { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, commands: reset.commands, configuration: reset.config, notes: reset.notes, onboarding_commands_with_it: DRY_ONBOARD && row.onboard ? withResetCommands(row.onboard.commands, reset).length : null, ms_for_one_environment: middle(times), reads_compared: again.size, varying_by_themselves: [...volatile.values()].filter((set) => set.size > 0).length, rounds };
+          }
+        } finally {
+          for (const each of proxies) try { each.close(); } catch {}
+          rmSync(dir, { recursive: true, force: true });
+        }
       }
     }
     // Last, so that a limit or a lock-out it sets off cannot spoil a check above.

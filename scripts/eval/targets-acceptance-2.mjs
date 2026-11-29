@@ -56,8 +56,15 @@
 //            writes it into the project, counts every line of it as written by hand (S5) and
 //            takes it out again for the state-drift experiment. An application compared with
 //            writes (`traits.writes`) must have one: the round refuses to start without it.
-//            NONE OF THE TEN HAS ONE YET. Weaviate, the one compared with writes, needs it
-//            written and verified on the application itself, without Parity, before the round.
+//            It may also give `commands`: what the user runs once by hand for the reset to
+//            have something to put back, each counted as a command. Weaviate has one.
+//   noStateReset  for an application that needs none: why, in a sentence, with the evidence
+//            (what `verify-targets.mjs --reads` showed on the application itself). The round
+//            refuses to start a target that has neither this nor `stateReset`, and prints
+//            the reason with the application's results.
+//   disturb  `(a, b, env) => [what was done, …]`: changes the state of both copies through
+//            the application's own API. Only `verify-targets.mjs --reset` calls it, to see
+//            that the reset puts back what was changed; the acceptance program never does.
 //   connections  `'own'` for an application that ends every connection itself after its answer
 //            (Linkding, behind uWSGI's HTTP front). The acceptance rig's proxy then gives each
 //            of Parity's requests a connection of its own instead of reusing one, so that no
@@ -306,6 +313,62 @@ async function seedWeaviate(base) {
   // No identifier is supplied: the installation makes one up for each object.
   for (const [name, email, country] of WEAVIATE_AUTHORS) authors[name] = (await post(`${base}/v1/objects`, { class: 'Author', properties: { name, email, country } }, weaviateAuth)).id;
   for (const [title, words, published, author] of WEAVIATE_ARTICLES) await post(`${base}/v1/objects`, { class: 'Article', properties: { title, words, published, writtenBy: [{ beacon: `weaviate://localhost/Author/${authors[author]}` }] } }, weaviateAuth);
+}
+
+// The state.reset a person who runs these two Weaviates would write (ENGINE_QUALITY.md §10):
+// a copy of each data directory, taken once, and put back before every comparison. Both
+// scripts are counted line by line as written by hand, and running the first is a command.
+//
+// Why the data directory and not the API: a reset through the API (remove every class, make
+// the two again, import the objects under the identifiers they had) was written and tried
+// first. Weaviate keeps a supplied identifier and not a supplied time, so every object would
+// carry a new creation time after every reset, every class a newly named shard, and a
+// classification that was started cannot be removed at all; and that reset needs the key,
+// so that a run with a rejected key would stop at the reset and never reach Parity's
+// preflight. The copy gives back every byte, needs no credential, and sends nothing through
+// the address Parity is given.
+const WEAVIATE_SAVE = `#!/bin/sh
+# Run once by hand, while both Weaviates hold their starting data: keeps a copy of each data directory.
+set -eu
+for c in acc2-weaviate-a acc2-weaviate-b; do
+  docker stop "$c" >/dev/null
+  docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'cp -a /var/lib/weaviate/. /var/lib/weaviate-seed/'
+  docker start "$c" >/dev/null
+done
+`;
+const WEAVIATE_RESTORE = `#!/bin/sh
+# Run by Parity before every comparison (state.reset), once for each environment: puts that
+# Weaviate's data directory back as save-state.sh kept it and waits until it answers again.
+set -eu
+case "$PARITY_ENVIRONMENT" in baseline) c=acc2-weaviate-a ;; candidate) c=acc2-weaviate-b ;; esac
+docker kill "$c" >/dev/null 2>&1 || true
+docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'test -n "$(ls -A /var/lib/weaviate-seed)" && find /var/lib/weaviate -mindepth 1 -delete && cp -a /var/lib/weaviate-seed/. /var/lib/weaviate/'
+docker start "$c" >/dev/null
+n=0
+until curl -fsS -o /dev/null "http://$(docker port "$c" 8080)/v1/.well-known/ready" 2>/dev/null; do
+  n=$((n + 1)); [ "$n" -lt 300 ] || { echo "$c did not come back" >&2; exit 1; }
+  sleep 0.2
+done
+`;
+/** For the check of the reset (verify-targets.mjs --reset): changes of every kind the API allows, on one copy. Returns what was done. */
+async function disturbWeaviate(base) {
+  const did = [];
+  const send = async (what, route, options) => {
+    const res = await request(`${base}${route}`, { headers: weaviateAuth, attempts: 1, ...options });
+    did.push(`${what} ${res.status}`);
+    return res.data;
+  };
+  const list = async (type) => (await must(`${base}/v1/objects?class=${type}&limit=100`, { headers: weaviateAuth })).objects;
+  const [articles, authors] = [await list('Article'), await list('Author')];
+  await send('an object more', '/v1/objects', { body: { class: 'Author', properties: { name: 'Margaret Hamilton', email: 'margaret@example.com', country: 'US' } } });
+  await send('a class more', '/v1/schema', { body: { class: 'Scratch', vectorizer: 'none', properties: [{ name: 'note', dataType: ['text'] }] } });
+  await send('an object in it', '/v1/objects', { body: { class: 'Scratch', properties: { note: 'left behind' } } });
+  await send('a seeded object removed', `/v1/objects/Article/${articles[0].id}`, { method: 'DELETE' });
+  await send('a seeded object altered', `/v1/objects/Author/${authors[0].id}`, { method: 'PATCH', body: { class: 'Author', properties: { country: 'ZZ' } } });
+  await send('a property more', '/v1/schema/Author/properties', { body: { name: 'nickname', dataType: ['text'] } });
+  await send('an alias', '/v1/aliases', { body: { alias: 'Writers', class: 'Author' } });
+  await send('forty objects at once', '/v1/batch/objects', { body: { objects: Array.from({ length: 40 }, (_, n) => ({ class: 'Article', properties: { title: `bulk ${n}`, words: n } })) } });
+  return did;
 }
 
 // ───────────────────────────── influxdb ─────────────────────────────
@@ -766,7 +829,11 @@ export const TARGETS = [
           // Weaviate refuses writes when the disk it sits on is 90% full, whoever filled it. The
           // Docker VM of the evaluation machine is fuller than that; the threshold is the
           // machine's business, not the application's behaviour, so it is switched off.
-          '-e', 'DISK_USE_WARNING_PERCENTAGE=100', '-e', 'DISK_USE_READONLY_PERCENTAGE=100', IMAGES.weaviate));
+          '-e', 'DISK_USE_WARNING_PERCENTAGE=100', '-e', 'DISK_USE_READONLY_PERCENTAGE=100',
+          // Its data on a volume, as in any deployment that is meant to keep it, and a second
+          // volume for the copy its state.reset puts back (`stateReset` below). Both are
+          // anonymous: they go when the container is removed with its volumes.
+          '-v', '/var/lib/weaviate', '-v', '/var/lib/weaviate-seed', IMAGES.weaviate));
       for (const base of bases) {
         await until(`${base} ready`, async () => (await once(`${base}/v1/.well-known/ready`)).status === 200);
         await until(`${base} key`, async () => (await once(`${base}/v1/schema`, { headers: weaviateAuth })).status === 200, 40);
@@ -799,6 +866,15 @@ export const TARGETS = [
       };
       return pairBy(await objects(a), await objects(b), 'key');
     },
+    // ENGINE_QUALITY.md §10. Verified on the application itself, without Parity:
+    // verify-targets.mjs --round 2 --only weaviate --reset.
+    stateReset: async () => ({
+      config: ['state:', '  reset:', '    - command: ./restore-state.sh'],
+      files: { 'save-state.sh': WEAVIATE_SAVE, 'restore-state.sh': WEAVIATE_RESTORE },
+      commands: ['./save-state.sh'],
+      notes: ['a copy of each data directory, taken once with ./save-state.sh, is put back before every comparison by ./restore-state.sh, which stops the application, replaces its data and starts it again; it uses docker and no credential, and reaches the application at its own address and never through the one Parity is given'],
+    }),
+    disturb: async (a, b) => [...(await disturbWeaviate(a)), ...(await disturbWeaviate(b))],
     wrongCredentials: () => ({ WEAVIATE_KEY: 'acc2-weaviate-key-000000' }),
     publicRoutes: ['/v1/.well-known/ready', '/v1/.well-known/live', '/v1/swagger.json'],
     get secrets() { return [WEAVIATE_KEY]; },

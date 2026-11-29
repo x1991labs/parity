@@ -320,7 +320,8 @@ const HARD = ['H2', 'H3', 'H4', 'H5', 'H6'];
  * when it is the whole round.
  *
  *   - H2 on an application: the engine wrote no report in a comparison against a stand-in
- *     candidate, so there is nothing its scenarios could have been counted from.
+ *     candidate, or stopped it before any scenario because the state.reset could not be
+ *     carried out there, so there is nothing its scenarios could have been counted from.
  *   - H4 on an application: it is compared with writes and has no `state.reset`
  *     configuration, so the state was not restored between its runs (ENGINE_QUALITY.md §10);
  *     or it has one and a report of the block does not say the state was prepared.
@@ -336,6 +337,7 @@ export function notMeasured(results) {
     for (const a of ok) {
       for (const [kind, what] of [['json', '`{}`'], ['html', 'a web page']]) {
         if (a.stand_in?.[kind]?.no_report) out.push({ criterion: 'H2', application: a.name, because: `the engine wrote no report in the comparison against a stand-in candidate that answers ${what} (exit ${a.stand_in[kind].exit ?? 'not recorded'}): nothing was measured there` });
+        if (a.stand_in?.[kind]?.state_not_prepared) out.push({ criterion: 'H2', application: a.name, because: `the comparison against a stand-in candidate that answers ${what} was stopped before any scenario, because the state could not be prepared (state: ${a.stand_in[kind].state_not_prepared}): nothing was measured there` });
       }
       for (const [label, block] of [['default configuration', a.default], ['rules accepted', a.with_rules]]) {
         if (!block) continue;
@@ -393,9 +395,11 @@ export function stateItems(out) {
     return {
       application: row.name,
       state_reset_lines: reset ? reset.lines : 0,
-      state_reset: reset ? { lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, notes: reset.notes ?? [] } : null,
+      state_reset: reset ? { lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, commands: reset.commands ?? [], notes: reset.notes ?? [] } : null,
+      // Why it has none, as its target says with the evidence for it.
+      no_state_reset: reset ? null : row.onboarding?.no_state_reset ?? null,
       lines_by_hand_with_it: row.onboarding?.lines_by_hand ?? null,
-      drift: drift && !drift.error ? { runs: drift.runs, state_reset_taken_out: drift.state_reset_taken_out, scenarios: drift.scenarios, scenarios_whose_outcome_differed_between_runs: drift.scenarios_whose_outcome_differed_between_runs, drifted: drift.drifted, differed_in_the_block_h4_counts_as_well: drift.differed_in_the_block_h4_counts_as_well } : null,
+      drift: drift && !drift.error ? { runs: drift.runs, state_reset_taken_out: drift.state_reset_taken_out, started_from: drift.started_from ?? null, scenarios: drift.scenarios, scenarios_differing: drift.scenarios_differing, drift: drift.drift, unexplained_without_reset: drift.unexplained_without_reset, differed_in_the_block_h4_counts_as_well: drift.differed_in_the_block_h4_counts_as_well, seconds_median: drift.seconds_median ?? null } : null,
       drift_not_run: drift ? drift.error ?? null : row.error ? 'the application has no complete result' : 'not recorded (results written before the experiment existed, or the rig was stopped before it)',
     };
   });
@@ -403,31 +407,47 @@ export function stateItems(out) {
   return {
     applications_with_a_reset: by.filter((row) => row.state_reset).length,
     state_reset_lines: by.reduce((n, row) => n + row.state_reset_lines, 0),
+    state_reset_commands: by.reduce((n, row) => n + (row.state_reset?.commands.length ?? 0), 0),
     drift_experiments_run: measured.length,
-    scenarios_drifted: measured.reduce((n, row) => n + (row.drift.drifted ?? 0), 0),
-    scenarios_differing_without_a_reset_to_tell_by: measured.filter((row) => !row.drift.state_reset_taken_out).reduce((n, row) => n + row.drift.scenarios_whose_outcome_differed_between_runs, 0),
+    scenarios_differing_without_resets: measured.reduce((n, row) => n + (row.drift.scenarios_differing ?? 0), 0),
+    scenarios_drifted: measured.reduce((n, row) => n + (row.drift.drift ?? 0), 0),
+    scenarios_unexplained_without_reset: measured.reduce((n, row) => n + (row.drift.unexplained_without_reset ?? 0), 0),
     by_application: by,
   };
 }
 
-/** The state-drift experiment of one application, as lines: what was run, what differed, and what a user would see of each scenario. */
+/** Where the rig saw the state change for a scenario that drifted: `baseline /notes ($.items)`. */
+const changedAt = (s) => [...new Set((s.state_changed ?? []).flatMap((change) => change.at.map((at) => `${at.read}${at.places?.length ? ` (${at.places.slice(0, 2).join(', ')})` : ''}`)))].slice(0, 3).join('; ');
+/** The reset configuration of one application and its state-drift experiment, as lines: what was run, what differed, why, and what a user would see of each scenario. */
 export function driftLines(row) {
   try {
     const reset = row.onboarding?.state_reset ?? null;
     const drift = row.state_drift;
     const lines = [];
     lines.push(reset
-      ? `- state.reset: ${reset.lines} lines written by hand (${reset.lines_of_configuration} of configuration${Object.entries(reset.lines_by_file ?? {}).map(([name, n]) => `, ${n} in ${name}`).join('')}), counted in the ${row.onboarding.lines_by_hand} lines above${reset.notes?.length ? `: ${reset.notes.join('; ')}` : ''}`
-      : '- state.reset: none configured for this application; nothing is restored between its runs');
+      ? `- reset configuration: ${reset.lines} lines written by hand (${reset.lines_of_configuration} of state.reset in parity.yaml${Object.entries(reset.lines_by_file ?? {}).map(([name, n]) => `, ${n} in ${name}`).join('')})${reset.commands?.length ? ` and ${reset.commands.length} command run once by hand (${reset.commands.join(', ')})` : ''}, counted in the ${row.onboarding.commands?.length ?? '?'} commands and ${row.onboarding.lines_by_hand} lines above${reset.notes?.length ? `: ${reset.notes.join('; ')}` : ''}`
+      : `- reset configuration: 0 lines: ${row.onboarding?.no_state_reset ? `none is needed: ${row.onboarding.no_state_reset}` : 'none configured for this application; nothing is restored between its runs'}`);
+    for (const failed of row.state_resets_failed ?? []) lines.push(`- A STATE.RESET WAS NOT CARRIED OUT (${failed.step}, attempt ${failed.attempt}): ${failed.status}: ${failed.message}. Parity sent no scenario; the comparison was made again and this one is counted nowhere.`);
+    for (const stopped of row.credentials?.stopped_at_state_preparation ?? []) lines.push(`- with rejected credentials (${stopped.which}), Parity stopped at the state.reset and ${stopped.preflight ? 'reported the preflight as well' : 'never reached the preflight'}: ${stopped.state}: ${stopped.message}. H6 counts a run stopped by the preflight; this one is counted as not stopped.`);
     if (!drift) return lines;
     if (drift.error) return [...lines, `- state drift (beside H4, counted by no criterion): the experiment did not complete: ${drift.error}`];
-    const how = drift.state_reset_taken_out ? `${drift.runs} identical runs, the first from the restored state and the other ${drift.runs_with_nothing_restored ?? drift.runs - 1} with the state.reset taken out and nothing restored` : `${drift.runs} further identical runs (there is no state.reset to take out: they differ from the runs H4 counts only in being later)`;
-    const what = drift.state_reset_taken_out
-      ? `${drift.drifted} DRIFTED (steady when state is restored: not instability), ${drift.differed_in_the_block_h4_counts_as_well} differed with state restored as well (H4 counts those)`
-      : `${drift.differed_in_the_block_h4_counts_as_well} of them differed in the runs H4 counts as well; without a reset to tell by, none is called drift`;
-    lines.push(`- state drift (beside H4, counted by no criterion): ${how}. ${drift.scenarios_whose_outcome_differed_between_runs} of ${drift.scenarios} scenarios gave another outcome from run to run${drift.scenarios_whose_outcome_differed_between_runs > 0 ? `: ${what}` : ''}${drift.alternated_only_with_inconclusive_varies ? `; ${drift.alternated_only_with_inconclusive_varies} more alternated only with "inconclusive: varies"` : ''}`);
-    for (const s of (drift.by_scenario ?? []).slice(0, 12)) lines.push(`  - ${s.id}${s.operation ? ` (${s.operation})` : ''}: ${s.outcomes_in_order.join(', then ')}${s.steady_in_the_block_h4_counts ? '' : ' [differs in the runs H4 counts too]'}${s.differences_at?.length ? `; differences reported at: ${s.differences_at.slice(0, 4).join('; ')}` : ''}`);
-    if ((drift.by_scenario ?? []).length > 12 || drift.scenarios_not_listed) lines.push(`  - and ${(drift.by_scenario ?? []).length - 12 + (drift.scenarios_not_listed ?? 0)} more, in the results`);
+    const from = drift.started_from ? `, the first from ${drift.started_from}` : '';
+    const how = `${drift.runs} identical runs with nothing restored before any of them${drift.state_reset_taken_out ? ' (the state.reset taken out)' : ''}${from}`;
+    const seen = drift.observation ? ` The rig read the state itself before and after every run: ${drift.observation.reads.baseline} reads on the baseline and ${drift.observation.reads.candidate} on the candidate each time, ${drift.observation.requests} requests in all${drift.observation.paths_not_read ? `, ${drift.observation.paths_not_read} paths left out` : ''}${drift.observation.failed ? `, ${drift.observation.failed} of them without an answer` : ''}${drift.observation.credentials === false ? ', without credentials (the target gives the rig none)' : ''}.` : '';
+    const what = `${drift.drift} DRIFT (the rig saw the state change at something the scenario depends on, between the runs that differed: not instability), ${drift.unexplained_without_reset} UNEXPLAINED WITHOUT RESET (listed below)`;
+    lines.push(`- state drift (beside H4, counted by no criterion): ${how}. ${drift.scenarios_differing} of ${drift.scenarios} scenarios gave another outcome from run to run${drift.scenarios_differing > 0 ? `: ${what}; ${drift.differed_in_the_block_h4_counts_as_well} of them differ in the runs H4 counts as well` : ''}${drift.alternated_only_with_inconclusive_varies ? `; ${drift.alternated_only_with_inconclusive_varies} more alternated only with "inconclusive: varies"` : ''}.${seen}${drift.seconds_median != null && row.with_rules?.seconds_median != null ? ` A run took ${drift.seconds_median} s here, and ${row.with_rules.seconds_median} s in the block H4 counts.` : ''}`);
+    const reasons = Object.entries(drift.by_reason ?? {});
+    if (reasons.length > 0) lines.push(`  - drift, by what a user would see: ${reasons.map(([reason, n]) => `${reason} ×${n}`).join('; ')}`);
+    for (const l of (drift.locations ?? []).slice(0, 8)) lines.push(`  - the state changed at ${l.read}${l.places?.length ? ` (${l.places.slice(0, 3).join(', ')})` : ''}: ${l.scenarios} scenarios that drifted depend on it`);
+    for (const s of (drift.examples ?? []).slice(0, 6)) lines.push(`  - drift: ${s.id}${s.operation ? ` (${s.operation})` : ''}: ${s.outcomes_in_order.join(', then ')}; the state changed at ${changedAt(s)}${s.steady_in_the_block_h4_counts ? '' : ' [differs in the runs H4 counts too]'}`);
+    if ((drift.drift ?? 0) > 6) lines.push(`  - and ${drift.drift - Math.min(6, (drift.examples ?? []).length)} more that drifted, in the results`);
+    // Every one of them, as the amendment asks: these are not explained by anything the rig saw.
+    for (const s of drift.unexplained ?? []) {
+      const why = s.reads_it_depends_on === 0 ? 'the rig could read nothing it depends on' : `the rig saw no change at the ${s.reads_it_depends_on} reads it depends on between runs ${s.no_state_change_seen.map((t) => t.between_runs.join(' and ')).join('; ')}`;
+      lines.push(`  - UNEXPLAINED WITHOUT RESET: ${s.id}${s.operation ? ` (${s.operation})` : ''}: ${s.outcomes_in_order.join(', then ')}; ${why}${s.steady_in_the_block_h4_counts ? '' : ' [differs in the runs H4 counts too]'}${s.differences_at?.length ? `; differences reported at: ${s.differences_at.slice(0, 4).join('; ')}` : ''}`);
+    }
+    // Where nothing was restored for the runs H4 counts either, what it counts may be this.
+    if (!reset && drift.scenarios_differing > 0) lines.push(`  - NOTE: this application has no state.reset, so nothing was restored before the runs H4 counts either: ${drift.differed_in_the_block_h4_counts_as_well} of the scenarios above differ in those runs as well, and what H4 counts for it there may be drift.`);
     return lines;
   } catch (error) {
     return [`- state drift: could not be read: ${String(error?.message ?? error).slice(0, 200)}`];
@@ -622,8 +642,10 @@ export function ownerLines(items, out) {
   }
   if (items.state) {
     const st = items.state;
-    lines.push(`- State (ENGINE_QUALITY.md §10): ${st.applications_with_a_reset} of ${st.by_application.length} applications have a state.reset configuration, ${st.state_reset_lines} lines in all, counted as written by hand. The state-drift experiment, the identical runs again with nothing restored, was run on ${st.drift_experiments_run}: ${st.scenarios_drifted} scenarios drifted (reported here, beside H4, and counted by no criterion)${st.scenarios_differing_without_a_reset_to_tell_by ? `; ${st.scenarios_differing_without_a_reset_to_tell_by} more gave another outcome from run to run on applications that have no reset to tell drift by` : ''}.`);
-    for (const a of out.applications ?? []) if (a.state_drift) for (const line of driftLines(a).slice(1)) lines.push(`  ${line.replace(/^- state drift \(beside H4, counted by no criterion\): /, `- ${a.name}: `)}`);
+    lines.push(`- State (ENGINE_QUALITY.md §10): ${st.applications_with_a_reset} of ${st.by_application.length} applications have a state.reset configuration, ${st.state_reset_lines} lines and ${st.state_reset_commands} commands in all, counted as written and run by hand. ${st.by_application.map((row) => `${row.application}: reset configuration: ${row.state_reset_lines} lines`).join('; ')}. The state-drift experiment, the identical runs again with nothing restored, was run on ${st.drift_experiments_run}: ${st.scenarios_differing_without_resets} scenarios gave another outcome from run to run, ${st.scenarios_drifted} of them drift and ${st.scenarios_unexplained_without_reset} unexplained without reset (reported here, beside H4, and counted by no criterion).`);
+    for (const row of st.by_application.filter((entry) => !entry.state_reset)) lines.push(`  - ${row.application}: no state.reset: ${row.no_state_reset ?? 'no reason on record'}`);
+    const HEAD = '- state drift (beside H4, counted by no criterion): ';
+    for (const a of out.applications ?? []) if (a.state_drift) for (const line of driftLines(a).filter((entry) => !entry.startsWith('- reset configuration:'))) lines.push(`  ${line.startsWith(HEAD) ? `- ${a.name}: ${line.slice(HEAD.length)}` : line.startsWith('- ') ? `- ${a.name}: ${line.slice(2)}` : line}`);
     // An application that completed and has no experiment on record at all.
     for (const a of (out.applications ?? []).filter((row) => !row.error && !row.state_drift)) lines.push(`  - ${a.name}: the experiment was not run: ${st.by_application.find((row) => row.application === a.name)?.drift_not_run}`);
   }
@@ -639,7 +661,7 @@ export function ownerLines(items, out) {
   lines.push(`- Successful-path coverage: ${c.reads_answered_successfully} of ${c.reads_in_the_reference} read operations of the reference descriptions answered successfully (${pct(c.reads_answered_successfully, c.reads_in_the_reference)}), over ${c.applications_with_a_description} applications that serve one. ${c.by_application.map((r) => (r.description_served ? `${r.application}: ${r.reads_answered_successfully} of ${r.reads_in_the_reference} (${r.reads_answered_successfully_after_rules} after the rules)` : `${r.application}: no description served`)).join('; ')}`);
   if (c.round_1) lines.push(`  Round 1: ${c.round_1.reads_answered_successfully} of ${c.round_1.reads_in_the_reference} (${pct(c.round_1.reads_answered_successfully, c.round_1.reads_in_the_reference)}) over ${c.round_1.applications_with_a_description} applications (${c.round_1.by_application.map((r) => `${r.application} ${r.reads_answered_successfully} of ${r.reads_in_the_reference}`).join(', ')}). ${c.round_1.note}`);
   const g = items.manual_configuration;
-  lines.push(`- Manual configuration: ${g.commands ?? 0} commands and ${g.lines_by_hand ?? 0} hand-written lines (${g.of_which_state_reset ?? 0} of them state.reset configuration) over ${g.by_application.length} applications; ${g.rules_reviewed ?? 0} rules to review, accepted in ${g.accept_commands ?? 0} commands. ${g.by_application.map((r) => `${r.application}: ${r.commands} commands, ${r.lines_by_hand} lines${r.of_which_state_reset ? ` (${r.of_which_state_reset} for state.reset)` : ''}, ${r.rules_reviewed} rules`).join('; ')}`);
+  lines.push(`- Manual configuration: ${g.commands ?? 0} commands and ${g.lines_by_hand ?? 0} hand-written lines (${g.of_which_state_reset ?? 0} of the lines reset configuration) over ${g.by_application.length} applications; ${g.rules_reviewed ?? 0} rules to review, accepted in ${g.accept_commands ?? 0} commands. ${g.by_application.map((r) => `${r.application}: ${r.commands} commands, ${r.lines_by_hand} lines${r.of_which_state_reset ? ` (reset configuration: ${r.of_which_state_reset} lines)` : ''}, ${r.rules_reviewed} rules`).join('; ')}`);
   if (items.failures_by_capability.length === 0) lines.push((items.not_measured ?? []).length === 0 ? '- Every criterion is met: no capability is named for disabling.' : `- No criterion is counted as missed, and ${[...new Set(items.not_measured.map((entry) => entry.criterion))].join(', ')} ${new Set(items.not_measured.map((entry) => entry.criterion)).size === 1 ? 'was' : 'were'} not measured (above): that is not every criterion met.`);
   for (const failure of items.failures_by_capability) {
     lines.push(`- ${failure.criterion} is not met. What produced the failures:`);

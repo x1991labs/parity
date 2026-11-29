@@ -31,24 +31,38 @@
 // Since the owner's amendment of 29 November 2026, 04:48 UTC (ENGINE_QUALITY.md §10): the
 // state.reset configuration an application needs is written into its project as a user would
 // write it, so that Parity returns both environments to their starting state before every
-// comparison, and each of its lines is counted as written by hand (S5); and after everything
-// a criterion reads, the identical runs are made once more with that configuration taken out
-// and nothing restored: the state-drift experiment, reported beside H4 and counted by no
-// criterion (./state.mjs). A criterion that had nothing to count is printed as not measured,
-// never as met (./reporting.mjs, `notMeasured`).
+// comparison; each of its lines is counted as written by hand and each command the user runs
+// once for it as a command (S5). An application that has none says why it needs none. After
+// everything a criterion reads, the identical runs are made once more with that configuration
+// taken out and nothing restored: the state-drift experiment, reported beside H4 and counted
+// by no criterion. Before and after each of its runs the rig reads the application's state
+// itself, without Parity, at what the scenarios depend on, and a scenario whose outcome
+// differed between two runs is drift when the state was seen to change there between those
+// runs, and unexplained without reset otherwise (./state.mjs). A criterion that had nothing
+// to count is printed as not measured, never as met (./reporting.mjs, `notMeasured`).
+//
+// What the amendment changed in this file is how the runs are conducted, never how they are
+// read: the block of identical runs is the loop it was, and what it hands to `blockOf` is
+// what it handed before (tests/acceptance/rig/amended.test.mjs).
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, proxy, relayRecord, removeContainers, report, sleep, workDir } from './harness.mjs';
 import { describeEngine, rigDiffers, sameEngine } from './engine.mjs';
 import { blockOf, faultRoutes, faultSeen, identityJudge, onboardingOf, plantedFaults, runOf, secretsIn, standInFigures, wrongRun } from './observing.mjs';
 import { blockDetail, countBy, drawRecord, driftLines, metCell, notMeasured, notScoredLines, ownerItems, ownerLines, proxyLine, withEvidence, withoutReportLines, witnesses } from './reporting.mjs';
-import { again, requestRetries } from './rig.mjs';
+import { again, fetchRetry, requestRetries } from './rig.mjs';
 import { RIG_STEPS, carryOver, fresh, leftBehind, refusal } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
-import { driftOf, resetOf, whereOf, withoutReset, writeReset } from './state.mjs';
+import { dependencies, driftOf, resetOf, stateChange, volatileIn, whereOf, withResetCommands, withoutReset, writeReset } from './state.mjs';
+
+const execute = promisify(execFile);
+/** A pattern for `compare --filter` that no scenario's name or id matches: the comparison then carries out the state.reset and nothing else. */
+const NO_SCENARIO = 'no-scenario-has-this-name-c41f7a';
 
 /** A candidate that knows nothing: every request gets the same answer. */
 function standIn(kind) {
@@ -73,9 +87,11 @@ function standIn(kind) {
  * an earlier pass of the same round that this one continues, running only what has not run;
  * `evidence` is where the kept files go (tests/acceptance/round-<round>/ by default);
  * `rigMayDiffer` says that the operator allows a continuation on another revision of the rig
- * than the one the earlier pass ran on (`--although-the-rig-changed`).
+ * than the one the earlier pass ran on (`--although-the-rig-changed`); `amended` that the
+ * pass is run under the protocol of ENGINE_QUALITY.md §10 (round 2 and everything after it);
+ * `title` is printed above the results and saved with them (a regression check says so).
  */
-export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`), rigMayDiffer = false }) {
+export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`), rigMayDiffer = false, amended = typeof round === 'number' && round >= 2, title = null }) {
   const WORK = workDir(`acceptance-${round}`);
   // Draws go on past the first `--faults` until that many faults were applied and a third of
   // them aimed, up to a fixed cap (ROUND2_PLAN.md, "Rig, not engine"; ./scoring.mjs).
@@ -93,9 +109,13 @@ export async function accept({ round, targets, names, network, substitutions = [
   // state, restored by Parity's own state.reset. An application compared with writes changes
   // its state with every run; without a reset configuration its runs would be counted
   // against H4 for what the amendment says is not instability.
-  if (typeof round === 'number' && round >= 2) {
-    const bare = targets.filter((t) => (ONLY.length === 0 || ONLY.includes(t.name)) && t.traits?.writes && !t.stateReset);
+  if (amended) {
+    const mine = targets.filter((t) => ONLY.length === 0 || ONLY.includes(t.name));
+    const bare = mine.filter((t) => t.traits?.writes && !t.stateReset);
     if (bare.length > 0) throw new Error(`${bare.map((t) => t.name).join(', ')}: compared with writes, and the target declares no state.reset configuration (\`stateReset\`). ENGINE_QUALITY.md §10: from round 2 on both environments are returned to an equivalent state before each identical run through the product's own state.reset, and every line of that configuration is counted. Nothing was started`);
+    // An application with no reset has a reason, with the evidence for it: none is left out by default.
+    const silent = mine.filter((t) => !t.stateReset && !t.noStateReset);
+    if (silent.length > 0) throw new Error(`${silent.map((t) => t.name).join(', ')}: the target declares neither a state.reset configuration (\`stateReset\`) nor why it needs none (\`noStateReset\`). ENGINE_QUALITY.md §10: every application is returned to an equivalent state before each identical run, unless it is shown that nothing a run does changes its state. Nothing was started`);
   }
   if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it`);
   // A numbered round is one pass. Whatever an earlier pass left in its working directory, a
@@ -160,12 +180,15 @@ export async function accept({ round, targets, names, network, substitutions = [
     // The revision of the rig the pass before this one ran on, and what of the rig differs from it.
     rig_between_passes: rigBetweenPasses,
   };
+  // What the pass is, said in its results: its title when it has one (a regression check is
+  // never to be taken for a round), and that it was conducted under the amended protocol.
+  const said = { ...(title ? { title } : {}), ...(amended ? { amendment: 'ENGINE_QUALITY.md §10: equivalent state before each identical run through the product\'s own state.reset, its configuration counted as written by hand; the state-drift experiment beside H4' } : {}) };
   // Written whole or not at all: a pass stopped in the middle of a write leaves the file as it was.
   const whole = (file, text) => {
     writeFileSync(`${file}.writing`, text);
     renameSync(`${file}.writing`, file);
   };
-  const save = () => whole(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
+  const save = () => whole(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, ...said, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
 
   for (const target of running) {
     console.error(`\n${target.name}: starting…`);
@@ -274,9 +297,40 @@ export async function accept({ round, targets, names, network, substitutions = [
       // here on; the rig restores nothing. Every line of it counts as written by hand (S5).
       at('state.reset configuration');
       const reset = resetOf(await target.stateReset?.(dir, urls, env));
-      if (reset) writeReset(dir, reset);
-      row.onboarding = onboardingOf(reset ? { ...steps, lines: steps.lines + reset.lines } : steps, init.out, referenceText, Boolean(target.reference));
-      row.onboarding.state_reset = reset ? { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, configuration: reset.config, notes: reset.notes } : null;
+      if (reset) {
+        writeReset(dir, reset);
+        // What the user runs once by hand for the reset to have something to put back (a copy
+        // of the data as it is now): run here as the user would, from the project, and counted.
+        for (const command of reset.commands) {
+          try {
+            await execute('sh', ['-c', command], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+          } catch (error) {
+            throw Object.assign(new Error(`${command} (run once by hand for the state.reset) failed: ${String(error?.stderr || error?.message || error).trim().slice(-300)}`), { whose: 'rig' });
+          }
+        }
+      }
+      row.onboarding = onboardingOf(reset ? { ...steps, commands: withResetCommands(steps.commands, reset), lines: steps.lines + reset.lines } : steps, init.out, referenceText, Boolean(target.reference));
+      row.onboarding.state_reset = reset ? { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, commands: reset.commands, configuration: reset.config, notes: reset.notes } : null;
+      // Why an application has none, as its target records it with the evidence.
+      if (!reset && target.noStateReset) row.onboarding.no_state_reset = target.noStateReset;
+
+      // A comparison whose state.reset could not be carried out compared nothing: Parity
+      // stops it before any scenario is sent. It is no run of a block and no trial of a
+      // fault. It is made again, at most twice, and each time is on the record; a reset that
+      // fails three times in a row fails the application, and nobody is said to be at fault.
+      const comparePrepared = async (what) => {
+        for (let attempt = 1; ; attempt++) {
+          const out = await compare();
+          const r = reportWritten();
+          const status = r?.state?.status;
+          if (!reset || !r || !['failed', 'differs'].includes(status)) return { run: out, r };
+          const message = String(r.state.message ?? '').slice(0, 300);
+          (row.state_resets_failed ??= []).push({ step: row.reached.step, attempt, status, message });
+          console.error(`${target.name}: ${what}: the state.reset was not carried out (${status}: ${message}); the comparison is made again`);
+          if (attempt >= 3) throw new Error(`${what}: the state.reset could not be carried out in three comparisons running (${status}: ${message})`);
+          await sleep(2000);
+        }
+      };
 
       // ── A block of identical runs ──
       // `latest` is the block made last: the one H4 counts in the configuration the project
@@ -286,8 +340,7 @@ export async function accept({ round, targets, names, network, substitutions = [
         const runs = [];
         const states = [];
         for (let i = 0; i < REPEATS; i++) {
-          const run = await compare();
-          const r = reportWritten();
+          const { run, r } = await comparePrepared(label);
           if (!r) throw engineFailed(`${label}: no report (exit ${run.code}): ${run.out.slice(0, 300)}`);
           runs.push(runOf(run, r));
           states.push(String(r.state?.status ?? 'not stated'));
@@ -304,36 +357,92 @@ export async function accept({ round, targets, names, network, substitutions = [
       };
 
       // ── The state-drift experiment (ENGINE_QUALITY.md §10) ──
-      // The block of identical runs once more, with nothing restored between them. It begins
-      // where the runs H4 counts begin: its first run is made with the state.reset
-      // configuration still in the project, and before the second the configuration is taken
-      // out, so that every later run meets what the runs before it left behind. (Begun from
-      // whatever the last comparison above left, it could not show what the first unrestored
-      // run changes.) It is read against the block of identical runs made last, which is the
-      // block H4 counts in the configuration the project is in: there is no other to choose.
-      // The configuration is put back whatever happens.
+      // The block of identical runs once more, with nothing restored before any of them. It
+      // begins where the runs H4 counts begin: with the state.reset configuration still in the
+      // project, one comparison of no scenario at all is made, in which Parity carries out
+      // its reset and nothing else; then the configuration is taken out, so that every run
+      // meets what the runs before it left behind. (The rig restores nothing, here as
+      // anywhere: there is no other way to have Parity reset without comparing.)
+      //
+      // Before the first run and after every run the rig reads the application's state
+      // itself, without Parity and not through its own proxies: the reads the scenarios of
+      // the block made last depend on (`dependencies`), each on its own side, with the
+      // credentials the target gives. Two readings one after the other, before anything is
+      // run, show what varies there by itself; that is left out of what is compared. A
+      // scenario whose outcome differs between two runs is then drift when one of its reads
+      // changed between those runs, and unexplained otherwise (`driftOf`).
+      //
+      // It is read against the block of identical runs made last, which is the block H4
+      // counts in the configuration the project is in: there is no other to choose. The
+      // configuration is put back whatever happens.
+      const DRIFT_READS = Number(option('--drift-reads', '300'));
       const drifting = async () => {
         const restored = latest;
+        const upstream = { baseline: upstreamA, candidate: upstreamB };
+        const depends = dependencies(restored.first, DRIFT_READS);
+        const observation = { reads: { baseline: depends.reads.baseline.length, candidate: depends.reads.candidate.length }, paths_not_read: depends.not_read, requests: 0, failed: 0, credentials: typeof target.authHeaders === 'function', varying_by_themselves: 0 };
+        const read = async (side, route) => {
+          observation.requests += 1;
+          try {
+            const res = await fetchRetry(`${upstream[side]}${route}`, { attempts: 2, redirect: 'manual', headers: { accept: 'application/json', ...(target.authHeaders?.(env, side) ?? {}) } });
+            const text = await res.text();
+            // A very large answer is taken by its checksum: it is the same or it is not.
+            if (text.length > 2_000_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
+            try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
+          } catch (error) {
+            observation.failed += 1;
+            return { failed: String(error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
+          }
+        };
+        const readAll = async () => {
+          const seen = new Map();
+          for (const side of ['baseline', 'candidate']) for (const { path: at, route } of depends.reads[side]) seen.set(`${side} ${at}`, await read(side, route));
+          return seen;
+        };
         let putBack = null;
+        let started = reset ? null : 'what the comparison before it left: the application has no state.reset';
         const runs = [];
         const places = [];
+        const changes = [];
         let first = null;
         try {
+          if (reset) {
+            // Parity's own reset, and no scenario: the experiment starts from the restored state.
+            await compare(['--filter', NO_SCENARIO]);
+            const alone = reportWritten();
+            const carriedOut = alone && ['prepared', 'equivalent'].includes(alone.state?.status) && (alone.summary?.total ?? alone.scenarios?.length ?? 0) === 0;
+            started = carriedOut ? 'the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else' : `what the comparison before it left: a comparison of no scenario did not carry out the state.reset (${alone ? `state ${alone.state?.status ?? 'not stated'}, ${alone.summary?.total ?? '?'} scenarios` : 'no report'})`;
+            putBack = withoutReset(dir, reset);
+          }
+          // What varies by itself at each read: two readings with nothing between them but a second.
+          const early = await readAll();
+          await sleep(1100);
+          let before = await readAll();
+          const volatile = new Map([...before.keys()].map((key) => [key, volatileIn(early.get(key), before.get(key))]));
+          observation.varying_by_themselves = [...volatile.values()].filter((set) => set.size > 0).length;
           for (let i = 0; i < REPEATS; i++) {
-            if (i === 1 && reset) putBack = withoutReset(dir, reset);
-            const run = await compare();
+            const out = await compare();
             const r = reportWritten();
-            if (!r) throw new Error(`no report in run ${i + 1} of ${REPEATS} (exit ${run.code}): ${run.out.slice(0, 300)}`);
-            runs.push(runOf(run, r));
+            if (!r) throw new Error(`no report in run ${i + 1} of ${REPEATS} (exit ${out.code}): ${out.out.slice(0, 300)}`);
+            runs.push(runOf(out, r));
             places.push(whereOf(r));
             if (i === 0) first = r;
             // The first and the last report of the experiment are kept beside the others.
             if (i === 0 || i === REPEATS - 1) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-drift-${i === 0 ? 'first' : 'last'}.json.gz`)), gzipSync(JSON.stringify(r)));
+            // What the rig sees of the state now, against what it saw before this run.
+            const after = await readAll();
+            const changed = new Map();
+            for (const key of after.keys()) {
+              const where = stateChange(before.get(key), after.get(key), volatile.get(key));
+              if (where.length > 0) changed.set(key, where);
+            }
+            changes.push(changed);
+            before = after;
           }
         } finally {
           putBack?.();
         }
-        return driftOf({ runs, first, places, restored: restored.runs, reset: Boolean(reset) && REPEATS > 1 });
+        return driftOf({ runs, first, places, restored: restored.runs, reset: Boolean(reset), started, depends: depends.by_scenario, changes, observation });
       };
 
       // ── A block of faults ──
@@ -341,8 +450,7 @@ export async function accept({ round, targets, names, network, substitutions = [
           stateB.fault = fault;
           stateB.applied = 0;
           stateB.appliedPath = undefined;
-          await compare();
-          const r = reportWritten();
+          const { r } = await comparePrepared(`fault on ${fault.route}`);
           const seen = faultSeen(r, fault.route, noisy);
           const recorded = { ...fault, field: stateB.appliedPath, applied: stateB.applied, ...seen.flags };
           // Reporting only: what the scenarios involved relied on, for a fault that was not detected,
@@ -397,6 +505,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       // ── 2. Credentials (H6) ──
       if (target.wrongCredentials) {
         const wrong = [];
+        const stoppedAtState = [];
         for (const which of ['both', 'candidate']) {
           const spoiled = target.wrongCredentials(which);
           // One variable serving both environments cannot be spoiled on one side only.
@@ -404,8 +513,11 @@ export async function accept({ round, targets, names, network, substitutions = [
           await compare([], { ...env, ...spoiled });
           const r = reportWritten();
           wrong.push(wrongRun(which, r));
+          // Reporting only: Parity prepares the state before it checks the credentials. A
+          // reset that needs them fails first, and the run then stops there, with no preflight.
+          if (r && ['failed', 'differs'].includes(r.state?.status)) stoppedAtState.push({ which, state: r.state.status, message: String(r.state.message ?? '').slice(0, 300), preflight: Boolean(r.preflight) });
         }
-        row.credentials = { wrong, working_runs: before.stats.runs, working_runs_stopped: before.stats.stopped_by_preflight };
+        row.credentials = { wrong, working_runs: before.stats.runs, working_runs_stopped: before.stats.stopped_by_preflight, ...(stoppedAtState.length > 0 ? { stopped_at_state_preparation: stoppedAtState } : {}) };
       } else {
         row.credentials = null;
       }
@@ -426,7 +538,9 @@ export async function accept({ round, targets, names, network, substitutions = [
         // No report is not "0 of 0 unchanged on success". The figures are what they were, and
         // the row says that nothing was measured here: H2 is then printed as not measured on
         // this application (./reporting.mjs, `notMeasured`).
-        row.stand_in[kind] = { ...standInFigures(kind, r, stateA.empty), ...(r ? {} : { no_report: true, exit: run.code }) };
+        // Nor is a run that Parity stopped before any scenario because the state could not be
+        // prepared: said with the figures, and H2 is then printed as not measured here too.
+        row.stand_in[kind] = { ...standInFigures(kind, r, stateA.empty), ...(r ? {} : { no_report: true, exit: run.code }), ...(r && ['failed', 'differs'].includes(r.state?.status) ? { state_not_prepared: r.state.status } : {}) };
       }
 
       at('accepting the proposed rules');
@@ -435,8 +549,8 @@ export async function accept({ round, targets, names, network, substitutions = [
       const acceptedIds = [];
       let passes = 0;
       for (let pass = 0; pass < 5; pass++) {
-        await compare();
-        const ids = (reportWritten()?.suggestions ?? []).map((s) => s.rule.id).filter((id) => !acceptedIds.includes(id));
+        const { r: proposing } = await comparePrepared('accepting the proposed rules');
+        const ids = (proposing?.suggestions ?? []).map((s) => s.rule.id).filter((id) => !acceptedIds.includes(id));
         if (ids.length === 0) break;
         const out = await cli(['rules', 'accept', ...ids]);
         if (out.code !== 0) throw engineFailed(`rules accept failed: ${out.out.slice(0, 300)}`);
@@ -511,7 +625,7 @@ export async function accept({ round, targets, names, network, substitutions = [
   // in the table, where a criterion that measured nothing is not printed as met.
   const unmeasured = notMeasured(results);
 
-  const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, not_measured: unmeasured, applications: results };
+  const out = { protocol: 'ENGINE_QUALITY.md', round, ...said, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, not_measured: unmeasured, applications: results };
   // An earlier file of the same name is another pass: nothing is written over.
   const kept = fresh(path.join(evidence, `results-${revision.slice(0, 7)}.json`));
   mkdirSync(path.dirname(kept), { recursive: true });
@@ -534,6 +648,7 @@ export async function accept({ round, targets, names, network, substitutions = [
     console.error(`the report beside the criteria could not be made: ${error?.stack ?? error}`);
   }
 
+  if (title) console.log(`\n${title}`);
   console.log(`\nAcceptance round ${round} — engine ${revision.slice(0, 7)} (${engine.version})\n`);
   console.log(`Last engine commit ${engine.last_engine_commit}; binary sha256 ${engine.binary_sha256}, checked by ${engine.binary_checked_by}${engine.binary_commit ? ` (${engine.binary_commit})` : ''}. ${REPEATS} identical runs per block; faults drawn until ${requirement.applied} applied and ${requirement.aimed} aimed, at most ${requirement.cap} draws per application; seed ${SEED}.\n`);
   console.log('| Criterion | Met | Result |');

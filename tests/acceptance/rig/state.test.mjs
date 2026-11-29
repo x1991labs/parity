@@ -4,11 +4,14 @@
 //   node --test tests/acceptance/rig/
 //
 // Held here: that every line of an application's state.reset configuration is counted, the
-// lines of a script it runs included; that the configuration is written into a project and
-// taken out of it again without touching anything else; that the experiment calls a scenario
-// drifted only when it is steady with state restored, by the very rule H4 is computed with;
-// and that what was not measured is said. The whole of it, run through the acceptance
-// program with the stand-in engine, is in end-to-end.test.mjs.
+// lines of a script it runs included, and every command the user runs once for it; that the
+// configuration is written into a project and taken out of it again without touching
+// anything else; which reads of the application a scenario depends on; what the rig takes
+// for the application's state when it reads it itself; that the experiment calls a scenario
+// drift only when the state was seen to change, between the very runs whose outcomes differ,
+// at something the scenario depends on, and lists every other one as unexplained; and that
+// what was not measured is said. The whole of it, run through the acceptance program with
+// the stand-in engine, is in end-to-end.test.mjs.
 //
 // Nothing here runs Parity or starts an application.
 import assert from 'node:assert/strict';
@@ -21,7 +24,7 @@ import { rng } from '../../../scripts/eval/harness.mjs';
 import { blockOf } from '../../../scripts/eval/observing.mjs';
 import { driftLines, metCell, notMeasured, notMeasuredLines, ownerItems, ownerLines, stateItems } from '../../../scripts/eval/reporting.mjs';
 import { criteriaOf } from '../../../scripts/eval/scoring.mjs';
-import { driftOf, inOrder, resetOf, unstableIn, whereOf, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
+import { DRIFT, UNEXPLAINED, canonical, dependencies, driftOf, inOrder, resetOf, stateChange, unstableIn, volatileIn, whereOf, withResetCommands, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const saved = JSON.parse(readFileSync(path.join(ROOT, 'tests/acceptance/round-1/results-303d750.json'), 'utf8'));
@@ -40,6 +43,22 @@ test('every line of the reset configuration is counted, and every line of a scri
   // An application that declares nothing has nothing counted.
   assert.equal(resetOf(undefined), null);
   assert.equal(resetOf(null), null);
+});
+
+test('what the user runs once by hand for the reset is a command, and is counted where it is run', () => {
+  const reset = resetOf({ config: ['state:', '  reset:', '    - command: ./restore-state.sh'], files: { 'restore-state.sh': '#!/bin/sh\nrestore\n', 'save-state.sh': '#!/bin/sh\n# once\nsave\n' }, commands: ['./save-state.sh'] });
+  // The script that is run once is written by hand like the other: its lines count too.
+  assert.deepEqual({ lines: reset.lines, files: reset.lines_by_file, commands: reset.commands }, { lines: 8, files: { 'restore-state.sh': 2, 'save-state.sh': 3 }, commands: ['./save-state.sh'] });
+  // It is run after everything else and before the comparison.
+  assert.deepEqual(withResetCommands(['parity init', 'parity compare'], reset), ['parity init', './save-state.sh', 'parity compare']);
+  assert.deepEqual(withResetCommands(['parity init --no-discover', 'parity import calls.sh', 'parity compare'], reset), ['parity init --no-discover', 'parity import calls.sh', './save-state.sh', 'parity compare']);
+  assert.deepEqual(withResetCommands(['parity init'], reset), ['parity init', './save-state.sh']);
+  // A reset that needs none adds none, and no reset adds nothing.
+  assert.deepEqual(resetOf({ config: CONFIG }).commands, []);
+  assert.deepEqual(withResetCommands(['parity init', 'parity compare'], resetOf({ config: CONFIG })), ['parity init', 'parity compare']);
+  assert.deepEqual(withResetCommands(['parity init', 'parity compare'], null), ['parity init', 'parity compare']);
+  assert.throws(() => resetOf({ config: CONFIG, commands: ['./save.sh\n./other.sh'] }), /one command per entry/);
+  assert.throws(() => resetOf({ config: CONFIG, commands: [' '] }), /one command per entry/);
 });
 
 test('a declaration that is not a state section with a reset is refused', () => {
@@ -155,27 +174,143 @@ test('where a report says a scenario differs', () => {
   assert.deepEqual(whereOf(null), {});
 });
 
-test('drift is what differs with nothing restored and is steady with state restored; what differs either way is what H4 counts', () => {
-  const ids = ['item', 'flaky', 'varies', 'steady', 'list'];
+// ── What a scenario depends on, and what the rig takes for the state ──
+
+const step = (method, a, b = a) => ({ baseline: { request: { method, url: `http://127.0.0.1:1111${a}` } }, candidate: { request: { method, url: `http://127.0.0.1:2222${b}` } }, differences: [] });
+const scenario = (id, operation, steps, variation = 'valid') => ({ id, name: id, source: { operation, variation }, steps });
+
+test('a scenario depends on what it read, on each side under that side\'s own address, and on the collections above it that were read', () => {
+  const report = { scenarios: [
+    scenario('list#valid', 'GET /notes', [step('GET', '/notes')]),
+    scenario('list#invalid', 'GET /notes', [step('GET', '/notes?limit=abc')], 'invalid_type:query.limit'),
+    // An item is asked of each side under the identifier that side gave it.
+    scenario('item#valid', 'GET /notes/{id}', [step('GET', '/notes/a1', '/notes/b7')]),
+    // Not sent, because the list was empty: its operation names the collection it would have read.
+    scenario('event#valid', 'GET /events/{id}', []),
+    scenario('events#valid', 'GET /events', [step('GET', '/events?page=1')]),
+    // A write: the collection it writes to, when something read it.
+    scenario('create#valid', 'POST /notes', [step('POST', '/notes')]),
+    // A read of something nothing else read, under a path whose parents nobody read.
+    scenario('deep#valid', 'GET /admin/stats/today', [step('GET', '/admin/stats/today')]),
+    // Nothing to tell by: no request and no collection in its operation.
+    scenario('status#valid', 'GET /status', []),
+  ] };
+  const found = dependencies(report);
+  assert.deepEqual(found.by_scenario, {
+    'list#valid': ['baseline /notes', 'candidate /notes'],
+    'list#invalid': ['baseline /notes', 'candidate /notes'],
+    'item#valid': ['baseline /notes/a1', 'baseline /notes', 'candidate /notes/b7', 'candidate /notes'],
+    'event#valid': ['baseline /events', 'candidate /events'],
+    'events#valid': ['baseline /events', 'candidate /events'],
+    'create#valid': ['baseline /notes', 'candidate /notes'],
+    'deep#valid': ['baseline /admin/stats/today', 'candidate /admin/stats/today'],
+    'status#valid': [],
+  });
+  // One read stands for a path: the address of the scenario labelled valid, not of a variation of it.
+  assert.deepEqual(found.reads.baseline, [{ path: '/notes', route: '/notes' }, { path: '/events', route: '/events?page=1' }, { path: '/admin/stats/today', route: '/admin/stats/today' }, { path: '/notes/a1', route: '/notes/a1' }]);
+  assert.deepEqual(found.reads.candidate.map((read) => read.path), ['/notes', '/events', '/admin/stats/today', '/notes/b7']);
+  assert.equal(found.not_read, 0);
+  // Nothing is read that Parity did not read: no POST, no parent nobody asked for.
+  assert.ok(!found.reads.baseline.some((read) => ['/admin', '/admin/stats'].includes(read.path)));
+  // Under a cap, the reads most scenarios depend on are kept, and what was left out is counted.
+  const capped = dependencies(report, 1);
+  assert.deepEqual([capped.reads.baseline, capped.not_read], [[{ path: '/notes', route: '/notes' }], 6]);
+  assert.deepEqual(capped.by_scenario['item#valid'], ['baseline /notes', 'candidate /notes']);
+  assert.deepEqual(capped.by_scenario['deep#valid'], []);
+  assert.deepEqual(dependencies(null), { reads: { baseline: [], candidate: [] }, by_scenario: {}, not_read: 0 });
+});
+
+test('the state is what is there, not the order it is listed in, and not what varies by itself', () => {
+  const at = (body, status = 200) => ({ status, body });
+  // An application that lists the same two things in another order has the same state.
+  const listed = { classes: [{ class: 'Author', properties: [{ name: 'name' }, { name: 'email' }] }, { class: 'Article', properties: [{ name: 'title' }] }], total: 2 };
+  const shuffled = { total: 2, classes: [{ properties: [{ name: 'title' }], class: 'Article' }, { class: 'Author', properties: [{ name: 'email' }, { name: 'name' }] }] };
+  assert.deepEqual(canonical(listed), canonical(shuffled));
+  assert.deepEqual(stateChange(at(listed), at(shuffled)), []);
+  // Something added, removed or altered is a change, and where it is is said.
+  assert.deepEqual(stateChange(at({ items: [] }), at({ items: [{ id: 'note-1', text: 'a note' }] })), ['$.items']);
+  assert.deepEqual(stateChange(at({ items: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }] }), at({ items: [{ id: 2, name: 'b' }, { id: 1, name: 'c' }] })), ['$.items[*].name']);
+  assert.deepEqual(stateChange(at({ count: 3 }), at({ count: 4 })), ['$.count']);
+  assert.deepEqual(stateChange(at({ a: 1 }), at({ a: 1, b: null })), ['$.b']);
+  assert.deepEqual(stateChange(at({ error: 'not found' }, 404), at({ id: 'note-1' }, 200)), ['the status (404, then 200)']);
+  assert.deepEqual(stateChange(at('a page'), at('another page')), ['$']);
+  // What is not the same in two reads made one after the other is no part of the state: a clock, a counter.
+  const first = at({ now: '2026-11-29T10:00:00Z', served: 41, items: [{ id: 1, seen: '10:00:00', name: 'a' }, { id: 2, seen: '10:00:00', name: 'b' }] });
+  const second = at({ now: '2026-11-29T10:00:01Z', served: 42, items: [{ id: 1, seen: '10:00:01', name: 'a' }, { id: 2, seen: '10:00:00', name: 'b' }] });
+  const varies = volatileIn(first, second);
+  assert.deepEqual([...varies].sort(), ['$.items[*].seen', '$.now', '$.served']);
+  const later = at({ now: '2026-11-29T10:05:00Z', served: 97, items: [{ id: 1, seen: '10:04:59', name: 'a' }, { id: 2, seen: '10:04:58', name: 'b' }] });
+  assert.deepEqual(stateChange(first, later, varies), [], 'only what varies by itself differs: the state is the same');
+  assert.deepEqual(stateChange(first, at({ ...later.body, items: [...later.body.items, { id: 3, seen: '10:05:00', name: 'c' }] }), varies), ['$.items'], 'an item more is a change whatever its clock says');
+  assert.deepEqual(stateChange(first, at({ ...later.body, items: [later.body.items[0], { id: 2, seen: 'x', name: 'renamed' }] }), varies), ['$.items[*].name']);
+  // A list that grows by itself is left out whole; what stands beside it is still looked at.
+  const log = volatileIn(at({ log: [1, 2], kept: 'x' }), at({ log: [1, 2, 3], kept: 'x' }));
+  assert.deepEqual([...log], ['$.log']);
+  assert.deepEqual(stateChange(at({ log: [1], kept: 'x' }), at({ log: [1, 2, 3, 4], kept: 'x' }), log), []);
+  assert.deepEqual(stateChange(at({ log: [1], kept: 'x' }), at({ log: [1, 2, 3, 4], kept: 'y' }), log), ['$.kept']);
+  // Two reads that do not even agree on the status calibrate nothing; a read that could not be made says nothing.
+  assert.deepEqual([...volatileIn(at({ a: 1 }), at({ a: 2 }, 503))], []);
+  assert.deepEqual(stateChange({ failed: 'ECONNREFUSED' }, at({ a: 1 })), []);
+  assert.deepEqual(stateChange(undefined, at({ a: 1 })), []);
+});
+
+// ── The experiment, read ──
+
+const DEPENDS = { item: ['baseline /notes', 'candidate /notes'], list: ['baseline /notes', 'candidate /notes'], flaky: ['baseline /status', 'candidate /status'], varies: ['baseline /lottery'], steady: ['baseline /things'], blind: [], twice: ['baseline /queue', 'candidate /queue'] };
+/** What the rig saw change, run by run: `[{ 'baseline /notes': ['$.items'] }, {}, …]`, one entry for each run. */
+const seen = (...byRun) => byRun.map((changed) => new Map(Object.entries(changed)));
+
+test('drift is a scenario whose outcome changed between two runs between which the rig saw the state change at something it depends on; every other one is unexplained, and listed', () => {
+  const ids = ['item', 'flaky', 'varies', 'steady', 'list', 'blind', 'twice'];
   // The block H4 counts: state restored before each run.
-  const restored = block({ item: [MISSING, MISSING, MISSING, MISSING], flaky: ['unchanged', 'changed', 'unchanged', 'changed'], varies: ['unchanged', VARIES, 'unchanged', 'unchanged'], steady: ['unchanged', 'unchanged', 'unchanged', 'unchanged'], list: ['unchanged', 'unchanged', 'unchanged', 'unchanged'] });
-  // The experiment: the first run from the restored state, then nothing restored.
-  const runs = block({ item: [MISSING, 'unchanged', 'unchanged', 'unchanged'], flaky: ['changed', 'unchanged', 'changed', 'unchanged'], varies: ['unchanged', 'unchanged', VARIES, 'unchanged'], steady: ['unchanged', 'unchanged', 'unchanged', 'unchanged'], list: ['unchanged', 'changed', 'changed', 'changed'] });
+  const restored = block({ item: [MISSING, MISSING, MISSING, MISSING], flaky: ['unchanged', 'changed', 'unchanged', 'changed'], varies: ['unchanged', VARIES, 'unchanged', 'unchanged'], steady: ['unchanged', 'unchanged', 'unchanged', 'unchanged'], list: ['unchanged', 'unchanged', 'unchanged', 'unchanged'], blind: ['unchanged', 'unchanged', 'unchanged', 'unchanged'], twice: ['unchanged', 'unchanged', 'unchanged', 'unchanged'] });
+  // The experiment: nothing restored before any run.
+  const runs = block({
+    item: [MISSING, 'unchanged', 'unchanged', 'unchanged'], // the list was empty, and then it was not
+    flaky: ['changed', 'unchanged', 'changed', 'unchanged'], // whatever the state
+    varies: ['unchanged', 'unchanged', VARIES, 'unchanged'], // amendment 5: not instability
+    steady: ['unchanged', 'unchanged', 'unchanged', 'unchanged'],
+    list: ['unchanged', 'changed', 'changed', 'changed'],
+    blind: ['unchanged', 'changed', 'changed', 'changed'], // nothing it depends on could be read
+    twice: ['unchanged', 'changed', 'unchanged', 'unchanged'], // the state changed once; its outcome, twice
+  });
   const places = runs.map((run) => Object.fromEntries(ids.map((id) => [id, { operation: `GET /${id}`, name: id, differences: run.outcomes[id] === 'changed' ? [`value_changed at body $.${id}`] : [] }])));
-  const drift = driftOf({ runs, first: firstOf(ids), places, restored, reset: true });
-  assert.deepEqual({ runs: drift.runs, taken_out: drift.state_reset_taken_out, nothing_restored: drift.runs_with_nothing_restored, scenarios: drift.scenarios }, { runs: 4, taken_out: true, nothing_restored: 3, scenarios: 5 });
-  // Three scenarios gave another outcome from run to run: two drifted, one differs with state restored too.
-  assert.deepEqual([drift.scenarios_whose_outcome_differed_between_runs, drift.drifted, drift.differed_in_the_block_h4_counts_as_well, drift.alternated_only_with_inconclusive_varies, drift.by_the_rule_of_h4], [3, 2, 1, 1, 3]);
-  assert.deepEqual(drift.by_scenario, [
-    { id: 'item', operation: 'GET /item', outcomes_in_order: [MISSING, 'unchanged ×3'], differences_at: [], steady_in_the_block_h4_counts: true },
-    { id: 'flaky', operation: 'GET /flaky', outcomes_in_order: ['changed', 'unchanged', 'changed', 'unchanged'], differences_at: ['value_changed at body $.flaky'], steady_in_the_block_h4_counts: false },
-    { id: 'list', operation: 'GET /list', outcomes_in_order: ['unchanged', 'changed ×3'], differences_at: ['value_changed at body $.list'], steady_in_the_block_h4_counts: true },
+  // What the rig saw: during the first run the notes and the queue changed on both sides; after that, the notes went on changing.
+  const changes = seen({ 'baseline /notes': ['$.items'], 'candidate /notes': ['$.items'], 'baseline /queue': ['$.length'] }, { 'baseline /notes': ['$.items'] }, { 'candidate /notes': ['$.items'] }, {});
+  const drift = driftOf({ runs, first: firstOf(ids), places, restored, reset: true, started: 'the restored state', depends: DEPENDS, changes, observation: { reads: { baseline: 5, candidate: 3 }, requests: 48, failed: 0, paths_not_read: 0 } });
+  assert.deepEqual({ runs: drift.runs, taken_out: drift.state_reset_taken_out, started: drift.started_from, scenarios: drift.scenarios }, { runs: 4, taken_out: true, started: 'the restored state', scenarios: 7 });
+  // Five scenarios gave another outcome from run to run, by H4's own rule: two are drift, three are not explained.
+  assert.deepEqual([drift.scenarios_differing, drift.drift, drift.unexplained_without_reset, drift.alternated_only_with_inconclusive_varies, drift.by_the_rule_of_h4, drift.differed_in_the_block_h4_counts_as_well], [5, 2, 3, 1, 5, 1]);
+  assert.equal(drift.drift + drift.unexplained_without_reset, drift.scenarios_differing, 'every differing scenario is one or the other');
+  assert.deepEqual(drift.drift_scenarios, ['item', 'list']);
+  assert.deepEqual(drift.examples.map((s) => [s.id, s.cause, s.outcomes_in_order]), [['item', DRIFT, [MISSING, 'unchanged ×3']], ['list', DRIFT, ['unchanged', 'changed ×3']]]);
+  assert.deepEqual(drift.examples[0].state_changed, [{ between_runs: [1, 2], outcomes: [MISSING, 'unchanged'], at: [{ read: 'baseline /notes', places: ['$.items'] }, { read: 'candidate /notes', places: ['$.items'] }] }]);
+  assert.deepEqual(drift.examples[0].no_state_change_seen, []);
+  // By what a user would see, and by where the state changed.
+  assert.deepEqual(drift.by_reason, { [`${MISSING} → unchanged`]: 1, 'unchanged → changed': 1 });
+  assert.deepEqual(drift.locations, [{ read: 'baseline /notes', scenarios: 2, places: ['$.items'] }, { read: 'candidate /notes', scenarios: 2, places: ['$.items'] }]);
+  // The unexplained, each of them: with what it depends on, and between which runs nothing was seen to change.
+  assert.deepEqual(drift.unexplained.map((s) => [s.id, s.cause, s.reads_it_depends_on, s.no_state_change_seen.map((t) => t.between_runs), s.steady_in_the_block_h4_counts]), [
+    ['flaky', UNEXPLAINED, 2, [[1, 2], [2, 3], [3, 4]], false],
+    ['blind', UNEXPLAINED, 0, [[1, 2]], true],
+    // The queue changed during the first run, which explains the first change of outcome and not the second.
+    ['twice', UNEXPLAINED, 2, [[2, 3]], true],
   ]);
-  // The same runs on an application that has no reset: nothing was restored in either block,
-  // so nothing is called drift, and what differed is listed as it is.
-  const bare = driftOf({ runs, first: firstOf(ids), places, restored, reset: false });
-  assert.deepEqual([bare.state_reset_taken_out, bare.runs_with_nothing_restored, bare.scenarios_whose_outcome_differed_between_runs, bare.drifted, bare.differed_in_the_block_h4_counts_as_well], [false, 4, 3, null, 1]);
-  assert.equal(bare.by_scenario.length, 3);
+  assert.deepEqual(drift.unexplained[2].state_changed, [{ between_runs: [1, 2], outcomes: ['unchanged', 'changed'], at: [{ read: 'baseline /queue', places: ['$.length'] }] }]);
+  assert.deepEqual(drift.unexplained[0].differences_at, ['value_changed at body $.flaky']);
+
+  // A state that changes somewhere else explains nothing: the same runs, and the rig saw only another list change.
+  const elsewhere = driftOf({ runs, first: firstOf(ids), places, restored, reset: true, depends: DEPENDS, changes: seen({ 'baseline /things': ['$.items'] }, {}, {}, {}) });
+  assert.deepEqual([elsewhere.scenarios_differing, elsewhere.drift, elsewhere.unexplained_without_reset], [5, 0, 5]);
+  // Nor does a change between other runs than the ones whose outcomes differ.
+  const late = driftOf({ runs, first: firstOf(ids), places, restored, reset: true, depends: DEPENDS, changes: seen({}, {}, { 'baseline /notes': ['$.items'] }, {}) });
+  assert.deepEqual([late.drift, late.unexplained.map((s) => s.id).includes('item')], [0, true]);
+  // With nothing observed at all, nothing is called drift.
+  const unseen = driftOf({ runs, first: firstOf(ids), places, restored, reset: false });
+  assert.deepEqual([unseen.state_reset_taken_out, unseen.scenarios_differing, unseen.drift, unseen.unexplained_without_reset], [false, 5, 0, 5]);
+  // An application without a reset is read the same way: what the rig saw decides, not whether there was a reset.
+  const bare = driftOf({ runs, first: firstOf(ids), places, restored, reset: false, depends: DEPENDS, changes });
+  assert.deepEqual([bare.state_reset_taken_out, bare.drift, bare.unexplained_without_reset], [false, 2, 3]);
 });
 
 // ───────────────────────────── what is said of it, and of what was not measured ─────────────────────────────
@@ -187,11 +322,12 @@ test('round 1 measured every criterion it scored, and its results read as they d
   for (const c of saved.criteria) assert.equal(metCell(c, []), c.met ? 'yes' : '**no**');
   // Round 1 recorded no reset and no experiment: said as that, and nothing is made up.
   const state = stateItems(saved);
-  assert.deepEqual([state.applications_with_a_reset, state.state_reset_lines, state.drift_experiments_run, state.scenarios_drifted], [0, 0, 0, 0]);
-  assert.deepEqual(driftLines(saved.applications[0]), ['- state.reset: none configured for this application; nothing is restored between its runs']);
+  assert.deepEqual([state.applications_with_a_reset, state.state_reset_lines, state.state_reset_commands, state.drift_experiments_run, state.scenarios_drifted, state.scenarios_unexplained_without_reset], [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(driftLines(saved.applications[0]), ['- reset configuration: 0 lines: none configured for this application; nothing is restored between its runs']);
   const lines = ownerLines(ownerItems(saved), saved).join('\n');
   assert.ok(!lines.includes('NOT MEASURED'));
-  assert.match(lines, /- State \(ENGINE_QUALITY\.md §10\): 0 of 6 applications have a state\.reset configuration, 0 lines in all/);
+  assert.match(lines, /- State \(ENGINE_QUALITY\.md §10\): 0 of 6 applications have a state\.reset configuration, 0 lines and 0 commands in all, counted as written and run by hand\. mailpit: reset configuration: 0 lines; grocy: reset configuration: 0 lines; /);
+  assert.ok(lines.includes('  - mailpit: no state.reset: no reason on record'));
   assert.match(lines, /mailpit: the experiment was not run: not recorded \(results written before the experiment existed, or the rig was stopped before it\)/);
 });
 
@@ -255,38 +391,78 @@ test('what was not measured: a stand-in run without a report, runs whose state w
 
 test('the reset lines are reported with the configuration written by hand, and the experiment beside H4', () => {
   const out = clone(saved);
-  const weaviate = out.applications.find((a) => a.name === 'grocy');
-  weaviate.onboarding.lines_by_hand += 9;
-  weaviate.onboarding.state_reset = { lines: 9, lines_of_configuration: 6, lines_by_file: { 'restore.sh': 3 }, notes: ['the data is put back by a script'] };
-  weaviate.state_drift = { runs: 20, state_reset_taken_out: true, runs_with_nothing_restored: 19, scenarios: 282, scenarios_whose_outcome_differed_between_runs: 3, alternated_only_with_inconclusive_varies: 1, drifted: 2, differed_in_the_block_h4_counts_as_well: 1, by_scenario: [
-    { id: 'openapi:GET /objects/{id}#valid', operation: 'GET /objects/{id}', outcomes_in_order: [MISSING, 'unchanged ×19'], differences_at: [], steady_in_the_block_h4_counts: true },
-    { id: 'openapi:GET /stock#valid', operation: 'GET /stock', outcomes_in_order: ['unchanged', 'changed ×19'], differences_at: ['value_changed at body $[0].amount'], steady_in_the_block_h4_counts: true },
-    { id: 'openapi:GET /flaky#valid', operation: 'GET /flaky', outcomes_in_order: ['unchanged ×10', 'changed ×10'], differences_at: [], steady_in_the_block_h4_counts: false },
-  ] };
+  const grocy = out.applications.find((a) => a.name === 'grocy');
+  grocy.onboarding.lines_by_hand += 9;
+  grocy.onboarding.commands = [...grocy.onboarding.commands.slice(0, -1), './save.sh', grocy.onboarding.commands.at(-1)];
+  grocy.onboarding.state_reset = { lines: 9, lines_of_configuration: 3, lines_by_file: { 'restore.sh': 4, 'save.sh': 2 }, commands: ['./save.sh'], notes: ['the data is put back by a script'] };
+  const entry = (id, operation, cause, outcomes, more = {}) => ({ id, operation, cause, outcomes_in_order: outcomes, differences_at: [], reads_it_depends_on: 2, state_changed: [], no_state_change_seen: [], steady_in_the_block_h4_counts: true, ...more });
+  const drifted = [
+    entry('openapi:GET /objects/{id}#valid', 'GET /objects/{id}', DRIFT, [MISSING, 'unchanged ×19'], { state_changed: [{ between_runs: [1, 2], outcomes: [MISSING, 'unchanged'], at: [{ read: 'baseline /objects', places: ['$'] }, { read: 'candidate /objects', places: ['$'] }] }] }),
+    entry('openapi:GET /stock#valid', 'GET /stock', DRIFT, ['unchanged', 'changed ×19'], { differences_at: ['value_changed at body $[0].amount'], state_changed: [{ between_runs: [1, 2], outcomes: ['unchanged', 'changed'], at: [{ read: 'candidate /stock', places: ['$[*].amount'] }] }] }),
+  ];
+  const unexplained = [
+    entry('openapi:GET /flaky#valid', 'GET /flaky', UNEXPLAINED, ['unchanged ×10', 'changed ×10'], { no_state_change_seen: [{ between_runs: [10, 11], outcomes: ['unchanged', 'changed'] }], steady_in_the_block_h4_counts: false, differences_at: ['value_changed at body $.n'] }),
+    entry('openapi:POST /search#valid', 'POST /search', UNEXPLAINED, ['unchanged', 'inconclusive:identity_unresolved ×19'], { reads_it_depends_on: 0, no_state_change_seen: [{ between_runs: [1, 2], outcomes: ['unchanged', 'inconclusive:identity_unresolved'] }] }),
+  ];
+  grocy.state_drift = { runs: 20, state_reset_taken_out: true, started_from: 'the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else', scenarios: 282, scenarios_differing: 4, alternated_only_with_inconclusive_varies: 1, drift: 2, unexplained_without_reset: 2, by_reason: { [`${MISSING} → unchanged`]: 1, 'unchanged → changed': 1 }, locations: [{ read: 'baseline /objects', scenarios: 1, places: ['$'] }, { read: 'candidate /stock', scenarios: 1, places: ['$[*].amount'] }], examples: drifted, drift_scenarios: drifted.map((s) => s.id), unexplained, differed_in_the_block_h4_counts_as_well: 1, seconds_median: 2.1, observation: { reads: { baseline: 120, candidate: 118 }, paths_not_read: 0, requests: 5236, failed: 0, credentials: true, varying_by_themselves: 3 } };
   out.applications.find((a) => a.name === 'ctfd').state_drift = { error: 'no report in run 4 of 20 (exit 101): panicked' };
+  const planka = out.applications.find((a) => a.name === 'planka');
+  planka.onboarding.no_state_reset = 'eleven reads that change nothing (seen without Parity)';
   const items = ownerItems(out);
-  assert.deepEqual([items.state.applications_with_a_reset, items.state.state_reset_lines, items.state.drift_experiments_run, items.state.scenarios_drifted], [1, 9, 1, 2]);
-  assert.deepEqual(items.manual_configuration.by_application.find((row) => row.application === 'grocy'), { application: 'grocy', commands: 3, lines_by_hand: 13, of_which_state_reset: 9, rules_reviewed: items.manual_configuration.by_application.find((row) => row.application === 'grocy').rules_reviewed, accept_commands: items.manual_configuration.by_application.find((row) => row.application === 'grocy').accept_commands, notes: weaviate.onboarding.notes ?? [] });
+  assert.deepEqual([items.state.applications_with_a_reset, items.state.state_reset_lines, items.state.state_reset_commands, items.state.drift_experiments_run, items.state.scenarios_differing_without_resets, items.state.scenarios_drifted, items.state.scenarios_unexplained_without_reset], [1, 9, 1, 1, 4, 2, 2]);
+  assert.deepEqual(items.state.by_application.find((row) => row.application === 'planka').no_state_reset, 'eleven reads that change nothing (seen without Parity)');
+  const mine = items.manual_configuration.by_application.find((row) => row.application === 'grocy');
+  assert.deepEqual(mine, { application: 'grocy', commands: 4, lines_by_hand: 13, of_which_state_reset: 9, rules_reviewed: mine.rules_reviewed, accept_commands: mine.accept_commands, notes: grocy.onboarding.notes ?? [] });
   assert.equal(items.manual_configuration.of_which_state_reset, 9);
-  // No criterion reads any of it: the criteria of the altered file are those of round 1 but for S5, which counts the lines.
+  // No criterion reads any of it: the criteria of the altered file are those of round 1 but for S5, which counts the lines and the commands.
   const criteria = criteriaOf(clone(out.applications));
   assert.deepEqual(criteria.filter((c) => c.id !== 'S5'), saved.criteria.filter((c) => c.id !== 'S5'));
-  assert.match(criteria.find((c) => c.id === 'S5').detail, /grocy: 3 commands, 13 lines/);
-  assert.deepEqual(driftLines(weaviate), [
-    '- state.reset: 9 lines written by hand (6 of configuration, 3 in restore.sh), counted in the 13 lines above: the data is put back by a script',
-    '- state drift (beside H4, counted by no criterion): 20 identical runs, the first from the restored state and the other 19 with the state.reset taken out and nothing restored. 3 of 282 scenarios gave another outcome from run to run: 2 DRIFTED (steady when state is restored: not instability), 1 differed with state restored as well (H4 counts those); 1 more alternated only with "inconclusive: varies"',
-    '  - openapi:GET /objects/{id}#valid (GET /objects/{id}): inconclusive:prerequisite_missing, then unchanged ×19',
-    '  - openapi:GET /stock#valid (GET /stock): unchanged, then changed ×19; differences reported at: value_changed at body $[0].amount',
-    '  - openapi:GET /flaky#valid (GET /flaky): unchanged ×10, then changed ×10 [differs in the runs H4 counts too]',
+  assert.match(criteria.find((c) => c.id === 'S5').detail, /grocy: 4 commands, 13 lines/);
+  assert.deepEqual(driftLines(grocy), [
+    '- reset configuration: 9 lines written by hand (3 of state.reset in parity.yaml, 4 in restore.sh, 2 in save.sh) and 1 command run once by hand (./save.sh), counted in the 4 commands and 13 lines above: the data is put back by a script',
+    '- state drift (beside H4, counted by no criterion): 20 identical runs with nothing restored before any of them (the state.reset taken out), the first from the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else. 4 of 282 scenarios gave another outcome from run to run: 2 DRIFT (the rig saw the state change at something the scenario depends on, between the runs that differed: not instability), 2 UNEXPLAINED WITHOUT RESET (listed below); 1 of them differ in the runs H4 counts as well; 1 more alternated only with "inconclusive: varies". The rig read the state itself before and after every run: 120 reads on the baseline and 118 on the candidate each time, 5236 requests in all. A run took 2.1 s here, and 3.17 s in the block H4 counts.',
+    `  - drift, by what a user would see: ${MISSING} → unchanged ×1; unchanged → changed ×1`,
+    '  - the state changed at baseline /objects ($): 1 scenarios that drifted depend on it',
+    '  - the state changed at candidate /stock ($[*].amount): 1 scenarios that drifted depend on it',
+    `  - drift: openapi:GET /objects/{id}#valid (GET /objects/{id}): ${MISSING}, then unchanged ×19; the state changed at baseline /objects ($); candidate /objects ($)`,
+    '  - drift: openapi:GET /stock#valid (GET /stock): unchanged, then changed ×19; the state changed at candidate /stock ($[*].amount)',
+    '  - UNEXPLAINED WITHOUT RESET: openapi:GET /flaky#valid (GET /flaky): unchanged ×10, then changed ×10; the rig saw no change at the 2 reads it depends on between runs 10 and 11 [differs in the runs H4 counts too]; differences reported at: value_changed at body $.n',
+    '  - UNEXPLAINED WITHOUT RESET: openapi:POST /search#valid (POST /search): unchanged, then inconclusive:identity_unresolved ×19; the rig could read nothing it depends on',
   ]);
-  const lines = ownerLines(items, out).join('\n');
-  assert.match(lines, /- State \(ENGINE_QUALITY\.md §10\): 1 of 6 applications have a state\.reset configuration, 9 lines in all, counted as written by hand\. The state-drift experiment, the identical runs again with nothing restored, was run on 1: 2 scenarios drifted \(reported here, beside H4, and counted by no criterion\)\./);
-  assert.match(lines, / {2}- grocy: 20 identical runs, the first from the restored state/);
+  // An application without a reset says why, and that what H4 counts for it was not restored either.
+  planka.state_drift = { ...clone(grocy.state_drift), state_reset_taken_out: false, started_from: 'what the comparison before it left: the application has no state.reset' };
+  const bare = driftLines(planka);
+  assert.equal(bare[0], '- reset configuration: 0 lines: none is needed: eleven reads that change nothing (seen without Parity)');
+  assert.match(bare[1], /^- state drift \(beside H4, counted by no criterion\): 20 identical runs with nothing restored before any of them, the first from what the comparison before it left: the application has no state\.reset\. 4 of 282 scenarios/);
+  assert.equal(bare.at(-1), '  - NOTE: this application has no state.reset, so nothing was restored before the runs H4 counts either: 1 of the scenarios above differ in those runs as well, and what H4 counts for it there may be drift.');
+  delete planka.state_drift;
+  const lines = ownerLines(ownerItems(out), out).join('\n');
+  assert.match(lines, /- State \(ENGINE_QUALITY\.md §10\): 1 of 6 applications have a state\.reset configuration, 9 lines and 1 commands in all, counted as written and run by hand\. mailpit: reset configuration: 0 lines; grocy: reset configuration: 9 lines; .*The state-drift experiment, the identical runs again with nothing restored, was run on 1: 4 scenarios gave another outcome from run to run, 2 of them drift and 2 unexplained without reset \(reported here, beside H4, and counted by no criterion\)\./);
+  assert.ok(lines.includes('  - planka: no state.reset: eleven reads that change nothing (seen without Parity)'));
+  assert.match(lines, / {2}- grocy: 20 identical runs with nothing restored before any of them/);
+  assert.ok(lines.includes('\n    - UNEXPLAINED WITHOUT RESET: openapi:POST /search#valid (POST /search)'), 'every unexplained scenario is printed beside the criteria as well');
   // An experiment that did not complete is said once, as that; one that was never run, as that.
-  assert.deepEqual(lines.split('\n').filter((line) => line.startsWith('  - ctfd: ')), ['  - ctfd: the experiment did not complete: no report in run 4 of 20 (exit 101): panicked']);
+  assert.deepEqual(lines.split('\n').filter((line) => line.includes('ctfd: the experiment')), ['  - ctfd: the experiment did not complete: no report in run 4 of 20 (exit 101): panicked']);
   assert.ok(lines.includes('  - planka: the experiment was not run: not recorded (results written before the experiment existed, or the rig was stopped before it)'));
   assert.ok(!lines.includes('- unleash: the experiment'), 'an application without a complete result has none to speak of');
-  assert.match(lines, /- Manual configuration: \d+ commands and \d+ hand-written lines \(9 of them state\.reset configuration\) over 5 applications; .*grocy: 3 commands, 13 lines \(9 for state\.reset\)/);
+  assert.match(lines, /- Manual configuration: \d+ commands and \d+ hand-written lines \(9 of the lines reset configuration\) over 5 applications; .*grocy: 4 commands, 13 lines \(reset configuration: 9 lines\)/);
+});
+
+test('a reset that failed, a run with rejected credentials that stopped at the reset, and a stand-in run stopped at the state are said', () => {
+  const rows = completed();
+  rows[0].onboarding.state_reset = { lines: 3, lines_of_configuration: 3, lines_by_file: {}, commands: [], notes: [] };
+  rows[0].default.state_by_run = { prepared: 20 };
+  rows[0].with_rules.state_by_run = { prepared: 20 };
+  rows[0].state_resets_failed = [{ step: 'identical runs, default configuration', attempt: 1, status: 'failed', message: '`./restore.sh` failed for the candidate environment: exit 1: no such container' }];
+  rows[0].credentials.stopped_at_state_preparation = [{ which: 'both', state: 'failed', message: '`POST /reset` did not succeed on the baseline environment (401)', preflight: false }];
+  rows[0].stand_in.html.state_not_prepared = 'failed';
+  const lines = driftLines(rows[0]);
+  assert.ok(lines.includes('- A STATE.RESET WAS NOT CARRIED OUT (identical runs, default configuration, attempt 1): failed: `./restore.sh` failed for the candidate environment: exit 1: no such container. Parity sent no scenario; the comparison was made again and this one is counted nowhere.'));
+  assert.ok(lines.includes('- with rejected credentials (both), Parity stopped at the state.reset and never reached the preflight: failed: `POST /reset` did not succeed on the baseline environment (401). H6 counts a run stopped by the preflight; this one is counted as not stopped.'));
+  // H2: nothing was compared against the stand-in there, and that is not "0 fabricated".
+  assert.deepEqual(notMeasured(rows), [{ criterion: 'H2', application: 'mailpit', because: 'the comparison against a stand-in candidate that answers a web page was stopped before any scenario, because the state could not be prepared (state: failed): nothing was measured there' }]);
+  // The scoring is not changed by any of it.
+  assert.deepEqual(criteriaOf(clone(rows)), criteriaOf(completed()));
 });
 
 test('the report says so when the rig of a continued pass is not the rig that ran it, or cannot be compared', () => {
