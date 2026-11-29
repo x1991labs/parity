@@ -3105,6 +3105,68 @@ async fn a_place_that_only_shares_a_word_with_a_keyed_resource_is_not_thereby_th
     assert_eq!(pairs, ["1 → 2", "2 → 3"], "{}", run.summary());
 }
 
+// F05, F08
+/// Users are the same three numbers in both environments, held by different people: ada, bob
+/// and cy are 1, 2, 3 in the baseline and 3, 1, 2 in the candidate. A team embeds them under
+/// `users`, so the two lists hold the same numbers as written, and only a word says they are
+/// users. Read through the pairs the two lists agree, and read as written they do not: they
+/// are users, and the list is equal through the pairs like the users' own. A member that
+/// differs is then a change in that user. Where the elements say nothing but their numbers,
+/// the two lists hold the same users either way, and nothing is reported.
+#[tokio::test]
+async fn a_list_that_only_a_word_ties_to_a_kind_is_read_the_way_that_makes_the_two_agree() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Team {
+        Honest,
+        /// The candidate shows another name for the first user of the team.
+        Renamed,
+        /// The elements carry nothing but their identifiers.
+        Bare,
+    }
+    fn api(team: Team) -> Api {
+        Api::new(move |call| {
+            let b = call.side == Side::Baseline;
+            let number = |n: u64| if b { n } else { [3, 1, 2][n as usize - 1] };
+            let mut users: Vec<Value> = (1..=3u64)
+                .map(|n| json!({"id": number(n), "email": format!("user{n}@example.test"), "name": format!("User {n}")}))
+                .collect();
+            users.sort_by_key(|user| user["id"].as_u64());
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match segments.as_slice() {
+                ["users"] => ok(Value::Array(users)),
+                ["users", id] => users.iter().find(|u| is_id(&u["id"], id)).map_or_else(missing, |u| ok(u.clone())),
+                ["teams"] => {
+                    let members: Vec<Value> = users
+                        .iter()
+                        .map(|user| match team {
+                            Team::Bare => json!({"id": user["id"]}),
+                            Team::Renamed if !b && user["email"] == "user1@example.test" => json!({"id": user["id"], "name": "Somebody"}),
+                            _ => json!({"id": user["id"], "name": user["name"]}),
+                        })
+                        .collect();
+                    ok(json!([{"id": 9, "name": "core", "users": members}]))
+                }
+                _ => missing(),
+            }
+        })
+    }
+    let config = config(&format!("{USERS_KEY}comparison: {{ arrays: unordered }}\n"), false);
+    let paths = ["/users", "/users/1", "/teams"];
+
+    let run = compare(&api(Team::Honest), &config, &reads(&paths)).await;
+    assert_eq!(run.outcome("/teams"), "unchanged", "{}", run.summary());
+    assert_eq!(run.equivalence("/teams"), "verified", "{}", run.summary());
+    assert!(run.differences("/teams").is_empty(), "{}", run.summary());
+
+    let run = compare(&api(Team::Renamed), &config, &reads(&paths)).await;
+    assert_eq!(run.outcome("/teams"), "changed", "{}", run.summary());
+    assert_eq!(run.changes("/teams"), ["$[0].users[0].name"], "{}", run.summary());
+
+    let run = compare(&api(Team::Bare), &config, &reads(&paths)).await;
+    assert_eq!(run.outcome("/teams"), "unchanged", "{}", run.summary());
+    assert!(run.differences("/teams").is_empty(), "{}", run.summary());
+}
+
 // ───────────────────────────── a request names a resource wherever it writes its identifier whole ─────────────────────────────
 
 // F05, F66

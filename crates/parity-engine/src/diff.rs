@@ -601,22 +601,27 @@ fn compare_bodies(
     }
 }
 
+/// See [`STANDING`]: the wrapper, the identifier member of each object being walked, and the
+/// lists being walked whose elements have the same identifiers in both answers whichever way
+/// they are read (how deep the list is, and the member that identifies its elements).
+type Position = (Option<String>, Vec<Option<String>>, Vec<(usize, String)>);
+
 thread_local! {
     /// Where the comparison in progress on this thread stands, as far as identity needs to
     /// know: the member that wraps the answer's resources, and, for each object being walked,
     /// the member that holds its own identifier. Kept here like [`TALLY`]: a comparison is one
     /// synchronous call.
-    static STANDING: std::cell::RefCell<(Option<String>, Vec<Option<String>>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+    static STANDING: std::cell::RefCell<Position> = const { std::cell::RefCell::new((None, Vec::new(), Vec::new())) };
 }
 
 /// Sets [`STANDING`] for one answer, and puts back what was there when the comparison ends.
-struct Standing(Option<(Option<String>, Vec<Option<String>>)>);
+struct Standing(Option<Position>);
 
 impl Standing {
     fn enter(rules: &CompiledComparison, baseline: &Value) -> Standing {
         let Some(identity) = &rules.identity else { return Standing(None) };
         let wrapper = crate::identity::envelope(baseline, identity.fields());
-        Standing(Some(STANDING.with(|cell| cell.replace((wrapper, Vec::new())))))
+        Standing(Some(STANDING.with(|cell| cell.replace((wrapper, Vec::new(), Vec::new())))))
     }
 }
 
@@ -626,6 +631,17 @@ impl Drop for Standing {
             STANDING.with(|cell| *cell.borrow_mut() = before);
         }
     }
+}
+
+/// Whether `path` is the identifier of an element of a list whose two sides hold the same
+/// resources whichever way its identifiers are read. See [`Walker::array_by_identity`].
+fn same_either_way(path: &[PathElem]) -> bool {
+    STANDING.with(|cell| {
+        cell.borrow()
+            .2
+            .iter()
+            .any(|(depth, field)| path.len() == depth + 2 && matches!(path.last(), Some(PathElem::Key(key)) if key == field))
+    })
 }
 
 /// Where the value at `path` stands in the answer being compared: for the request the rules
@@ -997,6 +1013,9 @@ impl Walker<'_> {
         if matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key)) {
             return false;
         }
+        if same_either_way(path) {
+            return false;
+        }
         let Some(identity) = self.rules.identity.as_ref() else {
             return false;
         };
@@ -1120,6 +1139,10 @@ impl Walker<'_> {
             // compared with itself has one set of identifiers.
             (Some(x), Some(_)) if tallying() => {
                 path.push(PathElem::Key(field.to_string()));
+                if same_either_way(path) {
+                    path.pop();
+                    return None;
+                }
                 let judged = STANDING.with(|cell| {
                     identity.same_value_at(
                         &Site {
@@ -1286,10 +1309,19 @@ impl Walker<'_> {
         // The kind of resource this list holds, where it stands: only pairs of that kind align it.
         let kind = at_site(self.rules, path, |site| identity.items_kind(site));
         // Where only a word says what the list holds (a member named for the kind, an address
-        // that ends in the same word as the list the kind was declared for) and the two lists
-        // hold the same identifiers as written, they are compared as written: each element
-        // with the one that has its identifier. Whether an identifier then names the same
-        // resource in both is asked of each, where it stands.
+        // that ends in the same word as the list the kind was declared for), the two lists
+        // hold the same identifiers as written, and a pair says that one of them is a
+        // different resource in each environment, the list can be read in two ways: as
+        // written, each element with the one that has its identifier, or through the pairs.
+        //
+        // * Only the pairs make the two lists agree: the list holds that kind of resource,
+        //   and is compared through the pairs like the kind's own list.
+        // * Only reading as written does: it is compared as written, and whether an
+        //   identifier names the same resource in both is asked of each, where it stands.
+        // * Both do (the elements say nothing but their identifiers, and the pairs only
+        //   reorder them): the two lists hold the same resources either way.
+        // * Neither does: something differs whichever way it is read. It is reported as
+        //   read through the pairs.
         let by_name = STANDING.with(|cell| {
             path.push(PathElem::Index(0));
             path.push(PathElem::Key(field.to_string()));
@@ -1308,7 +1340,71 @@ impl Walker<'_> {
             texts.sort();
             texts
         };
-        let as_written = by_name && sorted(&ids_b) == sorted(&ids_c);
+        let distinct = |ids: &[Value]| {
+            let mut texts = sorted(ids);
+            texts.dedup();
+            texts.len() == ids.len()
+        };
+        let two_readings = by_name
+            && sorted(&ids_b) == sorted(&ids_c)
+            && distinct(&ids_b)
+            && ids_b
+                .iter()
+                .any(|id| identity.counterpart_in(kind, id).is_some_and(|theirs| theirs != id));
+        let (mut as_written, mut either_way) = (false, false);
+        if two_readings {
+            let row = |id: &Value| ids_c.iter().position(|other| other == id);
+            let without_identifier = |item: &Value| {
+                let mut item = item.clone();
+                if let Some(object) = item.as_object_mut() {
+                    object.remove(field);
+                }
+                item
+            };
+            let (mut written, mut paired) = (true, true);
+            for (i, id) in ids_b.iter().enumerate() {
+                path.push(PathElem::Index(i));
+                written = written && row(id).is_some_and(|j| self.equal(path, &without_identifier(&b[i]), &without_identifier(&c[j])));
+                let theirs = identity.counterpart_in(kind, id).unwrap_or(id);
+                paired = paired && row(theirs).is_some_and(|j| self.equal(path, &b[i], &c[j]));
+                path.pop();
+            }
+            as_written = written;
+            either_way = written && paired;
+        }
+        if either_way {
+            STANDING.with(|cell| cell.borrow_mut().2.push((path.len(), field.to_string())));
+        }
+        let compared = self.array_aligned(path, b, c, ordered, field, kind, as_written);
+        if either_way {
+            STANDING.with(|cell| cell.borrow_mut().2.pop());
+        }
+        compared
+    }
+
+    /// The elements of two lists of resources, each with the one it is, by the pairs of
+    /// `kind`, or, where `as_written` says so, by the identifiers as they are written.
+    #[allow(clippy::too_many_arguments)]
+    fn array_aligned(
+        &mut self,
+        path: &mut Vec<PathElem>,
+        b: &[Value],
+        c: &[Value],
+        ordered: bool,
+        field: &str,
+        kind: Option<usize>,
+        as_written: bool,
+    ) -> bool {
+        let Some(identity) = self.rules.identity.clone() else {
+            return false;
+        };
+        let ids = |items: &[Value]| -> Vec<Value> {
+            items
+                .iter()
+                .filter_map(|item| item.as_object().and_then(|o| o.get(field)).cloned())
+                .collect()
+        };
+        let (ids_b, ids_c) = (ids(b), ids(c));
         let counterpart = |id: &Value| identity.counterpart_in(kind, id).filter(|_| !as_written);
         // An identifier under which one environment lists two resources of this keyed list is
         // reported where it stands, below, whatever else is or is not paired.

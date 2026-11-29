@@ -746,7 +746,8 @@ pub struct IdentityMap {
     /// The addresses of the lists declared for each kind of resource.
     keyed_at: HashMap<usize, HashSet<String>>,
     /// Addresses that end in the word of a kind declared for another address, whose own list
-    /// was read and holds the same identifiers in both environments, value for value.
+    /// was read and holds the same resources under the same identifiers in both environments,
+    /// value for value.
     as_written: HashSet<String>,
     /// `identity.environments: shared` was written by a person.
     stated_shared: bool,
@@ -1623,8 +1624,8 @@ impl IdentityMap {
     /// The same, `under` being the whole address before the segment (`/admin/users` for
     /// `/admin/users/17`). The list declared at that address says what the segment names. An
     /// address that only ends in the word of a kind declared elsewhere is that kind as far as
-    /// the word goes; where its own list was read and holds the same identifiers in both
-    /// environments, value for value, its items are asked for as they are written.
+    /// the word goes; where its own list was read and is the same in both environments,
+    /// value for value, its items are asked for as they are written.
     pub fn segment_place_under(&self, under: &str, previous: &str) -> Option<Option<usize>> {
         let by_word = self.segment_place(previous)?;
         let under = under.trim_end_matches('/');
@@ -2760,20 +2761,19 @@ impl<'a> Builder<'a> {
             collection.kind = self.kind_of(collection);
         }
         // A list at an address that only ends in the word of a kind declared elsewhere, holding
-        // the same identifiers in both environments, value for value: its items are asked for
-        // as they are written.
+        // the same resources in both environments, value for value, under the same
+        // identifiers: its items are asked for as they are written.
         for collection in collections.iter().filter(|c| c.list && c.key.is_none() && c.top()) {
             let address = pathname(&collection.source).trim_end_matches('/');
             if !self.map.elsewhere(collection.kind, address) {
                 continue;
             }
-            let listed = |items: &[Map<String, Value>]| -> Option<Vec<String>> {
-                let mut ids: Vec<String> = items
+            let listed = |items: &[Map<String, Value>]| -> Option<BTreeMap<String, Map<String, Value>>> {
+                let by_id: BTreeMap<String, Map<String, Value>> = items
                     .iter()
-                    .map(|item| item.get(&collection.id_field).and_then(typed))
+                    .map(|item| Some((item.get(&collection.id_field).and_then(typed)?, item.clone())))
                     .collect::<Option<_>>()?;
-                ids.sort();
-                Some(ids)
+                (by_id.len() == items.len()).then_some(by_id)
             };
             if let (Some(b), Some(c)) = (listed(&collection.baseline), listed(&collection.candidate)) {
                 if !b.is_empty() && b == c {
@@ -3970,7 +3970,7 @@ impl<'a> Builder<'a> {
                             own: false,
                         });
                         // Where only a word says what the list holds, and the two lists hold
-                        // the same identifiers as written, they are read as written.
+                        // the same identifiers as written.
                         path.push(PathElem::Index(0));
                         path.push(PathElem::Key(field.clone()));
                         let by_name = self.map.by_name_alone(&Site {
@@ -3986,12 +3986,22 @@ impl<'a> Builder<'a> {
                             ids.sort();
                             ids
                         };
-                        let as_written = by_name && listed(b) == listed(c);
+                        // (Such a list can be read as written or through the pairs, and
+                        // nothing is learned from elements whose partners are not known.)
+                        let two_readings = by_name
+                            && listed(b) == listed(c)
+                            && b.iter().any(|item| {
+                                item.get(&field)
+                                    .is_some_and(|own| self.map.counterpart_in(kind, own).is_some_and(|theirs| theirs != own))
+                            });
+                        if two_readings {
+                            return;
+                        }
                         for (at, item) in b.iter().enumerate() {
                             let Some(own_id) = item.get(&field).filter(|v| scalar(v)) else {
                                 continue;
                             };
-                            let counterpart = self.map.counterpart_in(kind, own_id).filter(|_| !as_written);
+                            let counterpart = self.map.counterpart_in(kind, own_id);
                             let wanted = counterpart.unwrap_or(own_id);
                             if let Some(other) = c.iter().find(|other| other.get(&field) == Some(wanted)) {
                                 path.push(PathElem::Index(at));
