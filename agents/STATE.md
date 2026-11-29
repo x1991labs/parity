@@ -10,24 +10,33 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
 ## Recovery: 29 November 2026, afternoon (UTC)
 
 - The differential harness was recovered from `e3507dc` onto a branch based on `main`.
-  Its code and tests can be integrated independently of `integration/wave-1`. See
+  The 61-test instrument suite passed and runs in CI independently of
+  `integration/wave-1`. See
   `RESEARCH_LEDGER.md`, E-033.
 - The main checkout's six documentation edits and the round-two rig's three dirty files
   were preserved. The remote build host did not answer SSH and Colima was stopped. Native
   builds used separate target directories outside the synced checkout.
 
 - `fix/created-composite-ids` at `0cb9413` fixes the recovered mixed-identifier
-  reproduction. The two fixture settings both report an unresolved reference. 461 Rust
-  engine and CLI tests passed, one skipped. Remaining identity and created-ID findings
-  keep the package outside main.
+  reproduction. 461 Rust engine and CLI tests passed, one skipped. Independent controls
+  found a genuine decimal difference that is now inconclusive and a remaining flip with
+  a shared text identifier. The package stays outside main.
 - `fix/success-2` at `16c7c02` has an independent verification at that exact head.
-  The generated comparison with `d627790` is in progress.
-- The time rework `0ec4061` and identity repair `49f661c` still lack successful
-  independent verification. EX-1 fixtures were remeasured. Its provenance experiment
-  `510c693` and the temporal reference experiment `7270e09` are recorded in the ledger.
+  The generated comparison with `d627790` found six improvements and zero confirmed
+  regressions across 96 cases. Both engines passed one hollow case. A narrow follow-up
+  is in `fix/undeclared-empty-write`.
+- The generated time comparison confirmed three worse cases in 24. Independent replay at
+  `49f661c` confirmed one concealed identity difference on an own request. EX-1 fixtures
+  were remeasured. Its provenance experiment `510c693` and the temporal reference
+  experiment `7270e09` are recorded in the ledger.
 - The reset and drift candidate at `6f75a44` incorporates the exact interrupted patch.
-  The sequential synthetic rig passed 169 tests. Application reset qualification is
-  still open. The managed admission repair has local evidence and remains separate.
+  The sequential synthetic rig passed 169 tests. A native Mailpit run verified 20 reset
+  iterations and 20 separate no-reset iterations, with state drift appearing only in
+  the latter while both produced the same inconclusive verdict. EX-1 reached 4/11
+  nominated Mailpit reads and left the two mailboxes with different read flags.
+- Managed admission was checkpointed at `a8c2d86`. The same-plan RSS comparison
+  showed an 18.1 MiB reduction when the bounded parser deferred the plan. Worker isolate
+  and executor expansion memory remain open.
 
 ## Now: 29 November 2026, late morning (UTC)
 

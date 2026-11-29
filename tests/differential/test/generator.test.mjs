@@ -350,7 +350,7 @@ test('the servers know what the baseline held where the candidate was altered: a
       const [a, b] = [new Environment(c, 'baseline'), new Environment(c, 'candidate')];
       b.faultOn = true;
       const [theirs, altered] = [ask(a, 'GET', item).json.generated_at, ask(b, 'GET', item).json.generated_at];
-      const [application] = applications({ applied: b.applied, aimed: a.aimed });
+      const [application] = applications({ applied: b.applied, aimed: a.aimed }, new Map([[b.applied[0].seq, a.aimed[0].seq]]));
       states[name] = { theirs, before: application.before, altered, state: application.state };
       assert.equal(application.datum, a.aimed[0].datum, 'the same datum in both, whatever the identifiers');
       assert.deepEqual(application.request, { method: 'GET', path: item, status: 200 });
