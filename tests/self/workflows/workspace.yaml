@@ -65,7 +65,13 @@ steps:
       token_id: $.token.id
     expect: { status: 201 }
     compare:
-      ignore: [$.token.prefix]
+      # Each instance issues its own secret, and the prefix is its first characters. Parity does
+      # not assume two different secrets are the same thing, so this step says so itself, for
+      # these two locations and no others. The secret is still exercised: both uploads below
+      # authenticate with the one each instance issued, so an instance that hands out a secret
+      # it does not accept answers 401 where the other answers 201. `run.mjs` then repeats the
+      # workflow with another member of this answer altered, which must be reported.
+      ignore: [$.secret, $.token.prefix]
 
   - id: ingest_without_token
     name: Upload without a token is rejected
