@@ -98,20 +98,47 @@ revokes. The kill switch below stops probes being handed out, as it stops jobs.
 
 ## Runs: the credential preflight, and what a run record says about credentials
 
-The engine's credential preflight is mandatory in a managed run (owner, 29 November 2026:
-"Credential preflight is mandatory for managed comparisons."). It is part of the run process, so
-its time is runner time and its requests count against the run's limits. There is nothing to
-configure.
+The engine's credential preflight cannot be switched off in a managed run (owner,
+29 November 2026: "Credential preflight is mandatory for managed comparisons."). It is part of the
+run process, so its time is runner time and its requests count against the run's limits. There is
+nothing to configure.
+
+**That the setting is always on does not mean every run is checked.** The check is made with the
+plan's own reads, and only with a scenario that is a plain read: a `GET` that is expected to
+succeed, does not say which status it expects, and has no setup steps and no identifier to be
+found first. A plan in which no scenario is one (every `GET` carries `expect: {status: …}`, or
+the reads are `HEAD`s, or every scenario has setup) gives the check nothing to ask. Such a run is
+**not stopped** when an environment rejects its credentials: every scenario is sent, and the whole
+run is billed. Its record says so (`not_checked`, below), after the run and not before it:
+admission does not load scenarios and cannot tell. Whether such a plan should be refused instead
+is a decision for the owner (`MANAGED_EXECUTION.md` §14, row 30).
 
 | What a customer or an operator sees | What it means | What to do |
 |---|---|---|
 | `400 preflight_required` when a run is submitted | The plan's `execution.preflight` is `false`, or is there with a value that is not a boolean (`no`, `off`, a quoted word, a number). Nothing was reserved or stored | Remove the line from the plan. A member called `preflight` anywhere else in the plan (a query parameter, a header, a body) is not what is meant and is not refused |
 | A run `refused` with `refusal: preflight_disabled` | The executor read `execution.preflight: false` in a plan that admission read differently (the engine's YAML parser is the authority). Nothing was sent; nothing is billed | The same |
 | A run `completed` with `failure_class: customer` and a reason beginning "Credentials rejected by the baseline environment before any scenario ran." (or the candidate, or both) | The engine's check found that an environment refuses the credentials it was given. No scenario ran. The run is billed for the seconds the check took; the rest of its reservation was released at once | The customer corrects the credential and starts a new run. The reason carries the engine's own diagnostic |
-| `credential_check` on a run: `accepted`, `rejected` or `not_established` for each environment, with the engine's account | What the check established, as the engine's report states it. **`not_established` is not a success**: the check reached only operations that answer anyone, so nothing shows that the credentials work. Such a run is not stopped and is billed like any run. `null` means the report stated nothing (the run did not reach the check, or the engine in the executor does not report outcomes) and is not a success either | Nothing, unless the customer expected their credentials to be exercised: then the plan needs a read that requires them |
+| `credential_check` on a run: `accepted`, `rejected` or `not_established` for each environment, with the engine's account | What the check established, as the engine's report states it. **`not_established` is not a success**: the check reached only operations that answer anyone, so nothing shows that the credentials work. Such a run is not stopped and is billed like any run | Nothing, unless the customer expected their credentials to be exercised: then the plan needs a read that requires them |
+| `credential_check` says `not_checked` for both environments, with a message beginning "The credential check asked nothing" | The plan had no read the check can use (above), so the scenarios ran with credentials nobody had checked. The executor's run process says so in its result (`credential_check: "nothing_to_ask"`); the message is this application's and says what the plan would need. **Not a success.** The run is billed like any run. If the stored report shows every scenario refused with 401 or 403 on one side, the credentials were wrong and the customer paid for the whole run to find out | The customer adds one plain read of an operation that requires the credentials (no `expect`, no setup), or accepts that the check is not made for this plan |
+| `credential_check` is `null` on a finished run | Nothing was stated by the engine's report or by the executor. Either the run did not execute; or the engine in the executor reports only rejections (the engine this branch is built with) and the plan had a read of the shape the check uses. With such an engine a check that found nothing wrong, and a check the engine could not make after all (it drops a read whose request it cannot build), look the same. **Not a success either** | Nothing |
 
 The number of requests the check makes, their order, whether one goes without credentials and the
 wording of the engine's message are the engine's and have changed; nothing above depends on them.
+One thing does depend on the engine: which scenarios the check can use. The executor restates that
+rule (`crates/parity-executor/src/child.rs::credential_check_can_ask`) to be able to say
+`nothing_to_ask`, in the one direction that is certain, and a test with the real binary fails if
+the engine's rule and the restatement part (`executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so`).
+Where the engine's own report states an outcome, that statement is used and the executor's word is
+not consulted.
+
+**Reading a plan at admission.** The plan's configuration (at most 256 KiB) is parsed as YAML on
+the request's own thread to read `execution.preflight`. The parse costs processor time in
+proportion to the plan's size: a few tenths of a second for a plan at the limit on the development
+machine, whatever the plan is built of (the parser's quadratic duplicate-key check is switched
+off; a test holds each shape under five seconds of processor time, where one mapping of distinct
+keys took forty-four before).
+It runs after the project, the kill switch and both destinations have been checked, so only a
+workspace that could run the plan pays for it. **Not measured on a Worker.**
 
 ## Reports: how much of the responses is stored
 
@@ -224,6 +251,7 @@ No alert is configured anywhere; this is the specification, in the form of
 | Executor cannot carry out probes | `capabilities` in `GET /api/internal/managed/dispatch` lacks `probe`; `503 verification_probe_unavailable` on check routes | Any, while the gate is open | Ticket |
 | Runs ended by an authorisation that expired | `limit_kind = 'verification_expired'` on `parity.managed_runs` | Not an incident on its own (a shared-platform authorisation lasts 8 hours). A burst, or one on a custom domain, means verifications are not being renewed | Ticket |
 | Runs refused by the executor for the preflight setting | `refusal = 'preflight_disabled'` on `parity.managed_runs` | Any sustained number: admission should have refused them first, so its reading of plans and the engine's differ more than expected | Ticket |
+| Runs whose credential check asked nothing | `credential_check->>'baseline' = 'not_checked'` on `parity.managed_runs` | Not an incident: the plan had no read the check can use. A large share of runs, or such runs whose reports are all 401s, means customers are paying for whole runs with credentials the check would have caught: evidence for the decision in `MANAGED_EXECUTION.md` §14, row 30 | Ticket |
 | Probes not answered | `managed.probes_expired` in the cron answer | Any sustained number | Ticket |
 | A probe result that contradicts itself or reports a non-public address | Audit action `managed.destination.probe_anomaly` | Any: a correct executor never sends one. Treat as a possible fault in the executor's egress guard | **Page** |
 | Probe results ignored | Audit action `managed.destination.probe_result_ignored` | Any | Ticket |
@@ -245,7 +273,9 @@ No alert is configured anywhere; this is the specification, in the form of
 | With no executor that carries out probes connected, the HTTP method answers 503 and stores nothing | `tests/managed-boundary.test.ts`, `tests/managed-probes.test.ts` | — |
 | A probe is never billed | `tests/managed-probes.test.ts`, "destination ownership verification is never charged for" (4 tests) | — |
 | Shared-platform names: exact origin, 8 hours, never renewed automatically; expiry at admission, at hand-out and during a run | `tests/managed-probes.test.ts`, "a host name on a shared platform"; `tests/managed-dispatch.test.ts`; with the real binary, `tests/managed-e2e.test.ts`, "an eight-hour authorisation that runs out during a run…" | The Public Suffix List is the snapshot bundled with `tldts`, never refreshed. Two real clocks |
-| The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (13 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (4 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run once against it (in a throwaway merge, 29 November 2026) and do not depend on its request count, order or wording |
+| The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; a run whose check asked nothing is recorded as `not_checked`; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (16 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (5 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run against it in throwaway merges (29 November 2026, the last with `main` at `293c40e`: 158 executor tests and 16 end-to-end tests passed) and do not depend on its request count, order or wording |
+| A plan is read at admission in time proportional to its size | `tests/managed-dispatch.test.ts`, "reading a plan costs processor time in proportion to its size…": eleven shapes at the 256 KiB limit, each under 5 s of processor time (the first of them, one mapping of distinct keys, took 44 s in the same test before the change) | **On a Worker.** The parser has not been built into a Worker bundle or measured there |
+| A scenario's own requests carry its environment's credential; no request carries another environment's or another tenant's | In the crate, `support/world.rs::assert_only_own_credentials` (used by `executor::two_tenants_running_at_once_share_nothing`, `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else`, `polling::jobs_arrive…`), with two tests that the assertion notices a scenario sent without its credential; with the real binary, `expectOwnCredentialsOnly` in `tests/managed-e2e.test.ts`, with the same test of the assertion | Against a real API |
 | A production build of the executor ignores the test hooks, plain http included | `cargo test -p parity-executor --test executor -- --ignored a_production_build` with `PARITY_EXECUTOR_PROD_BIN` (run 29 November 2026: 1 passed) | On Linux; on the deployment's own binary |
 | A report carries what the job asked for: differences by default, outline or full when asked | `tests/managed-dispatch.test.ts`, "how much of the responses a managed report carries"; in the crate, `executor::the_report_carries_what_the_job_asked_for_and_no_more_of_what_the_apis_returned`; with the real binary, `tests/managed-e2e.test.ts` (default and `outline`) | Reports of real APIs; `full` with the real binary |
 | The three managed migrations apply and reverse | `tests/operations.test.ts`, on PGlite; the suite itself on PostgreSQL 17 | Applied to no remote database |

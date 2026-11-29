@@ -99,6 +99,13 @@ destinations[], limits, allow_mutations, share, plan { config, files }, sealed_c
 `share` is `full`, `differences` or `outline`: how much of what the two environments returned the
 report in the result carries (§8, point 6). It is required; a job that does not say is malformed.
 
+A result (`supervisor.rs::RunResult`): `kind: "result", version, job_id, tenant_id, executor_id,
+nonce, status, detail?, limit?, refusal?, fault, billable, usage, limits?, refused_requests?,
+credential_check?, report?`. The identifiers are copied from the verified job by the supervisor.
+`credential_check` is present only as `"nothing_to_ask"` (§5): the engine ran, and no scenario of
+the plan was a read its credential check could use. The vectors pin the spelling for the control
+plane.
+
 A job is accepted when: the signature verifies against a pinned key; version and executor match;
 it expires within 15 minutes of being issued; it is not dated more than 60 s in the future; it has
 not expired; it was issued **after this executor process started**; and neither its id nor its
@@ -241,6 +248,10 @@ process to its exit, measured by the supervisor; `usage.queued_ms` is separate. 
 `job` (the dispatched job could not be run) or `executor` (ours). `billable` is true only for a
 completed, limited or customer-cancelled run with `fault: none`.
 
+One more member, present only when it has something to say: `credential_check: "nothing_to_ask"`,
+on the result of a run in which the engine ran and its credential check had nothing to ask (next
+paragraphs). Absent otherwise.
+
 **The credential preflight is part of the run and of its time** (owner, 29 November 2026, §10).
 The engine's check runs inside the run process, so its requests pass the guard, count against
 `max_requests`, and its time is runner time; `max_duration_ms` starts with the process, so a slow
@@ -260,12 +271,40 @@ control plane reads the outcome from the report's structure and records it on th
 is sent without credentials, and the wording of its message are the engine's and are changing; no
 test of this crate or of the control plane depends on them (§6.5).
 
+**The setting being on is not the check being made.** The engine makes its check with the plan's
+own reads, and only with a scenario that is a plain read: one that is expected to succeed, has no
+setup and no bindings, changes nothing, and begins with a `GET` that does not say which status it
+expects (`crates/parity-engine/src/runner.rs`, `check_credentials`). A plan in which no scenario
+is one (every `GET` carries `expect: {status: …}`, the reads are `HEAD`s, each scenario has setup
+steps) is accepted by `prepare`, the setting is on, and the check asks nothing: an environment
+that rejects the run's credentials is found by the scenarios, one after another, and the whole run
+is billable. That is the effect a plan with `execution.preflight: false` would have had, reached
+without the setting. The engine is frozen and its check was not changed. What the crate does about
+it is say so: `child.rs::credential_check_can_ask` restates the engine's rule over the scenarios
+the engine loaded, and when it finds none the run process puts `credential_check:
+"nothing_to_ask"` in its result (`CredentialCheckNote`), which the supervisor passes on and the
+control plane records as `not_checked` (`MANAGED_EXECUTION.md` §16.3). Three things about that
+restatement:
+
+- It is given in the one direction that is certain. `false` means no scenario has the shape the
+  engine requires, so the engine asked nothing. `true` promises nothing (the engine also drops a
+  read whose request it cannot build, and may find fewer), and then the result says nothing.
+- It is the engine's rule copied, and the engine's rule is being redesigned on the main line.
+  `executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so`
+  runs such a plan through the real binary against a baseline that answers 401, and fails if the
+  engine stops the run after all: then the copy is stale and must follow the engine. Where an
+  engine's report states the check's outcomes itself, the control plane uses that statement and
+  does not consult the note.
+- Whether such a plan should be **refused** instead (the same function, in `prepare`, before
+  anything is sent) is the owner's decision: `MANAGED_EXECUTION.md` §14, row 30. It is not refused
+  today.
+
 ## 6. What is proven locally, and what is not
 
 Commands (from the repository root, after `export PATH="$HOME/.cargo/bin:$PATH"`):
 
 ```bash
-cargo test -p parity-executor                 # 151 tests; one more is run on purpose, below
+cargo test -p parity-executor                 # 158 tests; one more is run on purpose, below
 cargo test --workspace
 cargo build -p parity-executor --target-dir target/prod-check
 PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
@@ -278,7 +317,7 @@ such a build, the service unit runs it before starting, and the last command abo
 build without the feature ignores the hooks, in `run-job` and in `run-probe`, plain http included
 (run on 29 November 2026: 1 passed; it makes real DNS queries for a name that does not exist,
 `no-such-host-7f3a9c.example.net`). Test names below are `file::name`; `lib` is the unit
-tests under `src/`. Counts on 29 November 2026: `lib` 71, `executor` 35 (and the one ignored),
+tests under `src/`. Counts on 29 November 2026: `lib` 74, `executor` 39 (and the one ignored),
 `guard` 24, `polling` 8, `probe` 13.
 
 ### 6.1 The owner's requirements
@@ -295,9 +334,10 @@ tests under `src/`. Counts on 29 November 2026: `lib` 71, `executor` 35 (and the
 | Signed and authenticated dispatch | `lib job::*` (13 tests), `executor::forged_replayed_and_misaddressed_jobs_start_nothing`, the `polling` tests | The control plane's side exists and the two were run together locally (`apps/web/tests/managed-wire.test.ts` for the bytes, `managed-e2e.test.ts` for the real binary). On two real hosts: not verified |
 | Resource and spending limits | `executor::the_time_limit_…`, `…the_request_limit_…`, `…a_plan_over_the_scenario_limit_…`, `…an_oversized_response_…`, `…a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit`, `guard::an_oversized_response_is_refused_and_the_total_limit_stops_the_run`, `guard::a_slow_response_times_out`, `lib limits::*`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | Runs at once and per day per workspace, the deployment's daily ceiling and the kill switch are built on the control plane and tested locally. **Per-host request limits across workspaces are not built.** Memory and CPU ceilings: unit file, design only |
 | Cancellation | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `…a_cancellation_that_arrives_before_its_job_…`, `…a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `…a_run_process_that_overruns_its_deadline_is_killed`, `polling::a_cancellation_is_delivered…`, `polling::losing_the_control_plane…`, `polling::stopping_the_service…` | — |
-| Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing`, `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
+| Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing` (every request carries its own environment's credential or none, each scenario's own request carries it, and nothing of the other tenant or the other environment is anywhere in any request), `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
 | Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `…the_time_limit_covers_the_preflight_too`, `…credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
-| Mandatory credential preflight | `executor::a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`, `lib child::a_plan_that_switches_the_credential_preflight_off_is_refused`, `lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`, `lib child::a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting`, `lib child::the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text` | What the engine's check concludes for a real API. The engine's check is being redesigned on the main line (§6.5) |
+| Mandatory credential preflight: the setting cannot be switched off | `executor::a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`, `lib child::a_plan_that_switches_the_credential_preflight_off_is_refused`, `lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`, `lib child::a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting`, `lib child::the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text` | What the engine's check concludes for a real API. The engine's check is being redesigned on the main line (§6.5) |
+| A plan that gives the check nothing to ask is run, and its result says so | `executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so` (six pinned reads, a baseline that answers 401: twelve requests, no stop, `credential_check: "nothing_to_ask"`), `lib child::the_credential_check_has_something_to_ask_only_where_a_scenario_is_a_plain_read`, `lib child::a_read_that_waits_for_an_identifier_found_at_run_time_is_not_one_the_check_can_use`, `lib child::a_result_names_the_unasked_check_in_a_member_of_its_own_and_only_then`; with the real binary and the control plane, `managed-e2e.test.ts`, "a plan that gives the credential check nothing to ask…" | **That such a plan runs at all is not a requirement met: it is the gap of §5, stated.** The owner has not decided whether it should be refused (`MANAGED_EXECUTION.md` §14, row 30) |
 | Verification probe | §9.4 | A real host, real DNS, a real certificate chain, a deployed executor |
 
 ### 6.2 Tests T1–T9 of the specification, §5.6
@@ -371,7 +411,23 @@ rewritten that day to assert what matters and nothing incidental:
   own credential or none at all, at least one carried it, and nothing of another environment or
   another tenant (a token, a host name, a job id) appears anywhere in any request
   (`assert_only_own_credentials`; `executor::two_tenants_running_at_once_share_nothing`). A request
-  without credentials is allowed. A request with anyone else's is not.
+  without credentials is allowed before the scenarios. A request with anyone else's is not.
+- **Every scenario's own request carries its environment's credential.** "Its own credential or
+  none" is the rule for the check's reads only. As first rewritten, the assertion stopped there,
+  and a run that sent the credential with the check and left it off every scenario would have
+  passed the whole managed suite (the independent review of 29 November 2026 found it). The
+  scenarios' requests are identified without counting the check's: they are the last ones a
+  server saw, in the plan's order, because the check comes before any scenario and these plans
+  run one scenario at a time with nothing replayed afterwards. Two tests show that the assertion
+  notices a scenario sent without its credential
+  (`executor::the_credential_assertion_notices_…`), and a third that it still accepts a check
+  that asked once without credentials. The control plane's end-to-end test has the same assertion
+  and the same test of it.
+
+One thing the tests **do** depend on, deliberately: which of a plan's scenarios the engine's check
+can use (§5, "The setting being on is not the check being made"). `executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so`
+fails when an engine starts asking something of a plan made only of pinned reads; that failure is
+the signal to bring `child.rs::credential_check_can_ask` into line with the engine.
 
 Checked on 29 November 2026 against the main line's engine as it then was (three outcomes, a
 control request without credentials): this branch merged with `main` at `71fb304` in a throwaway
@@ -379,8 +435,10 @@ worktree, twice. Before `share` was added: `cargo test -p parity-executor` 149 p
 1 ignored, and the end-to-end test with that binary 13 passed and 1 skipped (the vector check,
 whose helper binary was not built there). After it, at the code this document describes: 151
 passed and 1 ignored, the end-to-end test 14 passed with none skipped (the vector helper built in
-that tree too), and `managed-wire.test.ts` 20 passed. Neither merge was kept, and a later engine
-has not been tried.
+that tree too), and `managed-wire.test.ts` 20 passed. A third time, with `main` at `293c40e`, after
+the last point above and the unasked check of §5 were added (this branch at `33aa4eb`): 158
+passed and 1 ignored, the end-to-end test 16 passed with none skipped, and `managed-wire.test.ts`
+21 passed. No merge was kept, and a later engine has not been tried.
 
 ## 7. Differences from the specification, and decisions it needs
 
@@ -742,10 +800,10 @@ plane's half of each is in `MANAGED_EXECUTION.md` §14 and §16.
 | "Destination ownership verification does not replace connection-time destination safety checks." | A probe passes every connection-time check a run's request does (§9.3), and a verified destination's requests pass them again on every connection (§3). Verification adds an entry to the signed list; it removes no check | `probe::dns_rebinding_*`, `probe::a_name_resolving_to_each_forbidden_range_sends_nothing`; `executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing` | From a real network |
 | "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver, validates query inputs and never connects to addresses returned by DNS." | Nothing: there is no DNS-TXT probe (§9.6). The conditions are the control plane's | `apps/web/tests/managed-dns.test.ts` (10 tests) | Against a real resolver: no DNS query has ever been sent to one |
 | "All customer-directed HTTP requests, including discovery and verification, must pass through the hardened executor boundary." | §3, "One boundary": a run's requests and a probe's go through `GuardedTransport`, which is constructed in two places in the crate (`child.rs` for a run, `probe.rs` for a probe) and is the crate's only `Transport`. Discovery does not exist | The tests of §6.1 and §9.4; on the control plane's side `managed-boundary.test.ts` (8 tests) | A deployed Worker; a dependency that opens a connection of its own |
-| "Credential preflight is mandatory for managed comparisons." | `child.rs::prepare` refuses a plan with `execution.preflight: false` (`preflight_disabled`), after parsing it with the engine's own parser; nothing is sent | The "Mandatory credential preflight" row of §6.1 | — |
+| "Credential preflight is mandatory for managed comparisons." | `child.rs::prepare` refuses a plan with `execution.preflight: false` (`preflight_disabled`), after parsing it with the engine's own parser; nothing is sent. **This makes the setting mandatory, not the check**: a plan with no read the check can use is run with the check asking nothing, and the result says so (§5; `credential_check_can_ask`) | The two "Mandatory credential preflight" rows of §6.1 | Whether "mandatory" means such a plan must be refused: the owner's decision (`MANAGED_EXECUTION.md` §14, row 30) |
 | "Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." | The preflight runs inside the run process, whose life is `usage.runner_ms`. A result has no price and no per-request quantity that is priced: `usage.requests` is a count | `executor::the_time_limit_covers_the_preflight_too`, `executor::credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | — |
 | "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." | A probe result has no usage and no `billable`. `usage.queued_ms` is separate from `usage.runner_ms`. `fault: executor` is never `billable` | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `executor::a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `polling::losing_the_control_plane_cancels_the_run_and_the_result_is_delivered_when_it_returns` | — |
-| "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Rejected credentials: the engine stops after its check; the run is `completed`, billable, with the engine's report. A plan the executor cannot run (`preflight_disabled`, an unauthorised host, an invalid plan): refused before anything is sent, not billable, with the reason. An authorisation that ends: the row above | The tests named in the rows above | The engine's diagnostic for real APIs |
+| "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Rejected credentials, where the plan has a read the check can use: the engine stops after its check; the run is `completed`, billable, with the engine's report. A plan the executor cannot run (`preflight_disabled`, an unauthorised host, an invalid plan): refused before anything is sent, not billable, with the reason. An authorisation that ends: the row above. **Not met for a plan that gives the check nothing to ask**: rejected credentials do not end such a run promptly; every scenario is sent and billed, and the diagnostic comes with the result (`credential_check: "nothing_to_ask"`) | The tests named in the rows above; `executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so` shows the unmet case | The engine's diagnostic for real APIs |
 | "Enforce spending reservations and hard spending limits across preflight and execution." | Reservations and spending limits are the control plane's. The crate's part: `max_duration_ms`, from which the reservation is sized, starts with the run process and so covers the preflight | `executor::the_time_limit_covers_the_preflight_too` | — |
 
 **What a managed run does when the check establishes nothing** (credentials neither accepted nor
@@ -760,4 +818,15 @@ environment, with the engine's message, on the run (`credential_check`), and rec
 all when the engine's report states nothing. The executor's part is to pass the report through
 unchanged, which it does. That this is the right behaviour for a mandatory preflight (rather than
 stopping the run) is a choice made while implementing; it is listed for the owner in
-`MANAGED_EXECUTION.md` §14.
+`MANAGED_EXECUTION.md` §14 (row 29).
+
+**What a managed run does when the check has nothing to ask** (no scenario of the plan is a read
+the check can use; §5). The same three sentences of the owner's apply, and so does "Credential
+preflight is mandatory for managed comparisons." The two pull apart here, and the owner has not
+said which governs. Built meanwhile, on the same reasoning as above: the run is **not refused and
+not stopped**, it is **billed like any run**, and it is **not shown as a successful check**: the
+run process says `nothing_to_ask`, and the control plane records `not_checked` for both
+environments with what the plan would need. Unlike the case above, this one costs the customer
+something the owner's rule was written to prevent: with credentials an environment rejects, the
+whole run is sent and billed before anyone is told. Refusing such a plan instead is a small change
+in `prepare`. Listed for the owner in `MANAGED_EXECUTION.md` §14 (row 30).

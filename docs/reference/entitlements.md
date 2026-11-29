@@ -109,13 +109,16 @@ Managed execution is billed separately from the subscription, **per runner-secon
 
 | Rule | The owner's words | Status |
 |---|---|---|
-| The credential preflight is part of every managed comparison and cannot be switched off | "Credential preflight is mandatory for managed comparisons." | Built: a plan that switches it off is refused at admission and, independently, by the executor |
+| The credential preflight cannot be switched off in a managed comparison | "Credential preflight is mandatory for managed comparisons." | Built: a plan that switches it off is refused at admission and, independently, by the executor. **Not the same as every comparison being checked**: see below the table |
 | Its time is runner time; there is no other charge | "Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." | Built: one meter, the runner-second, measured over the life of the run process. This settles the proposed definition above as far as the preflight is concerned |
 | What is never charged | "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." | Built |
-| A failure the customer's configuration causes | "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Built: credentials an environment rejects stop the run before any scenario, with a reason that names the environment, billed for the seconds used; a plan the executor cannot run is refused before anything is sent and costs nothing |
+| A failure the customer's configuration causes | "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Built where the check has something to ask: credentials an environment rejects stop the run before any scenario, with a reason that names the environment, billed for the seconds used; a plan the executor cannot run is refused before anything is sent and costs nothing. **Not so for a plan that gives the check nothing to ask** (below) |
 | Reservations and limits | "Enforce spending reservations and hard spending limits across preflight and execution." | Built: both are sized from the run's maximum duration, which is counted from the start of the run process |
 
-Not decided, and implemented one way pending confirmation: a run whose credential check establishes nothing (the check reached only operations that answer anyone) is not stopped, is billed like any run, and is recorded as "not established", never as a successful check (`MANAGED_EXECUTION.md` §14, row 29).
+Not decided, and implemented one way pending confirmation:
+
+- A run whose credential check establishes nothing (the check reached only operations that answer anyone) is not stopped, is billed like any run, and is recorded as "not established", never as a successful check (`MANAGED_EXECUTION.md` §14, row 29).
+- **A plan can be written so that the check asks nothing.** The engine makes its check with the plan's own plain reads: a `GET` that is expected to succeed, does not say which status it expects, and has no setup steps and no identifier to be found first. A plan with no such scenario (every read pins its status, or is a `HEAD`) is run with the setting on and nothing checked: with credentials an environment rejects, every scenario is sent and the whole run is billed, which is what switching the check off would do. The run's record says "not checked", never a successful check, and says what the plan would need; it says so after the run, because admission cannot tell. Whether such a plan should instead be refused before anything is sent is for the owner to decide (`MANAGED_EXECUTION.md` §14, row 30). The comparison engine is frozen, so the check itself was not changed.
 
 ### Required behaviours
 
