@@ -97,6 +97,12 @@ pub struct Config {
     /// How both environments are put into, and shown to be in, the same starting state.
     #[serde(default)]
     pub state: StateConfig,
+    /// Rule kinds that are off unless named here: `volatile`, `secret`, `recorded_time`. Each
+    /// accepts a different value of the same kind in place of the one it sets aside, so a
+    /// regression that produces one cannot be seen. Naming a kind here lets it be proposed and
+    /// lets a rule of that kind in the rules file take effect.
+    #[serde(default)]
+    pub experimental_rules: Vec<crate::rules::RuleKind>,
     /// Where the approved comparison rules are kept (default `parity.rules.yaml`, beside this file).
     #[serde(default)]
     pub rules: Option<String>,
@@ -129,6 +135,7 @@ impl Default for Config {
             redaction: Redaction::default(),
             report: ReportConfig::default(),
             state: StateConfig::default(),
+            experimental_rules: Vec::new(),
             rules: None,
             approved: Vec::new(),
             refused: Vec::new(),
@@ -567,6 +574,11 @@ impl Comparison {
                         .map(|path| (rule.id.clone(), rule.kind, path, rule.seconds.unwrap_or(60)))
                 })
                 .collect(),
+            formats: self
+                .approved
+                .iter()
+                .filter_map(|rule| rule.format.clone().map(|format| (rule.id.clone(), format)))
+                .collect(),
         })
     }
 }
@@ -595,6 +607,8 @@ pub struct CompiledComparison {
     pub identity: Option<std::sync::Arc<crate::identity::IdentityMap>>,
     /// Approved rules for this step: identifier, kind, location, allowance in seconds.
     pub approved: Vec<(String, crate::rules::RuleKind, JsonPath, u64)>,
+    /// For `volatile` rules: the format the values must keep, by rule identifier.
+    pub formats: Vec<(String, String)>,
 }
 
 /// The ways an environment's own address appears in what it returns. `None` when the two
@@ -661,6 +675,12 @@ impl CompiledComparison {
             .iter()
             .find(|(_, _, pattern, _)| pattern.matches(path))
             .map(|(id, kind, _, seconds)| (id.as_str(), *kind, *seconds))
+    }
+
+    /// The format a `volatile` rule at `path` requires of both values.
+    pub fn format_at(&self, path: &[PathElem]) -> Option<&str> {
+        let (id, _, _) = self.approved_at(path)?;
+        self.formats.iter().find(|(rule, _)| rule == id).map(|(_, format)| format.as_str())
     }
 
     pub fn array_semantics(&self, path: &[PathElem]) -> (ArrayMode, Option<&str>) {
@@ -1090,6 +1110,23 @@ impl Config {
     pub fn load_rules(&mut self) -> Result<(), ConfigError> {
         let path = self.rules_path();
         let file = crate::rules::RuleFile::load(&path).map_err(ConfigError::new)?;
+        if let Some(rule) = file
+            .rules
+            .iter()
+            .find(|r| r.kind.experimental() && !self.experimental_rules.contains(&r.kind))
+        {
+            return Err(ConfigError::new(format!(
+                "{}: rule {} is a `{}` rule, which is switched off",
+                path.display(),
+                rule.id,
+                rule.kind.as_str()
+            ))
+            .hint(format!(
+                "a `{0}` rule accepts any other value of the same kind, so a regression at that location cannot be seen. Remove the rule (`parity rules remove {1}`), or accept that and add `experimental_rules: [{0}]` to the configuration",
+                rule.kind.as_str(),
+                rule.id
+            )));
+        }
         self.approved = file.rules;
         self.refused = file.rejected.into_iter().map(|rule| rule.id).collect();
         Ok(())

@@ -692,12 +692,25 @@ impl Walker<'_> {
                 v.as_str()
                     .and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
             };
-            let settled = match kind {
-                RuleKind::Volatile | RuleKind::Secret => comparable,
-                RuleKind::Clock => matches!((moment(b), moment(c)), (Some(x), Some(y)) if (x - y).as_seconds_f64().abs() <= seconds as f64),
-                RuleKind::RecordedTime => moment(b).is_some() && moment(c).is_some(),
-                RuleKind::Unordered | RuleKind::NaturalKey => false,
-            };
+            // A rule about a value settles two scalars. Applied to an object or a list (an
+            // operation that answers differently for other input) it settles nothing.
+            let scalars = !b.is_object() && !b.is_array() && !c.is_object() && !c.is_array();
+            let settled = scalars
+                && match kind {
+                    RuleKind::Volatile => {
+                        comparable
+                            && self.rules.format_at(path).map_or(true, |format| {
+                                crate::rules::format_of(b).as_deref() == Some(format)
+                                    && crate::rules::format_of(c).as_deref() == Some(format)
+                            })
+                    }
+                    RuleKind::Secret => comparable,
+                    RuleKind::Clock => {
+                        matches!((moment(b), moment(c)), (Some(x), Some(y)) if (x - y).as_seconds_f64().abs() <= seconds as f64)
+                    }
+                    RuleKind::RecordedTime => moment(b).is_some() && moment(c).is_some(),
+                    RuleKind::Unordered | RuleKind::NaturalKey => false,
+                };
             if settled {
                 if b != c && !self.probe {
                     let id = id.to_string();

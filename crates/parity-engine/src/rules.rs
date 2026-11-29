@@ -71,6 +71,44 @@ impl RuleKind {
         }
     }
 
+    /// Kinds that are not proposed, and not accepted from a rules file, unless the
+    /// configuration names them under `experimental_rules`. Each of them replaces "equal" by a
+    /// requirement that a *different value of the same kind* also satisfies: another request
+    /// identifier, another secret, another past time. A regression that produces exactly that
+    /// cannot be told from the difference the rule exists to set aside, so these do not meet
+    /// the bar for a rule that is on by default (ENGINE_QUALITY.md, H1).
+    pub fn experimental(&self) -> bool {
+        matches!(self, RuleKind::Volatile | RuleKind::Secret | RuleKind::RecordedTime)
+    }
+
+    /// A rule about one value, as opposed to a list or a resource.
+    pub fn about_a_value(&self) -> bool {
+        matches!(
+            self,
+            RuleKind::Volatile | RuleKind::Secret | RuleKind::Clock | RuleKind::RecordedTime
+        )
+    }
+
+    /// Exactly which differences the rule sets aside, in words.
+    pub fn disregards(&self, rule: &Rule) -> String {
+        match self {
+            RuleKind::Volatile => format!(
+                "Two different values at this location, when both are {}.",
+                rule.format.as_deref().map(describe_format).unwrap_or_else(|| "of the same JSON type".to_string())
+            ),
+            RuleKind::Secret => "Two different secrets of the same JSON type at this location.".to_string(),
+            RuleKind::Clock => format!(
+                "Two timestamps in the same format at this location that are no more than {} seconds apart.",
+                rule.seconds.unwrap_or(60)
+            ),
+            RuleKind::RecordedTime => "Two different timestamps in the same format at this location, however far apart.".to_string(),
+            RuleKind::Unordered => "The order of the elements of this list. Nothing about the elements themselves.".to_string(),
+            RuleKind::NaturalKey => {
+                "That a resource has a different identifier in each environment, wherever that identifier appears. Nothing else about the resource.".to_string()
+            }
+        }
+    }
+
     /// Whether a rule of this kind can hide a difference in behaviour, as opposed to one that
     /// cannot be about behaviour at all. Shown when the rule is reviewed.
     pub fn caution(&self) -> &'static str {
@@ -106,6 +144,10 @@ pub struct Rule {
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key: Vec<String>,
+    /// `volatile`: the format every observed value had (`uuid`, `hex:32`, `token:22`, …). A value
+    /// of another format is still a difference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     /// Why it was proposed: the evidence at the time.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub evidence: String,
@@ -124,6 +166,7 @@ impl Rule {
             seconds: None,
             resource: None,
             key: Vec::new(),
+            format: None,
             evidence: String::new(),
             decided: None,
         }
@@ -138,6 +181,7 @@ impl Rule {
             seconds: None,
             resource: Some(resource.to_string()),
             key: key.to_vec(),
+            format: None,
             evidence: String::new(),
             decided: None,
         }
@@ -148,6 +192,70 @@ impl Rule {
             RuleKind::NaturalKey => format!("resources listed by `{}`", self.operation),
             _ => format!("`{}` in the answer to `{}`", self.path, self.operation),
         }
+    }
+}
+
+fn describe_format(format: &str) -> String {
+    match format.split_once(':') {
+        Some(("hex", n)) => format!("{n} hexadecimal characters"),
+        Some(("token", n)) => format!("{n} characters of letters, digits, `-` and `_`"),
+        _ => match format {
+            "uuid" => "UUIDs".to_string(),
+            "ulid" => "ULIDs".to_string(),
+            other => other.to_string(),
+        },
+    }
+}
+
+/// The format of a generated value, when it has one that a different kind of value would not
+/// share: a UUID, a ULID, hexadecimal or URL-safe characters of a fixed length of sixteen or
+/// more. `None` for anything else, including numbers, booleans and free text.
+pub fn format_of(value: &serde_json::Value) -> Option<String> {
+    let text = value.as_str()?;
+    match crate::identity::shape(text) {
+        Some(crate::identity::Shape::Uuid) => return Some("uuid".to_string()),
+        Some(crate::identity::Shape::Ulid) => return Some("ulid".to_string()),
+        _ => {}
+    }
+    if text.len() >= 16 && text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("hex:{}", text.len()));
+    }
+    let token = text.len() >= 16
+        && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        && text.bytes().any(|c| c.is_ascii_digit())
+        && text.bytes().any(|c| c.is_ascii_alphabetic());
+    token.then(|| format!("token:{}", text.len()))
+}
+
+impl Rule {
+    /// Whether the rule is one a rules file may hold at all. A rule about a value names one
+    /// value: a location reached through at least one member name, that is not a whole answer
+    /// and not "every element of a list". Anything broader would stop an object, a list or a
+    /// response from being compared, and is refused however it got into the file.
+    pub fn check(&self) -> Result<(), String> {
+        if self.operation.trim().is_empty() || self.operation.contains('*') {
+            return Err("`operation` must name one operation; a rule does not apply to several".to_string());
+        }
+        if self.kind == RuleKind::NaturalKey {
+            return if self.key.is_empty() {
+                Err("a natural key needs at least one member".to_string())
+            } else {
+                Ok(())
+            };
+        }
+        JsonPath::parse(&self.path).map_err(|e| e.to_string())?;
+        if self.kind.about_a_value() {
+            let path = self.path.trim();
+            let last = path.rsplit('.').next().unwrap_or_default();
+            let names_a_member = path.contains('.') && !last.is_empty() && !last.contains('[') && !last.contains('*');
+            if path == "$" || !names_a_member || path.contains("..") {
+                return Err(format!(
+                    "a `{}` rule must name one value by its member (`$.data.created_at`); `{path}` would cover a whole answer, an object or every element of a list",
+                    self.kind.as_str()
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -187,23 +295,8 @@ impl RuleFile {
                         file.version
                     ));
                 }
-                for rule in file.rules.iter().chain(&file.rejected) {
-                    if rule.kind != RuleKind::NaturalKey {
-                        JsonPath::parse(&rule.path).map_err(|e| format!("{}: rule {}: {e}", path.display(), rule.id))?;
-                    } else if rule.key.is_empty() {
-                        return Err(format!(
-                            "{}: rule {}: a natural key needs at least one member",
-                            path.display(),
-                            rule.id
-                        ));
-                    }
-                    if rule.operation.trim().is_empty() || rule.operation.contains('*') {
-                        return Err(format!(
-                            "{}: rule {}: `operation` must name one operation; a rule does not apply to several",
-                            path.display(),
-                            rule.id
-                        ));
-                    }
+                for rule in &file.rules {
+                    rule.check().map_err(|e| format!("{}: rule {}: {e}", path.display(), rule.id))?;
                 }
                 Ok(file)
             }
@@ -254,6 +347,9 @@ pub struct Suggestion {
     pub semantics: String,
     /// What the rule could hide.
     pub caution: String,
+    /// Exactly which differences it would set aside.
+    #[serde(default)]
+    pub disregards: String,
     /// Differences in this run that the rule would settle.
     pub differences: usize,
     /// Scenarios those differences are in.
@@ -319,5 +415,39 @@ mod tests {
         )
         .unwrap();
         assert!(RuleFile::load(&path).is_err());
+    }
+
+    /// Round 1 of the acceptance evaluation: a `volatile` rule for `$` stopped whole answers
+    /// from being compared. No rule about a value may cover an answer or a list, whoever wrote it.
+    #[test]
+    fn a_value_rule_must_name_one_value() {
+        for kind in [RuleKind::Volatile, RuleKind::Secret, RuleKind::Clock, RuleKind::RecordedTime] {
+            for broad in ["$", "$[*]", "$.items[*]", "$.items[0]", "$..id"] {
+                assert!(Rule::new(kind, "GET /x", broad).check().is_err(), "{kind:?} at {broad}");
+            }
+            for narrow in ["$.created_at", "$.data.token", "$.items[*].updated_at", "$.a.b[*].c"] {
+                assert!(Rule::new(kind, "GET /x", narrow).check().is_ok(), "{kind:?} at {narrow}");
+            }
+        }
+        // A list may be declared unordered wherever it is, the root included.
+        assert!(Rule::new(RuleKind::Unordered, "GET /x", "$").check().is_ok());
+    }
+
+    #[test]
+    fn formats_are_only_the_ones_a_different_kind_of_value_would_not_share() {
+        use serde_json::json;
+        assert_eq!(format_of(&json!("0b0e7c1f-1111-4a6b-9c1d-000000000001")).as_deref(), Some("uuid"));
+        assert_eq!(format_of(&json!("d41d8cd98f00b204e9800998ecf8427e")).as_deref(), Some("hex:32"));
+        assert_eq!(format_of(&json!("40ka1oS5MI1bipocPnDblG")).as_deref(), Some("token:22"));
+        for none in [
+            json!(17),
+            json!(true),
+            json!("hello world"),
+            json!("short1"),
+            json!("2026-11-28"),
+            json!(null),
+        ] {
+            assert_eq!(format_of(&none), None, "{none}");
+        }
     }
 }

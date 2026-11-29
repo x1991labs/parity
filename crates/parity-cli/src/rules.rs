@@ -105,6 +105,7 @@ fn show(style: &Style, suggestion: Option<&Suggestion>, rule: &Rule, status: &st
     style.line("");
     style.line(&format!("  {}  {}", style.bold(&rule.id), status));
     style.line(&format!("  scope      {}", rule.scope()));
+    style.line(&format!("  sets aside {}", rule.kind.disregards(rule)));
     style.line(&format!("  compares   {}", rule.kind.semantics(rule)));
     if !rule.evidence.is_empty() {
         style.line(&format!("  evidence   {}", rule.evidence));

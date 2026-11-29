@@ -135,7 +135,7 @@ impl Installation {
         let extra = |mut doc: Value| {
             if self.request_id {
                 let n = self.counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                doc["request_id"] = json!(format!("{:08x}-0000-4a6b-9c1d-{:012x}", n * 2654435761, n));
+                doc["request_id"] = json!(format!("{:08x}-0000-4a6b-9c1d-{:012x}", (n * 2654435761) & 0xffff_ffff, n));
             }
             doc
         };
@@ -251,6 +251,14 @@ async fn compare(installation: &Arc<Installation>, extra: &str) -> Report {
 
 async fn compare_with(installation: &Arc<Installation>, extra: &str, rules: Vec<Rule>) -> Report {
     let mut config = config(extra);
+    // `recorded_time` and `volatile` are off by default (a different value of the same kind
+    // satisfies them). These tests are about what such rules do where a project switches
+    // them on; `tests/rules.rs` is about why they are off.
+    for rule in &rules {
+        if rule.kind.experimental() && !config.experimental_rules.contains(&rule.kind) {
+            config.experimental_rules.push(rule.kind);
+        }
+    }
     config.approved = rules;
     run(
         &config,
@@ -412,15 +420,29 @@ async fn declared_keys_pair_resources_and_assume_nothing_else() {
     );
     assert!(identity.conflicts.is_empty());
 
-    // A rule is proposed for each thing left open, scoped to one operation and one location.
-    let proposed: Vec<(String, String, String)> = report
-        .suggestions
-        .iter()
-        .map(|s| (s.rule.kind.as_str().to_string(), s.rule.operation.clone(), s.rule.path.clone()))
-        .collect();
+    // A rule is proposed for the order of the list, scoped to one operation and one location.
+    // None is proposed for the creation times: a rule that accepts any two past times would
+    // not notice a wrong one, so that kind is proposed only where a project asks for it.
+    let kinds = |report: &Report| -> Vec<(String, String, String)> {
+        report
+            .suggestions
+            .iter()
+            .map(|s| (s.rule.kind.as_str().to_string(), s.rule.operation.clone(), s.rule.path.clone()))
+            .collect()
+    };
+    assert_eq!(
+        kinds(&report),
+        [("unordered".to_string(), "GET /users".to_string(), "$.data".to_string())]
+    );
+
+    let asked = compare(
+        &Installation::new(true, Fault::None),
+        &format!("experimental_rules: [recorded_time]\n{KEYS}"),
+    )
+    .await;
+    let proposed = kinds(&asked);
     for wanted in [
         ("recorded_time", "GET /users/me", "$.data.created_at"),
-        ("recorded_time", "GET /users", "$.data[*].created_at"),
         ("unordered", "GET /users", "$.data"),
     ] {
         assert!(
@@ -428,11 +450,16 @@ async fn declared_keys_pair_resources_and_assume_nothing_else() {
             "{wanted:?} not proposed: {proposed:#?}"
         );
     }
-    let time = report.suggestions.iter().find(|s| s.rule.operation == "GET /users/me").unwrap();
+    let time = asked.suggestions.iter().find(|s| s.rule.operation == "GET /users/me").unwrap();
     assert_eq!(
         (time.differences, time.scenarios.len(), time.would_settle),
         (1, 1, 1),
         "what it would change is stated"
+    );
+    assert!(
+        time.disregards.contains("however far apart"),
+        "and exactly what it would set aside: {}",
+        time.disregards
     );
 }
 
@@ -549,7 +576,7 @@ async fn a_value_generated_per_request_gets_a_proposal_not_a_pass() {
     let run_with = |rules: Vec<Rule>| {
         let installation = installation.clone();
         async move {
-            let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nexecution: {{ preflight: false }}\n{KEYS}");
+            let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nexecution: {{ preflight: false }}\nexperimental_rules: [volatile, recorded_time]\n{KEYS}");
             let mut config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
             config.approved = rules;
             run(
@@ -869,9 +896,16 @@ async fn every_kind_of_rule_still_reports_what_it_does_not_cover() {
     let cases: Vec<(RuleKind, Value, Value, Vec<Value>)> = vec![
         (
             RuleKind::Volatile,
-            json!("req-1"),
-            json!("req-2"),
-            vec![json!(null), json!(7), json!({"id": "req-2"})],
+            json!("0b0e7c1f-1111-4a6b-9c1d-000000000001"),
+            json!("9f8e7d6c-2222-4a6b-9c1d-00000000000a"),
+            // Missing, another type, an object, and values that are no longer UUIDs.
+            vec![
+                json!(null),
+                json!(7),
+                json!({"id": "x"}),
+                json!("0b0e7c1f-1111-4a6b-9c1d-000000000001x"),
+                json!("req-2"),
+            ],
         ),
         (
             RuleKind::Secret,
@@ -913,6 +947,7 @@ async fn every_kind_of_rule_still_reports_what_it_does_not_cover() {
                     }
                 }
                 let mut config = config("");
+                config.experimental_rules = vec![RuleKind::Volatile, RuleKind::Secret, RuleKind::RecordedTime];
                 config.approved = rules;
                 let scenarios = parse_workflows("name: thing\nsteps:\n  - request: GET /thing\n", Path::new("w.yaml"), "w.yaml").unwrap();
                 run(
@@ -927,7 +962,10 @@ async fn every_kind_of_rule_still_reports_what_it_does_not_cover() {
                 .unwrap()
             }
         };
-        let rule = Rule::new(kind, "GET /thing", &format!("$.nested.{member}"));
+        let mut rule = Rule::new(kind, "GET /thing", &format!("$.nested.{member}"));
+        if kind == RuleKind::Volatile {
+            rule.format = Some("uuid".to_string());
+        }
         // Without the rule: not a match.
         let before = compare(settled.clone(), Vec::new()).await;
         assert_ne!(before.scenarios[0].outcome, Outcome::Unchanged, "{kind:?} without a rule");
@@ -950,6 +988,16 @@ async fn every_kind_of_rule_still_reports_what_it_does_not_cover() {
             );
         }
         // And it covers one location: the same difference elsewhere is untouched by it.
+        // Nor does it reach above its value: applied to the object that holds the value, or to
+        // the whole answer, it settles nothing.
+        for broad in ["$.nested", "$"] {
+            let above = Rule::new(kind, "GET /thing", broad);
+            assert_ne!(
+                compare(settled.clone(), vec![above]).await.scenarios[0].outcome,
+                Outcome::Unchanged,
+                "{kind:?} at {broad}"
+            );
+        }
         let elsewhere = Rule::new(kind, "GET /thing", "$.other");
         assert_ne!(
             compare(settled.clone(), vec![elsewhere]).await.scenarios[0].outcome,

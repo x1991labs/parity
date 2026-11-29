@@ -514,31 +514,32 @@ fn propose_rules(
         Some(operation) if step.id == "request" => operation.clone(),
         _ => step.name.clone(),
     };
+    // What a difference could be given a rule for. A rule about a value is proposed only for
+    // one scalar JSON value: never for an answer, an object, a list or a body that is not JSON
+    // (a page, a calendar export), however the difference came about.
+    let scalar = |v: &Option<Value>| matches!(v, Some(Value::String(_) | Value::Number(_) | Value::Bool(_)));
     let kind_of = |difference: &Difference| -> Option<RuleKind> {
         if difference.location != diff::Location::Body {
             return None;
         }
-        if difference.nondeterministic {
-            // A list that comes back in a different order from one request to the next: the
-            // evidence is about its order. A scalar that varies: about that value. Anything
-            // larger that varies gets no proposal, because "volatile" there would stop a whole
-            // object or list from being compared.
-            let scalar = |v: &Option<Value>| matches!(v, Some(Value::String(_) | Value::Number(_) | Value::Bool(_)));
-            return if difference.kind == DifferenceKind::OrderChanged {
-                Some(RuleKind::Unordered)
-            } else if scalar(&difference.baseline) && scalar(&difference.candidate) {
-                Some(RuleKind::Volatile)
-            } else {
-                None
-            };
+        let kind = match difference.unsettled {
+            Some(Unsettled::Secret) => RuleKind::Secret,
+            Some(Unsettled::Clock) => RuleKind::Clock,
+            Some(Unsettled::RecordedTime) => RuleKind::RecordedTime,
+            // An identifier that is new on every request is a value that varies, not a resource.
+            Some(Unsettled::Identity) if difference.nondeterministic => RuleKind::Volatile,
+            Some(Unsettled::Identity) => return None,
+            None if difference.kind == DifferenceKind::OrderChanged => RuleKind::Unordered,
+            // A value that is new on every request, and nothing else about it is known.
+            None if difference.nondeterministic => RuleKind::Volatile,
+            None => return None,
+        };
+        if kind.about_a_value() && !(scalar(&difference.baseline) && scalar(&difference.candidate)) {
+            return None;
         }
-        match difference.unsettled {
-            Some(Unsettled::Secret) => Some(RuleKind::Secret),
-            Some(Unsettled::Clock) => Some(RuleKind::Clock),
-            Some(Unsettled::RecordedTime) => Some(RuleKind::RecordedTime),
-            Some(Unsettled::Identity) => None,
-            None => (difference.kind == DifferenceKind::OrderChanged).then_some(RuleKind::Unordered),
-        }
+        // Kinds that a different value of the same kind would also satisfy are proposed only
+        // where the configuration asks for them.
+        (!kind.experimental() || config.experimental_rules.contains(&kind)).then_some(kind)
     };
     let mut found: IndexMap<String, Suggestion> = IndexMap::new();
     for scenario in scenarios.iter_mut() {
@@ -548,10 +549,22 @@ fn propose_rules(
             for difference in &mut step.differences {
                 let Some(kind) = kind_of(difference) else { continue };
                 let path = generalise(&difference.path);
-                // "Every element of this list is generated per request" would stop the whole
-                // list from being compared. A value rule is for a member.
-                if kind == RuleKind::Volatile && path.ends_with("[*]") {
+                let mut rule = Rule::new(kind, &operation, &path);
+                // Too broad to be a rule (a whole answer, every element of a list), or, for a
+                // value that varies, without a format that both observed values share: no
+                // proposal. The difference stays reported as it is.
+                if rule.check().is_err() {
                     continue;
+                }
+                if kind == RuleKind::Volatile {
+                    let (b, c) = (
+                        difference.baseline.as_ref().and_then(crate::rules::format_of),
+                        difference.candidate.as_ref().and_then(crate::rules::format_of),
+                    );
+                    match (b, c) {
+                        (Some(b), Some(c)) if b == c => rule.format = Some(b),
+                        _ => continue,
+                    }
                 }
                 let id = rule_id(kind, &operation, &path, &[]);
                 if config.refused.contains(&id) {
@@ -559,14 +572,18 @@ fn propose_rules(
                 }
                 difference.proposal = Some(id.clone());
                 let entry = found.entry(id).or_insert_with(|| {
-                    let mut rule = Rule::new(kind, &operation, &path);
                     if kind == RuleKind::Clock {
                         rule.seconds = Some(60);
                     }
                     rule.evidence = match kind {
                         RuleKind::Volatile => "The value also differs between two requests to the baseline alone.".to_string(),
                         RuleKind::Secret => "The member is named as a secret and both environments hold a value of the same type.".to_string(),
-                        RuleKind::Clock => "Both values are valid timestamps, no more than a minute apart in this run.".to_string(),
+                        RuleKind::Clock if difference.nondeterministic => {
+                            "Both values are timestamps no more than a minute apart, and the value also differs between two requests to the baseline alone: it is the time of the request.".to_string()
+                        }
+                        RuleKind::Clock => {
+                            "Both values are timestamps no more than a minute apart. The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.".to_string()
+                        }
                         RuleKind::RecordedTime => {
                             "Both values are valid timestamps in the past, on a resource that is established to be the same one under a different identifier in each environment.".to_string()
                         }
@@ -579,6 +596,7 @@ fn propose_rules(
                     Suggestion {
                         semantics: kind.semantics(&rule),
                         caution: kind.caution().to_string(),
+                        disregards: kind.disregards(&rule),
                         rule,
                         differences: 0,
                         scenarios: Vec::new(),
@@ -633,6 +651,7 @@ fn propose_rules(
                         if unresolved.len() == 1 { "1 scenario is".to_string() } else { format!("{} scenarios are", unresolved.len()) }
                     ),
                     caution: RuleKind::NaturalKey.caution().to_string(),
+                    disregards: RuleKind::NaturalKey.disregards(&rule),
                     rule,
                     differences: 0,
                     scenarios: unresolved.iter().take(50).cloned().collect(),
@@ -913,6 +932,8 @@ fn compiled_for<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: Optio
         .approved
         .iter()
         .filter(|rule| Some(&rule.operation) == operation.as_ref())
+        // A kind that is switched off has no effect, however the rule reached the configuration.
+        .filter(|rule| !rule.kind.experimental() || ctx.config.experimental_rules.contains(&rule.kind))
         .cloned()
         .collect();
     base.compile().unwrap_or_else(|_| ctx.rules.clone())

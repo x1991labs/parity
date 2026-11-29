@@ -1099,7 +1099,13 @@ async fn clocks_and_secrets_are_not_normalised_unless_a_person_says_so() {
             Outcome::Changed
         };
         assert_eq!(report.scenarios[0].outcome, expected, "{created}");
-        assert_eq!(report.suggestions.len(), unsettled, "{created}: {:?}", report.suggestions);
+        // A rule is proposed for the clock. None is proposed for the secret: a `secret` rule
+        // would accept any other secret, so that kind is off unless the configuration asks for it.
+        assert_eq!(report.suggestions.len(), unsettled - 1, "{created}: {:?}", report.suggestions);
+        assert!(report
+            .suggestions
+            .iter()
+            .all(|s| s.rule.kind == parity_engine::rules::RuleKind::Clock));
         assert_eq!(
             report.summary.normalized.clock + report.summary.normalized.secrets,
             0,
@@ -1351,10 +1357,9 @@ async fn a_list_that_varies_is_not_proposed_as_volatile_elements() {
         .iter()
         .map(|s| (s.rule.kind.as_str().to_string(), s.rule.path.clone()))
         .collect();
-    assert!(
-        proposed.contains(&("volatile".to_string(), "$.request".to_string())),
-        "{proposed:?}"
-    );
+    // `volatile` is switched off by default: nothing of that kind is proposed for the value
+    // that varies either. It stays reported as varying.
+    assert!(!proposed.iter().any(|(kind, _)| kind == "volatile"), "{proposed:?}");
     // Not the list, and not its elements: a `volatile` rule there would compare nothing in it.
     assert!(
         !proposed

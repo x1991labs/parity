@@ -965,16 +965,16 @@ function noisy({ key, deployed, broken = false, started = 0 }) {
   return createServer((req, res) => {
     requests += 1;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ name: 'billing', version: broken ? '2.0.1' : '2.0.0', uptime_ms: 1000 + requests * 37, api_key: broken ? null : key, deployed_at: deployed }));
+    res.end(JSON.stringify({ name: 'billing', version: broken ? '2.0.1' : '2.0.0', request_id: `${String(requests).padStart(8, '0')}-1111-4a6b-9c1d-000000000001`, api_key: broken ? null : key, deployed_at: deployed }));
   });
 }
 
-test('rules: differences that two environments always have are proposed, accepted by name, persisted, and counted', async () => {
+test('rules: proposed with their evidence, accepted by name, persisted, counted, and narrow', async () => {
   const b = await serve(noisy({ key: 'sk_live_baseline_0123456789abcd', deployed: '2026-11-28T10:00:00Z' }));
   const c = await serve(noisy({ key: 'sk_live_candidate_0123456789abc', deployed: '2026-11-28T10:00:20Z', started: 400 }));
   const dir = scratch({ 'calls.sh': `curl ${b}/status\n` });
   const run = (args, env) => parity(args, { cwd: dir, env });
-  const compare = () => run(['compare', '--baseline', b, '--candidate', c, '--curl', 'calls.sh']);
+  const compare = (candidate = c) => run(['compare', '--baseline', b, '--candidate', candidate, '--curl', 'calls.sh']);
 
   // Nothing is assumed: the first run is neither a pass nor a list of changes.
   let first = await compare();
@@ -982,67 +982,86 @@ test('rules: differences that two environments always have are proposed, accepte
   assert.equal(report.summary.unchanged, 0, first.stdout);
   assert.equal(report.summary.changed, 0, 'none of the three is called a change');
   assert.equal(report.scenarios[0].outcome, 'inconclusive');
-  const kinds = Object.fromEntries(report.suggestions.map((s) => [s.rule.path, s.rule.kind]));
-  assert.deepEqual(kinds, { '$.uptime_ms': 'volatile', '$.api_key': 'secret', '$.deployed_at': 'clock' }, first.stdout);
-  assert.match(first.stdout, /3 rules proposed, none applied\. Review: parity rules/);
+  // One rule is proposed: for the clock, which a fault at its own location would still trip.
+  // None for the secret or the request identifier: a rule there would accept any other
+  // secret, any other identifier, and those kinds are off unless the project asks for them.
+  assert.deepEqual(report.suggestions.map((s) => [s.rule.path, s.rule.kind]), [['$.deployed_at', 'clock']], first.stdout);
+  assert.match(first.stdout, /1 rule proposed, none applied\. Review: parity rules/);
   assert.ok(!(first.stdout + JSON.stringify(report)).includes('sk_live_baseline'), 'the secret is redacted whatever is compared');
-  const ids = Object.fromEntries(report.suggestions.map((s) => [s.rule.path, s.rule.id]));
-  const id = (path) => ids[path];
+  const clock = report.suggestions[0].rule.id;
 
-  // Each rule says its scope, what it still compares, the evidence and what it would change.
-  const shown = await run(['rules', 'show', id('$.deployed_at')]);
+  // Each rule says its scope, what it sets aside, what it still compares, the evidence and what it could hide.
+  const shown = await run(['rules', 'show', clock]);
   assert.match(shown.stdout, /scope\s+`\$\.deployed_at` in the answer to `GET \/status`/);
-  assert.match(shown.stdout, /compares\s+Both sides must have a valid RFC 3339 timestamp here, no more than 60 seconds apart/);
-  assert.match(shown.stdout, /evidence\s+Both values are valid timestamps/);
+  assert.match(shown.stdout, /sets aside\s+Two timestamps in the same format at this location that are no more than 60 seconds apart/);
+  assert.match(shown.stdout, /compares\s+Both sides must have a valid/);
+  assert.match(shown.stdout, /evidence\s+Both values are timestamps no more than a minute apart\. The baseline gives the same value every time/);
   assert.match(shown.stdout, /could hide\s+A timestamp that is wrong by less than the allowance/);
   assert.match(shown.stdout, /changes\s+1 difference in 1 scenario/);
 
   // There is no way to accept everything at once, and nothing is decided on a CI runner.
   assert.notEqual((await run(['rules', 'accept'])).code, 0);
   assert.notEqual((await run(['rules', 'accept', '--all'])).code, 0);
-  const ci = await run(['rules', 'accept', id('$.uptime_ms')], { CI: 'true' });
+  const ci = await run(['rules', 'accept', clock], { CI: 'true' });
   assert.equal(ci.code, 3);
   assert.match(ci.stderr, /not accepted, refused or removed on a CI runner/);
   assert.ok(!existsSync(path.join(dir, 'parity.rules.yaml')));
   assert.equal((await run(['rules', 'accept', 'r-00000000'])).code, 3, 'only what was proposed can be accepted');
 
-  // Two accepted by name; the third is still open and still says so.
-  const accepted = await run(['rules', 'accept', id('$.uptime_ms'), id('$.api_key')]);
+  // Accepted by name. It is applied and counted; what it does not cover stays open.
+  const accepted = await run(['rules', 'accept', clock]);
   assert.equal(accepted.code, 0, accepted.stdout + accepted.stderr);
   const rules = readFileSync(path.join(dir, 'parity.rules.yaml'), 'utf8');
   assert.match(rules, /^# Comparison rules approved for this project/);
-  assert.match(rules, /kind: volatile[\s\S]*operation: GET \/status[\s\S]*path: \$\.uptime_ms/);
+  assert.match(rules, /kind: clock[\s\S]*operation: GET \/status[\s\S]*path: \$\.deployed_at/);
   await compare();
   report = readReport(dir);
-  assert.equal(report.scenarios[0].outcome, 'inconclusive');
-  assert.equal(report.scenarios[0].reason_code, 'rule_needed');
-  assert.deepEqual(report.suggestions.map((s) => s.rule.path), ['$.deployed_at']);
+  assert.deepEqual(report.rules.map((r) => [r.kind, r.applied]), [['clock', 1]]);
+  assert.equal(report.scenarios[0].outcome, 'inconclusive', 'the secret and the request identifier are still unsettled');
+  assert.equal((report.suggestions ?? []).length, 0);
+  assert.match((await run(['rules'])).stdout, /In force \(1\)[\s\S]*decided 1 value in the last run/);
 
-  await run(['rules', 'accept', id('$.deployed_at')]);
-  const settled = await compare();
+  // A rules file that tries to cover a whole answer, or a kind that is switched off, is refused.
+  const saved = rules;
+  writeFileSync(path.join(dir, 'parity.rules.yaml'), 'version: 1\nrules:\n  - { id: r-1, kind: clock, operation: GET /status, path: "$" }\n');
+  const broad = await compare();
+  assert.equal(broad.code, 3);
+  assert.match(broad.stderr, /must name one value by its member/);
+  writeFileSync(path.join(dir, 'parity.rules.yaml'), 'version: 1\nrules:\n  - { id: r-1, kind: secret, operation: GET /status, path: "$.api_key" }\n');
+  const off = await compare();
+  assert.equal(off.code, 3);
+  assert.match(off.stderr, /`secret` rule, which is switched off/);
+  writeFileSync(path.join(dir, 'parity.rules.yaml'), saved);
+
+  // With the clock rule in force, regressions at the places it covers and beside them are seen:
+  // a deployment time three days out, a key that became null, a changed neighbour.
+  const regressed = await serve(noisy({ key: 'sk_live_candidate_0123456789abc', deployed: '2026-11-25T10:00:20Z', broken: true, started: 400 }));
+  const bad = await compare(regressed);
+  assert.equal(bad.code, 1, bad.stdout);
+  const paths = diffs(readReport(dir).scenarios[0]).filter((d) => !d.unsettled && !d.nondeterministic).map((d) => d.path).sort();
+  assert.deepEqual(paths, ['$.api_key', '$.deployed_at', '$.version']);
+
+  // A project that accepts the cost can switch the other kinds on. Then they are proposed,
+  // with what they would set aside, and a pass under them is labelled as approved, not observed.
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - curl: ./calls.sh\nexperimental_rules: [secret, volatile]\n`);
+  await run(['compare']);
+  report = readReport(dir);
+  const more = Object.fromEntries(report.suggestions.map((s) => [s.rule.kind, s.rule]));
+  assert.deepEqual(Object.keys(more).sort(), ['secret', 'volatile']);
+  assert.equal(more.volatile.format, 'uuid', 'a value that varies is only proposed with the format it keeps');
+  await run(['rules', 'accept', more.secret.id, more.volatile.id]);
+  const settled = await run(['compare']);
   report = readReport(dir);
   assert.equal(settled.code, 0, settled.stdout);
-  assert.equal(report.scenarios[0].outcome, 'unchanged');
   assert.equal(report.scenarios[0].equivalence, 'approved', 'and it is not called observed equivalence');
-  assert.deepEqual(report.rules.map((r) => r.applied), [1, 1, 1]);
   assert.match(settled.stdout, /approved rules: 3 values by 3 rules of the rules file/);
-  const listed = await run(['rules']);
-  assert.match(listed.stdout, /In force \(3\)/);
-  assert.match(listed.stdout, /decided 1 value in the last run/);
-
-  // The rules do not hide a regression at the very places they cover, or next to them.
-  const regressed = await serve(noisy({ key: 'sk_live_candidate_0123456789abc', deployed: '2026-11-28T10:00:20Z', broken: true, started: 400 }));
-  const bad = await run(['compare', '--baseline', b, '--candidate', regressed, '--curl', 'calls.sh']);
-  assert.equal(bad.code, 1, bad.stdout);
-  const paths = diffs(readReport(dir).scenarios[0]).map((d) => d.path).sort();
-  assert.deepEqual(paths, ['$.api_key', '$.version'], 'a secret that became null, and a changed neighbour');
 
   // A refusal is remembered; a rule can be taken out of force again.
-  await run(['rules', 'remove', id('$.deployed_at')]);
-  await compare();
+  await run(['rules', 'remove', clock]);
+  await run(['compare']);
   assert.equal(readReport(dir).suggestions.length, 1, 'proposed again once it is no longer in force');
-  await run(['rules', 'reject', id('$.deployed_at')]);
-  await compare();
+  await run(['rules', 'reject', clock]);
+  await run(['compare']);
   report = readReport(dir);
   assert.equal((report.suggestions ?? []).length, 0, 'a refused proposal is not made again');
   assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
