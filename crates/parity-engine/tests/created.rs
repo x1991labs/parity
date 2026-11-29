@@ -33,6 +33,13 @@ struct Shape {
     text: bool,
     /// A thing also carries a sentence that mentions its identifier.
     note: bool,
+    /// Identifiers are random, as a UUID is: no two environments ever issue the same one.
+    random: bool,
+    /// A thing also carries two other resources with identifiers of their own: its first
+    /// part and its maker, both under this number.
+    part: Option<i64>,
+    /// What a label's key is written with where the caller wrote a space, when not `-`.
+    separator: Option<char>,
     /// A regression this environment carries.
     bug: Bug,
 }
@@ -54,6 +61,10 @@ enum Bug {
     FlagKeyInCapitals,
     /// An order is attached to the customer created before the one asked for.
     OrderOfAnotherCustomer,
+    /// Publishing a thing answers with the identifier of another row.
+    PublishAnswersAnotherRow,
+    /// A comment is attributed to a user other than the one asked for.
+    CommentByAnotherUser,
 }
 
 const SAME: Shape = Shape {
@@ -61,6 +72,9 @@ const SAME: Shape = Shape {
     customers: None,
     text: false,
     note: false,
+    random: false,
+    part: None,
+    separator: None,
     bug: Bug::None,
 };
 
@@ -80,6 +94,18 @@ impl Shape {
     fn note(self) -> Self {
         Shape { note: true, ..self }
     }
+    fn random(self) -> Self {
+        Shape { random: true, ..self }
+    }
+    fn part(self, id: i64) -> Self {
+        Shape { part: Some(id), ..self }
+    }
+    fn separator(self, separator: char) -> Self {
+        Shape {
+            separator: Some(separator),
+            ..self
+        }
+    }
     fn bug(self, bug: Bug) -> Self {
         Shape { bug, ..self }
     }
@@ -92,6 +118,8 @@ struct State {
     customers: BTreeMap<String, Value>,
     orders: BTreeMap<String, Value>,
     flags: BTreeMap<String, Value>,
+    /// Every other kind of resource, by kind and identifier.
+    rows: BTreeMap<(String, String), Value>,
 }
 
 /// A fault the evaluation rig plants in the candidate's answers: a route, and what to do to
@@ -153,7 +181,13 @@ impl App {
             };
             let n = first + *issued;
             *issued += 1;
-            if shape.text {
+            if shape.random {
+                // A UUID in form: its first group is the environment's own, the second the
+                // kind of resource, the last a counter.
+                let own: u32 = if side == Side::Baseline { 0x0b5e_11e0 } else { 0x0ca4_d1d0 };
+                let kind_code: u32 = kind.bytes().map(u32::from).sum();
+                json!(format!("{own:08x}-{kind_code:04x}-4000-8000-{n:012x}"))
+            } else if shape.text {
                 json!(format!("{kind}_{n:08}"))
             } else {
                 json!(n)
@@ -179,8 +213,17 @@ impl App {
                 if shape.note {
                     stored["note"] = json!(format!("thing {} was stored", text_of(&id)));
                 }
+                if let Some(part) = shape.part {
+                    stored["parts"] = json!([{"id": part, "label": "bolt"}, {"id": 9, "label": "nut"}]);
+                    stored["maker"] = json!({"id": part, "label": "acme"});
+                }
                 state.things.insert(text_of(&id), stored.clone());
                 let mut answered = stored;
+                // The parts and the maker are shown where the thing is read, not where it is made.
+                if let Some(members) = answered.as_object_mut() {
+                    members.remove("parts");
+                    members.remove("maker");
+                }
                 if shape.bug == Bug::IdAsString {
                     answered["id"] = json!(text_of(&id));
                 }
@@ -206,6 +249,146 @@ impl App {
                     }
                     _ => none,
                 }
+            }
+            // An action on a thing, answered `201 Created` with the thing itself.
+            ("POST", ["things", id, "publish"]) => {
+                let Some(mut thing) = state.things.get(*id).cloned() else {
+                    return none;
+                };
+                thing["state"] = json!("published");
+                if shape.bug == Bug::PublishAnswersAnotherRow {
+                    thing["id"] = json!(1);
+                }
+                (201, thing)
+            }
+            ("POST", ["users"]) => {
+                let Some(name) = text("name") else { return missing("name") };
+                let id = issue(&mut state, "user");
+                let user = json!({"id": id, "name": name});
+                state.rows.insert(("user".into(), text_of(&id)), user.clone());
+                (201, user)
+            }
+            (_, ["users", id]) => {
+                let key = ("user".to_string(), id.to_string());
+                let Some(user) = state.rows.get(&key).cloned() else { return none };
+                match method {
+                    "GET" => (200, user),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            // What is held for a user: the user under a name the engine has no way to tie to
+            // users, and a number beside it.
+            ("GET", ["users", id, "card"]) => match state.rows.get(&("user".to_string(), id.to_string())) {
+                Some(user) => (200, json!({"issued_to_id": user["id"], "limit": 250})),
+                None => none,
+            },
+            ("GET", ["users", id, "badge"]) => match state.rows.get(&("user".to_string(), id.to_string())) {
+                Some(user) => (200, json!({"holder": user["id"], "level": 2})),
+                None => none,
+            },
+            ("POST", ["users", id, "posts"]) => {
+                let Some(user) = state.rows.get(&("user".to_string(), id.to_string())).cloned() else {
+                    return none;
+                };
+                let Some(title) = text("title") else { return missing("title") };
+                let post = issue(&mut state, "post");
+                (201, json!({"id": post, "title": title, "author_id": user["id"]}))
+            }
+            ("POST", ["comments"]) => {
+                let Some(asked) = body.and_then(|b| b.get("user_id")).filter(|v| v.is_string() || v.is_number()) else {
+                    return missing("user_id");
+                };
+                let Some(said) = text("text") else { return missing("text") };
+                if !state.rows.contains_key(&("user".to_string(), text_of(asked))) {
+                    return (422, json!({"error": "no such user"}));
+                }
+                let mut by = asked.clone();
+                if shape.bug == Bug::CommentByAnotherUser {
+                    // The user created just before the one asked for.
+                    let other = state
+                        .rows
+                        .iter()
+                        .rev()
+                        .find(|((kind, id), _)| kind == "user" && *id != text_of(asked))
+                        .map(|(_, user)| user["id"].clone());
+                    if let Some(other) = other {
+                        by = other;
+                    }
+                }
+                let id = issue(&mut state, "comment");
+                let comment = json!({"id": id, "text": said, "written_by": by});
+                state.rows.insert(("comment".into(), text_of(&id)), comment.clone());
+                (201, comment)
+            }
+            (_, ["comments", id]) => {
+                let key = ("comment".to_string(), id.to_string());
+                let Some(comment) = state.rows.get(&key).cloned() else {
+                    return none;
+                };
+                match method {
+                    "GET" => (200, comment),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            ("POST", ["todo-lists"]) => {
+                let Some(title) = text("title") else { return missing("title") };
+                let id = issue(&mut state, "list");
+                let list = json!({"id": id, "title": title});
+                state.rows.insert(("list".into(), text_of(&id)), list.clone());
+                (201, list)
+            }
+            (_, ["todo-lists", id]) => {
+                let key = ("list".to_string(), id.to_string());
+                let Some(list) = state.rows.get(&key).cloned() else { return none };
+                match method {
+                    "GET" => (200, list),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            ("GET", ["todo-lists", id, "summary"]) => match state.rows.get(&("list".to_string(), id.to_string())) {
+                Some(list) => (200, json!({"todoListId": list["id"], "open": 0, "done": 0})),
+                None => none,
+            },
+            // A label is kept under a key made from the one the caller chose: lower case, with
+            // the environment's own separator where the caller wrote a space.
+            ("POST", ["labels"]) => {
+                let Some(key) = text("key") else { return missing("key") };
+                let key = key.to_lowercase().replace(' ', &shape.separator.unwrap_or('-').to_string());
+                let label = json!({"key": key, "colour": text("colour").unwrap_or_default()});
+                state.rows.insert(("label".into(), key), label.clone());
+                (201, label)
+            }
+            (_, ["labels", key]) => {
+                let key = ("label".to_string(), key.to_string());
+                let Some(label) = state.rows.get(&key).cloned() else { return none };
+                match method {
+                    "GET" => (200, label),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            // An order whose identifier the application writes itself, with a link to it.
+            ("POST", ["receipts"]) => {
+                let id = issue(&mut state, "receipt");
+                (
+                    201,
+                    json!({"id": id, "status": "pending", "url": format!("/receipts/{}", text_of(&id))}),
+                )
             }
             ("POST", ["events"]) => {
                 let Some(kind) = text("kind") else { return missing("kind") };
@@ -409,6 +592,141 @@ paths:
       responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, customer_id: { type: integer }, note: { type: string } } } } } } }
 "##;
 
+/// Users, something held for each, what they post and what they comment: every answer below
+/// the user refers to it under a member that neither the request nor the kind of resource names.
+const BLOG: &str = r##"
+openapi: 3.0.3
+info: { title: Blog, version: "1" }
+paths:
+  /users:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: ada } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } } }
+  /users/{userId}:
+    parameters: [ { name: userId, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+  /users/{userId}/card:
+    parameters: [ { name: userId, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { issued_to_id: { type: string }, limit: { type: integer } } } } } } }
+  /users/{userId}/badge:
+    parameters: [ { name: userId, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { holder: { type: string }, level: { type: integer } } } } } } }
+  /users/{userId}/posts:
+    parameters: [ { name: userId, in: path, required: true, schema: { type: string } } ]
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], properties: { title: { type: string, example: hello } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { type: object, properties: { id: { type: string }, title: { type: string }, author_id: { type: string } } } } } } }
+  /comments:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [user_id, text], properties: { user_id: { type: string }, text: { type: string, example: nice } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Comment" } } } } }
+  /comments/{commentId}:
+    parameters: [ { name: commentId, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Comment" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    User: { type: object, properties: { id: { type: string }, name: { type: string } } }
+    Comment: { type: object, properties: { id: { type: string }, text: { type: string }, written_by: { type: string } } }
+"##;
+
+/// A collection whose name is two words, and a read below an item that names the item the
+/// way the collection is named.
+const LISTS: &str = r##"
+openapi: 3.0.3
+info: { title: Lists, version: "1" }
+paths:
+  /todo-lists:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], properties: { title: { type: string, example: chores } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } } }
+  /todo-lists/{listId}:
+    parameters: [ { name: listId, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+  /todo-lists/{listId}/summary:
+    parameters: [ { name: listId, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { todoListId: { type: integer }, open: { type: integer }, done: { type: integer } } } } } } }
+components:
+  schemas:
+    List: { type: object, properties: { id: { type: integer }, title: { type: string } } }
+"##;
+
+/// Things, and an action on a thing that answers `201 Created` with the thing.
+const ACTIONS: &str = r##"
+openapi: 3.0.3
+info: { title: Actions, version: "1" }
+paths:
+  /things:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: widget } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+  /things/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+  /things/{id}/publish:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    post:
+      responses: { "201": { description: published, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+components:
+  schemas:
+    Thing: { type: object, properties: { id: { type: integer }, name: { type: string }, state: { type: string } } }
+"##;
+
+/// Labels, kept under a key the application makes from the one the caller chose.
+const LABELS: &str = r##"
+openapi: 3.0.3
+info: { title: Labels, version: "1" }
+paths:
+  /labels:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [key], properties: { key: { type: string, example: New Checkout }, colour: { type: string, example: green } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Label" } } } } }
+  /labels/{key}:
+    parameters: [ { name: key, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Label" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    Label: { type: object, properties: { key: { type: string }, colour: { type: string } } }
+"##;
+
+/// Things again, described with one schema for what is sent and what is answered: the request
+/// carries an `id`, which the application disregards.
+const KEPT: &str = r##"
+openapi: 3.0.3
+info: { title: Kept, version: "1" }
+paths:
+  /things:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+  /things/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    Thing: { type: object, required: [id, name], properties: { id: { type: integer, example: 1 }, name: { type: string, example: widget } } }
+"##;
+
 // ───────────────────────────── running ─────────────────────────────
 
 /// The default configuration: nothing accepted, nothing switched off.
@@ -423,17 +741,22 @@ fn generated(document: &str) -> Vec<Scenario> {
 }
 
 async fn execute(scenarios: &[Scenario], app: &Arc<App>) -> Value {
-    let report: Report = run(
-        &config(),
-        scenarios,
-        app,
-        &RunOptions::default(),
-        &CancellationToken::new(),
-        &|_| {},
-    )
-    .await
-    .unwrap();
+    execute_with(&config(), scenarios, app).await
+}
+
+async fn execute_with(config: &Config, scenarios: &[Scenario], app: &Arc<App>) -> Value {
+    let report: Report = run(config, scenarios, app, &RunOptions::default(), &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap();
     serde_json::to_value(&report).unwrap()
+}
+
+/// The default configuration with `more` added to it.
+fn config_with(more: &str) -> Config {
+    let raw = format!(
+        "version: 1\nenvironments:\n  baseline: {{ url: \"http://127.0.0.1:1\" }}\n  candidate: {{ url: \"http://127.0.0.1:2\" }}\n{more}"
+    );
+    Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
 }
 
 fn scenarios(report: &Value) -> &Vec<Value> {
@@ -449,17 +772,14 @@ fn named<'a>(report: &'a Value, name: &str) -> &'a Value {
     })
 }
 
-/// The scenarios that sent `route` (`POST /things`; `PUT /things/*` for any item).
+/// The scenarios that sent `route` (`POST /things`; `PUT /things/*` for any item, `*` being
+/// any one segment).
 fn made<'a>(report: &'a Value, route: &str) -> Vec<&'a Value> {
     let (method, pattern) = route.split_once(' ').unwrap();
     let matches = |url: &str| {
         let path = url::Url::parse(url).map(|u| u.path().to_string()).unwrap_or_default();
-        match pattern.strip_suffix("/*") {
-            Some(prefix) => path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/') && !rest[1..].contains('/')),
-            None => path == pattern,
-        }
+        let (wanted, sent): (Vec<&str>, Vec<&str>) = (pattern.split('/').collect(), path.split('/').collect());
+        wanted.len() == sent.len() && wanted.iter().zip(&sent).all(|(w, s)| *w == "*" && !s.is_empty() || w == s)
     };
     scenarios(report)
         .iter()
@@ -1193,4 +1513,271 @@ async fn correlate_false_still_compares_the_captured_value() {
         "{:?}",
         differences(only)
     );
+}
+
+// ───────────────────────────── F01: references to what was created ─────────────────────────────
+
+fn another_author(answer: &mut Value) {
+    answer["written_by"] = json!("0ca4d1d0-0000-4000-8000-00000000beef");
+}
+fn author_with_a_letter_more(answer: &mut Value) {
+    answer["written_by"] = json!(format!("{}x", text_of(&answer["written_by"])));
+}
+fn author_as_a_number(answer: &mut Value) {
+    answer["written_by"] = json!(0);
+}
+
+/// F01 — what must still hold, found broken by the verification of the first repair: the
+/// same code on both sides, in an application that issues random identifiers. A later answer
+/// refers to the resource the scenario created under a member that is neither the one the
+/// request sent it in nor named for its kind (`written_by`, `issued_to_id`, `holder`,
+/// `author_id` for a user). Each environment answers with the identifier it issued, and an
+/// identifier of that form names one thing wherever it stands: it is the same resource, not a
+/// change, and a different identifier at the same member is still found.
+#[tokio::test]
+async fn a_reference_under_any_member_is_the_created_resource_where_identifiers_are_random() {
+    let app = App::new(SAME.random(), SAME.random());
+    let report = execute(&generated(BLOG), &app).await;
+    for scenario in scenarios(&report) {
+        assert_ne!(scenario["outcome"], "changed", "{}", summary(&[scenario]));
+    }
+    for name in [
+        "POST /comments · valid request",
+        "GET /comments/{commentId} · valid request",
+        "GET /users/{userId}/card · valid request",
+        "GET /users/{userId}/badge · valid request",
+    ] {
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "unchanged", "{}", summary(&[scenario]));
+        assert_eq!(scenario["equivalence"], "verified", "{name}");
+    }
+    // The post has no address to be read back at, so its own identifier stays unsettled; its
+    // author is the user this scenario created, and is no difference at all.
+    let post = named(&report, "POST /users/{userId}/posts · valid request");
+    assert_eq!(differences(post), ["request value_changed $.id (unsettled)"]);
+
+    // A reference to another resource is still found: the candidate attributes the comment
+    // to the user created before the one the request named.
+    let app = App::new(SAME.random(), SAME.random().bug(Bug::CommentByAnotherUser));
+    for side in [Side::Baseline, Side::Candidate] {
+        app.answer(side, "POST", "/users", Some(&json!({"name": "earlier"})));
+    }
+    let report = execute(&generated(BLOG), &app).await;
+    for name in ["POST /comments · valid request", "GET /comments/{commentId} · valid request"] {
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "changed", "{}", summary(&[scenario]));
+        assert!(
+            differences(scenario).iter().any(|d| d.ends_with("value_changed $.written_by")),
+            "{:?}",
+            differences(scenario)
+        );
+    }
+
+    // And so are the rig's faults at the reference itself.
+    for plant in [another_author as fn(&mut Value), author_with_a_letter_more, author_as_a_number] {
+        let app = App::faulted(SAME.random(), SAME.random(), ("POST /comments", plant));
+        let report = execute(&generated(BLOG), &app).await;
+        let involved = made(&report, "POST /comments");
+        assert_eq!(verdict(&involved), "detected", "{}", summary(&involved));
+    }
+}
+
+/// F01 — a member named for the kind of resource refers to it however the two words of the
+/// kind are joined: `todoListId` for what `POST /todo-lists` creates, between environments
+/// that number independently.
+#[tokio::test]
+async fn a_member_named_for_a_kind_of_two_words_refers_to_it() {
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&generated(LISTS), &app).await;
+    let read = named(&report, "GET /todo-lists/{listId}/summary · valid request");
+    assert_eq!(outcome(read), "unchanged", "{}", summary(&[read]));
+    assert_eq!(read["equivalence"], "verified");
+}
+
+/// F01 — where the identifiers are numbers, a number names a resource only relative to a
+/// kind. The same answers as above, between environments that number independently: each
+/// environment answers with exactly the identifier its request carried, under a member
+/// nothing ties to users (`issued_to_id`, `holder`, `written_by`). That is a reference to
+/// the created user, or two unrelated rows with the same numbers: neither equal nor a
+/// change, and the scenario says so.
+#[tokio::test]
+async fn a_numbered_reference_nothing_ties_to_the_created_resource_is_unsettled_and_says_so() {
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&generated(BLOG), &app).await;
+    for scenario in scenarios(&report) {
+        assert_ne!(scenario["outcome"], "changed", "{}", summary(&[scenario]));
+    }
+    for (name, step, member) in [
+        ("GET /users/{userId}/card · valid request", 1, "issued_to_id"),
+        ("GET /users/{userId}/badge · valid request", 1, "holder"),
+        ("GET /comments/{commentId} · valid request", 2, "written_by"),
+    ] {
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "inconclusive:identity_unresolved", "{}", summary(&[scenario]));
+        assert_eq!(
+            differences(scenario),
+            [format!("request value_changed $.{member} (unsettled)")],
+            "{name}"
+        );
+        let reason = scenario["reason"].as_str().unwrap();
+        assert!(reason.contains("created") && reason.contains(&format!("$.{member}")), "{reason}");
+        assert!(reason.contains("nothing ties"), "{reason}");
+        let message = scenario["steps"][step]["differences"][0]["message"].as_str().unwrap();
+        assert!(message.contains("this scenario created"), "{message}");
+    }
+}
+
+/// F01 — a created pair is not applied to another resource's identifier inside the answer.
+/// Things are numbered from 3 and from 4. The thing that is read back carries a part and a
+/// maker, each with an identifier of its own: 3 in the baseline and, by a fault, 4 in the
+/// candidate, which are exactly the two identifiers of the thing. Those are not the thing's
+/// identifier, and are not settled by it.
+#[tokio::test]
+async fn another_resources_identifier_inside_the_answer_is_not_the_created_one() {
+    let only: Vec<Scenario> = generated(DESCRIPTION)
+        .into_iter()
+        .filter(|s| s.name == "POST /things · valid request")
+        .collect();
+    // Without the fault: the thing is 3 and 4, its part and maker are 3 in both.
+    let app = App::new(SAME.first(3).part(3), SAME.first(4).part(3));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "verified");
+
+    let app = App::new(SAME.first(3).part(3), SAME.first(4).part(4));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_thing_id"], 3);
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["created_thing_id"], 4);
+    assert_ne!(valid["outcome"], "unchanged", "{}", summary(&[valid]));
+    assert_eq!(
+        differences(valid),
+        [
+            "read-back value_changed $.parts[0].id (unsettled)",
+            "read-back value_changed $.maker.id (unsettled)"
+        ]
+    );
+    assert_eq!(outcome(valid), "inconclusive:identity_unresolved");
+    let reason = valid["reason"].as_str().unwrap();
+    assert!(reason.contains("nothing ties"), "{reason}");
+}
+
+/// F71 — identity the user stated is decision D1's third class, and an automatic reading of a
+/// lone `201 Created` does not come before it. A single request creates a receipt; the user
+/// has stated which two identifiers are the same receipt. The stated pair settles it, and a
+/// candidate that answers with another identifier than the stated one has changed.
+#[tokio::test]
+async fn identity_the_user_stated_comes_before_a_lone_create() {
+    let calls = parse_requests(
+        "requests:\n  - name: create a receipt\n    method: POST\n    path: /receipts\n    body: { total: 12 }\n",
+        Path::new("calls.yaml"),
+        "calls.yaml",
+    )
+    .unwrap();
+    let stated =
+        config_with("identity:\n  map:\n    - { name: first receipt, baseline: \"receipt_00000100\", candidate: \"receipt_00000500\" }\n");
+
+    // Nothing stated: each environment issued its own, nothing confirms either, and the link
+    // to the receipt is as unsettled as its identifier.
+    let app = App::new(SAME.text(), SAME.first(500).text());
+    let report = execute(&calls, &app).await;
+    let only = &scenarios(&report)[0];
+    assert_eq!(outcome(only), "inconclusive:identity_unresolved", "{}", summary(&[only]));
+    assert_eq!(
+        differences(only),
+        ["request value_changed $.id (unsettled)", "request value_changed $.url (unsettled)"]
+    );
+
+    // The pair is stated: verified correspondence, counted as stated identity.
+    let app = App::new(SAME.text(), SAME.first(500).text());
+    let report = execute_with(&stated, &calls, &app).await;
+    let only = &scenarios(&report)[0];
+    assert_eq!(outcome(only), "unchanged", "{}", summary(&[only]));
+    assert_eq!(only["equivalence"], "verified");
+    assert!(
+        only["steps"][0]["normalized"]["identity"].as_u64().unwrap_or(0) > 0,
+        "{}",
+        only["steps"][0]
+    );
+    assert!(only["steps"][0]["normalized"]["created"].is_null(), "{}", only["steps"][0]);
+
+    // The candidate answers with an identifier the stated pair contradicts: a change.
+    let app = App::new(SAME.text(), SAME.first(900).text());
+    let report = execute_with(&stated, &calls, &app).await;
+    let only = &scenarios(&report)[0];
+    assert_eq!(outcome(only), "changed", "{}", summary(&[only]));
+    assert!(
+        differences(only).contains(&"request value_changed $.id".to_string()),
+        "{:?}",
+        differences(only)
+    );
+}
+
+/// F71 — the reading of a lone `201 Created` is that each environment issued an identifier of
+/// its own. An environment that answers with the identifier its request was addressed with
+/// issued nothing: an action on a thing the scenario created, answered 201 by both, where the
+/// candidate answers with another row's identifier, is a change, between identical copies and
+/// between independently numbered ones.
+#[tokio::test]
+async fn an_action_answered_201_under_another_rows_identifier_is_a_change() {
+    let name = "POST /things/{id}/publish · valid request";
+    for candidate in [SAME, SAME.first(500)] {
+        let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
+        let report = execute(&generated(ACTIONS), &app).await;
+        let publish = named(&report, name);
+        assert_eq!(
+            outcome(publish),
+            "changed",
+            "candidate numbering from {}: {}",
+            candidate.first,
+            summary(&[publish])
+        );
+        assert_eq!(differences(publish), ["request value_changed $.id"]);
+        assert_eq!(verdict(&made(&report, "POST /things/*/publish")), "detected");
+    }
+    // Without the regression, identical copies are unchanged; and where the two number
+    // independently the action's answer is not called a change.
+    let app = App::new(SAME, SAME);
+    let report = execute(&generated(ACTIONS), &app).await;
+    assert_eq!(outcome(named(&report, name)), "unchanged");
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&generated(ACTIONS), &app).await;
+    assert_ne!(named(&report, name)["outcome"], "changed", "{}", summary(&[named(&report, name)]));
+}
+
+/// F01 — a key the caller chose is the caller's however each environment writes it. Both
+/// make `New Checkout` into a key of their own, the baseline with a hyphen and the candidate
+/// with an underscore: neither answers exactly what it was sent, both answer what was sent
+/// give or take its capitals and separators, and the two are compared, not paired. An
+/// identifier the application issues whatever the request carried is still a created one.
+#[tokio::test]
+async fn a_key_both_environments_derive_from_what_was_sent_is_compared_not_paired() {
+    let app = App::new(SAME, SAME.separator('_'));
+    let report = execute(&generated(LABELS), &app).await;
+    let valid = named(&report, "POST /labels · valid request");
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_label_id"], "new-checkout");
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["created_label_id"], "new_checkout");
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+    assert!(
+        differences(valid).contains(&"request value_changed $.key".to_string()),
+        "{:?}",
+        differences(valid)
+    );
+
+    // The same derivation in both: nothing differs, nothing is paired.
+    let app = App::new(SAME, SAME);
+    let report = execute(&generated(LABELS), &app).await;
+    let valid = named(&report, "POST /labels · valid request");
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "observed");
+
+    // The request carries an `id` the application disregards: what comes back is issued by
+    // each environment, and is the created identifier.
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&generated(KEPT), &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(valid["steps"][0]["baseline"]["request"]["body"]["id"], 1);
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "verified");
 }

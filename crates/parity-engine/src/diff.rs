@@ -210,9 +210,11 @@ impl Observed {
 /// or by position. That is what the documentation promises a workflow's author.
 ///
 /// **Created by a request.** The identifier a request created in each environment was paired
-/// by nobody's declaration. It is honoured only where that resource's identifier is expected
-/// (see [`Created`]), and it counts as equal only once a later request of the scenario has
+/// by nobody's declaration. It is honoured only where that resource's identifier is known to
+/// be (see [`Created`]), and it counts as equal only once a later request of the scenario has
 /// been answered by both environments under it. Until then it is neither equal nor a change.
+/// Where the two identifiers stand at a member that nothing ties to the created resource they
+/// are neither either: a reference to it cannot be told from a coincidence there.
 ///
 /// Either way a pair is two values of the same JSON type, a string or a number: an identifier
 /// that changes type has changed, and nothing else is an identifier.
@@ -231,6 +233,9 @@ pub struct Correlation {
     /// and how its request is built from the scenario's variables.
     step: usize,
     uses: Uses,
+    /// Members the scenario has sent a value of its own in, in any request so far. What an
+    /// answer holds there is an attribute the caller set, and is never read as a reference.
+    stated: Vec<String>,
     /// Where a comparison that is reported met a created identifier nothing had confirmed
     /// yet, with that identifier's number.
     met: std::sync::Mutex<Vec<(usize, Met)>>,
@@ -239,14 +244,15 @@ pub struct Correlation {
 /// How the request of a step is built from the scenario's variables.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Uses {
-    /// Variables that are a whole segment of the address: `/orders/{{order_id}}/items`.
-    pub addressed: Vec<String>,
     /// The variable that is the last segment of the address, when one is: the request is
     /// addressed to that resource itself (`/orders/{{order_id}}`).
     pub target: Option<String>,
     /// Members of the body, and query parameters, that hold exactly one variable, as
     /// `(member, variable)`: `customer_id: "{{customer_id}}"`.
     pub sent: Vec<(String, String)>,
+    /// Members of the body, and query parameters, that hold a value of the scenario's own:
+    /// `quantity: 3`.
+    pub stated: Vec<String>,
     /// Every variable the address, the query or the body is built from.
     pub all: Vec<String>,
 }
@@ -256,23 +262,42 @@ pub struct Uses {
 /// It is the same thing in both environments, and not a difference, in these places only:
 ///
 /// * where the creating answer holds it;
-/// * in the answer to a later request built from it (directly, or from a resource that was
-///   itself created from it):
-///   * at the same member, when the request is addressed to the created resource
-///     (`GET /orders/{{order_id}}` answers with the order's own `id`);
+/// * in the creating answer, and in the answer to a later request built from it (directly, or
+///   from a resource that was itself created from it):
+///   * when the request is addressed to the created resource (`GET /orders/{{order_id}}`), at
+///     the answer's own identifier: the same member of the answer, or of the resource inside
+///     an envelope (`{"data": {"id": …}}`), and never of something nested in a resource that
+///     has an identifier of its own (`maker.id`, `parts[0].id`);
 ///   * at a member the scenario sent it in (`customer_id` in a request body), and at a member
-///     named for the kind of resource by the convention the generated chain rests on
-///     (`customer_id`, `customerId`, `customer`, `customer.id`);
+///     named for the kind of resource (`customer_id`, `customerId`, `customer`,
+///     `customer.id`; `todoListId` for what `/todo-lists` holds);
+///   * at any member, when the two identifiers are of a form that names one thing whatever
+///     holds it (a UUID and the like, see [`unmistakable`]): an environment that answers with
+///     the identifier it issued refers to what was created there, and cannot do so by
+///     coincidence;
 /// * inside the address of the created resource (`/orders/17` against `/orders/23`).
 ///
-/// Anywhere else the two values are compared as any two values: a quantity of 3 against 4 is
-/// a change whether or not the scenario created rows 3 and 4.
+/// Anywhere else in those answers, exactly these two identifiers at a member that could hold
+/// an identifier are a reference to the created resource or two unrelated values that happen
+/// to match, and nothing says which: that is neither equal nor a change
+/// ([`Open::Reference`]). A string could be one anywhere. A number could be one under a
+/// member named as an identifier; and, in the answer to a later request built from the
+/// identifier, under a member of any name. Never where the scenario itself has sent a value
+/// of its own under that member: what comes back there is the scenario's value or a change
+/// to it, so a size of 3 that was asked for and is stored as 4 is a change whether or not the
+/// scenario created rows 3 and 4. And a number under any other member of the creating answer
+/// is compared as a number.
 ///
 /// It is also what each environment is held to. A request addressed to the created resource
 /// that one environment answers under the identifier it was asked for, and the other under a
 /// different one, is a change in the one that contradicts itself, whatever else is known about
 /// the two environments' identifiers. (For that the identifier is kept even when both
 /// environments issued the same one.)
+///
+/// One with no variable is the reading of a lone `201 Created`: each environment issued an
+/// identifier that no later request can confirm. It settles nothing and is consulted last
+/// ([`Correlation::open_at`]), where a difference would otherwise be an unexplained change:
+/// after whatever the configuration states about the two identifiers.
 #[derive(Debug, Clone)]
 struct Created {
     /// Its number among the identifiers this scenario created.
@@ -283,7 +308,8 @@ struct Created {
     candidate: Value,
     /// Where the creating answer holds it.
     pointer: Vec<PathElem>,
-    /// The kind of resource (`customer`), when the scenario's source names one.
+    /// The kind of resource (`customer`), when the scenario's source names one, without its
+    /// capitals and separators.
     kind: Option<String>,
     /// The address of the created resource in each environment.
     address: Option<(String, String)>,
@@ -292,8 +318,6 @@ struct Created {
     /// The request of the step being compared is built from it, directly or through a
     /// resource created from it.
     in_use: bool,
-    /// The address of the request of the step being compared has it as a segment.
-    addressed: bool,
     /// The request of the step being compared is addressed to the created resource itself.
     target: bool,
     /// Members the scenario has sent it in.
@@ -319,6 +343,19 @@ pub struct Met {
     pub path: String,
     /// Whether the identifier has been confirmed since.
     pub confirmed: bool,
+    /// The two identifiers stand at a member nothing ties to the created resource. No
+    /// confirmation settles that.
+    pub reference: bool,
+}
+
+/// What a difference that nothing else explains has to do with an identifier this scenario
+/// created. Either way it is neither equal nor a change.
+#[derive(Debug, Clone, Copy)]
+enum Open {
+    /// The identifier a lone request created, or its address: nothing can confirm it.
+    Unconfirmed(Held),
+    /// Exactly the two created identifiers, at a member nothing ties to the created resource.
+    Reference(Held),
 }
 
 /// An identifier is a string or a number, and a pair is two of the same type.
@@ -329,18 +366,34 @@ fn pairable(baseline: &Value, candidate: &Value) -> bool {
     )
 }
 
-fn folded(name: &str) -> String {
-    name.to_ascii_lowercase().replace('-', "_")
+/// Whether two values are identifiers of a form that names one thing whatever member holds
+/// it: both a UUID, both a ULID, both an object identifier, both a long prefixed token. A row
+/// number names a resource only relative to a kind of resource, and can be met by coincidence
+/// (a quantity, a row of another table); one of these cannot.
+fn unmistakable(baseline: &Value, candidate: &Value) -> bool {
+    match (baseline, candidate) {
+        (Value::String(b), Value::String(c)) => {
+            let shape = crate::identity::shape(b);
+            shape.is_some() && shape == crate::identity::shape(c)
+        }
+        _ => false,
+    }
 }
 
-/// Whether a member is named as a reference to a resource of `kind`: `customer_id`,
-/// `customerId`, `customerID`.
+/// A name without its capitals and separators: `todoList`, `todo_list` and `todo-list` are
+/// one name.
+fn squashed(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a member is named as a reference to a resource of `kind` (already squashed):
+/// `customer_id`, `customerId`, `customerID`; `todoListId` for a `todo_list`.
 fn refers_to(member: &str, kind: &str) -> bool {
     member
         .strip_suffix("_id")
         .or_else(|| member.strip_suffix("Id"))
         .or_else(|| member.strip_suffix("ID"))
-        .is_some_and(|head| !head.is_empty() && folded(head) == kind)
+        .is_some_and(|head| !head.is_empty() && squashed(head) == kind)
 }
 
 /// `text` with every whole occurrence of the address `from` replaced by `to`, or `None` when
@@ -376,29 +429,75 @@ impl Created {
         }
     }
 
-    /// Whether this resource's identifier is expected at `path` of an answer of step `step`.
-    fn expected_at(&self, step: usize, path: &[PathElem]) -> bool {
+    /// Whether the answers of step `step` are ones that may hold this identifier: the answer
+    /// of the request that created it, and of a later request built from it.
+    fn reached(&self, step: usize) -> bool {
+        step == self.step || self.in_use
+    }
+
+    /// Whether `path` is where the answer to a request for this resource holds the resource's
+    /// own identifier: where the creating answer held it, or the same member of the resource
+    /// inside an envelope. An envelope is reached member by member, never through a list, and
+    /// holds no such member itself: below an object that has one, the same member belongs to
+    /// something else.
+    fn own_at(&self, path: &[PathElem], root: (&Value, &Value)) -> bool {
+        if path == self.pointer.as_slice() {
+            return true;
+        }
+        let (Some(PathElem::Key(own)), Some((PathElem::Key(member), above))) = (self.pointer.last(), path.split_last()) else {
+            return false;
+        };
+        if member != own {
+            return false;
+        }
+        let (mut baseline, mut candidate) = root;
+        for elem in above {
+            let PathElem::Key(key) = elem else { return false };
+            if baseline.get(own.as_str()).is_some() || candidate.get(own.as_str()).is_some() {
+                return false;
+            }
+            match (baseline.get(key.as_str()), candidate.get(key.as_str())) {
+                (Some(b), Some(c)) => (baseline, candidate) = (b, c),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Whether `path` of an answer of step `step`, in the two documents `root`, is a place
+    /// known to hold this resource's identifier.
+    fn known_at(&self, step: usize, path: &[PathElem], root: (&Value, &Value)) -> bool {
+        if step == self.step && path == self.pointer.as_slice() {
+            return true;
+        }
+        if !self.reached(step) {
+            return false;
+        }
         let mut keys = path.iter().rev().filter_map(|elem| match elem {
             PathElem::Key(key) => Some(key.as_str()),
             PathElem::Index(_) => None,
         });
         let Some(member) = keys.next() else { return false };
         let parent = keys.next();
-        if step == self.step && path == self.pointer.as_slice() {
-            return true;
-        }
-        if step != self.step && !self.in_use {
-            return false;
-        }
-        let own = matches!(self.pointer.last(), Some(PathElem::Key(key)) if key == member);
-        if own && self.addressed {
+        if self.target && self.own_at(path, root) {
             return true;
         }
         if self.names.iter().any(|name| name == member) {
             return true;
         }
+        let own = matches!(self.pointer.last(), Some(PathElem::Key(key)) if key == member);
         self.kind.as_deref().is_some_and(|kind| {
-            refers_to(member, kind) || folded(member) == kind || (own && parent.is_some_and(|parent| folded(parent) == kind))
+            refers_to(member, kind) || squashed(member) == kind || (own && parent.is_some_and(|parent| squashed(parent) == kind))
+        })
+    }
+
+    /// Whether two texts are one text but for the address of this resource in each
+    /// environment; `moved` is the baseline's text behind the candidate's own address.
+    fn readdresses(&self, baseline: &str, candidate: &str, moved: Option<&str>) -> bool {
+        self.address.as_ref().is_some_and(|(from, to)| {
+            std::iter::once(baseline)
+                .chain(moved)
+                .any(|text| readdressed(text, from, to).as_deref() == Some(candidate))
         })
     }
 }
@@ -460,11 +559,10 @@ impl Correlation {
             baseline: baseline.clone(),
             candidate: candidate.clone(),
             pointer,
-            kind: kind.map(folded),
+            kind: kind.map(squashed),
             address: address.filter(|(b, c)| b != c),
             step: self.step,
             in_use: false,
-            addressed: false,
             target: false,
             names: Vec::new(),
             confirmed: false,
@@ -480,12 +578,16 @@ impl Correlation {
         for pair in &mut self.created {
             let named = !pair.name.is_empty();
             pair.in_use = named && reach.contains(&pair.name);
-            pair.addressed = named && uses.addressed.contains(&pair.name);
             pair.target = named && uses.target.as_ref() == Some(&pair.name);
             for (member, variable) in &uses.sent {
                 if named && *variable == pair.name && !pair.names.contains(member) {
                     pair.names.push(member.clone());
                 }
+            }
+        }
+        for member in &uses.stated {
+            if !self.stated.contains(member) {
+                self.stated.push(member.clone());
             }
         }
         self.uses = uses;
@@ -542,12 +644,14 @@ impl Correlation {
         self.strings.is_empty() && self.others.is_empty() && self.created.is_empty()
     }
 
-    /// The created identifier that `baseline` and `candidate` are, when `path` is a place
-    /// where it is expected.
-    fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Held> {
+    /// The created identifier that `baseline` and `candidate` are, when `path` (of the answers
+    /// `root`) is a place known to hold it, or when the two are of a form that names one
+    /// thing wherever it stands.
+    fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, root: (&Value, &Value)) -> Option<Held> {
         self.created
             .iter()
-            .find(|pair| pair.baseline == *baseline && pair.candidate == *candidate && pair.expected_at(self.step, path))
+            .filter(|pair| !pair.name.is_empty() && pair.baseline == *baseline && pair.candidate == *candidate)
+            .find(|pair| pair.known_at(self.step, path, root) || (pair.reached(self.step) && unmistakable(baseline, candidate)))
             .map(Created::held)
     }
 
@@ -569,24 +673,72 @@ impl Correlation {
     /// The created resource whose address makes two texts the same text: `/orders/17/items`
     /// against `/orders/23/items`, also behind each environment's own address.
     fn created_in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
-        if baseline == candidate || self.created.iter().all(|pair| pair.address.is_none()) {
+        self.in_address(baseline, candidate, rules, false)
+    }
+
+    /// The same for what a lone request created, in its own answer: consulted last, like
+    /// everything about it.
+    fn lone_in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
+        self.in_address(baseline, candidate, rules, true)
+    }
+
+    fn in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison, lone: bool) -> Option<Held> {
+        let among = |pair: &&Created| pair.name.is_empty() == lone && (!lone || pair.step == self.step);
+        if baseline == candidate || self.created.iter().filter(among).all(|pair| pair.address.is_none()) {
             return None;
         }
         let moved = rules.in_candidate_terms(baseline);
         self.created
             .iter()
-            .find(|pair| {
-                pair.address.as_ref().is_some_and(|(from, to)| {
-                    std::iter::once(baseline)
-                        .chain(moved.as_deref())
-                        .any(|text| readdressed(text, from, to).as_deref() == Some(candidate))
-                })
-            })
+            .filter(among)
+            .find(|pair| pair.readdresses(baseline, candidate, moved.as_deref()))
             .map(Created::held)
     }
 
-    /// Notes that a reported comparison left the created identifier `held` unsettled at `path`.
-    fn note(&self, held: Held, location: Location, path: String) {
+    /// What a difference that nothing else explains has to do with an identifier this scenario
+    /// created. `named` says the member at `path` is named as holding an identifier.
+    ///
+    /// * The identifier a lone request created, in that request's own answer: where it was
+    ///   found, wherever else exactly those two stand, and inside the created resource's
+    ///   address.
+    /// * Exactly the two identifiers a request created, in its own answer or in the answer to
+    ///   a later request built from them, at a member that could hold an identifier (see
+    ///   [`Created`]) and that nothing ties to the created resource.
+    fn open_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, named: bool, rules: &CompiledComparison) -> Option<Open> {
+        let could_be_one = baseline.is_string() || named;
+        // Where the scenario has sent a value of its own, what comes back is that value or a
+        // change to it, never a reference. A number under a member not named as an identifier
+        // could be a reference only in the answer to a request built from the identifier.
+        let member = path.iter().rev().find_map(|elem| match elem {
+            PathElem::Key(key) => Some(key),
+            PathElem::Index(_) => None,
+        });
+        let unstated = member.is_some_and(|member| !self.stated.contains(member));
+        let moved = match baseline {
+            Value::String(text) => rules.in_candidate_terms(text),
+            _ => None,
+        };
+        self.created.iter().find_map(|pair| {
+            let exactly = pair.baseline == *baseline && pair.candidate == *candidate && pair.baseline != pair.candidate;
+            if !pair.name.is_empty() {
+                let here = if could_be_one { pair.reached(self.step) } else { pair.in_use };
+                return (exactly && here && unstated).then(|| Open::Reference(pair.held()));
+            }
+            if pair.step != self.step {
+                return None;
+            }
+            let in_address = match (baseline, candidate) {
+                (Value::String(b), Value::String(c)) => pair.readdresses(b, c, moved.as_deref()),
+                _ => false,
+            };
+            ((exactly && (could_be_one || path == pair.pointer.as_slice())) || in_address).then(|| Open::Unconfirmed(pair.held()))
+        })
+    }
+
+    /// Notes that a reported comparison left the created identifier `held` unsettled at
+    /// `path`: waiting for a confirmation, or (`reference`) at a member nothing ties to the
+    /// created resource.
+    fn note(&self, held: Held, location: Location, path: String, reference: bool) {
         if let Ok(mut met) = self.met.lock() {
             met.push((
                 held.id,
@@ -595,6 +747,7 @@ impl Correlation {
                     location,
                     path,
                     confirmed: false,
+                    reference,
                 },
             ));
         }
@@ -834,11 +987,20 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
                 }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.created_in_address(b, c, rules).is_some() => {
-                created_address(corr, rules, Location::Header, name, b, c, out);
+                if let Some(held) = corr.created_in_address(b, c, rules) {
+                    created_address(corr, held, Location::Header, name, b, c, out);
+                }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) => tally(|t| t.address += 1),
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && identity_judgement(rules, b, c, false, true) == Judgement::Same => {
                 tally(|t| t.identity += 1)
+            }
+            // Last, and only where nothing else explains the difference: the address of what
+            // a lone request created.
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.lone_in_address(b, c, rules).is_some() => {
+                if let Some(held) = corr.lone_in_address(b, c, rules) {
+                    created_address(corr, held, Location::Header, name, b, c, out);
+                }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
                 DifferenceKind::HeaderChanged,
@@ -872,25 +1034,22 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
 /// What is said of a created identifier that no later request has confirmed.
 const UNCONFIRMED: &str = "No later request of the scenario was answered by both environments under these identifiers, so nothing confirms that each one names what was created.";
 
-/// Two texts (a header, a text body) that differ only by the address of a resource this
-/// scenario created. Returns `false` when they are not that. Otherwise they are the same
-/// address once the created identifier is confirmed, and until then the difference is
-/// reported as unsettled: neither equal nor a change.
+/// Two texts (a header, a text body) that differ only by the address of the resource `held`,
+/// which this scenario created. They are the same address once the created identifier is
+/// confirmed, and until then the difference is reported as unsettled: neither equal nor a
+/// change.
 fn created_address(
     corr: &Correlation,
-    rules: &CompiledComparison,
+    held: Held,
     location: Location,
     path: &str,
     baseline: &str,
     candidate: &str,
     out: &mut Vec<Difference>,
-) -> bool {
-    let Some(held) = corr.created_in_address(baseline, candidate, rules) else {
-        return false;
-    };
+) {
     if held.confirmed {
         tally(|t| t.created += 1);
-        return true;
+        return;
     }
     let (kind, what) = match location {
         Location::Header => (DifferenceKind::HeaderChanged, format!("Header `{path}`")),
@@ -912,9 +1071,8 @@ fn created_address(
     difference.unresolved_identity = true;
     out.push(difference);
     if tallying() {
-        corr.note(held, location, path.to_string());
+        corr.note(held, location, path.to_string(), false);
     }
-    true
 }
 
 fn compare_bodies(
@@ -934,6 +1092,7 @@ fn compare_bodies(
             let mut walker = Walker {
                 rules,
                 corr,
+                root: (b, c),
                 probe: false,
                 separate: 0,
                 unsettled: 0,
@@ -957,11 +1116,15 @@ fn compare_bodies(
             }
         }
         (Text(b), Text(c)) => {
-            if !corr.strings_equal(b, c) && created_address(corr, rules, Location::Body, "$", b, c, out) {
+            if corr.strings_equal(b, c) {
+            } else if let Some(held) = corr.created_in_address(b, c, rules) {
                 // The address of a resource this scenario created.
-            } else if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) {
+                created_address(corr, held, Location::Body, "$", b, c, out);
+            } else if rules.same_but_for_address(b, c) {
                 tally(|t| t.address += 1);
-            } else if !corr.strings_equal(b, c) {
+            } else if let Some(held) = corr.lone_in_address(b, c, rules) {
+                created_address(corr, held, Location::Body, "$", b, c, out);
+            } else {
                 let at = first_difference(b, c);
                 out.push(Difference::new(
                     DifferenceKind::BodyChanged,
@@ -1037,6 +1200,7 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
     let mut walker = Walker {
         rules,
         corr,
+        root: (baseline, candidate),
         probe: false,
         separate: 0,
         unsettled: 0,
@@ -1051,6 +1215,9 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
 struct Walker<'a> {
     rules: &'a CompiledComparison,
     corr: &'a Correlation,
+    /// The two documents being compared, whole: where a value stands in its answer is part
+    /// of what it is.
+    root: (&'a Value, &'a Value),
     /// Probe mode stops at the first difference (used for equality tests).
     probe: bool,
     /// How many enclosing objects are one resource under a different identifier on each side.
@@ -1085,6 +1252,7 @@ impl Walker<'_> {
         let mut probe = Walker {
             rules: self.rules,
             corr: self.corr,
+            root: self.root,
             probe: true,
             separate: self.separate,
             unsettled: self.unsettled,
@@ -1173,7 +1341,7 @@ impl Walker<'_> {
                     }
                 } else if let Some(held) = self
                     .corr
-                    .created_at(path, b, c)
+                    .created_at(path, b, c, self.root)
                     .or_else(|| self.corr.created_in_address(x, y, self.rules))
                 {
                     self.held(held, path, b, c);
@@ -1220,6 +1388,9 @@ impl Walker<'_> {
                             let message = format!("`{}` refers to a different resource: {why}.", render(path));
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                         }
+                        // Nothing explains the difference. Only now is it asked whether
+                        // it is about an identifier this scenario created.
+                        _ if self.open(path, b, c) => {}
                         Judgement::Unresolved => self.unresolved(path, b, c),
                         Judgement::Unknown => {
                             let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
@@ -1280,7 +1451,7 @@ impl Walker<'_> {
             }
             return;
         }
-        if let Some(held) = self.corr.created_at(path, b, c) {
+        if let Some(held) = self.corr.created_at(path, b, c, self.root) {
             self.held(held, path, b, c);
             return;
         }
@@ -1316,11 +1487,18 @@ impl Walker<'_> {
                     return;
                 }
                 Judgement::Unresolved => {
-                    self.unresolved(path, b, c);
+                    if !self.open(path, b, c) {
+                        self.unresolved(path, b, c);
+                    }
                     return;
                 }
                 Judgement::Unknown => {}
             }
+        }
+        // Nothing explains the difference. Only now is it asked whether it is about an
+        // identifier this scenario created.
+        if self.open(path, b, c) {
+            return;
         }
         let mut message = if representable {
             format!("`{}` changed from {x} to {y} (Δ {}).", render(path), format_delta(delta))
@@ -1384,8 +1562,41 @@ impl Walker<'_> {
         );
         self.unsettle(path, b, c, Unsettled::Identity, message);
         if !self.probe && tallying() {
-            self.corr.note(held, Location::Body, render(path));
+            self.corr.note(held, Location::Body, render(path), false);
         }
+    }
+
+    /// Whether a difference that nothing else explains is about an identifier this scenario
+    /// created, reporting it as unsettled when it is: what a lone request created, which
+    /// nothing can confirm; or the two created identifiers at a member nothing ties to the
+    /// created resource.
+    fn open(&mut self, path: &[PathElem], b: &Value, c: &Value) -> bool {
+        let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
+        let named = path
+            .iter()
+            .rev()
+            .find_map(|elem| match elem {
+                PathElem::Key(key) => Some(key),
+                PathElem::Index(_) => None,
+            })
+            .is_some_and(|key| crate::identity::identifier_named(key, fields));
+        match self.corr.open_at(path, b, c, named, self.rules) {
+            Some(Open::Unconfirmed(held)) => self.held(held, path, b, c),
+            Some(Open::Reference(held)) => {
+                let message = format!(
+                    "`{}` holds exactly the two identifiers a request of this scenario created, one in each environment ({} / {}), and nothing ties this member to the created resource: it is a reference to that resource in both environments, or two unrelated values that happen to match, and nothing in this run says which.",
+                    render(path),
+                    preview(b),
+                    preview(c)
+                );
+                self.unsettle(path, b, c, Unsettled::Identity, message);
+                if !self.probe && tallying() {
+                    self.corr.note(held, Location::Body, render(path), true);
+                }
+            }
+            None => return false,
+        }
+        true
     }
 
     /// One environment answered a request for the resource this scenario created under
@@ -1449,12 +1660,17 @@ impl Walker<'_> {
                 // differs inside it is compared as it is, and is not left as unsettled as the
                 // identifier may be.
                 path.push(PathElem::Key(field.to_string()));
-                let created = self.corr.created_at(path, x, y).is_some() || self.corr.contradicted_at(path, x, y).is_some();
+                let created = self.corr.created_at(path, x, y, self.root).is_some() || self.corr.contradicted_at(path, x, y).is_some();
+                // So is what a lone request created, unless something states what the two
+                // identifiers are.
+                let judgement = (!created).then(|| identity.judge(x, y, true, false));
+                let lone = matches!(judgement, Some(Judgement::Unresolved | Judgement::Unknown))
+                    && matches!(self.corr.open_at(path, x, y, true, self.rules), Some(Open::Unconfirmed(_)));
                 path.pop();
-                if created {
+                if lone {
                     return None;
                 }
-                Some(identity.judge(x, y, true, false)).filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
+                judgement.filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
             }
             _ => None,
         }
@@ -1532,6 +1748,7 @@ impl Walker<'_> {
                 let mut probe = Walker {
                     rules: self.rules,
                     corr: self.corr,
+                    root: self.root,
                     probe: true,
                     separate: self.separate,
                     unsettled: self.unsettled,
@@ -2488,9 +2705,9 @@ mod tests {
         corr.begin_step(
             1,
             Uses {
-                addressed: order(),
                 target: Some("order_id".to_string()),
                 sent: Vec::new(),
+                stated: Vec::new(),
                 all: order(),
             },
         );
@@ -2548,7 +2765,6 @@ mod tests {
         corr.begin_step(
             3,
             Uses {
-                addressed: line.clone(),
                 all: line,
                 ..Uses::default()
             },
@@ -2606,7 +2822,6 @@ mod tests {
             corr.begin_step(
                 1,
                 Uses {
-                    addressed: order.clone(),
                     target: Some("order_id".to_string()),
                     all: order.clone(),
                     ..Uses::default()
@@ -2636,7 +2851,6 @@ mod tests {
             corr.begin_step(
                 2,
                 Uses {
-                    addressed: order.clone(),
                     all: order,
                     ..Uses::default()
                 },
@@ -2680,7 +2894,6 @@ mod tests {
         corr.begin_step(
             4,
             Uses {
-                addressed: thing.clone(),
                 all: thing,
                 ..Uses::default()
             },
@@ -2688,6 +2901,311 @@ mod tests {
         corr.confirm();
         assert!(corr.met()[0].confirmed);
         assert_eq!(corr.met()[0].step, 3, "where it was met, not where it was confirmed");
+    }
+
+    /// F01: the created resource's own identifier is the answer's own, also inside an
+    /// envelope. The same two numbers under the identifier member of something nested in the
+    /// resource are another resource's identifier: not settled by the pair, and not called a
+    /// change either, since nothing says whether they refer to what was created.
+    #[test]
+    fn a_created_identifier_is_not_the_identifier_of_something_inside_the_answer() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created(
+            "thing_id",
+            &json!(3),
+            &json!(4),
+            vec![PathElem::Key("id".into())],
+            Some("thing"),
+            None
+        ));
+        let thing = vec!["thing_id".to_string()];
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("thing_id".to_string()),
+                all: thing,
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let same = |b: Value, c: Value| compare_json(&b, &c, &r, &corr).is_empty();
+        assert!(same(json!({"id": 3, "name": "a"}), json!({"id": 4, "name": "a"})));
+        assert!(same(
+            json!({"data": {"id": 3}, "meta": {"page": 1}}),
+            json!({"data": {"id": 4}, "meta": {"page": 1}})
+        ));
+        assert!(same(json!({"thing": {"id": 3}}), json!({"thing": {"id": 4}})));
+        for (b, c, path) in [
+            (
+                json!({"id": 3, "maker": {"id": 3}}),
+                json!({"id": 4, "maker": {"id": 4}}),
+                "$.maker.id",
+            ),
+            (
+                json!({"id": 3, "parts": [{"id": 3}, {"id": 9}]}),
+                json!({"id": 4, "parts": [{"id": 4}, {"id": 9}]}),
+                "$.parts[0].id",
+            ),
+            (
+                json!({"data": {"id": 3, "maker": {"id": 3}}}),
+                json!({"data": {"id": 4, "maker": {"id": 4}}}),
+                "$.data.maker.id",
+            ),
+            // A list is not the resource that was asked for.
+            (json!({"items": [{"id": 3}]}), json!({"items": [{"id": 4}]}), "$.items[0].id"),
+            // A member named as the identifier of some other kind of resource.
+            (
+                json!({"id": 3, "category_id": 3}),
+                json!({"id": 4, "category_id": 4}),
+                "$.category_id",
+            ),
+        ] {
+            let d = compare_json(&b, &c, &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, path)], "{b}");
+            assert_eq!(d[0].unsettled, Some(Unsettled::Identity), "{b}");
+            assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        }
+        // The request carried the identifier, and each environment answers with exactly the
+        // one it was sent under a member of some other name: what it was sent, or a number
+        // that happens to match.
+        let d = compare_json(&json!({"id": 3, "made_by": 3}), &json!({"id": 4, "made_by": 4}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.made_by")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        // Other numbers at the same places are changes like any other.
+        let d = compare_json(
+            &json!({"id": 3, "maker": {"id": 3}}),
+            &json!({"id": 4, "maker": {"id": 5}}),
+            &r,
+            &corr,
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.maker.id")]);
+        assert_eq!(d[0].unsettled, None);
+    }
+
+    /// F01: a number under a member the scenario itself sent a value in is the scenario's
+    /// value coming back, not a reference: a size of 3 that was asked for and is stored as 4
+    /// is a change, whether or not the scenario created rows 3 and 4. And in the creating
+    /// answer, whose request carried no identifier, a number is an identifier only where it is
+    /// named as one.
+    #[test]
+    fn a_number_the_scenario_sent_is_not_a_reference() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(
+            0,
+            Uses {
+                stated: vec!["size".to_string(), "shelf_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.created(
+            "thing_id",
+            &json!(3),
+            &json!(4),
+            vec![PathElem::Key("id".into())],
+            Some("thing"),
+            None,
+        );
+        let plain = |d: &[Difference]| d.iter().map(|d| (d.path.clone(), d.unsettled)).collect::<Vec<_>>();
+        let d = compare_json(
+            &json!({"id": 3, "size": 3, "rank": 3, "group_id": 3, "shelf_id": 3}),
+            &json!({"id": 4, "size": 4, "rank": 4, "group_id": 4, "shelf_id": 4}),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            plain(&d),
+            vec![
+                ("$.id".to_string(), Some(Unsettled::Identity)),
+                ("$.size".to_string(), None),
+                ("$.rank".to_string(), None),
+                ("$.group_id".to_string(), Some(Unsettled::Identity)),
+                ("$.shelf_id".to_string(), None),
+            ]
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("thing_id".to_string()),
+                all: vec!["thing_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let d = compare_json(
+            &json!({"id": 3, "size": 3, "rank": 3}),
+            &json!({"id": 4, "size": 4, "rank": 4}),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            plain(&d),
+            vec![("$.size".to_string(), None), ("$.rank".to_string(), Some(Unsettled::Identity))]
+        );
+    }
+
+    /// F01: a member named for a kind of two words, however the two are joined.
+    #[test]
+    fn a_kind_of_two_words_is_one_name_however_it_is_joined() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "todo_list_id",
+            &json!(17),
+            &json!(23),
+            vec![PathElem::Key("id".into())],
+            Some("todo_list"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                all: vec!["todo_list_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        for member in ["todoListId", "todo_list_id", "TodoListID", "todoList", "todo-list"] {
+            assert!(
+                compare_json(&json!({member: 17}), &json!({member: 23}), &r, &corr).is_empty(),
+                "{member}"
+            );
+        }
+        assert!(compare_json(&json!({"todoList": {"id": 17}}), &json!({"todoList": {"id": 23}}), &r, &corr).is_empty());
+        assert!(!compare_json(&json!({"listId": 17}), &json!({"listId": 23}), &r, &corr).is_empty());
+    }
+
+    /// F01: an identifier of a form that names one thing whatever holds it (a UUID) is the
+    /// created resource under any member of an answer to a request built from it, and under
+    /// none of an answer to a request that was not. A different identifier there is a change.
+    #[test]
+    fn an_identifier_that_names_one_thing_is_the_created_resource_under_any_member() {
+        let r = rules(Comparison::default());
+        let (b, c) = ("0b5e11e0-0000-4000-8000-000000000001", "0ca4d1d0-0000-4000-8000-000000000002");
+        let other = "0ca4d1d0-0000-4000-8000-00000000beef";
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created(
+            "user_id",
+            &json!(b),
+            &json!(c),
+            vec![PathElem::Key("id".into())],
+            Some("user"),
+            None
+        ));
+        // In the creating answer, before anything confirms it: unsettled wherever it stands.
+        let d = compare_json(&json!({"id": b, "owner": b}), &json!({"id": c, "owner": c}), &r, &corr);
+        assert_eq!(
+            kinds(&d),
+            vec![(DifferenceKind::ValueChanged, "$.id"), (DifferenceKind::ValueChanged, "$.owner")]
+        );
+        assert!(d
+            .iter()
+            .all(|d| d.unsettled == Some(Unsettled::Identity) && d.message.contains("created")));
+        corr.begin_step(
+            1,
+            Uses {
+                sent: vec![("user_id".to_string(), "user_id".to_string())],
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"written_by": b, "post": {"author": {"id": b}}, "seen_by": [b]})),
+            &observed(json!({"written_by": c, "post": {"author": {"id": c}}, "seen_by": [c]})),
+            &r,
+            &corr,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(counts.created, 3);
+        // Another identifier at the same member, on either side, is a change.
+        for (left, right) in [(b, other), (other, c), (c, b)] {
+            let d = compare_json(&json!({"written_by": left}), &json!({"written_by": right}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.written_by")]);
+            assert_eq!(d[0].unsettled, None);
+        }
+        // Text that is not of such a form names nothing by itself: a reference or a coincidence.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "user_id",
+            &json!("u-17"),
+            &json!("u-23"),
+            vec![PathElem::Key("id".into())],
+            Some("user"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        // A request that was not built from it says nothing about it.
+        corr.begin_step(2, Uses::default());
+        let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+    }
+
+    /// F71: what a lone request created settles nothing and is never confirmed. Its identifier
+    /// and its address are unsettled in that request's own answer, and nowhere else.
+    #[test]
+    fn what_a_lone_request_created_is_unsettled_in_its_own_answer_only() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        let address = Some(("/orders/ord_1001".to_string(), "/orders/ord_7301".to_string()));
+        assert!(corr.created(
+            "",
+            &json!("ord_1001"),
+            &json!("ord_7301"),
+            vec![PathElem::Key("id".into())],
+            None,
+            address
+        ));
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"id": "ord_1001", "url": "/orders/ord_1001", "status": "pending", "next": "/orders/ord_1002"})),
+            &observed(json!({"id": "ord_7301", "url": "/orders/ord_7301", "status": "paid", "next": "/orders/ord_7302"})),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+            vec![
+                ("$.id", Some(Unsettled::Identity)),
+                ("$.url", Some(Unsettled::Identity)),
+                ("$.status", None),
+                ("$.next", None)
+            ]
+        );
+        assert_eq!(counts.created, 0);
+        assert_eq!(corr.met().len(), 2);
+        assert!(corr.met().iter().all(|met| !met.confirmed && !met.reference));
+        // A later answer is not that request's.
+        corr.begin_step(1, Uses::default());
+        corr.confirm();
+        let d = compare_json(&json!({"id": "ord_1001"}), &json!({"id": "ord_7301"}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+        assert!(corr.met().iter().all(|met| !met.confirmed));
     }
 
     #[test]
