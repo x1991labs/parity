@@ -1381,3 +1381,222 @@ async fn resolving_an_identifier_does_not_hide_what_the_candidate_answers() {
         .iter()
         .any(|(side, path, _)| *side == Side::Candidate && path.starts_with(&format!("/api/boards/{}", BOARD_B[0]))));
 }
+
+// ───────────────────────────── from a list to one of its items ─────────────────────────────
+
+type Answer = fn(Side, &str) -> (u16, Value);
+
+struct Listed(Answer, std::sync::Mutex<Vec<(Side, String)>>);
+
+impl Transport for Listed {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        let path = request
+            .url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+            .unwrap_or("/")
+            .to_string();
+        self.1.lock().unwrap().push((side, path.clone()));
+        let (status, body) = (self.0)(side, &path);
+        Ok(RawResponse {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(&body).unwrap(),
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+/// Runs the scenarios an OpenAPI description with these paths generates. Each entry is an
+/// address and the name of its path parameters, in order.
+async fn described(paths: &[&str], answer: Answer, extra: &str) -> (Report, Vec<(Side, String)>) {
+    let mut document = String::from("openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n");
+    for path in paths {
+        document.push_str(&format!("  {path}:\n    get:\n"));
+        let params: Vec<&str> = path.split('{').skip(1).filter_map(|rest| rest.split('}').next()).collect();
+        if !params.is_empty() {
+            document.push_str("      parameters:\n");
+            for name in params {
+                document.push_str(&format!(
+                    "        - {{ name: {name}, in: path, required: true, schema: {{ type: string }}, example: made-up }}\n"
+                ));
+            }
+        }
+        document.push_str("      responses: { '200': { description: ok } }\n");
+    }
+    let config = config(&format!("generation: {{ variations: [valid], random_valid: 0 }}\n{extra}"));
+    let root: Value = serde_yaml_ng::from_str(&document).unwrap();
+    let scenarios = parity_engine::sources::openapi::generate(
+        &root,
+        "openapi.yaml",
+        &config.generation,
+        &parity_engine::sources::openapi::Filter::default(),
+        &[],
+    )
+    .unwrap();
+    let api = Listed(answer, Default::default());
+    let report = run(
+        &config,
+        &scenarios,
+        &api,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    let sent = api.1.lock().unwrap().clone();
+    (report, sent)
+}
+
+fn named<'a>(report: &'a Report, start: &str) -> &'a parity_engine::report::ScenarioResult {
+    report
+        .scenarios
+        .iter()
+        .find(|s| s.name.starts_with(start))
+        .unwrap_or_else(|| panic!("no scenario {start}: {}", summary(report)))
+}
+
+/// `/message/{ID}` is an item of `/messages`: the same noun, one in the plural, and a
+/// parameter named as an identifier whatever its capitals.
+#[tokio::test]
+async fn an_item_is_found_in_the_list_of_the_same_noun() {
+    fn answer(_: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/messages" => (200, json!({"messages": [{"id": 41, "text": "one"}, {"id": 42, "text": "two"}]})),
+            "/message/41" => (200, json!({"id": 41, "text": "one"})),
+            _ => (404, json!({"error": "no such message"})),
+        }
+    }
+    let (report, sent) = described(&["/messages", "/message/{ID}"], answer, "").await;
+    let item = named(&report, "GET /message/{ID}");
+    assert_eq!(item.outcome, Outcome::Unchanged, "{}", summary(&report));
+    assert_eq!(serde_json::to_value(item.matched).unwrap(), "success");
+    assert!(sent.contains(&(Side::Baseline, "/message/41".to_string())), "{sent:?}");
+    assert!(sent.contains(&(Side::Candidate, "/message/41".to_string())), "{sent:?}");
+    assert!(!sent.iter().any(|(_, path)| path.contains("made-up")), "{sent:?}");
+}
+
+/// A list with nothing in it is a missing prerequisite. The item read is not sent, is not a
+/// success, and says what is missing.
+#[tokio::test]
+async fn an_empty_list_is_a_missing_prerequisite_not_coverage() {
+    fn answer(_: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/things" => (200, json!({"items": [], "total": 0})),
+            _ => (404, json!({"error": "no such thing"})),
+        }
+    }
+    let (report, sent) = described(&["/things", "/things/{id}"], answer, "").await;
+    let item = named(&report, "GET /things/{id}");
+    assert_eq!(item.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(serde_json::to_value(item.reason_code).unwrap(), "prerequisite_missing");
+    assert!(item.reason.as_deref().unwrap().contains("lists nothing"), "{:?}", item.reason);
+    assert_ne!(serde_json::to_value(item.matched).unwrap(), "success");
+    assert!(!sent.iter().any(|(_, path)| path.starts_with("/things/")), "{sent:?}");
+    assert_eq!(report.summary.unchanged, 1, "only the list itself: {}", summary(&report));
+}
+
+/// A list whose resources have a different identifier in each environment, with nothing that
+/// says which is which: no identifier is made up and none is borrowed from the other side.
+#[tokio::test]
+async fn an_item_nobody_can_name_in_both_environments_is_not_asked_for() {
+    fn answer(side: Side, path: &str) -> (u16, Value) {
+        let ids = if side == Side::Baseline { ["b-1", "b-2"] } else { ["c-9", "c-8"] };
+        match path {
+            "/things" => (200, json!([{"id": ids[0], "label": "x"}, {"id": ids[1], "label": "x"}])),
+            _ => (200, json!({"id": "whatever", "label": "x"})),
+        }
+    }
+    let (report, sent) = described(&["/things", "/things/{thing_id}"], answer, "").await;
+    let item = named(&report, "GET /things/{thing_id}");
+    assert_eq!(item.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(serde_json::to_value(item.reason_code).unwrap(), "identity_unresolved");
+    assert!(!sent.iter().any(|(_, path)| path.starts_with("/things/")), "{sent:?}");
+}
+
+/// A parameter takes the member of its own name, not the identifier. A parameter the items
+/// say nothing about is left as the description wrote it.
+#[tokio::test]
+async fn a_parameter_is_filled_only_from_the_member_it_names() {
+    fn answer(_: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/users" => (200, json!([{"id": 7, "username": "ada"}])),
+            "/users/ada" => (200, json!({"id": 7, "username": "ada"})),
+            "/reports" => (200, json!([{"id": 3, "title": "q1"}])),
+            _ => (404, json!({"error": "not found"})),
+        }
+    }
+    let (report, sent) = described(&["/users", "/users/{username}", "/reports", "/reports/{period}"], answer, "").await;
+    let user = named(&report, "GET /users/{username}");
+    assert_eq!(user.outcome, Outcome::Unchanged, "{}", summary(&report));
+    assert_eq!(serde_json::to_value(user.matched).unwrap(), "success");
+    assert!(sent.contains(&(Side::Baseline, "/users/ada".to_string())), "{sent:?}");
+    assert!(!sent.iter().any(|(_, path)| path == "/users/7"), "{sent:?}");
+    // `period` is neither a member of a report nor an identifier's name.
+    assert!(!sent.iter().any(|(_, path)| path == "/reports/3"), "{sent:?}");
+    assert!(sent.contains(&(Side::Baseline, "/reports/made-up".to_string())), "{sent:?}");
+    assert_ne!(
+        serde_json::to_value(named(&report, "GET /reports/{period}").matched).unwrap(),
+        "success"
+    );
+}
+
+/// Structure that does not support the relationship: another noun, or two parameters.
+#[tokio::test]
+async fn an_unrelated_list_or_a_second_parameter_establishes_nothing() {
+    fn answer(_: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/gadgets" | "/orgs" => (200, json!([{"id": 5}])),
+            _ => (404, json!({"error": "not found"})),
+        }
+    }
+    let (_, sent) = described(&["/gadgets", "/widget/{id}", "/orgs", "/orgs/{org}/users/{id}"], answer, "").await;
+    assert!(sent.contains(&(Side::Baseline, "/widget/made-up".to_string())), "{sent:?}");
+    assert!(
+        sent.contains(&(Side::Baseline, "/orgs/made-up/users/made-up".to_string())),
+        "{sent:?}"
+    );
+    assert!(!sent.iter().any(|(_, path)| path.contains("/5")), "{sent:?}");
+}
+
+/// Reaching the item is not agreeing about it: a candidate that answers something else for
+/// the item is reported, also when the item was found through the list.
+#[tokio::test]
+async fn an_item_found_through_its_list_is_still_compared() {
+    fn answer(side: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/messages" => (200, json!([{"id": 41, "text": "one"}])),
+            "/message/41" if side == Side::Baseline => (200, json!({"id": 41, "text": "one", "read": false})),
+            "/message/41" => (200, json!({"id": 41, "text": "one", "read": true})),
+            _ => (404, json!({"error": "no such message"})),
+        }
+    }
+    let (report, _) = described(&["/messages", "/message/{id}"], answer, "").await;
+    let item = named(&report, "GET /message/{id}");
+    assert_eq!(item.outcome, Outcome::Changed, "{}", summary(&report));
+}
+
+/// A list whose items carry no identifier establishes nothing either way: the item read
+/// goes out with the value the description's author wrote, and is compared. (The Shop
+/// example's products, known by `sku`: withholding the request hid a seeded regression.)
+#[tokio::test]
+async fn a_list_without_identifiers_does_not_withhold_the_item_read() {
+    fn answer(side: Side, path: &str) -> (u16, Value) {
+        match path {
+            "/products" => (200, json!([{"sku": "made-up", "price": 5}])),
+            "/products/made-up" if side == Side::Baseline => (200, json!({"sku": "made-up", "price": 5})),
+            "/products/made-up" => (200, json!({"sku": "made-up", "price": "5"})),
+            _ => (404, json!({"error": "not found"})),
+        }
+    }
+    let (report, sent) = described(&["/products", "/products/{sku}"], answer, "").await;
+    assert!(sent.contains(&(Side::Candidate, "/products/made-up".to_string())), "{sent:?}");
+    assert_eq!(
+        named(&report, "GET /products/{sku}").outcome,
+        Outcome::Changed,
+        "{}",
+        summary(&report)
+    );
+}

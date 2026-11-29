@@ -392,6 +392,15 @@ pub struct IdentityMap {
     /// For each request that listed resources: the resources found in both environments, as
     /// (baseline identifier, candidate identifier), in the baseline's order.
     existing: HashMap<String, Vec<(Value, Value)>>,
+    /// The same resources as whole items (baseline's, candidate's), and the member that
+    /// identifies them, for filling a parameter that is not the identifier.
+    #[allow(clippy::type_complexity)]
+    existing_items: HashMap<String, (String, Vec<(Map<String, Value>, Map<String, Value>)>)>,
+    /// How many resources each request listed in the baseline and in the candidate.
+    listed: HashMap<String, (usize, usize)>,
+    /// Requests that list identified resources in both environments, none of which is
+    /// established as the same resource in both.
+    unpaired: HashSet<String>,
 }
 
 const SHARED: usize = usize::MAX;
@@ -430,6 +439,36 @@ impl IdentityMap {
     /// its identifier in the baseline and in the candidate.
     pub fn existing(&self, source: &str) -> Option<&(Value, Value)> {
         self.existing.get(source).and_then(|found| found.first())
+    }
+
+    /// The value to give a path parameter so that it names a resource `source` lists in both
+    /// environments: each environment's own. Only on evidence: the item's member of the same
+    /// name as the parameter, or the item's identifier when the parameter is named as an
+    /// identifier (`id`, `messageId`, `user_id`). A parameter that is neither is not filled.
+    pub fn existing_for(&self, source: &str, param: &str) -> Option<(Value, Value)> {
+        let (id_field, items) = self.existing_items.get(source)?;
+        let (b, c) = items.first()?;
+        let same_name: Vec<&String> = b.keys().filter(|key| key.eq_ignore_ascii_case(param)).collect();
+        let member = match same_name.as_slice() {
+            [one] => one.as_str(),
+            [] if identifier_named(param, &self.fields) => id_field.as_str(),
+            // No such member and not an identifier's name, or two members that differ only
+            // in their capitals: nothing says which value the parameter takes.
+            _ => return None,
+        };
+        let (b, c) = (b.get(member)?, c.get(member)?);
+        (scalar(b) && scalar(c)).then(|| (b.clone(), c.clone()))
+    }
+
+    /// Whether `source` lists identified resources in both environments and none of them is
+    /// established as present in both. A list whose items carry no identifier is not this.
+    pub fn none_in_common(&self, source: &str) -> bool {
+        self.unpaired.contains(source)
+    }
+
+    /// How many resources `source` listed in each environment, when it was read.
+    pub fn listed(&self, source: &str) -> Option<(usize, usize)> {
+        self.listed.get(source).copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -969,6 +1008,21 @@ impl<'a> Builder<'a> {
         let fields = self.config.fields.clone();
         let mut found = Vec::new();
         let mut problems = Vec::new();
+        // How many resources the request lists: the answer itself, or its one list member.
+        let length = |doc: &Value| match doc {
+            Value::Array(items) => Some(items.len()),
+            Value::Object(members) => {
+                let mut lists = members.values().filter_map(Value::as_array);
+                match (lists.next(), lists.next()) {
+                    (Some(only), None) => Some(only.len()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let (Some(b), Some(c)) = (length(baseline), length(candidate)) {
+            self.map.listed.insert(source.to_string(), (b, c));
+        }
         collect(
             source,
             &mut String::from("$"),
@@ -1376,6 +1430,31 @@ impl<'a> Builder<'a> {
             // The list itself, not something nested in one of its members.
             if collection.path.matches('.').count() > 1 || self.map.existing.contains_key(&collection.source) {
                 continue;
+            }
+            let items: Vec<(Map<String, Value>, Map<String, Value>)> = collection
+                .baseline
+                .iter()
+                .filter_map(|item| {
+                    let own = id(item, &collection.id_field)?;
+                    let wanted = match self.map.forward.get(&key_of(&own)?) {
+                        Some(&index) if index != SHARED => self.map.mappings[index].candidate.clone(),
+                        _ => own,
+                    };
+                    let other = collection
+                        .candidate
+                        .iter()
+                        .find(|c| id(c, &collection.id_field).is_some_and(|theirs| key_of(&theirs) == key_of(&wanted)))?;
+                    Some((item.clone(), other.clone()))
+                })
+                .take(3)
+                .collect();
+            if !items.is_empty() {
+                self.map
+                    .existing_items
+                    .insert(collection.source.clone(), (collection.id_field.clone(), items));
+                self.map.unpaired.remove(&collection.source);
+            } else if collection.list && !collection.baseline.is_empty() && !collection.candidate.is_empty() {
+                self.map.unpaired.insert(collection.source.clone());
             }
             let theirs: HashSet<String> = collection
                 .candidate

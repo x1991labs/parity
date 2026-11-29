@@ -66,6 +66,8 @@ pub enum ReasonCode {
     RuleNeeded,
     /// An environment rejected the credentials before any scenario ran.
     PreflightRejected,
+    /// The request reads one item of a list that holds nothing in either environment.
+    PrerequisiteMissing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

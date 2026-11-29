@@ -1153,6 +1153,45 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         }
     }
 
+    // A read of one item, when the list it belongs to was read and offers no item to ask for.
+    if let Some(identity) = &ctx.config.comparison.identity {
+        for binding in &scenario.bindings {
+            if identity.0.existing_for(&binding.collection, &binding.param).is_some() {
+                continue;
+            }
+            match identity.0.listed(&binding.collection) {
+                Some((0, 0)) => {
+                    return skeleton(
+                        scenario,
+                        Outcome::Inconclusive,
+                        ReasonCode::PrerequisiteMissing,
+                        format!(
+                            "Not sent: `{}` lists nothing in either environment, so there is no item to read. This operation is not covered until both environments hold one.",
+                            binding.collection
+                        ),
+                        Vec::new(),
+                    );
+                }
+                Some((b, c)) if identity.0.none_in_common(&binding.collection) => {
+                    return skeleton(
+                        scenario,
+                        Outcome::Inconclusive,
+                        ReasonCode::IdentityUnresolved,
+                        format!(
+                            "Not sent: `{}` lists {b} resources in the baseline and {c} in the candidate, and nothing establishes that any of them is the same resource in both, so there is no item to ask both environments for. Declare what identifies the resource under `identity.resources` (a key is proposed where one is evident: `parity rules`).",
+                            binding.collection
+                        ),
+                        Vec::new(),
+                    );
+                }
+                // The list was not read, holds something on one side only, or the parameter
+                // is not one its items can fill: the request goes out as the description
+                // wrote it, and is compared as any other.
+                _ => {}
+            }
+        }
+    }
+
     let scenario_rules = compiled_for(ctx, scenario, None);
 
     // Two contexts. They never touch.
@@ -1759,8 +1798,8 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             .comparison
             .identity
             .as_ref()
-            .and_then(|identity| identity.0.existing(&binding.collection))
-            .map(|(b, c)| if baseline_side { b.clone() } else { c.clone() });
+            .and_then(|identity| identity.0.existing_for(&binding.collection, &binding.param))
+            .map(|(b, c)| if baseline_side { b } else { c });
         vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
     }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.

@@ -807,6 +807,7 @@ fn build_scenario(
                         bindings.push(crate::scenario::Binding {
                             var: "existing_id".to_string(),
                             collection: format!("GET {collection}"),
+                            param: name.clone(),
                             fallback: Value::String(param_text(value)),
                         });
                         "{{existing_id}}".to_string()
@@ -951,7 +952,9 @@ fn build_scenario(
 
 /// For a read whose address has exactly one parameter: the collection that parameter names an
 /// item of, when the description has a `GET` for it. `/users/{id}` and `/users/{id}/roles`
-/// both belong to `/users`.
+/// both belong to `/users`; `/message/{ID}` belongs to `/messages`. This is structure only.
+/// Whether the parameter can actually be filled from the list is decided when the list has
+/// been read, from the parameter's name and the items' members.
 fn collection_of(plans: &Plans, method: &str, path: &str) -> Option<String> {
     if !crate::scenario::is_safe_method(method) || path.matches('{').count() != 1 {
         return None;
@@ -961,10 +964,21 @@ fn collection_of(plans: &Plans, method: &str, path: &str) -> Option<String> {
     if collection.is_empty() || !prefix.ends_with('/') {
         return None;
     }
+    let lists = |candidate: &str| plans.iter().any(|(m, p, _)| m == "GET" && p == candidate && !p.contains('{'));
+    if lists(collection) {
+        return Some(collection.to_string());
+    }
+    // `/message/{ID}` beside `/messages`: the same parent, the same noun, one in the plural.
+    let (parent, noun) = collection.rsplit_once('/')?;
     plans
         .iter()
-        .any(|(m, p, _)| m == "GET" && p == collection)
-        .then(|| collection.to_string())
+        .filter(|(m, p, _)| m == "GET" && !p.contains('{'))
+        .map(|(_, p, _)| p.as_str())
+        .find(|p| {
+            p.rsplit_once('/')
+                .is_some_and(|(other_parent, other)| other_parent == parent && other != noun && singular(other) == singular(noun))
+        })
+        .map(str::to_string)
 }
 
 // ───────────────────────────── chaining ─────────────────────────────

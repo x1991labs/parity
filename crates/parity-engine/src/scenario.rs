@@ -76,6 +76,10 @@ pub struct Binding {
     pub var: String,
     /// The read-only request that lists the collection, as `GET /path`.
     pub collection: String,
+    /// The path parameter the variable fills. Which member of a listed item it takes is
+    /// decided by this name: a member of the same name, or the item's identifier when the
+    /// parameter is named as one.
+    pub param: String,
     pub fallback: Value,
 }
 
