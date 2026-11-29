@@ -722,6 +722,10 @@ paths:
       responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
     delete:
       responses: { "204": { description: gone } }
+  /things/{id}/publish:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    post:
+      responses: { "201": { description: published, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
 components:
   schemas:
     Thing: { type: object, required: [id, name], properties: { id: { type: integer, example: 1 }, name: { type: string, example: widget } } }
@@ -1811,4 +1815,10 @@ async fn a_key_both_environments_derive_from_what_was_sent_is_compared_not_paire
     assert_eq!(valid["steps"][0]["baseline"]["request"]["body"]["id"], 1);
     assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
     assert_eq!(valid["equivalence"], "verified");
+    // That the scenario sent an `id` of its own says nothing about an `id` that comes back
+    // as neither environment was sent it: the action's answer holds the two created
+    // identifiers, and is not called a change.
+    let publish = named(&report, "POST /things/{id}/publish · valid request");
+    assert_eq!(outcome(publish), "inconclusive:identity_unresolved", "{}", summary(&[publish]));
+    assert_eq!(differences(publish), ["request value_changed $.id (unsettled)"]);
 }

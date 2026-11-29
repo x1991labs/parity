@@ -233,9 +233,10 @@ pub struct Correlation {
     /// and how its request is built from the scenario's variables.
     step: usize,
     uses: Uses,
-    /// Members the scenario has sent a value of its own in, in any request so far. What an
-    /// answer holds there is an attribute the caller set, and is never read as a reference.
-    stated: Vec<String>,
+    /// The values of its own that the scenario has sent, in any request so far, with the
+    /// member each was sent in. An answer that holds one of them under the same member holds
+    /// what the caller set there, and that is never read as a reference.
+    stated: Vec<(String, Value)>,
     /// Where a comparison that is reported left a created identifier unsettled, with that
     /// identifier's number.
     met: std::sync::Mutex<Vec<(usize, Met)>>,
@@ -250,9 +251,9 @@ pub struct Uses {
     /// Members of the body, and query parameters, that hold exactly one variable, as
     /// `(member, variable)`: `customer_id: "{{customer_id}}"`.
     pub sent: Vec<(String, String)>,
-    /// Members of the body, and query parameters, that hold a value of the scenario's own:
-    /// `quantity: 3`.
-    pub stated: Vec<String>,
+    /// Members of the body, and query parameters, that hold a value of the scenario's own,
+    /// with that value: `quantity: 3`.
+    pub stated: Vec<(String, Value)>,
     /// Every variable the address, the query or the body is built from.
     pub all: Vec<String>,
 }
@@ -281,11 +282,11 @@ pub struct Uses {
 /// to match, and nothing says which: that is neither equal nor a change
 /// ([`Open::Reference`]). A string could be one anywhere. A number could be one under a
 /// member named as an identifier; and, in the answer to a later request built from the
-/// identifier, under a member of any name. Never where the scenario itself has sent a value
-/// of its own under that member: what comes back there is the scenario's value or a change
-/// to it, so a size of 3 that was asked for and is stored as 4 is a change whether or not the
-/// scenario created rows 3 and 4. And a number under any other member of the creating answer
-/// is compared as a number.
+/// identifier, under a member of any name. Never where one environment answers with a value
+/// the scenario itself sent under that member: that is the scenario's value coming back, and
+/// the other environment has changed it, so a size of 3 that was asked for and is stored as 4
+/// is a change whether or not the scenario created rows 3 and 4. And a number under any other
+/// member of the creating answer is compared as a number.
 ///
 /// It is also what each environment is held to. A request addressed to the created resource
 /// that one environment answers under the identifier it was asked for, and the other under a
@@ -558,9 +559,9 @@ impl Correlation {
                 }
             }
         }
-        for member in &uses.stated {
-            if !self.stated.contains(member) {
-                self.stated.push(member.clone());
+        for said in &uses.stated {
+            if !self.stated.contains(said) {
+                self.stated.push(said.clone());
             }
         }
         self.uses = uses;
@@ -679,14 +680,20 @@ impl Correlation {
     ///   [`Created`]) and that nothing ties to the created resource.
     fn open_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, named: bool, rules: &CompiledComparison) -> Option<Open> {
         let could_be_one = baseline.is_string() || named;
-        // Where the scenario has sent a value of its own, what comes back is that value or a
-        // change to it, never a reference. A number under a member not named as an identifier
-        // could be a reference only in the answer to a request built from the identifier.
+        // Where an environment answers with a value the scenario itself sent under this
+        // member, that is the scenario's value coming back, and no reference. A number under
+        // a member not named as an identifier could be a reference only in the answer to a
+        // request built from the identifier.
         let member = path.iter().rev().find_map(|elem| match elem {
             PathElem::Key(key) => Some(key),
             PathElem::Index(_) => None,
         });
-        let unstated = member.is_some_and(|member| !self.stated.contains(member));
+        let unstated = member.is_some_and(|member| {
+            !self
+                .stated
+                .iter()
+                .any(|(name, value)| name == member && (value == baseline || value == candidate))
+        });
         let moved = match baseline {
             Value::String(text) => rules.in_candidate_terms(text),
             _ => None,
@@ -2968,11 +2975,12 @@ mod tests {
         assert_eq!(d[0].unsettled, None);
     }
 
-    /// F01: a number under a member the scenario itself sent a value in is the scenario's
-    /// value coming back, not a reference: a size of 3 that was asked for and is stored as 4
-    /// is a change, whether or not the scenario created rows 3 and 4. And in the creating
-    /// answer, whose request carried no identifier, a number is an identifier only where it is
-    /// named as one.
+    /// F01: where one environment answers with the value the scenario itself sent under a
+    /// member, that is the scenario's value coming back, not a reference: a size of 3 that
+    /// was asked for and is stored as 4 is a change, whether or not the scenario created rows
+    /// 3 and 4. A member the scenario sent some other value in (`rack_id: 1`) is not that.
+    /// And in the creating answer, whose request carried no identifier, a number is an
+    /// identifier only where it is named as one.
     #[test]
     fn a_number_the_scenario_sent_is_not_a_reference() {
         let r = rules(Comparison::default());
@@ -2980,7 +2988,11 @@ mod tests {
         corr.begin_step(
             0,
             Uses {
-                stated: vec!["size".to_string(), "shelf_id".to_string()],
+                stated: vec![
+                    ("size".to_string(), json!(3)),
+                    ("shelf_id".to_string(), json!(3)),
+                    ("rack_id".to_string(), json!(1)),
+                ],
                 ..Uses::default()
             },
         );
@@ -2994,8 +3006,8 @@ mod tests {
         );
         let plain = |d: &[Difference]| d.iter().map(|d| (d.path.clone(), d.unsettled)).collect::<Vec<_>>();
         let d = compare_json(
-            &json!({"id": 3, "size": 3, "rank": 3, "group_id": 3, "shelf_id": 3}),
-            &json!({"id": 4, "size": 4, "rank": 4, "group_id": 4, "shelf_id": 4}),
+            &json!({"id": 3, "size": 3, "rank": 3, "group_id": 3, "shelf_id": 3, "rack_id": 3}),
+            &json!({"id": 4, "size": 4, "rank": 4, "group_id": 4, "shelf_id": 4, "rack_id": 4}),
             &r,
             &corr,
         );
@@ -3007,6 +3019,7 @@ mod tests {
                 ("$.rank".to_string(), None),
                 ("$.group_id".to_string(), Some(Unsettled::Identity)),
                 ("$.shelf_id".to_string(), None),
+                ("$.rack_id".to_string(), Some(Unsettled::Identity)),
             ]
         );
         corr.begin_step(

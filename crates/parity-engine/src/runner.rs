@@ -2771,10 +2771,10 @@ fn created_uses(request: &crate::scenario::RequestSpec) -> diff::Uses {
             (Value::Object(map), _) => map.iter().for_each(|(key, item)| members(item, Some(key), uses)),
             (Value::String(text), Some(member)) => match sole_variable(text) {
                 Some(variable) => uses.sent.push((member.to_string(), variable)),
-                None => uses.stated.push(member.to_string()),
+                None => uses.stated.push((member.to_string(), value.clone())),
             },
             (Value::Null, _) | (_, None) => {}
-            (_, Some(member)) => uses.stated.push(member.to_string()),
+            (_, Some(member)) => uses.stated.push((member.to_string(), value.clone())),
         }
     }
     let mut uses = diff::Uses::default();
