@@ -3176,8 +3176,8 @@ struct Pace {
     began_at: time::OffsetDateTime,
     reads: tokio::sync::Semaphore,
     /// When this run changed each environment's state (baseline, candidate): the time of each
-    /// request whose method is not a safe one, and of each command run to prepare it, on that
-    /// environment's own clock.
+    /// request whose method is not a safe one, and of each request and command listed to reset
+    /// or seed it, on that environment's own clock.
     writes: std::sync::Mutex<(Vec<diff::RunSpan>, Vec<diff::RunSpan>)>,
 }
 

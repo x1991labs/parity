@@ -439,9 +439,9 @@ pub struct InRun<'a> {
     pub sent: (&'a str, &'a str),
     /// The time, on each environment's own clock, of every request of this run that changed
     /// that environment's state and was answered before these answers were: what the run did
-    /// to reset it, and each request whose method is not a safe one
-    /// ([`RunSpan::of_request`]). A time an environment holds that lies within one of them
-    /// may have been recorded by that environment because of this run.
+    /// to reset or seed it, whatever the method, and each request whose method is not a safe
+    /// one ([`RunSpan::of_request`]). A time an environment holds that lies within one of
+    /// them may have been recorded by that environment because of this run.
     pub writes: (&'a [RunSpan], &'a [RunSpan]),
 }
 
