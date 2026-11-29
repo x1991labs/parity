@@ -3,6 +3,22 @@
 Last updated: 2026-11-29. Update this file whenever you finish, start or abandon work.
 A line here is a claim; the "check" column is how to verify it. Do not trust it blindly.
 
+## Managed admission · 29 November 2026
+
+The admission reader on `work/managed-admission-memory` stops before parsing more than 65,536
+YAML lexemes and stops composition at its first error. If admission defers a plan, the executor
+still reads it and refuses a disabled preflight before sending any requests. The boundary is
+covered in `managed-dispatch.test.ts`. The real-executor tests cover refusal and zero billing
+after deferral. Locally, 72 dispatch tests, 17 real-executor tests and 21 wire tests passed, as did
+the web TypeScript check. The executor test certificates were generated with OpenSSL 3.
+A native Node smoke test with a 64 MiB old-space limit passed five rounds of ordinary, near-limit
+and deferred configuration. A separate baseline/candidate/candidate/baseline run used four fresh
+Node 26.13.0 arm64 processes with the same 64 MiB limit, dependency tree, warm-up, and 219,049-byte
+synthetic plan. `8a1f167` parsed the plan at 155,952 and 158,480 KiB peak process RSS. The patch
+deferred it at 138,544 and 138,864 KiB. Host one-minute load ranged from 5.75 to 5.90.
+The branch awaits independent verification. Isolate memory on a Worker and executor memory during
+alias expansion remain open.
+
 ## Now: the remediation programme (owner, 2026-11-28)
 
 **`REMEDIATION.md` is the source of truth** for what is done, with the test that proves each

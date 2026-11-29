@@ -8,10 +8,11 @@
  */
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { Lexer } from 'yaml';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
 import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection, reportDisclosure } from '../src/server/managed/executor.ts';
-import { MAX_PLAN_CONFIG_BYTES, PLAN_READ_BLANK_LINES, PLAN_READ_DEPTH, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
+import { MAX_PLAN_CONFIG_BYTES, PLAN_READ_BLANK_LINES, PLAN_READ_DEPTH, PLAN_READ_LEXEMES, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { heldOpen, spentInPeriod, periodOf, verifyOpenReservations, type LedgerEntry } from '../src/server/usage-ledger.ts';
@@ -44,6 +45,12 @@ const CAND = 'https://staging.acme-shop.com:8443';
 const RATE = 50; // µ$ per runner-second
 const SECRET = 'tok_live_SECRET_do_not_store_1234567890';
 const PLAN = { config: 'version: 1\nenvironments:\n  baseline:\n    url: https://api.acme-shop.com\n    auth:\n      bearer: ${BASELINE_TOKEN}\n  candidate:\n    url: https://staging.acme-shop.com:8443\n', files: { 'requests.yaml': '- {name: orders, path: /orders}\n' } };
+
+function lexemesIn(text: string): number {
+  let count = 0;
+  for (const _lexeme of new Lexer().lex(text)) count += 1;
+  return count;
+}
 
 beforeEach(async () => {
   await resetDb();
@@ -1304,10 +1311,10 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     // large as a plan may be; processor time is measured, not the clock, so a busy machine does not decide.
     const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
     const key = (i: number): string => alphabet[i % 52]! + alphabet[Math.floor(i / 52) % 52]! + alphabet[Math.floor(i / 2704) % 52]!;
-    const filled = (prefix: string, unit: (i: number) => string, suffix = ''): string => {
+    const filled = (prefix: string, unit: (i: number) => string, suffix = '', max = MAX_PLAN_CONFIG_BYTES): string => {
       const parts = [prefix];
       let length = prefix.length + suffix.length;
-      for (let i = 0; length + unit(i).length <= MAX_PLAN_CONFIG_BYTES; i++) {
+      for (let i = 0; length + unit(i).length <= max; i++) {
         parts.push(unit(i));
         length += unit(i).length;
       }
@@ -1335,18 +1342,23 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
       const verdict = planPreflight(text);
       const used = process.cpuUsage(before);
       const seconds = (used.user + used.system) / 1e6;
-      expect(verdict, name).toBe(expected);
+      expect(verdict, name).toBe(lexemesIn(text) > PLAN_READ_LEXEMES ? 'unreadable' : expected);
       expect(seconds, `${name}: ${seconds.toFixed(2)} s of processor time for ${text.length} characters`).toBeLessThan(LIMIT_S);
     }
-    // And through admission itself, as a request: refused for the setting, in the same time.
+    // Keep the same byte limit and both mapping styles, within the lexical budget. Admission
+    // still refuses them for the setting.
     const s = await scene();
-    for (const shape of [shapes[0]!, shapes[1]!]) {
+    const withinBudget = [
+      filled(`${off}variables:\n`, (i) => `  ${key(i)}:\n`, '', 32_000),
+      filled(`${off}variables: {`, (i) => `${key(i)},`, '}\n', 32_000),
+    ];
+    for (const text of withinBudget) {
       const before = process.cpuUsage();
-      const res = await admit(s, { plan: { config: shape[1], files: {} } });
+      const res = await admit(s, { plan: { config: text.padEnd(MAX_PLAN_CONFIG_BYTES, '#'), files: {} } });
       const used = process.cpuUsage(before);
-      expect(res.status, shape[0]).toBe(400);
-      expect(res.body.error, shape[0]).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED });
-      expect((used.user + used.system) / 1e6, shape[0]).toBeLessThan(LIMIT_S);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED });
+      expect((used.user + used.system) / 1e6).toBeLessThan(LIMIT_S);
     }
     expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
   }, 600_000);
@@ -1374,6 +1386,9 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
       const seconds = (used.user + used.system) / 1e6;
       expect(seconds, `${name}: ${seconds.toFixed(2)} s of processor time for ${text.length} characters`).toBeLessThan(LIMIT_S);
       return verdict;
+    };
+    const timedOff = (name: string, text: string): void => {
+      expect(timed(name, text)).toBe(lexemesIn(text) > PLAN_READ_LEXEMES ? 'unreadable' : 'off');
     };
     /** `text` cut or filled with `filler` to the size limit exactly. */
     const sized = (text: string, filler = '#'): string => (text.length >= SIZE ? text.slice(0, SIZE) : text + filler.repeat(SIZE - text.length));
@@ -1436,7 +1451,7 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     const within = (i: number): string => `k${i}:\n  a: |\n    t\n${'\n'.repeat(half)}${'   #\n'.repeat(half)}`;
     let valid = off;
     for (let i = 0; valid.length + within(i).length <= SIZE; i++) valid += within(i);
-    expect(timed('block scalars, blank lines and indented comments, each run within the bound', sized(valid))).toBe('off');
+    timedOff('block scalars, blank and comment lines within the consecutive-line bound', sized(valid));
     // Blank lines, a list item, then comments under it in runs kept apart by anchors: every comment is
     // compared with the blank lines before the item. Within both bounds; the anchors make it no plan.
     const run = PLAN_READ_BLANK_LINES - 2;
@@ -1448,10 +1463,10 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     //    parser can be made to look through again.
     const levels = PLAN_READ_DEPTH - 6;
     const nested = `a:\n  ${'- '.repeat(levels)}x\n${'\n'.repeat(PLAN_READ_BLANK_LINES - 1)}`;
-    expect(timed('sequences nested to the bound, then blank lines to the bound, over and over', sized(off + nested.repeat(Math.floor((SIZE - off.length) / nested.length))))).toBe('off');
+    timedOff('sequences nested to the bound, then blank lines to the bound, over and over', sized(off + nested.repeat(Math.floor((SIZE - off.length) / nested.length))));
     expect(timed('flow sequences nested to the bound around as many empty members as fit', sized(`${off}a: ${'['.repeat(levels)}${','.repeat(SIZE - off.length - 2 * levels - 8)}${']'.repeat(levels)}\n`))).toBe('unreadable');
     const keyed = `  - ${'[ '.repeat(levels)}x${' ]: 1'.repeat(levels)}\n`;
-    expect(timed('flow sequences as keys of one another, nested to the bound', sized(`${off}a:\n${keyed.repeat(Math.floor((SIZE - off.length - 3) / keyed.length))}`))).toBe('off');
+    timedOff('flow sequences as keys of one another, nested to the bound', sized(`${off}a:\n${keyed.repeat(Math.floor((SIZE - off.length - 3) / keyed.length))}`));
 
     // 4. Tags. `!!omap` made the parser compare every member with every earlier one; under `%YAML 1.1` the
     //    document's own schema carries it. Neither is resolved now: the setting is read as it stands.
@@ -1460,9 +1475,9 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
       for (let i = 0; text.length + 12 <= SIZE; i++) text += `${i.toString(36)}: ,`;
       return `${text}]\n`;
     };
-    expect(timed('a list tagged !!omap', sized(members(`${off}v: !!omap [`)))).toBe('off');
-    expect(timed('the same after %YAML 1.1', sized(members(`%YAML 1.1\n---\n${off}v: !!omap [`)))).toBe('off');
-    expect(timed('a mapping tagged !!set after %YAML 1.1', sized(`%YAML 1.1\n---\n${off}v: !!set {${Array.from({ length: 30_000 }, (_, i) => `${i.toString(36)},`).join('')}}\n`))).toBe('off');
+    timedOff('a list tagged !!omap', sized(members(`${off}v: !!omap [`)));
+    timedOff('the same after %YAML 1.1', sized(members(`%YAML 1.1\n---\n${off}v: !!omap [`)));
+    timedOff('a mapping tagged !!set after %YAML 1.1', sized(`%YAML 1.1\n---\n${off}v: !!set {${Array.from({ length: 30_000 }, (_, i) => `${i.toString(36)},`).join('')}}\n`));
 
     // And through admission itself, as requests. The review's plan is not one this side can read: it is not
     // refused here on that ground (the executor refuses it before anything is sent), and it is answered in
@@ -1477,11 +1492,24 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
       return res;
     };
     expect((await through('the review\'s plan', sized(`${'- '.repeat(depth)}x\n`, '\n'))).status).toBe(201);
-    const refused = await through('a valid plan of blank lines and comments with the check off', sized(valid));
+    const refused = await through('a valid plan of blank lines and comments with the check off', sized(off + within(0)));
     expect(refused.status).toBe(400);
     expect(refused.body.error).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED });
     expect(await query<{ status: string }>('SELECT status FROM parity.managed_runs')).toEqual([{ status: 'queued' }]);
   }, 600_000);
+
+  test('the admission reader stops before parsing more than its lexical budget', () => {
+    expect(PLAN_READ_LEXEMES).toBe(65_536);
+    const entries = (n: number): string => `execution: {preflight: false}\nvalues: [${'entry, '.repeat(n)}]\n`;
+    const fixed = lexemesIn(entries(0));
+    const perEntry = lexemesIn(entries(1)) - fixed;
+    const limit = Math.floor((PLAN_READ_LEXEMES - fixed) / perEntry);
+    const within = entries(limit) + '\n'.repeat(PLAN_READ_LEXEMES - lexemesIn(entries(limit)));
+    expect(lexemesIn(within)).toBe(PLAN_READ_LEXEMES);
+    expect(planPreflight(within)).toBe('off');
+    expect(lexemesIn(`${within}\n`)).toBe(PLAN_READ_LEXEMES + 1);
+    expect(planPreflight(`${within}\n`)).toBe('unreadable');
+  });
 
   test('reading a plan stops at its bounds: a plan nested deeper than the engine reads any, or with more blank and comment lines in a row than this side reads, is left to the executor', () => {
     const off = 'execution:\n  preflight: false\n';

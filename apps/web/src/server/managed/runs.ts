@@ -381,11 +381,11 @@ export const DEFAULT_SHARE: WireShare = 'differences';
  *      engine reads `true` and `false` and nothing else as a boolean, under
  *      either directive.
  *
- * Reading also stops at the first thing the parser calls an error where it
- * stands, and at a second document. A plan on which reading stopped is
- * `unreadable`, like any plan this side cannot read: nothing is refused here,
- * and the executor decides. Aliases cost nothing more: each is followed to
- * the one node asked about, and the document is never expanded.
+ * The lexical budget caps the number of pieces that can allocate syntax
+ * nodes. Composition stops at its first error and skips warning collection,
+ * since even one lexeme can produce many diagnostics. A parser error, a
+ * second document or an exhausted budget leaves the plan `unreadable` and
+ * the executor decides. Aliases are followed only to the nodes asked about.
  *
  * What that leaves is MEASURED, NOT PROVEN. The parser is not ours; the
  * second of these was found after the first had been closed and the cost
@@ -413,6 +413,8 @@ export type PlanPreflight = 'on' | 'off' | 'not_boolean' | 'unreadable';
 export const PLAN_READ_DEPTH = 130;
 /** How many lines in a row may be blank or hold only a comment in a plan this side reads. */
 export const PLAN_READ_BLANK_LINES = 1_000;
+/** Maximum lexical input passed to the parser before leaving the plan to the executor. */
+export const PLAN_READ_LEXEMES = 65_536;
 
 /**
  * The plan as one parsed document, or null where this side does not read it:
@@ -423,8 +425,16 @@ export const PLAN_READ_BLANK_LINES = 1_000;
  */
 function readPlan(text: string): Document.Parsed | null {
   const parser = new Parser();
-  // Errors are kept and warnings are not printed. The rest: COST, 1 and 4.
   const composer = new Composer({ logLevel: 'error', prettyErrors: false, uniqueKeys: false, schema: 'core', resolveKnownTags: false });
+  // yaml 2.9's Composer normally stores diagnostics until the document ends.
+  // Admission only needs the first error and uses no warning. If the hook
+  // changes in a dependency update, defer to the executor.
+  if (typeof Object.getOwnPropertyDescriptor(composer, 'onError')?.value !== 'function') return null;
+  Object.defineProperty(composer, 'onError', {
+    value: (_source: unknown, _code: unknown, _message: string, warning?: boolean) => {
+      if (!warning) throw new Error('The plan could not be composed as YAML.');
+    },
+  });
   const documents: Document.Parsed[] = [];
   let seen = 0;
   /** Hands what the parser has finished to the composer. False: there is nothing more to learn. */
@@ -432,6 +442,7 @@ function readPlan(text: string): Document.Parsed | null {
     for (const token of tokens) {
       if (token.type === 'error') return false;
       if (token.type === 'document' && ++seen > 1) return false;
+      if (token.type === 'doc-end' && seen === 0) return false;
       for (const document of composer.next(token)) documents.push(document);
     }
     return true;
@@ -439,7 +450,9 @@ function readPlan(text: string): Document.Parsed | null {
   let scalarFollows = false;
   // Line ends with nothing but spaces and comments between them: one more than the blank and comment lines in a row.
   let lineEnds = 1;
+  let lexemes = 0;
   for (const lexeme of new Lexer().lex(text)) {
+    if (++lexemes > PLAN_READ_LEXEMES) return null;
     if (scalarFollows) {
       scalarFollows = false;
       // A block scalar's text ends with its last line's end.

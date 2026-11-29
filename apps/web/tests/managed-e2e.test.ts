@@ -896,13 +896,17 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll']));
   }, 90_000);
 
-  test('a plan the executor itself must refuse (one admission reads differently from the engine) sends nothing and costs nothing', async () => {
+  test.each([
+    ['admission reads a line break differently', (config: string) => config.replace('execution:\n  nondeterminism_check: "off"\n  concurrency: 1\n', 'execution:\u2028  preflight: false\n'), 'on'],
+    ['a plan exceeds the admission reader budget', (config: string) => {
+      const vars = Array.from({ length: 10_000 }, (_, i) => `      item${i}: ready\n`).join('');
+      return config.replace('  baseline:\n', `  baseline:\n    variables:\n${vars}`).replace('execution:\n', 'execution:\n  preflight: false\n');
+    }, 'unreadable'],
+  ] as const)('a plan only the executor can refuse sends nothing and costs nothing when %s', async (_name, disablePreflight, admissionVerdict) => {
     const w = await world();
-    // The engine's YAML parser takes U+2028 for a line break and so reads `execution.preflight: false` here.
-    // The control plane's parser (YAML 1.2) takes it for an ordinary character, sees one long key, and admits.
-    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace('execution:\n  nondeterminism_check: "off"\n  concurrency: 1\n', 'execution:\u2028  preflight: false\n') };
-    expect(plan.config).toContain('execution:\u2028  preflight: false\nsources:');
-    expect(planPreflight(plan.config)).toBe('on');
+    const plan = { config: disablePreflight(planFor(w.base, w.cand, ['/orders'], false).config) };
+    expect(plan.config).toContain('preflight: false');
+    expect(planPreflight(plan.config)).toBe(admissionVerdict);
     const admitted = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, max_duration_s: 30 } });
     expect(admitted.status).toBe(201);
     const row = await finished(admitted.body.run.id);

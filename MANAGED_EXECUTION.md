@@ -1100,13 +1100,17 @@ the work the bound is there to prevent:
 - at **more than 1,000 lines in a row that are blank or hold only a comment**
   (`PLAN_READ_BLANK_LINES`). Lines inside a block or quoted scalar are its text and are not
   counted;
-- at the first thing the parser calls an error where it stands, and at a second document.
+- before passing more than **65,536 lexemes** to the parser (`PLAN_READ_LEXEMES`). Two plans of
+  the same size can allocate very different numbers of syntax nodes;
+- at the first parser or composition error and at a second document. Admission discards
+  composition warnings and has no need to collect a list of errors.
 
 The document is always read with the core schema, whatever directive it carries, and no other tag
 is resolved: `true` and `false` are the booleans, as they are to the engine under either directive
 (`lib child::a_yaml_directive_changes_nothing_about_what_a_boolean_is`). A plan on which reading
 stopped is `unreadable`, like any plan this side cannot read: it is not refused here, and the
-executor, which is the authority, refuses it or runs it.
+executor, which is the authority, refuses it or runs it. A plan that exceeds the lexical budget
+keeps the same executor-side credential preflight requirement and the same total size limit.
 
 **What that changes for a customer.** Three things, all in plans that are unusual: (1) a plan
 that switches the check off and is nested deeper than the engine reads, or has more than 1,000
@@ -1124,16 +1128,17 @@ directives, the tags, the depths around the limit), this side refused none that 
 was found after an earlier one had been closed or while one was being closed, and a fifth may
 exist. Measured on the
 development machine at the size limit: an ordinary plan of 5,000 requests, 0.2 seconds of
-processor time; the four ways at their bounds, between 0.2 and 0.6; the slowest shapes found,
-1.0 to 1.3 seconds, are those the parser answers with an error for nearly every character (it
-builds an error object for each). Every way to nest crossed with every way to leave a line
-without content (98 shapes) is given up at once. A random search of 15,000 generated shapes found no
+processor time; the four ways at their bounds, between 0.2 and 0.6. These historical timings
+preceded the lexical and diagnostic bounds. Every way to nest crossed with every way to leave a
+line without content (98 shapes) was given up at once. A random search of 15,000 generated shapes found no
 other shape that grows faster than its size (what it covered, and how little that proves, is in
 `docs/operations/managed-execution.md`).
 Proven: `managed-dispatch.test.ts`, "reading a plan, keys…" (eleven shapes), "reading a plan,
 nesting, blank lines and tags…" (the shapes above and the bounds' worst cases, each under five
 seconds, where the first of them took 40 before; two of them through admission) and "reading a
-plan stops at its bounds…". **Not measured on a Worker** (§16.5). Whether a customer's text
+plan stops at its bounds…". The lexical boundary test checks both 65,536 and 65,537 lexemes.
+The real-executor test checks that an over-budget plan with the setting off makes no API requests
+and is settled at zero. **Isolate memory has not been measured on a Worker** (§16.5). Whether a customer's text
 should be read by a general parser on the request's thread at all is the owner's to decide
 (§14, row 31).
 
