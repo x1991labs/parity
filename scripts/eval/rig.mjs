@@ -6,7 +6,9 @@
 // the rig stopped (ROUND2_PLAN.md, M10). So every request made through this file is retried,
 // with exponential back-off, when the answer is 429, 502, 503 or 504 or when the connection
 // fails: at most `ATTEMPTS` times, waiting as long as `Retry-After` asks when the application
-// says so.
+// says so. A request that changes something (POST, PATCH) is sent again only when the
+// application cannot have acted on it. Every request that is sent again is noted
+// (`requestRetries`), so that it is in the results and not silent.
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -15,6 +17,8 @@ import { insertAfter, sleep } from './harness.mjs';
 
 export const ATTEMPTS = 8;
 const RETRIED = new Set([429, 502, 503, 504]);
+/** Answers that say the request was refused, not that something went wrong while it was carried out. */
+const REFUSED = new Set([429, 503]);
 const FIRST_PAUSE = 250;
 const LONGEST_PAUSE = 15_000;
 const LONGEST_RETRY_AFTER = 60_000;
@@ -32,18 +36,37 @@ export function retryAfter(value, now = Date.now()) {
   return Number.isNaN(date) ? null : Math.min(Math.max(0, date - now), LONGEST_RETRY_AFTER);
 }
 
+/** The requests of the rig's own that were sent again since this was last read: what, and after which answer or failure. */
+const sentAgain = new Map();
+/**
+ * Every request the rig sent a second time since the last call, as `{ request, after, times }`
+ * (`POST /api/things`, `429`, 3), and the record is emptied. The acceptance program reads it
+ * for each application and saves it with the row: an application that answers the rig with
+ * 429 limits requests, which bears on what the engine met there as well.
+ */
+export function requestRetries() {
+  const list = [...sentAgain.values()].sort((x, y) => y.times - x.times || (x.request < y.request ? -1 : x.request > y.request ? 1 : 0));
+  sentAgain.clear();
+  return list;
+}
+
 /**
  * `fetch`, retried. Returns the last response (whatever its status) or throws the last
  * connection error. `init.attempts` overrides the bound; a readiness probe passes 1, because
  * it has a loop of its own. A body that can be read only once (a stream) is not supported.
  *
- * A POST or PATCH whose connection broke after it was made is not sent again: the application
- * may have acted on it, and seeding something twice on one copy would make the two copies
- * differ. It fails instead, and the step it belongs to starts over (`again`). An answer of
- * 429 or 503 means the request was refused, so it is sent again whatever its method.
+ * A POST or PATCH is sent again only when the application cannot have acted on it: when the
+ * connection was never made, or when the answer says the request was refused (429, 503). When
+ * its connection broke after it was made, or the answer is 502 or 504 (a front of the
+ * application that lost or gave up on a request the application may have carried out), it is
+ * not sent again: seeding something twice on one copy would make the two copies differ. The
+ * connection error is thrown, or the 502 or 504 returned as the answer it is, and the step it
+ * belongs to starts over (`again`).
  */
 export async function fetchRetry(url, init = {}) {
   const { attempts = ATTEMPTS, firstPause = FIRST_PAUSE, ...rest } = init;
+  const method = String(rest.method ?? 'GET').toUpperCase();
+  const repeatable = REPEATABLE.has(method);
   let pause = firstPause;
   for (let attempt = 1; ; attempt++) {
     let res = null;
@@ -53,12 +76,18 @@ export async function fetchRetry(url, init = {}) {
     } catch (error) {
       failure = error;
     }
-    if (res && !RETRIED.has(res.status)) return res;
-    if (failure && !REPEATABLE.has(String(rest.method ?? 'GET').toUpperCase()) && !neverSent(failure)) throw failure;
+    if (res && !(repeatable ? RETRIED : REFUSED).has(res.status)) return res;
+    if (failure && !repeatable && !neverSent(failure)) throw failure;
     if (attempt >= attempts) {
       if (res) return res;
       throw failure;
     }
+    // On the record: the address without its query, which may carry a credential.
+    let route = String(url);
+    try { route = new URL(url).pathname; } catch {}
+    const note = { request: `${method} ${route}`, after: res ? String(res.status) : String(failure?.cause?.code ?? failure?.code ?? 'no connection') };
+    const noted = sentAgain.get(`${note.request}\n${note.after}`) ?? sentAgain.set(`${note.request}\n${note.after}`, { ...note, times: 0 }).get(`${note.request}\n${note.after}`);
+    noted.times += 1;
     const asked = res ? retryAfter(res.headers.get('retry-after')) : null;
     // The answer is not going to be used: let the connection go.
     if (res) await res.arrayBuffer().catch(() => {});

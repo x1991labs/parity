@@ -54,7 +54,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker, proxy, relayRecord, removeContainers } from './harness.mjs';
-import { again } from './rig.mjs';
+import { again, requestRetries } from './rig.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -182,6 +182,8 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
   console.log(`\n${target.name}: ${target.what}`);
   const began = Date.now();
   let pulled = null;
+  // The requests of the rig's own that are sent again from here on belong to this target.
+  requestRetries();
   try {
     pulled = pullIfMissing(target);
     if (pulled) console.log(`  note pulled ${pulled}; it is removed again after this target`);
@@ -380,6 +382,13 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
     row.seconds = Math.round((Date.now() - began) / 1000);
   } catch (error) {
     check(false, `could not be prepared: ${String(error.message ?? error).slice(0, 400)}`);
+  }
+  // Every single request the rig sent a second time while this target was prepared and read
+  // (a rate limit, a front that was not ready): on the record, as in the acceptance run.
+  const sentAgain = requestRetries();
+  if (sentAgain.length > 0) {
+    row.rig_requests_sent_again = sentAgain;
+    console.log(`  note requests of the rig's own that were sent again: ${sentAgain.slice(0, 8).map((r) => `${r.request} after ${r.after} ×${r.times}`).join('; ')}${sentAgain.length > 8 ? `; and ${sentAgain.length - 8} more` : ''}`);
   }
   results.push(row);
   cleanup();

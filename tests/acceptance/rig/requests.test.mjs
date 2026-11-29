@@ -13,11 +13,14 @@
 //
 // Nothing here runs Parity or starts an application.
 import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { parity, proxy, relayRecord, started } from '../../../scripts/eval/harness.mjs';
-import { ATTEMPTS, again, fetchRetry, must, request, retryAfter, untilUp } from '../../../scripts/eval/rig.mjs';
+import { notStarted, parity, proxy, relayRecord, started } from '../../../scripts/eval/harness.mjs';
+import { ATTEMPTS, again, fetchRetry, must, request, requestRetries, retryAfter, untilUp } from '../../../scripts/eval/rig.mjs';
 
 /** A server that answers with `answer(req, n, res)`, counting the requests it received. */
 async function server(answer) {
@@ -85,6 +88,73 @@ test('502, 503 and 504 are retried; any other answer is returned as it is', asyn
       await app.close();
     }
   }
+});
+
+test('a write answered 502 or 504 is NOT sent again: the application may have carried it out; refused with 429 or 503, it is', async () => {
+  // A 502 or a 504 comes from a front of the application that lost the answer or gave up
+  // waiting for it; the application behind it may have created the thing. Sent again, one
+  // copy would hold it twice and the two copies would differ before the engine ever ran.
+  for (const method of ['POST', 'PATCH']) for (const status of [502, 504]) {
+    const app = await server((req, n, res) => (n === 1 ? json(res, status, {}) : json(res, 200, { n })));
+    try {
+      const res = await fetchRetry(`${app.url}/api/things`, { method, body: '{"name":"x"}', firstPause: 1 });
+      assert.equal(res.status, status, `${method} ${status}: the answer is returned as it is`);
+      assert.equal(app.seen.length, 1, `${method} ${status}: received once`);
+    } finally {
+      await app.close();
+    }
+  }
+  // A request that had to succeed then fails with that answer, so that the step it belongs to starts over.
+  const failing = await server((req, n, res) => json(res, 504, { error: 'gateway timeout' }));
+  try {
+    await assert.rejects(must(`${failing.url}/api/things`, { body: { name: 'x' } }), /POST .*\/api\/things answered 504/);
+    assert.equal(failing.seen.length, 1);
+  } finally {
+    await failing.close();
+  }
+  // Refused: the application says it did not take the request, so it is sent again whatever its method.
+  for (const method of ['POST', 'PATCH']) for (const status of [429, 503]) {
+    const app = await server((req, n, res) => (n === 1 ? json(res, status, {}, { 'retry-after': '0' }) : json(res, 200, { n })));
+    try {
+      assert.equal((await fetchRetry(`${app.url}/api/things`, { method, body: '{"name":"x"}', firstPause: 1 })).status, 200);
+      assert.equal(app.seen.length, 2, `${method} ${status}`);
+    } finally {
+      await app.close();
+    }
+  }
+  // What can be sent twice without doing something twice is sent again after 502 and 504 as before.
+  for (const method of ['GET', 'PUT', 'DELETE']) for (const status of [502, 504]) {
+    const app = await server((req, n, res) => (n === 1 ? json(res, status, {}) : json(res, 200, { n })));
+    try {
+      assert.equal((await fetchRetry(`${app.url}/api/things/4`, { method, ...(method === 'PUT' ? { body: '{}' } : {}), firstPause: 1 })).status, 200);
+      assert.equal(app.seen.length, 2, `${method} ${status}`);
+    } finally {
+      await app.close();
+    }
+  }
+  requestRetries();
+});
+
+test('every request of the rig that is sent again is on the record: what, after which answer, how often; and its query is not', async () => {
+  requestRetries();
+  const app = await server((req, n, res) => (req.url.startsWith('/limited') && n <= 2 ? json(res, 429, {}, { 'retry-after': '0' }) : req.url === '/seed' && n === 4 ? json(res, 503, {}) : json(res, 200, { n })));
+  try {
+    assert.equal((await fetchRetry(`${app.url}/limited?token=not-for-the-record`, { firstPause: 1 })).status, 200);
+    assert.equal(app.seen.length, 3);
+    assert.equal((await fetchRetry(`${app.url}/seed`, { method: 'POST', body: '{}', firstPause: 1 })).status, 200);
+    assert.equal((await fetchRetry(`${app.url}/plain`, { firstPause: 1 })).status, 200);
+  } finally {
+    await app.close();
+  }
+  const dead = await closedPort();
+  await assert.rejects(fetchRetry(`http://127.0.0.1:${dead}/gone`, { attempts: 3, firstPause: 1 }), /fetch failed/);
+  assert.deepEqual(requestRetries(), [
+    { request: 'GET /gone', after: 'ECONNREFUSED', times: 2 },
+    { request: 'GET /limited', after: '429', times: 2 },
+    { request: 'POST /seed', after: '503', times: 1 },
+  ]);
+  // Read once: the record starts again from nothing.
+  assert.deepEqual(requestRetries(), []);
 });
 
 test('the retries are bounded: the last answer is returned and a required request then fails with it', async () => {
@@ -666,4 +736,72 @@ test('a process the machine cannot start is tried again, and then it is the rig\
     assert.equal(error.whose, 'rig');
     return true;
   });
+});
+
+test('what `time` says when it could not start the binary is read as a start that failed, and nothing an engine does is', () => {
+  const binary = '/work/target/release/parity';
+  // macOS and the BSDs: the reason, then the resources of the process that never became the engine.
+  const bsd = (reason) => `time: ${binary}: ${reason}\n        0.00 real         0.00 user         0.00 sys\n              999424  maximum resident set size\n`;
+  assert.deepEqual([notStarted(binary, 127, bsd('No such file or directory')).code, notStarted(binary, 126, bsd('Permission denied')).code], ['ENOENT', 'EACCES']);
+  assert.equal(notStarted(binary, 126, bsd('Resource temporarily unavailable')).code, 'EAGAIN');
+  assert.equal(notStarted(binary, 126, bsd('Too many open files in system')).code, 'ENFILE');
+  assert.equal(notStarted(binary, 126, bsd('Too many open files')).code, 'EMFILE');
+  assert.equal(notStarted(binary, 126, bsd('Cannot allocate memory')).code, 'ENOMEM');
+  assert.equal(notStarted(binary, 127, bsd('No such file or directory')).message, `time could not start ${binary}: No such file or directory`);
+  // A reason this does not know is still a start that failed; it is not one that passes by waiting.
+  assert.deepEqual([notStarted(binary, 126, bsd('Bad CPU type in executable')).code, notStarted(binary, 126, bsd('Bad CPU type in executable')).message], [undefined, `time could not start ${binary}: Bad CPU type in executable`]);
+  // `time` could not even make a process: one line, and nothing else.
+  assert.equal(notStarted(binary, 1, 'time: time: Resource temporarily unavailable\n').code, 'EAGAIN');
+  // GNU time.
+  assert.equal(notStarted(binary, 127, `/usr/bin/time: cannot run ${binary}: No such file or directory\nCommand exited with non-zero status 127\n`).code, 'ENOENT');
+  assert.equal(notStarted(binary, 125, '/usr/bin/time: cannot fork: Resource temporarily unavailable\n').code, 'EAGAIN');
+  // The engine ran: whatever it printed and whatever status it left with is its own.
+  for (const [code, output] of [
+    [0, ''],
+    [1, 'Behaviour changed in 3 scenarios\n'],
+    [1, 'time: time: Resource temporarily unavailable\nand the engine printed more\n'],
+    [2, `error: ${binary}: No such file or directory\n`],
+    [101, "thread 'main' panicked at src/main.rs\n"],
+    [127, 'sh: curl: command not found\n'],
+    [127, 'time: /another/binary: No such file or directory\n'],
+    [126, `the report says: time: ${binary}: Permission denied\n`],
+    [4, bsd('No such file or directory')],
+  ]) assert.equal(notStarted(binary, code, output), null, `${code}: ${output.split('\n')[0]}`);
+});
+
+test('a binary that `time` cannot start is the rig\'s failure, not a run of the engine that wrote no report', async (t) => {
+  // Where /usr/bin/time exists the rig starts `time`, and `time` starts the binary. The second
+  // start failing used to come back as a finished run with status 127: an identical run then
+  // failed with "no report" as the engine's own, the application could not be replaced
+  // without a deviation, and a run with rejected credentials counted as not stopped.
+  if (!existsSync('/usr/bin/time')) return t.skip('no /usr/bin/time on this machine: the rig starts the binary itself');
+  const scratch = mkdtempSync(path.join(tmpdir(), 'rig-start-'));
+  try {
+    // NOT PARITY: files written by this test.
+    const gone = path.join(scratch, 'no-such-engine');
+    await assert.rejects(parity(['compare', '--quiet'], scratch, {}, gone), (error) => {
+      assert.equal(error.message, 'the engine could not be started (ENOENT)');
+      assert.equal(error.whose, 'rig');
+      assert.equal(error.cause.message, `time could not start ${gone}: No such file or directory`);
+      return true;
+    });
+    const locked = path.join(scratch, 'not-executable');
+    writeFileSync(locked, '#!/bin/sh\necho never\n');
+    chmodSync(locked, 0o644);
+    await assert.rejects(parity(['compare'], scratch, {}, locked), (error) => {
+      assert.equal(error.message, 'the engine could not be started (EACCES)');
+      assert.equal(error.whose, 'rig');
+      return true;
+    });
+    // A stand-in that does run and leaves with 127, having said something: a run, with its status.
+    const ran = path.join(scratch, 'stand-in');
+    writeFileSync(ran, '#!/bin/sh\necho "it ran: $1"\necho "time: something of its own" >&2\nexit 127\n');
+    chmodSync(ran, 0o755);
+    const out = await parity(['compare'], scratch, {}, ran);
+    assert.equal(out.code, 127);
+    assert.match(out.out, /it ran: compare/);
+    assert.ok(out.ms >= 0 && out.peak_mb > 0);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

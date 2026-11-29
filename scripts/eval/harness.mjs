@@ -369,21 +369,57 @@ export async function started(attempt, { tries = 6, pause = 500 } = {}) {
   }
 }
 
-/** Runs the binary, measuring wall-clock time and the most memory it held at once. */
-export function parity(argv, cwd, env = {}) {
+/** What the system says when it refuses to start a process, and the name of that refusal. */
+const REFUSALS = [['too many open files in system', 'ENFILE'], ['too many open files', 'EMFILE'], ['resource temporarily unavailable', 'EAGAIN'], ['cannot allocate memory', 'ENOMEM'], ['not enough space', 'ENOMEM'], ['no such file or directory', 'ENOENT'], ['permission denied', 'EACCES'], ['exec format error', 'ENOEXEC']];
+/**
+ * Where `/usr/bin/time` exists the rig starts `time`, and `time` starts the binary. When that
+ * second start fails nothing of the engine has run, but the rig's own process did start, so
+ * the failure arrives as an exit status and a line of `time`'s, and looks like something the
+ * engine did. This reads it for what it is. `time` says, on its first line of error output:
+ *
+ *   time: <binary>: <reason>              status 127 or 126   (macOS and the BSDs)
+ *   <path>time: cannot run <binary>: <reason>   127 or 126   (GNU)
+ *   time: time: <reason>                  status 1, and nothing else at all: it could not make a process
+ *   <path>time: cannot fork: <reason>     status 125, and nothing else at all   (GNU)
+ *
+ * Returns the refusal as an error with the name a failed start has (`code`: EAGAIN, ENOENT,
+ * …; undefined for a reason this does not know), or null when the binary was started: an
+ * engine that itself exits with 127, or prints anything else, is not taken for this.
+ */
+export function notStarted(binary, code, errorOutput) {
+  const lines = String(errorOutput ?? '').split('\n');
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let reason = null;
+  if (code === 126 || code === 127) reason = new RegExp(`^(?:\\S*/)?time: (?:cannot run )?${literal(binary)}: (.+)$`).exec(lines[0])?.[1] ?? null;
+  else if ((code === 1 || code === 125) && lines.filter((line) => line.trim()).length === 1) reason = /^(?:\S*\/)?time: (?:time|cannot fork): (.+)$/.exec(lines[0])?.[1] ?? null;
+  if (reason === null) return null;
+  const known = REFUSALS.find(([text]) => reason.toLowerCase().includes(text));
+  return Object.assign(new Error(`time could not start ${binary}: ${reason}`), { code: known?.[1] });
+}
+
+/**
+ * Runs the binary, measuring wall-clock time and the most memory it held at once. `binary` is
+ * the engine (`PARITY`) for every caller; a test names another file.
+ */
+export function parity(argv, cwd, env = {}, binary = PARITY) {
   return started(() => new Promise((resolve, reject) => {
     const began = performance.now();
     const timed = existsSync('/usr/bin/time');
     const flag = process.platform === 'darwin' ? '-l' : '-v';
     const child = timed
-      ? spawn('/usr/bin/time', [flag, PARITY, ...argv], { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } })
-      : spawn(PARITY, argv, { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } });
+      ? spawn('/usr/bin/time', [flag, binary, ...argv], { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } })
+      : spawn(binary, argv, { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } });
     let out = '';
+    // The error output alone, beside `out`: what `time` says when it cannot start the binary is read from it.
+    let errors = '';
     child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => { out += d; errors += d; });
     // The process could not be started at all. Without a listener this ends the whole program.
     child.on('error', reject);
     child.on('close', (code) => {
+      // `time` started and could not start the binary: the same failure, one process later.
+      const refused = timed ? notStarted(binary, code, errors) : null;
+      if (refused) return reject(refused);
       // macOS reports bytes; GNU time reports kilobytes.
       const mac = /(\d+)\s+maximum resident set size/.exec(out);
       const gnu = /Maximum resident set size \(kbytes\): (\d+)/.exec(out);

@@ -3,7 +3,8 @@
 // A result is tied to an engine by three things, all recorded: the last commit under `crates/`
 // of the checkout the rig runs from, the sha256 of the binary, and what `parity --version`
 // prints. The decision is a pure function (`checkBinary`) so that it can be tested without a
-// binary; `describeEngine` gathers its inputs.
+// binary; `describeEngine` gathers its inputs. A result is tied to the rig that measured it
+// by the revision of the checkout, and `rigDiffers` says what of the rig changed between two.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -73,8 +74,38 @@ export function describeEngine(binary, root) {
     binary_commit: checked.binary_commit,
     binary_checked_by: checked.verified_by,
     // Files of the rig that differ from the revision named above.
-    rig_uncommitted: git('status', '--porcelain', '--', 'scripts').split('\n').map((line) => line.slice(3)).filter(Boolean),
+    rig_uncommitted: uncommitted(root, 'scripts'),
   };
+}
+
+/**
+ * The files under `paths` that differ from the checked-out revision, by name. Each line of
+ * `git status --porcelain` is two letters of state, a space and the name, and the first letter
+ * is often a space: the output is taken as it is, never trimmed, or the first name loses its
+ * first letter.
+ */
+export function uncommitted(root, ...paths) {
+  let out = '';
+  try { out = execFileSync('git', ['status', '--porcelain', '--', ...paths], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch {}
+  return out.split('\n').filter((line) => line.length > 3).map((line) => line.slice(3));
+}
+
+/** What the rig is: the programs that conduct a round, read the reports and score them. */
+export const RIG_PATHS = ['scripts/eval', 'scripts/eval-acceptance.mjs', 'scripts/eval-acceptance-2.mjs', 'scripts/eval-acceptance-rehearsal.mjs'];
+/**
+ * What of the rig differs between two revisions of the checkout: the names of the files, an
+ * empty list when it is the same rig (a commit that only added results changes nothing here),
+ * or null when it cannot be told (a revision this checkout does not have, or none recorded).
+ */
+export function rigDiffers(root, earlier, now) {
+  if (!earlier || !now) return null;
+  if (earlier === now) return [];
+  try {
+    for (const revision of [earlier, now]) execFileSync('git', ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`], { cwd: root, stdio: 'ignore' });
+    return execFileSync('git', ['diff', '--name-only', earlier, now, '--', ...RIG_PATHS], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean);
+  } catch {
+    return null;
+  }
 }
 
 /** What must be the same when a replacement is run after the round: the engine, to the byte. */

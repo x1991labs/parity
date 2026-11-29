@@ -12,7 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkBinary, commitCandidates, describeEngine, sameEngine } from '../../../scripts/eval/engine.mjs';
+import { RIG_PATHS, checkBinary, commitCandidates, describeEngine, rigDiffers, sameEngine, uncommitted } from '../../../scripts/eval/engine.mjs';
 
 const ENGINE = '781b38c0a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const LATER = '1af6ad4000000000000000000000000000000001'; // a later commit that did not touch the engine
@@ -112,6 +112,9 @@ test('the record: last engine commit, checksum of the binary, what it prints', (
     assert.equal(record.binary_commit, null);
     assert.ok(!Number.isNaN(Date.parse(record.binary_built)));
 
+    // Nothing of the rig differs from the revision.
+    assert.deepEqual(record.rig_uncommitted, []);
+
     // The last engine commit, or the later commit that left the engine alone: accepted.
     for (const printed of [engine, head]) {
       record = describeEngine(standIn(`parity 0.1.0 (${printed.slice(0, 9)})`), root);
@@ -127,6 +130,58 @@ test('the record: last engine commit, checksum of the binary, what it prints', (
     git('checkout', '-q', '--', 'Cargo.lock');
     writeFileSync(path.join(root, 'crates/lib.rs'), '// three\n');
     assert.throws(() => describeEngine(binary, root), /uncommitted changes/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the files of the rig that differ from the revision are named whole, the first one too', () => {
+  // `git status --porcelain` begins a line with a space when a file is changed and not yet
+  // staged. With the output trimmed as a whole, the first name lost its first letter:
+  // "cripts/eval/acceptance.mjs".
+  const root = mkdtempSync(path.join(tmpdir(), 'rig-uncommitted-'));
+  const git = (...argv) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...argv], { cwd: root, encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(path.join(root, 'scripts/eval'), { recursive: true });
+    mkdirSync(path.join(root, 'crates'));
+    for (const file of ['scripts/eval/acceptance.mjs', 'scripts/eval/harness.mjs', 'scripts/eval-acceptance-2.mjs', 'crates/lib.rs', 'Cargo.toml', 'Cargo.lock', 'README.md']) writeFileSync(path.join(root, file), '// one\n');
+    writeFileSync(path.join(root, '.gitignore'), 'stand-in\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    const first = git('rev-parse', 'HEAD');
+    assert.deepEqual(uncommitted(root, 'scripts'), []);
+    // Changed and not staged (" M"), staged ("M "), and new ("??"): each name whole.
+    writeFileSync(path.join(root, 'scripts/eval/acceptance.mjs'), '// two\n');
+    assert.deepEqual(uncommitted(root, 'scripts'), ['scripts/eval/acceptance.mjs']);
+    writeFileSync(path.join(root, 'scripts/eval/harness.mjs'), '// two\n');
+    git('add', 'scripts/eval/harness.mjs');
+    writeFileSync(path.join(root, 'scripts/eval/state.mjs'), '// new\n');
+    assert.deepEqual(uncommitted(root, 'scripts').sort(), ['scripts/eval/acceptance.mjs', 'scripts/eval/harness.mjs', 'scripts/eval/state.mjs']);
+    // And in the record of the engine, where a formal round reads them before it refuses to run.
+    const binary = path.join(root, 'stand-in');
+    writeFileSync(binary, '#!/bin/sh\necho "parity 0.1.0"\n');
+    chmodSync(binary, 0o755);
+    assert.deepEqual(describeEngine(binary, root).rig_uncommitted.sort(), ['scripts/eval/acceptance.mjs', 'scripts/eval/harness.mjs', 'scripts/eval/state.mjs']);
+
+    // ── What of the rig differs between two revisions ──
+    git('add', '-A');
+    git('commit', '-q', '-m', 'the rig changed');
+    const second = git('rev-parse', 'HEAD');
+    writeFileSync(path.join(root, 'README.md'), 'results of a pass\n');
+    writeFileSync(path.join(root, 'crates/lib.rs'), '// not the rig\n');
+    git('commit', '-q', '-am', 'results committed');
+    const third = git('rev-parse', 'HEAD');
+    assert.deepEqual(rigDiffers(root, first, second), ['scripts/eval/acceptance.mjs', 'scripts/eval/harness.mjs', 'scripts/eval/state.mjs']);
+    // A commit that only added results, or changed something else, is the same rig.
+    assert.deepEqual(rigDiffers(root, second, third), []);
+    assert.deepEqual(rigDiffers(root, third, third), []);
+    assert.deepEqual(rigDiffers(root, first, third).length, 3);
+    // A revision this checkout does not have, or none recorded: it cannot be told.
+    assert.equal(rigDiffers(root, '0'.repeat(40), third), null);
+    assert.equal(rigDiffers(root, undefined, third), null);
+    assert.equal(rigDiffers(root, first, null), null);
+    assert.ok(RIG_PATHS.includes('scripts/eval') && RIG_PATHS.includes('scripts/eval-acceptance-2.mjs'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

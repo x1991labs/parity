@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { REPLACEMENT_RULE, carryOver, deviationLine, planPass } from '../../../scripts/eval/round.mjs';
+import { REPLACEMENT_RULE, RESERVE_RULE, carryOver, deviationLine, planPass } from '../../../scripts/eval/round.mjs';
 import { rulesBroken, substitute } from '../../../scripts/eval/targets-acceptance-2.mjs';
 
 const plan = (options) => planPass({ lost: [], earlier: null, existing: [], substitute, rulesBroken, ...options });
@@ -35,6 +35,24 @@ test('losing the application compared with writes is a deviation that is reporte
   const { deviations, substitutions } = plan({ lost: ['weaviate'] });
   assert.deepEqual(deviations, [{ rule: 'at least one compared with writes', because: 'weaviate was replaced by shlink' }]);
   assert.deepEqual(substitutions[0].rules_broken_after, ['at least one compared with writes']);
+});
+
+test('a reserve the operator names in place of the one the list gives is a protocol deviation, printed and on the record', () => {
+  // SELECTION.md: "No application is swapped except by the reserve rule above", and the rule
+  // gives the first entry of the list that keeps the selection rules. For umami that is shlink.
+  const { targets, substitutions, deviations } = plan({ lost: ['umami=rabbitmq'] });
+  assert.ok(names(targets).includes('rabbitmq') && !names(targets).includes('shlink'));
+  assert.deepEqual([substitutions[0].replaced_by, substitutions[0].reserve_number, substitutions[0].named_by_the_operator, substitutions[0].the_rule_gives], ['rabbitmq', 4, true, 'shlink']);
+  const departure = deviations.find((d) => d.rule === RESERVE_RULE);
+  assert.deepEqual(departure, { rule: RESERVE_RULE, because: 'umami was replaced by rabbitmq, which the operator named; the list gives shlink' });
+  assert.equal(deviationLine(departure), 'PROTOCOL DEVIATION: reserve rule not kept: a lost application is replaced by the first entry of the reserve list that keeps the selection rules (SELECTION.md, "The reserve list, in order") (umami was replaced by rabbitmq, which the operator named; the list gives shlink)');
+  // Named, and the one the rule gives: no deviation.
+  assert.deepEqual(plan({ lost: ['umami=shlink'] }).deviations, []);
+  // Carried into the pass that continues: the deviation of the earlier pass is still reported.
+  const earlier = { round: 2, substitutions, applications: ['jellyfin', 'komga', 'weaviate', 'influxdb', 'linkding'].map((name) => row(name)) };
+  const second = plan({ earlier, existing: ['results-abc1234.json'] });
+  assert.deepEqual(names(second.targets), ['rabbitmq']);
+  assert.deepEqual(second.deviations.filter((d) => d.rule === RESERVE_RULE).length, 1);
 });
 
 test('a round that has results is not run again', () => {

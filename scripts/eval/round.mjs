@@ -139,8 +139,10 @@ function interrupted(row) {
 
 /** The rule a replacement after the engine ran departs from. */
 export const REPLACEMENT_RULE = 'an application is replaced only when the rig could not set it up (ENGINE_QUALITY.md §4)';
+/** The rule a reserve named by the operator departs from when it is not the one the list gives. */
+export const RESERVE_RULE = 'a lost application is replaced by the first entry of the reserve list that keeps the selection rules (SELECTION.md, "The reserve list, in order")';
 /** A departure from the protocol as it is printed, by the runner before it starts and in the report after. */
-export const deviationLine = (deviation) => `PROTOCOL DEVIATION: ${deviation.rule === REPLACEMENT_RULE ? 'replacement rule' : 'selection rule'} not kept: ${deviation.rule} (${deviation.because})`;
+export const deviationLine = (deviation) => `PROTOCOL DEVIATION: ${deviation.rule === REPLACEMENT_RULE ? 'replacement rule' : deviation.rule === RESERVE_RULE ? 'reserve rule' : 'selection rule'} not kept: ${deviation.rule} (${deviation.because})`;
 
 /**
  * What a pass of round 2 runs, decided before anything is started.
@@ -152,7 +154,8 @@ export const deviationLine = (deviation) => `PROTOCOL DEVIATION: ${deviation.rul
  * `substitute` and `rulesBroken` the functions of the targets file. Returns the targets to
  * run, the record of every replacement (those of the earlier pass as they were written, then
  * the new ones) and every departure from the protocol to report: the selection rules the six
- * no longer keep, and each application replaced after the engine had run on it.
+ * no longer keep, each application replaced after the engine had run on it, and each reserve
+ * the operator named in place of the one the reserve list gives.
  *
  * Refused: a second pass over a round that has results, or whose working directory holds a
  * pass that was stopped, unless it continues them; a continuation with nothing left to run;
@@ -185,6 +188,7 @@ export function planPass({ lost, earlier, existing, substitute, rulesBroken, wor
   const deviations = [
     ...rulesBroken(six).map((rule) => ({ rule, because: substitutions.map((entry) => `${entry.lost} was replaced by ${entry.replaced_by}`).join('; ') || 'the selection itself' })),
     ...substitutions.filter((entry) => entry.after_the_engine_ran).map((entry) => ({ rule: REPLACEMENT_RULE, because: `${entry.lost} was replaced by ${entry.replaced_by} although ${entry.after_the_engine_ran.because}` })),
+    ...substitutions.filter((entry) => entry.named_by_the_operator && entry.the_rule_gives && entry.the_rule_gives !== entry.replaced_by).map((entry) => ({ rule: RESERVE_RULE, because: `${entry.lost} was replaced by ${entry.replaced_by}, which the operator named; the list gives ${entry.the_rule_gives}` })),
   ];
   const ran = new Set((earlier?.applications ?? []).map((row) => row.name));
   const targets = six.filter((target) => !ran.has(target.name));

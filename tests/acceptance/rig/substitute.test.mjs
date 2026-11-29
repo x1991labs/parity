@@ -134,6 +134,13 @@ test('the operator may name the reserve, and that is recorded as the operator\'s
   assert.deepEqual(record[0].passed_over.map((p) => p.name), ['shlink', 'healthchecks']);
   for (const passed of record[0].passed_over) assert.equal(passed.because, 'the operator named a later reserve');
   assert.deepEqual(record[0].rules_broken_after, rulesBroken(six));
+  // The record says which reserve the rule itself gives, so that the difference can be reported.
+  assert.equal(record[0].the_rule_gives, 'shlink');
+  // Naming the reserve the rule gives is recorded as that, and is no departure from it.
+  const same = substitute(['umami=shlink']).record[0];
+  assert.deepEqual([same.replaced_by, same.named_by_the_operator, same.the_rule_gives, same.passed_over], ['shlink', true, 'shlink', []]);
+  // Left to the rule, the record names nobody.
+  assert.deepEqual([substitute(['umami']).record[0].named_by_the_operator, substitute(['umami']).record[0].the_rule_gives], [undefined, undefined]);
 });
 
 test('what is refused', () => {

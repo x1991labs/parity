@@ -34,8 +34,9 @@
 //
 // Every request the rig itself makes goes through ./rig.mjs and is retried with back-off on
 // 429, 502, 503, 504 and connection errors, so that an application's own rate limit cannot
-// end an evaluation as it did in round 1. None of these ten has a rate limit on its API that
-// could be found (SELECTION.md), so none is raised here.
+// end an evaluation as it did in round 1 (a POST or PATCH only where the application cannot
+// have acted on it: on 429 and 503, and when no connection was made). None of these ten has
+// a rate limit on its API that could be found (SELECTION.md), so none is raised here.
 //
 // Beyond what the harness reads (`start`, `credentials`, `reference`, `onboard`, `truth`,
 // `env`, `initArgs`), every target carries what round 1's did (see the head of
@@ -1142,7 +1143,9 @@ export function rulesBroken(six) {
  * to report (eval-acceptance-2.mjs prints it and writes it into the results), not something
  * to hide, and never a reason to break a second rule that another reserve would have kept.
  *
- * `lost` is a list of names, or of `name=reserve` where the operator names the reserve.
+ * `lost` is a list of names, or of `name=reserve` where the operator names the reserve; the
+ * record then says which reserve the rule itself gives (`the_rule_gives`), and when that is
+ * another one the runner reports the replacement as a protocol deviation (round.mjs).
  * Returns the six to run and, for each replacement: what was lost, what replaced it, the
  * reserves passed over and why, the rules broken afterwards, and which of those no unused
  * reserve could have kept.
@@ -1164,12 +1167,14 @@ export function substitute(lost) {
     const unavoidable = breaks.get(free[0].name).filter((rule) => free.every((reserve) => breaks.get(reserve.name).includes(rule)));
     let chosen;
     let passedOver;
+    // What the rule gives, whoever chooses: the earliest reserve that breaks the fewest rules.
+    const byRule = free.find((reserve) => breaks.get(reserve.name).length === fewest);
     if (wanted) {
       chosen = free.find((reserve) => reserve.name === wanted);
       if (!chosen) throw new Error(`--reserve ${entry}: ${wanted} is not an unused reserve (${free.map((t) => t.name).join(', ')})`);
       passedOver = free.filter((reserve) => reserve.reserve < chosen.reserve).map((reserve) => ({ name: reserve.name, because: 'the operator named a later reserve' }));
     } else {
-      chosen = free.find((reserve) => breaks.get(reserve.name).length === fewest);
+      chosen = byRule;
       const kept = breaks.get(chosen.name);
       passedOver = free.filter((reserve) => reserve.reserve < chosen.reserve).map((reserve) => ({ name: reserve.name, because: `it would also break: ${breaks.get(reserve.name).filter((rule) => !kept.includes(rule)).join('; ')}` }));
     }
@@ -1179,7 +1184,7 @@ export function substitute(lost) {
       lost: name,
       replaced_by: chosen.name,
       reserve_number: chosen.reserve,
-      ...(wanted ? { named_by_the_operator: true } : {}),
+      ...(wanted ? { named_by_the_operator: true, the_rule_gives: byRule.name } : {}),
       passed_over: passedOver,
       rules_broken_after: rulesBroken(six),
       rules_no_reserve_could_keep: unavoidable,
