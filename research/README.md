@@ -15,7 +15,7 @@ under `crates/` depends on it.
 | `panel/design-*.md` | The three designs the synthesis was drawn from, unchanged |
 | `panel/critique-*.md` | The adversarial critique of each design, unchanged. Their "fatal" and "serious" sections are the ways the prototype can go wrong |
 | `explore/` | Experiment EX-1: a standalone Rust package with its own workspace table and lockfile. A per-operation ledger, a synthetic adversarial suite with ground truth, and a read-only probe that asks each environment for its own values |
-| `explore/RESULTS.md` | What EX-1 measured, with the raw JSON beside it in `explore/results/` |
+| `explore/RESULTS.md` | What EX-1 measured, what an independent verification found wrong with the benchmark, what was changed for it and the figures before and after, with the raw JSON beside it in `explore/results/` |
 
 The design record is kept with the code it led to so that a later reader can check the code
 against what was decided, and the decisions against what was rejected.
@@ -40,10 +40,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="$HOME/.cache/parity-research-target"
 cd research/explore
 
-cargo test --release --offline  # tracer, stand-in, hostile-value, determinism and unit tests
+cargo test --release --offline  # the suite against its truth, stand-ins, forged transcripts, the guard
 PARITY_PREVIOUS_BIN=/path/to/the/previous/engine/parity ./measure.sh results
 python3 removal_check.py        # each protection taken out once; every removal must fail a test
 ```
+
+`removal_check.py` edits the sources in place, one protection at a time, and puts each file
+back. Nothing else may build, measure or edit in `explore/` while it runs.
 
 `measure.sh` restates round 1 from its saved reports, serves the synthetic suite on the
 loopback address for the previous engine's release binary, runs the probe on the same suite in
@@ -51,6 +54,9 @@ process, starts each fixture as `scripts/measure-discovery.mjs` does and runs bo
 against it with `GET` only, and writes the ledgers and the raw output to `explore/results/`.
 Every server lives inside a process the script starts and ends with it.
 
-`live.sh` does the same for Mailpit, Grocy or CTFd against a pair of identical local containers
-that are already running. It accepts those three names and loopback addresses only.
-`RESULTS.md` gives the exact commands.
+`node live.mjs` is the live part, and it has not been run: it starts a pair of identical local
+containers of Mailpit, Grocy and CTFd from the images round 1 pinned by digest
+(`scripts/eval/targets-acceptance-1.mjs`), seeds both alike, and calls `live.sh`, which runs
+the previous engine and the probe against the pair and reads both with the ledger.
+`node live.mjs --dry-run` prints what it would start and starts nothing. Both accept those
+three names and addresses on 127.0.0.1 only. `RESULTS.md` gives the exact commands.

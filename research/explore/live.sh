@@ -10,6 +10,10 @@
 # against the same pair, GET only, and read by the same ledger; the probe is repeated 20 times.
 # The script accepts these three names and loopback addresses only. It is not to be pointed at
 # an application of a held-out selection, and it cannot be by name.
+#
+# It starts no container. `node live.mjs` does that, with the images of round 1 pinned by
+# digest, and then calls this script; PARITY_LIVE_PHASE=before or =after runs one engine only,
+# so that the caller can look at the applications in between.
 set -eu
 cd "$(dirname "$0")"
 APP="$1"; BASELINE="$2"; CANDIDATE="$3"; shift 3
@@ -55,9 +59,15 @@ report:
 YAML
 ENVIRONMENT=""
 for pair in "$@"; do ENVIRONMENT="$ENVIRONMENT --env $pair"; done
-# shellcheck disable=SC2086
-"$EXPLORE" before --dir "$DIR" --name "$APP" --bin "$PREVIOUS" --out "$OUT" $ENVIRONMENT | tee "$OUT/$APP-before.txt"
-# shellcheck disable=SC2086
-"$EXPLORE" after --dir "$DIR" --name "$APP" --out "$OUT" --repeats 20 --ladder $ENVIRONMENT | tee "$OUT/$APP-after.txt"
-"$EXPLORE" summary --out "$OUT"
+PHASE="${PARITY_LIVE_PHASE:-both}"
+mkdir -p "$OUT"
+if [ "$PHASE" != after ]; then
+  # shellcheck disable=SC2086
+  "$EXPLORE" before --dir "$DIR" --name "$APP" --bin "$PREVIOUS" --out "$OUT" $ENVIRONMENT | tee "$OUT/$APP-before.txt"
+fi
+if [ "$PHASE" != before ]; then
+  # shellcheck disable=SC2086
+  "$EXPLORE" after --dir "$DIR" --name "$APP" --out "$OUT" --repeats 20 --ladder $ENVIRONMENT | tee "$OUT/$APP-after.txt"
+  "$EXPLORE" summary --out "$OUT"
+fi
 rm -rf "$DIR"
