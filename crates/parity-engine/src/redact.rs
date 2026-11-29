@@ -494,6 +494,8 @@ impl Redactor {
                     secrets.push(password);
                 }
             }
+            // And whatever else the address carries, however it is written.
+            secrets.extend(address_secrets(&env.url));
             for (name, value) in &env.headers {
                 if probe.is_sensitive_header(name) || credential_header(name) {
                     // The header as configured is the credential. Of a cookie header, each
@@ -527,9 +529,12 @@ impl Redactor {
         self.recognise || !self.known.is_empty()
     }
 
+    /// Whether a header's value is withheld from what is written: a header the built-in list
+    /// or the configuration names, or one whose own name reads as a credential's
+    /// (`X-Session-Token`, `X-Functions-Key`): the rule an importer leaves headers out by.
     pub fn is_sensitive_header(&self, name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        self.headers.contains(&lower)
+        self.headers.contains(&lower) || credential_header(name)
     }
 
     pub fn is_sensitive_field(&self, name: &str) -> bool {
@@ -1369,16 +1374,28 @@ pub(crate) fn header_values(name: &str, value: &str) -> Vec<String> {
     }
 }
 
-/// An address for a message or a header line, without the credentials it may carry. Unlike
-/// [`Redactor::url`] it needs no redactor and no valid URL: it is what an error about an
-/// address that could not be parsed prints.
+/// An address for a message or a header line, without the credentials it may carry: the user
+/// and password before its host, and the value of a query parameter named as a credential.
+/// Unlike [`Redactor::url`] it needs no redactor and no valid URL: it is what an error about
+/// an address that could not be parsed prints.
 pub fn display_address(raw: &str) -> String {
     if let Some(mut parsed) = url::Url::parse(raw).ok().filter(url::Url::has_host) {
-        if parsed.username().is_empty() && parsed.password().is_none() {
+        let keyed = parsed.query_pairs().any(|(name, _)| credential_query(&name));
+        if parsed.username().is_empty() && parsed.password().is_none() && !keyed {
             return raw.to_string();
         }
         let _ = parsed.set_username("");
         let _ = parsed.set_password(None);
+        if keyed {
+            let pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .map(|(name, value)| {
+                    let withheld = credential_query(&name);
+                    (name.to_string(), if withheld { REDACTED.to_string() } else { value.to_string() })
+                })
+                .collect();
+            parsed.query_pairs_mut().clear().extend_pairs(pairs);
+        }
         let shown = parsed.to_string();
         return if raw.ends_with('/') {
             shown
@@ -1393,6 +1410,51 @@ pub fn display_address(raw: &str) -> String {
         (None, Some(at)) => raw[at + 1..].to_string(),
         _ => raw.to_string(),
     }
+}
+
+/// The credentials an address carries, as they are written and as they are sent: the password
+/// before its host (or the user, when a key is given as the user), and the values of query
+/// parameters named as credentials. For an address that cannot be read as a URL, whatever
+/// stands between the scheme and the last `@`. What a command is given on its command line is
+/// registered with these before it prints anything, so that no message can repeat one,
+/// whatever code wrote the message and however the address was malformed.
+pub fn address_secrets(raw: &str) -> Vec<String> {
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    let mut out = Vec::new();
+    match url::Url::parse(raw).ok().filter(url::Url::has_host) {
+        Some(parsed) => {
+            match parsed.password() {
+                Some(password) => out.extend([password.to_string(), decode(password)]),
+                None if !parsed.username().is_empty() => out.extend([parsed.username().to_string(), decode(parsed.username())]),
+                None => {}
+            }
+            out.extend(
+                parsed
+                    .query_pairs()
+                    .filter(|(name, _)| credential_query(name))
+                    .map(|(_, value)| value.into_owned()),
+            );
+        }
+        None => {
+            let start = raw.find("://").map_or(0, |at| at + 3);
+            if let Some(at) = raw.rfind('@').filter(|at| *at > start) {
+                let userinfo = &raw[start..at];
+                let secret = userinfo.split_once(':').map_or(userinfo, |(_, password)| password);
+                out.extend([secret.to_string(), decode(secret)]);
+            }
+        }
+    }
+    // As it was typed, too: a password with a space or a `#` in it is not sent as written.
+    if let Some(at) = raw.rfind('@') {
+        let start = raw.find("://").map_or(0, |at| at + 3);
+        if let Some((_, password)) = raw.get(start..at).and_then(|userinfo| userinfo.split_once(':')) {
+            out.push(password.to_string());
+        }
+    }
+    out.retain(|secret| !secret.is_empty());
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Removes `user:password@` from every URL in free text.
@@ -2379,6 +2441,31 @@ mod tests {
             ("not a url", "not a url"),
         ] {
             assert_eq!(display_address(raw), shown, "{raw}");
+        }
+        // F56, the repair: a key in the query of an address is not shown either.
+        assert_eq!(
+            display_address("http://h.test/api?password=QPASS-1a2b3c&page=2&api_key=QKEY-4d5e6f"),
+            "http://h.test/api?password=%5BREDACTED%5D&page=2&api_key=%5BREDACTED%5D"
+        );
+        assert_eq!(
+            display_address("http://h.test/api?page=2&sort_key=name"),
+            "http://h.test/api?page=2&sort_key=name"
+        );
+        // What an address carries, as written and as sent, parsed or not.
+        for (raw, secrets) in [
+            ("https://ci:p%40ss@h.test/x", vec!["p%40ss", "p@ss"]),
+            ("https://ci:pa ssWORD-1a2b@h.test", vec!["pa ssWORD-1a2b", "pa%20ssWORD-1a2b"]),
+            ("https://KEYASUSER-1a2b3c@h.test", vec!["KEYASUSER-1a2b3c"]),
+            ("ci:NOSCHEME-1a2b3c@h.test", vec!["NOSCHEME-1a2b3c"]),
+            ("https://ci:Up/w#rd-1a2b@h.test:99999/x", vec!["Up/w#rd-1a2b"]),
+            ("http://h.test/api?password=QPASS-1a2b3c&page=2", vec!["QPASS-1a2b3c"]),
+            ("http://h.test/api?email=a@b.c", vec![]),
+            ("http://h.test:8080/api", vec![]),
+            ("not a url", vec![]),
+        ] {
+            let mut expected: Vec<String> = secrets.iter().map(|s| s.to_string()).collect();
+            expected.sort();
+            assert_eq!(address_secrets(raw), expected, "{raw}");
         }
         for (text, shown) in [
             ("http://ci:pw@127.0.0.1:9 did not answer", "http://127.0.0.1:9 did not answer"),

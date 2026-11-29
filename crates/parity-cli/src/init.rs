@@ -190,6 +190,16 @@ teardown:
 "#;
 
 pub async fn run(args: InitArgs, style: &Style) -> i32 {
+    // Nothing this command prints holds a credential of the addresses it was given, however
+    // an address is malformed and whatever writes the message.
+    let carried: Vec<String> = [&args.baseline, &args.candidate]
+        .into_iter()
+        .flat_map(|address| parity_engine::redact::address_secrets(address))
+        .collect();
+    if let Ok(redactor) = parity_engine::redact::Redactor::new(&Default::default(), &carried) {
+        crate::ui::guard(redactor);
+    }
+    let shown = |address: &str| parity_engine::redact::display_address(address);
     let config_path = args.dir.join("parity.yaml");
     let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
     let has_workflows = std::fs::read_dir(args.dir.join("tests/parity"))
@@ -293,7 +303,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                 discovery_note = Some(match survey {
                     Ok(survey) if !survey.gated.is_empty() && credential.is_none() => format!(
                         "{} asked for credentials at {}{}. If it describes itself to signed-in callers: parity init --bearer-env NAME (or --header-env HEADER=NAME)",
-                        args.baseline,
+                        shown(&args.baseline),
                         survey.gated[0],
                         if survey.gated.len() > 1 {
                             format!(" and {} other addresses", survey.gated.len() - 1)
@@ -303,9 +313,13 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                     ),
                     Ok(survey) if !survey.gated.is_empty() => format!(
                         "{} rejected the credentials at {} and publishes no API description at the usual addresses",
-                        args.baseline, survey.gated[0]
+                        shown(&args.baseline),
+                        survey.gated[0]
                     ),
-                    Ok(_) => format!("{} publishes no API description at the usual addresses", args.baseline),
+                    Ok(_) => format!(
+                        "{} publishes no API description at the usual addresses",
+                        shown(&args.baseline)
+                    ),
                     Err(e) => e.message,
                 });
             }
@@ -366,7 +380,8 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     style.line("  Next:");
     style.line(&format!(
         "    1. Start both versions of your API ({} and {}).",
-        args.baseline, args.candidate
+        shown(&args.baseline),
+        shown(&args.candidate)
     ));
     style.line(&format!("    2. {}    compare their behaviour", style.bold("parity compare")));
     style.line("");

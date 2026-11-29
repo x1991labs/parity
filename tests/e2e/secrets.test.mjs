@@ -390,6 +390,22 @@ test('a configuration error and `init` never print the password in an environmen
   assert.match(init.out, /http:\/\/127\.0\.0\.1:9/);
   // The file was written as asked, and the person is told what it holds.
   assert.match(init.out, /parity\.yaml holds the environment URL as you gave it, password included/);
+
+  // F56, the repair: an address that is malformed in other ways, and a key that travels in
+  // its query. Whatever writes the message, `init` prints none of them.
+  const answering = await listen(() => ({ json: { ok: true } }));
+  const PW = 'URLPASS-7f3e9b1d5a2c4e6f';
+  for (const [what, url] of Object.entries({
+    'a password with a space in it': `https://ci:pa ss${PW}@staging.example.test`,
+    'no scheme': `ci:${PW}@staging.example.test`,
+    'a key in the query of the address': `${answering.url}/api?password=${PW}&page=2`,
+    'a key given as the user': `https://${PW}@staging.example.test`,
+    'a scheme that is not one': `htps://ci:${PW}@staging.example.test/api`,
+    'a password with # and / in it': `https://ci:Up/w#${PW}@staging.example.test`,
+  })) {
+    const run = await parity(['init', '--baseline', url, '--candidate', answering.url], { cwd: project({}) });
+    assert.ok(!run.out.includes(PW) && !run.out.includes(encodeURIComponent(PW)), `${what}: ${run.out}`);
+  }
 });
 
 // ───────────────────────────── recordings ─────────────────────────────

@@ -377,6 +377,33 @@ async fn a_value_taken_from_a_redacted_header_is_withheld() {
     );
 }
 
+/// F13 (d), the repair: a header nobody lists whose own name reads as a credential's
+/// (`X-Session-Token`). What an environment returns under it is withheld like the value of a
+/// listed header, where it is returned and wherever a later step uses it; a header that is
+/// named as nothing of the kind (`X-Request-Id`) is shown.
+#[tokio::test]
+async fn a_header_named_as_a_credential_is_withheld_without_being_listed() {
+    let api = Api::new(|side, request| {
+        let token = if side == Side::Baseline { TOKEN_B } else { TOKEN_C };
+        let mut reply = answer(200, json!({"asked": address(&request.url), "ok": true}));
+        if path(request) == "/sessions" {
+            reply.headers.push(("x-session-token".into(), token.into()));
+            reply.headers.push(("x-request-id".into(), "req-00000001".into()));
+        }
+        reply
+    });
+    let scenarios = workflows(
+        "name: a session\nsteps:\n  - id: open\n    request: POST /sessions\n    extract:\n      session: { header: x-session-token }\n  - id: use\n    request: { method: GET, path: \"/items/{{session}}\", headers: { X-Three: \"{{session}}\" } }\n",
+    );
+    let report = compare(&config("report: { include_unchanged_bodies: true }\n"), &scenarios, &api).await;
+    assert!(api.received(Side::Candidate).join("\n").contains(&format!("GET /items/{TOKEN_C}")));
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+    let open = report.scenarios[0].steps[0].baseline.as_ref().unwrap().response.as_ref().unwrap();
+    assert_eq!(open.headers["x-session-token"], "[REDACTED]");
+    assert_eq!(open.headers["x-request-id"], "req-00000001");
+    assert_eq!(report.scenarios[0].outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+}
+
 /// F13 (e), F54: a token made of the characters that are escaped in an address. In a path it
 /// travels percent-encoded, in a query form-encoded; neither spelling is written.
 #[tokio::test]
