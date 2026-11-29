@@ -1,7 +1,9 @@
 // Tests of the runner itself, on made-up findings: no engine, no server. A stand-in "binary"
 // only answers --version. Each test builds a small copy of this directory's layout in a scratch
-// directory, with run.mjs and lib/local.mjs copied in, and scripts whose exit code is read from a
-// file beside them so that a test can make a defect "go away" or "come back".
+// directory, with run.mjs and the three shared files of lib/ copied in, a made-up file of
+// regression tests, and scripts whose exit code is read from a file beside them so that a test
+// can make a defect "go away" or "come back". The last test reads the real record, without
+// running it.
 //
 //   node --test tests/adversarial/run.test.mjs
 import assert from 'node:assert/strict';
@@ -17,7 +19,8 @@ const made = [];
 after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true }); });
 
 /** A script that exits with the number in the file `<name>.exit` beside it, and counts its runs in `<name>.runs`. */
-const SWITCHED = (name) => `import { appendFileSync, readFileSync } from 'node:fs';
+const SWITCHED = (name) => `import '../../lib/local.mjs';
+import { appendFileSync, readFileSync } from 'node:fs';
 appendFileSync(new URL('./${name}.runs', import.meta.url), 'x');
 console.log('REPRODUCED or not: see the exit code');
 process.exit(Number(readFileSync(new URL('./${name}.exit', import.meta.url), 'utf8')));
@@ -33,7 +36,13 @@ function record(findings) {
   const suite = path.join(root, 'tests', 'adversarial');
   mkdirSync(path.join(suite, 'lib'), { recursive: true });
   cpSync(path.join(HERE, 'run.mjs'), path.join(suite, 'run.mjs'));
-  cpSync(path.join(HERE, 'lib', 'local.mjs'), path.join(suite, 'lib', 'local.mjs'));
+  for (const name of ['local.mjs', 'guard.mjs', 'isolated.mjs']) cpSync(path.join(HERE, 'lib', name), path.join(suite, 'lib', name));
+  // The regression tests the made-up findings are closed with: a closing names a test that exists.
+  const tests = path.join(root, 'crates', 'made-up', 'tests', 'made_up.rs');
+  mkdirSync(path.dirname(tests), { recursive: true });
+  writeFileSync(tests, '#[test]\nfn the_regression_test() {}\n#[test]\nfn a_test() {}\n#[test]\nfn x() {}\n');
+  mkdirSync(path.join(root, 'tests', 'e2e'), { recursive: true });
+  writeFileSync(path.join(root, 'tests', 'e2e', 'made-up.test.mjs'), "test('the command line says what it did', () => {});\n");
   const binary = path.join(root, 'parity');
   writeFileSync(binary, '#!/bin/sh\necho "parity 0.0.0-test"\n');
   chmodSync(binary, 0o755);
@@ -54,6 +63,7 @@ function record(findings) {
   const dirOf = (id) => path.join(suite, 'findings', `${id}-made-up`);
   return {
     suite,
+    tests,
     run(args = [], env = {}) {
       const out = spawnSync(process.execPath, [path.join(suite, 'run.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, PARITY_BIN: binary, ...env } });
       return { code: out.status, text: out.stdout + out.stderr };
@@ -269,4 +279,223 @@ test('without a binary nothing runs', () => {
   assert.equal(out.code, 2);
   assert.match(out.text, /no binary at/);
   assert.equal(r.runs('F01', 'a.mjs'), 0);
+});
+
+test('a script that cannot be loaded is an error, never "does not reproduce"', () => {
+  const r = record({
+    F01: { scripts: { 'gone.mjs': "import '../../lib/local.mjs';\nimport { proxy } from '../../lib/no-such-file.mjs';\nprocess.exit(proxy ? 0 : 1);\n" } },
+    F02: { scripts: { 'renamed.mjs': "import { noSuchName } from '../../lib/local.mjs';\nprocess.exit(noSuchName ? 0 : 1);\n" } },
+    F03: { scripts: { 'syntax.mjs': "import '../../lib/local.mjs';\nconst x = ;\nprocess.exit(1);\n" } },
+    F04: { scripts: { 'later.mjs': "import '../../lib/local.mjs';\nconst { proxy } = await import('../../lib/no-such-file.mjs');\nprocess.exit(proxy ? 0 : 1);\n" } },
+    F05: { scripts: { 'a.mjs': 1 } },
+  });
+  const out = r.run(['--verbose']);
+  assert.equal(out.code, 2, out.text);
+  for (const id of ['F01', 'F02', 'F03', 'F04']) assert.match(line(out.text, id), /\berror\b/, `${id}\n${out.text}`);
+  assert.match(line(out.text, 'F05'), /does not reproduce/);
+  for (const name of ['gone', 'renamed', 'syntax']) assert.match(out.text, new RegExp(`error +F0\\d-made-up/${name}\\.mjs  \\(exit code 70, before the script had started\\)`), name);
+  assert.match(out.text, /error +F04-made-up\/later\.mjs  \(exit code 70\)/);
+  assert.match(out.text, /The reproduction crashed: this is an error, not a verdict on the defect\./);
+  assert.match(out.text, /5 scripts: 0 reproduce, 1 do not reproduce, 4 in error/);
+  // Nothing of it can be written down as a verdict, and against a record it is an error, not a fix.
+  r.writeExpected({ findings: { F01: 'reproduces', F02: 'reproduces', F03: 'fixed', F04: 'reproduces', F05: 'does not reproduce' }, scripts: { 'F01-made-up/gone.mjs': 'reproduces', 'F02-made-up/renamed.mjs': 'reproduces', 'F03-made-up/syntax.mjs': 'does not reproduce', 'F04-made-up/later.mjs': 'reproduces', 'F05-made-up/a.mjs': 'does not reproduce' }, flaky: [] });
+  r.finding('F03', { status: 'fixed', fixed_by: { test: 'a_test' } });
+  const expected = r.run(['--expect']);
+  assert.equal(expected.code, 1);
+  assert.match(expected.text, /ERROR {2}F01-made-up\/gone\.mjs: exit code 70, before the script had started/);
+  assert.match(expected.text, /ERROR {2}F03-made-up\/syntax\.mjs: exit code 70, before the script had started/);
+  assert.match(expected.text, /CHANGED {2}F03 is recorded as fixed and is now "error"/);
+  assert.doesNotMatch(expected.text, /NO LONGER REPRODUCES|FIXED BUT NOT RECORDED/);
+});
+
+test('a verdict is believed only from a script that started through lib/local.mjs', () => {
+  const r = record({
+    F01: { scripts: { 'bare-one.mjs': 'process.exit(1);\n' } },
+    F02: { scripts: { 'bare-zero.mjs': 'process.exit(0);\n' } },
+    F03: { scripts: { 'bare-two.mjs': 'process.exit(2);\n' } },
+  });
+  const out = r.run();
+  assert.equal(out.code, 2, out.text);
+  for (const id of ['F01', 'F02', 'F03']) assert.match(line(out.text, id), /\berror\b/, id);
+  assert.match(out.text, /bare-one\.mjs  \(exit code 1 from a script that never started: it could not be loaded, or it does not use lib\/local\.mjs\)/);
+  assert.match(out.text, /bare-zero\.mjs  \(exit code 0 from a script that never started: it could not be loaded, or it does not use lib\/local\.mjs\)/);
+  assert.match(out.text, /bare-two\.mjs  \(exit code 2, before the script had started\)/);
+});
+
+test('a script whose control does not hold gives no verdict: exit 3 is an error, never "does not reproduce"', () => {
+  // The scripts written for this record end through lib/isolated.mjs: 0 when a part of the
+  // finding holds, 1 when it was looked for and not found, 3 when the scenario could not have
+  // shown it.
+  const ending = (reproduced, judged) => `import { controls, parts, finish } from '../../lib/isolated.mjs';
+const control = controls([['the scenario still reaches the defect', ${judged}]]);
+finish(control && parts([['the defect', ${reproduced}]]), control);
+`;
+  const r = record({
+    F01: { scripts: { 'there.mjs': ending(true, true) } },
+    F02: { scripts: { 'gone.mjs': ending(false, true) } },
+    F03: { scripts: { 'lost.mjs': ending(false, false) } },
+    F04: { scripts: { 'lost-while-there.mjs': ending(true, false) } },
+  });
+  const out = r.run(['--verbose']);
+  assert.equal(out.code, 2, out.text);
+  assert.match(line(out.text, 'F01'), /\breproduces\b/);
+  assert.match(line(out.text, 'F02'), /does not reproduce/);
+  assert.match(line(out.text, 'F03'), /\berror\b/);
+  assert.match(line(out.text, 'F04'), /\berror\b/);
+  assert.match(out.text, /lost\.mjs  \(exit code 3: its control does not hold, so it could not have shown the defect\)/);
+  assert.match(out.text, /\| DOES NOT HOLD: control, the scenario still reaches the defect/);
+  assert.match(out.text, /\| NO VERDICT: no control holds/);
+  // It is never written down, and it does not close a finding.
+  const recorded = r.run(['--only', 'F03', '--record']);
+  assert.equal(recorded.code, 1);
+  assert.match(recorded.text, /Nothing was recorded/);
+  const closed = r.run(['--only', 'F03', '--close', 'a_test']);
+  assert.equal(closed.code, 1);
+  assert.match(closed.text, /F03 was not closed: F03-made-up\/lost\.mjs ended in error/);
+  assert.equal(r.read('F03').status, 'open');
+});
+
+test('a finding that no script decides is closed on its regression test alone, and stays consistent', () => {
+  const r = record({
+    F01: { scripts: { 'a.mjs': 0 } },
+    F02: { scripts: {} },
+    F03: { scripts: {}, list: [{ path: '../F01-made-up/a.mjs', decides: false }] },
+  });
+  assert.equal(r.run(['--record']).code, 0);
+  assert.deepEqual(r.expected().findings, { F01: 'reproduces', F02: 'no script', F03: 'evidence only' });
+  const closed = r.run(['--only', 'F02', '--close', 'the_regression_test', '--commit', 'abc1234']);
+  assert.equal(closed.code, 0, closed.text);
+  assert.match(closed.text, /F02 closed in .*finding\.json: fixed by the_regression_test/);
+  assert.match(closed.text, /No script decides F02: its regression test is all that guards it/);
+  assert.equal(r.read('F02').status, 'fixed');
+  assert.deepEqual(r.read('F02').fixed_by, { commit: 'abc1234', test: 'the_regression_test' });
+  assert.deepEqual(r.expected().findings, { F01: 'reproduces', F02: 'fixed, no script', F03: 'evidence only' });
+  const evidence = r.run(['--only', 'F03', '--close', 'the command line says what it did']);
+  assert.equal(evidence.code, 0, evidence.text);
+  assert.deepEqual(r.read('F03').fixed_by, { test: 'the command line says what it did' });
+  assert.deepEqual(r.expected().findings, { F01: 'reproduces', F02: 'fixed, no script', F03: 'fixed, evidence only' });
+  const clean = r.run(['--expect']);
+  assert.equal(clean.code, 0, clean.text);
+  assert.match(clean.text, /expected\.json: no difference/);
+  assert.match(clean.text, /2 findings are marked fixed, 2 of them guarded by a regression test alone: F02, F03/);
+  // By hand it is the same two edits and --record.
+  const hand = record({ F01: { scripts: {} } });
+  hand.run(['--record']);
+  hand.finding('F01', { status: 'fixed', fixed_by: { test: 'a_test' } });
+  assert.equal(hand.run(['--expect']).code, 1);
+  assert.equal(hand.run(['--only', 'F01', '--record']).code, 0);
+  assert.deepEqual(hand.expected().findings, { F01: 'fixed, no script' });
+  assert.equal(hand.run(['--expect']).code, 0);
+  // A reproduction written for it later decides it like any other: reproducing, it is a regression.
+  writeFileSync(path.join(r.suite, 'findings', 'F02-made-up', 'late.mjs'), SWITCHED('late.mjs'));
+  r.set('F02', 'late.mjs', 0);
+  r.finding('F02', { scripts: [{ path: 'late.mjs' }] });
+  const back = r.run(['--expect']);
+  assert.equal(back.code, 1);
+  assert.match(back.text, /REGRESSION {2}F02 is recorded as fixed and reproduces again/);
+  r.set('F02', 'late.mjs', 1);
+  const gained = r.run(['--expect']);
+  assert.equal(gained.code, 1);
+  assert.match(gained.text, /CHANGED {2}F02 is recorded as "fixed, no script" and is now "does not reproduce"/);
+  assert.equal(r.run(['--only', 'F02', '--record']).code, 0);
+  assert.equal(r.expected().findings.F02, 'fixed');
+  assert.equal(r.run(['--expect']).code, 0);
+});
+
+test('a finding closed with a reproduction that later has none is a difference', () => {
+  const r = record({ F01: { scripts: { 'a.mjs': 1 } } });
+  assert.equal(r.run(['--only', 'F01', '--close', 'a_test']).code, 0);
+  assert.deepEqual(r.expected().findings, { F01: 'fixed' });
+  r.finding('F01', { scripts: [{ path: 'a.mjs', decides: false }] });
+  const out = r.run(['--expect']);
+  assert.equal(out.code, 1);
+  assert.match(out.text, /CHANGED {2}F01 is recorded as fixed and is now "evidence only"/);
+});
+
+test('a finding is closed only with a regression test that exists, and stays fixed only while it does', () => {
+  const r = record({ F01: { scripts: { 'a.mjs': 1 } }, F02: { scripts: {} } });
+  r.run(['--record']);
+  for (const id of ['F01', 'F02']) {
+    const refused = r.run(['--only', id, '--close', 'no_such_test']);
+    assert.equal(refused.code, 1, refused.text);
+    assert.match(refused.text, new RegExp(`${id} was not closed: no test named \`no_such_test\` was found`));
+    assert.equal(r.read(id).status, 'open');
+  }
+  assert.equal(r.runs('F01', 'a.mjs'), 1, 'nothing is run for a closing that names no test');
+  // A name that is only mentioned, not the name of a test, does not count.
+  writeFileSync(r.tests, `${readFileSync(r.tests, 'utf8')}// see only_mentioned for the rest\n`);
+  assert.equal(r.run(['--only', 'F01', '--close', 'only_mentioned']).code, 1);
+  // Several tests can be named; a Rust test may be given with its module.
+  const closed = r.run(['--only', 'F01', '--close', 'made_up::the_regression_test', '--close', 'the command line says what it did']);
+  assert.equal(closed.code, 0, closed.text);
+  assert.deepEqual(r.read('F01').fixed_by, { tests: ['made_up::the_regression_test', 'the command line says what it did'] });
+  assert.equal(r.run(['--expect']).code, 0);
+  // The test is renamed or deleted: the finding is no longer guarded, and that is a difference.
+  writeFileSync(r.tests, readFileSync(r.tests, 'utf8').replace('fn the_regression_test()', 'fn renamed()'));
+  const out = r.run(['--expect']);
+  assert.equal(out.code, 1);
+  assert.match(out.text, /NO TEST {2}F01 is marked fixed by `made_up::the_regression_test`, and no test of that name was found/);
+  const recorded = r.run(['--only', 'F01', '--record']);
+  assert.equal(recorded.code, 1);
+  assert.match(recorded.text, /Nothing was recorded/);
+  // Marked fixed by hand with no test named.
+  const bare = record({ F01: { scripts: { 'a.mjs': 1 } } });
+  bare.run(['--record']);
+  bare.finding('F01', { status: 'fixed' });
+  const unnamed = bare.run(['--only', 'F01', '--record']);
+  assert.equal(unnamed.code, 1);
+  assert.match(unnamed.text, /F01 is marked fixed and names no regression test/);
+  assert.deepEqual(bare.expected().findings, { F01: 'does not reproduce' });
+});
+
+test('a finding decided only by scripts that also decide another finding has no reproduction of its own', () => {
+  const r = record({
+    F01: { scripts: { 'both.mjs': 0, 'own.mjs': 0 } },
+    F02: { scripts: {}, list: [{ path: '../F01-made-up/both.mjs' }] },
+    F03: { scripts: {}, list: [{ path: '../F01-made-up/both.mjs', decides: false }] },
+    F04: { scripts: {} },
+  });
+  const listed = r.run(['--list']);
+  assert.equal(listed.code, 0);
+  assert.match(listed.text, /decides +F01-made-up\/both\.mjs {2}\(also decides F02\)/);
+  assert.match(listed.text, /1 finding has no reproduction of its own: F02 \(with F01\)/);
+  assert.equal(r.run(['--record']).code, 0);
+  const out = r.run(['--expect']);
+  assert.equal(out.code, 1);
+  assert.match(out.text, /SHARED ONLY {2}F02 has no reproduction of its own: every script that decides it also decides F01/);
+  assert.doesNotMatch(out.text, /SHARED ONLY {2}F0[134]/);
+  // Without a record to compare with it is said all the same, and is not a failure of the run.
+  const plain = r.run();
+  assert.equal(plain.code, 0, plain.text);
+  assert.match(plain.text, /1 finding has no reproduction of its own: F02 \(with F01\)/);
+  // The sibling is fixed: the shared script stops, and the finding is not thereby closable as fixed.
+  r.set('F01', 'both.mjs', 1);
+  const silenced = r.run(['--expect']);
+  assert.match(silenced.text, /FIXED BUT NOT RECORDED {2}F02/);
+  assert.match(silenced.text, /Every one of them also decides another finding/);
+  const refused = r.run(['--only', 'F02', '--close', 'a_test']);
+  assert.equal(refused.code, 1);
+  assert.match(refused.text, /F02 was not closed: it has no reproduction of its own\. Every script that decides it also decides F01/);
+  assert.equal(r.read('F02').status, 'open');
+  // A script of its own settles it.
+  writeFileSync(path.join(r.suite, 'findings', 'F02-made-up', 'own.mjs'), SWITCHED('own.mjs'));
+  r.set('F02', 'own.mjs', 0);
+  r.finding('F02', { scripts: [{ path: '../F01-made-up/both.mjs' }, { path: 'own.mjs' }] });
+  r.set('F01', 'both.mjs', 0);
+  assert.equal(r.run(['--record']).code, 0);
+  const clean = r.run(['--expect']);
+  assert.equal(clean.code, 0, clean.text);
+  r.set('F01', 'both.mjs', 1);
+  const kept = r.run(['--expect']);
+  assert.equal(kept.code, 1);
+  assert.match(line(kept.text, 'F02'), /\breproduces\b/);
+  assert.doesNotMatch(kept.text, /FIXED BUT NOT RECORDED/);
+  assert.match(kept.text, /NO LONGER REPRODUCES {2}F01-made-up\/both\.mjs/);
+});
+
+test('the record: every finding with a reproduction has one of its own, and every script is on disk', () => {
+  const out = spawnSync(process.execPath, [path.join(HERE, 'run.mjs'), '--list'], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /\n\d+ findings, \d+ scripts\n/);
+  assert.doesNotMatch(out.stdout, /no reproduction of (its|their) own/);
 });

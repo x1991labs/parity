@@ -3,8 +3,9 @@
 //
 // Exit convention of a reproduction: 0 the defect reproduces, 1 it does not. Anything else is an
 // error. A script that crashes says nothing about the defect, so an uncaught error ends the
-// process with 70 here instead of Node's own 1, which would read as "does not reproduce".
-import { mkdtempSync, rmSync } from 'node:fs';
+// process with 70 (guard.mjs) instead of Node's own 1, which would read as "does not reproduce".
+import './guard.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,10 +29,12 @@ process.on('exit', () => {
 });
 for (const [signal, number] of [['SIGHUP', 1], ['SIGINT', 2], ['SIGTERM', 15]]) process.on(signal, () => process.exit(128 + number));
 
-const crashed = (error) => {
-  console.error(error instanceof Error ? error.stack : error);
-  console.error('The reproduction crashed: this is an error, not a verdict on the defect.');
-  process.exit(70);
-};
-process.on('uncaughtException', crashed);
-process.on('unhandledRejection', crashed);
+// run.mjs believes a verdict only from a script that started. Node evaluates this file only once
+// the script and everything it imports statically has been found, parsed and linked, so getting
+// here is what "started" means. The name is taken out of the environment again: nothing the
+// script starts inherits it.
+const started = process.env.PARITY_ADVERSARIAL_STARTED;
+if (started) {
+  delete process.env.PARITY_ADVERSARIAL_STARTED;
+  writeFileSync(started, '');
+}

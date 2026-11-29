@@ -7,25 +7,28 @@
 //   node tests/adversarial/run.mjs --area identity    one area only
 //   node tests/adversarial/run.mjs --record           write what was seen to expected.json
 //   node tests/adversarial/run.mjs --only F05 --close NAME
-//                                                     close one finding: NAME is its regression test
+//                                                     close one finding: NAME is its regression test,
+//                                                     which must exist (--close may be repeated)
 //
 // Other options: --jobs N (scripts at a time, default 4), --timeout SECONDS (per script, default
 // 300), --json FILE (the results as JSON), --logs DIR (each script's output), --verbose (print
 // each script's verdict lines), --list (what would run, without running it).
 //
-// A reproduction exits 0 when the defect reproduces and 1 when it does not; anything else, a
-// signal or a timeout is an error. The binary is PARITY_BIN, or target/debug/parity of this
-// checkout. See README.md.
+// A reproduction exits 0 when the defect reproduces and 1 when it does not; anything else (3: its
+// own control does not hold; 2: the machine got in the way; a crash, a signal, a timeout) is an
+// error, and so is either verdict from a script that never started.
+// The binary is PARITY_BIN, or target/debug/parity of this checkout. See README.md.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = path.resolve(HERE, '../..');
 const FINDINGS = path.join(HERE, 'findings');
 const EXPECTED = path.join(HERE, 'expected.json');
+const GUARD = path.join(HERE, 'lib', 'guard.mjs');
 
 const REPRODUCES = 'reproduces';
 const NOT = 'does not reproduce';
@@ -34,12 +37,14 @@ const FIXED = 'fixed';
 const QUARANTINED = 'quarantined';
 const EVIDENCE_ONLY = 'evidence only';
 const NO_SCRIPT = 'no script';
+/** What a finding is when nothing that ran decides it: only its regression test can guard it. */
+const UNDECIDED = [QUARANTINED, EVIDENCE_ONLY, NO_SCRIPT];
 
 // ───────────────────────────── arguments ─────────────────────────────
 
 function usage(message) {
   if (message) console.error(`run.mjs: ${message}`);
-  console.error('usage: node tests/adversarial/run.mjs [--expect | --record | --only F05 --close TEST [--commit SHA]] [--only F05,F10] [--area NAME] [--jobs N] [--timeout SECONDS] [--json FILE] [--logs DIR] [--verbose] [--list]');
+  console.error('usage: node tests/adversarial/run.mjs [--expect | --record | --only F05 --close TEST [--close TEST ...] [--commit SHA]] [--only F05,F10] [--area NAME] [--jobs N] [--timeout SECONDS] [--json FILE] [--logs DIR] [--verbose] [--list]');
   process.exit(2);
 }
 const options = { expect: false, record: false, close: null, commit: null, only: null, area: null, jobs: 4, timeout: 300, json: null, logs: null, verbose: false, list: false };
@@ -54,7 +59,7 @@ const options = { expect: false, record: false, close: null, commit: null, only:
     else if (arg === '--list') options.list = true;
     else if (arg === '--only') options.only = value(arg).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
     else if (arg === '--area') options.area = value(arg);
-    else if (arg === '--close') options.close = value(arg);
+    else if (arg === '--close') options.close = [...(options.close ?? []), value(arg)];
     else if (arg === '--commit') options.commit = value(arg);
     else if (arg === '--jobs') options.jobs = Number(value(arg));
     else if (arg === '--timeout') options.timeout = Number(value(arg));
@@ -107,6 +112,31 @@ for (const finding of everyFinding) for (const script of finding.scripts) {
   if (!sharedBy.has(script.key)) sharedBy.set(script.key, []);
   sharedBy.get(script.key).push(finding.id);
 }
+/** Which findings each script decides, over every finding. */
+const decidedBy = new Map();
+for (const finding of everyFinding) for (const script of finding.scripts) {
+  if (!script.decides) continue;
+  if (!decidedBy.has(script.key)) decidedBy.set(script.key, []);
+  decidedBy.get(script.key).push(finding.id);
+}
+const alsoDecides = (key, id) => (decidedBy.get(key) ?? []).filter((other) => other !== id);
+/**
+ * The findings that have no reproduction of their own: every script that decides one of them
+ * also decides another finding. Such a script stops as soon as either is fixed, so the other
+ * then reads as gone, and nothing notices it coming back. Finding id to the findings it shares
+ * all its deciding scripts with.
+ */
+const sharedOnly = new Map();
+for (const finding of everyFinding) {
+  const deciding = finding.scripts.filter((s) => s.decides);
+  if (deciding.length === 0 || deciding.some((s) => alsoDecides(s.key, finding.id).length === 0)) continue;
+  sharedOnly.set(finding.id, [...new Set(deciding.flatMap((s) => alsoDecides(s.key, finding.id)))].sort());
+}
+const withoutTheirOwn = () => {
+  const ids = selected.filter((f) => sharedOnly.has(f.id)).map((f) => `${f.id} (with ${sharedOnly.get(f.id).join(', ')})`);
+  return ids.length ? `${ids.length} finding${ids.length === 1 ? ' has' : 's have'} no reproduction of ${ids.length === 1 ? 'its' : 'their'} own: ${ids.join(', ')}` : null;
+};
+
 const toRun = new Map();
 for (const finding of selected) for (const script of finding.scripts) toRun.set(script.key, script.absolute);
 const order = [...toRun.keys()].sort();
@@ -118,11 +148,63 @@ const flaky = new Map((expected?.flaky ?? []).map((entry) => [entry.script, entr
 if (options.list) {
   for (const finding of selected) {
     console.log(`${finding.id}  ${finding.severity.padEnd(8)} ${finding.area.padEnd(19)} ${finding.status.padEnd(6)} ${finding.title}`);
-    for (const script of finding.scripts) console.log(`       ${script.decides ? 'decides ' : 'evidence'}  ${script.key}${flaky.has(script.key) ? '  (quarantined)' : ''}`);
+    for (const script of finding.scripts) {
+      const others = script.decides ? alsoDecides(script.key, finding.id) : [];
+      console.log(`       ${script.decides ? 'decides ' : 'evidence'}  ${script.key}${others.length ? `  (also decides ${others.join(', ')})` : ''}${flaky.has(script.key) ? '  (quarantined)' : ''}`);
+    }
     for (const exploration of finding.explorations ?? []) console.log(`       explores  ${path.posix.join(finding.directory, exploration.path)}`);
   }
   console.log(`\n${selected.length} findings, ${order.length} scripts`);
+  if (withoutTheirOwn()) console.log(withoutTheirOwn());
   process.exit(0);
+}
+
+// ───────────────────────────── the regression test a fixed finding names ─────────────────────────────
+
+/** Where a regression test can be: the crates (a Rust test, by the name of its function) and the end-to-end tests (by its title). */
+const TEST_PLACES = [['crates', /\.rs$/], [path.join('tests', 'e2e'), /\.(mjs|js|ts)$/]];
+let testFiles = null;
+function everyTestFile() {
+  if (testFiles) return testFiles;
+  testFiles = [];
+  const walk = (directory, pattern) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(full, pattern);
+      else if (pattern.test(entry.name)) testFiles.push({ file: path.relative(REPOSITORY, full), text: readFileSync(full, 'utf8') });
+    }
+  };
+  for (const [place, pattern] of TEST_PLACES) if (existsSync(path.join(REPOSITORY, place))) walk(path.join(REPOSITORY, place), pattern);
+  return testFiles;
+}
+/** Whether a test of that name is written somewhere: `fn name(` in a Rust file (a module path before the name is allowed), or the quoted title in an end-to-end test file. A mention in a comment is not a test. */
+function testExists(name) {
+  const last = name.split('::').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rust = new RegExp(`\\bfn\\s+${last}\\s*\\(`);
+  return everyTestFile().some(({ file, text }) => (file.endsWith('.rs') ? rust.test(text) : ["'", '"', '`'].some((quote) => text.includes(`${quote}${name}${quote}`))));
+}
+const testsNamedBy = (finding) => [finding.fixed_by?.test, ...(finding.fixed_by?.tests ?? [])].filter((name) => typeof name === 'string' && name.trim());
+/** What is wrong with the regression tests a finding marked fixed names, or null. */
+function unguarded(finding) {
+  const names = testsNamedBy(finding);
+  if (names.length === 0) return `${finding.id} is marked fixed and names no regression test (\`fixed_by.test\` in its finding.json)`;
+  const missing = names.filter((name) => !testExists(name));
+  return missing.length ? `${finding.id} is marked fixed by ${missing.map((name) => `\`${name}\``).join(', ')}, and no test of that name was found under crates/ or tests/e2e/` : null;
+}
+
+if (options.close) {
+  // Before anything is run: a closing is the claim that a regression test guards the finding.
+  const missing = options.close.filter((name) => !testExists(name));
+  if (missing.length) {
+    console.log(`${selected[0].id} was not closed: no test named ${missing.map((name) => `\`${name}\``).join(', ')} was found under crates/ or tests/e2e/. Give the name of the Rust test function, or the title of the end-to-end test, as it is written.`);
+    process.exit(1);
+  }
+  // And its scripts having stopped must say something about it.
+  if (sharedOnly.has(selected[0].id)) {
+    console.log(`${selected[0].id} was not closed: it has no reproduction of its own. Every script that decides it also decides ${sharedOnly.get(selected[0].id).join(', ')}, so that they stopped says nothing about this finding. Give it a script that asserts it alone.`);
+    process.exit(1);
+  }
 }
 
 // ───────────────────────────── the binary ─────────────────────────────
@@ -135,6 +217,10 @@ if (!existsSync(binary)) {
 const version = spawnSync(binary, ['--version'], { encoding: 'utf8' });
 if (version.status !== 0) {
   console.error(`run.mjs: ${binary} --version did not run: ${version.error?.message ?? version.stderr}`);
+  process.exit(2);
+}
+if (!existsSync(GUARD)) {
+  console.error(`run.mjs: ${GUARD} is missing: without it a script that cannot be loaded would read as "does not reproduce".`);
   process.exit(2);
 }
 
@@ -156,8 +242,9 @@ for (const [signal, number] of [['SIGHUP', 1], ['SIGINT', 2], ['SIGTERM', 15]]) 
  * own. Nothing else gets through: not CI, not a token or a key, not a proxy setting.
  */
 const INHERITED = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ'];
-function environment(home, temporary) {
-  const env = { PARITY_BIN: binary, HOME: home, TMPDIR: temporary, NO_COLOR: '1' };
+function environment(home, temporary, started) {
+  // PARITY_ADVERSARIAL_STARTED is for lib/local.mjs, which writes that file and takes the name out again.
+  const env = { PARITY_BIN: binary, HOME: home, TMPDIR: temporary, NO_COLOR: '1', PARITY_ADVERSARIAL_STARTED: started };
   for (const name of INHERITED) if (process.env[name] !== undefined) env[name] = process.env[name];
   return env;
 }
@@ -168,8 +255,14 @@ function runScript(key, index) {
     const temporary = path.join(scratch, String(index), 'tmp');
     mkdirSync(home, { recursive: true });
     mkdirSync(temporary, { recursive: true });
+    // Two things keep a script that could not be loaded from reading as "does not reproduce"
+    // (Node ends with exit code 1 for it, before a line of the script has run). The guard is
+    // loaded first and turns the failure into exit code 70. And lib/local.mjs, which Node
+    // evaluates only once the script and all it imports are loaded, writes the file named here:
+    // a verdict from a script that did not write it is not believed.
+    const mark = path.join(scratch, String(index), 'started');
     const started = Date.now();
-    const child = spawn(process.execPath, [toRun.get(key)], { cwd: temporary, env: environment(home, temporary), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn(process.execPath, ['--import', pathToFileURL(GUARD).href, toRun.get(key)], { cwd: temporary, env: environment(home, temporary, mark), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     running.add(child);
     let output = '';
     const keep = (chunk) => { if (output.length < 4_000_000) output += chunk; };
@@ -186,6 +279,7 @@ function runScript(key, index) {
       running.delete(child);
       // Whatever the script left running in its group goes with it.
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
+      const itStarted = existsSync(mark);
       try { rmSync(path.join(scratch, String(index)), { recursive: true, force: true }); } catch { /* removed at exit */ }
       const seconds = Math.round((Date.now() - started) / 100) / 10;
       let status = ERROR;
@@ -193,9 +287,11 @@ function runScript(key, index) {
       if (failure) detail = `could not be started: ${failure.message}`;
       else if (timedOut) detail = `no result after ${options.timeout} s`;
       else if (signal) detail = `ended by ${signal}`;
+      else if ((code === 0 || code === 1) && !itStarted) detail = `exit code ${code} from a script that never started: it could not be loaded, or it does not use lib/local.mjs`;
       else if (code === 0) status = REPRODUCES;
       else if (code === 1) status = NOT;
-      else detail = `exit code ${code}`;
+      else if (code === 3 && itStarted) detail = 'exit code 3: its control does not hold, so it could not have shown the defect';
+      else detail = `exit code ${code}${itStarted ? '' : ', before the script had started'}`;
       resolve({ key, status, detail, code, seconds, output });
     };
     child.on('error', (failure) => finish(null, null, failure));
@@ -245,7 +341,7 @@ const statuses = new Map(selected.map((f) => [f.id, statusOf(f)]));
 /** The lines in which a script says what it found: its own verdict lines, or failing those its last lines. */
 function verdictLines(output, limit = 14) {
   const lines = output.split('\n').map((l) => l.trimEnd()).filter(Boolean);
-  const telling = lines.filter((l) => /reproduc|RESULT|INFRASTRUCTURE|Error|crashed/i.test(l));
+  const telling = lines.filter((l) => /reproduc|RESULT|INFRASTRUCTURE|Error|crashed|control|NO VERDICT/i.test(l));
   return (telling.length ? telling : lines).slice(-limit).map((l) => (l.length > 220 ? `${l.slice(0, 217)}...` : l));
 }
 
@@ -268,6 +364,12 @@ const scriptStatuses = order.map((key) => results.get(key).status);
 console.log('');
 console.log(`${selected.length} findings: ${count(findingStatuses, REPRODUCES)} reproduce, ${count(findingStatuses, NOT)} do not reproduce, ${count(findingStatuses, ERROR)} in error, ${count(findingStatuses, QUARANTINED)} quarantined, ${count(findingStatuses, EVIDENCE_ONLY)} with evidence only, ${count(findingStatuses, NO_SCRIPT)} without a script`);
 console.log(`${order.length} scripts: ${count(scriptStatuses, REPRODUCES)} reproduce, ${count(scriptStatuses, NOT)} do not reproduce, ${count(scriptStatuses, ERROR)} in error${flaky.size ? ` (${order.filter((k) => flaky.has(k)).length} of them quarantined as flaky)` : ''}`);
+{
+  const fixed = selected.filter((f) => f.status === FIXED);
+  const onTestAlone = fixed.filter((f) => UNDECIDED.includes(statuses.get(f.id)));
+  if (fixed.length) console.log(`${fixed.length} finding${fixed.length === 1 ? ' is' : 's are'} marked fixed${onTestAlone.length ? `, ${onTestAlone.length} of them guarded by a regression test alone: ${onTestAlone.map((f) => f.id).join(', ')}` : ''}`);
+  if (withoutTheirOwn()) console.log(withoutTheirOwn());
+}
 console.log(`binary: ${binary} (${version.stdout.trim()})`);
 console.log(`ran in ${Math.floor(elapsed / 60)} min ${elapsed % 60} s, ${Math.min(options.jobs, order.length)} at a time`);
 
@@ -288,23 +390,28 @@ const errors = order.filter((key) => results.get(key).status === ERROR);
 // ───────────────────────────── --record ─────────────────────────────
 
 if (options.close) {
-  // Closing is a claim that a regression test now guards the finding. It is written only when
-  // nothing that decides the finding reproduces; the record below then turns it into "fixed".
+  // Closing is a claim that a regression test now guards the finding (that the test exists was
+  // checked before anything ran). It is written only when nothing that decides the finding
+  // reproduces; the record below then turns it into "fixed". A finding that no script decides
+  // (it has none, or evidence only, or all of them are quarantined) is closed on its test alone,
+  // and recorded as such.
   const finding = selected[0];
   const status = statuses.get(finding.id);
-  if (status !== NOT || errors.length) {
-    console.log(`\n${finding.id} was not closed: ${errors.length ? `${errors.join(', ')} ended in error` : `it is "${status}"`}. A finding is closed when every script that decides it exits 1 and none of its scripts ends in error.`);
+  if (errors.length || !(status === NOT || UNDECIDED.includes(status))) {
+    console.log(`\n${finding.id} was not closed: ${errors.length ? `${errors.join(', ')} ended in error` : `it is "${status}"`}. A finding is closed when every script that decides it exits 1 and none of its scripts ends in error; one that no script decides is closed on its regression test alone.`);
     process.exit(1);
   }
   const closed = {};
   for (const [key, value] of Object.entries(JSON.parse(readFileSync(finding.file, 'utf8')))) {
     if (key === 'fixed_by') continue;
     closed[key] = key === 'status' ? FIXED : value;
-    if (key === 'status') closed.fixed_by = { ...(options.commit ? { commit: options.commit } : {}), test: options.close };
+    if (key === 'status') closed.fixed_by = { ...(options.commit ? { commit: options.commit } : {}), ...(options.close.length === 1 ? { test: options.close[0] } : { tests: options.close }) };
   }
   writeFileSync(finding.file, `${JSON.stringify(closed, null, 1)}\n`);
   finding.status = FIXED;
-  console.log(`\n${finding.id} closed in ${path.relative(HERE, finding.file)}: fixed by ${options.close}`);
+  finding.fixed_by = closed.fixed_by;
+  console.log(`\n${finding.id} closed in ${path.relative(HERE, finding.file)}: fixed by ${options.close.join(', ')}`);
+  if (status !== NOT) console.log(`No script decides ${finding.id}: its regression test is all that guards it, and it is recorded as "${FIXED}, ${status}".`);
 }
 
 if (options.record) {
@@ -312,7 +419,9 @@ if (options.record) {
   for (const key of errors) refusals.push(`${key} ended in error (${results.get(key).detail}): an error is never recorded`);
   for (const finding of selected) {
     const status = statuses.get(finding.id);
-    if (finding.status === FIXED && status === REPRODUCES) refusals.push(`${finding.id} is marked fixed in its finding.json and reproduces: ${finding.scripts.filter((s) => s.decides && results.get(s.key).status === REPRODUCES).map((s) => s.key).join(', ')}`);
+    if (finding.status !== FIXED) continue;
+    if (status === REPRODUCES) refusals.push(`${finding.id} is marked fixed in its finding.json and reproduces: ${finding.scripts.filter((s) => s.decides && results.get(s.key).status === REPRODUCES).map((s) => s.key).join(', ')}`);
+    if (unguarded(finding)) refusals.push(unguarded(finding));
   }
   if (refusals.length) {
     console.log('\nNothing was recorded:');
@@ -322,7 +431,11 @@ if (options.record) {
   const record = { findings: { ...(expected?.findings ?? {}) }, scripts: { ...(expected?.scripts ?? {}) }, flaky: expected?.flaky ?? [] };
   if (whole) { record.findings = {}; record.scripts = {}; }
   for (const key of order) record.scripts[key] = results.get(key).status;
-  for (const finding of selected) record.findings[finding.id] = finding.status === FIXED && statuses.get(finding.id) === NOT ? FIXED : statuses.get(finding.id);
+  // A fixed finding is "fixed" when its reproductions were seen not to reproduce, and "fixed, no
+  // script" (or evidence only, or quarantined) when there was nothing to see: the two are not the
+  // same evidence, and a finding that loses its reproductions after it was closed is a difference.
+  const recordedAs = (finding, status) => (finding.status !== FIXED ? status : status === NOT ? FIXED : `${FIXED}, ${status}`);
+  for (const finding of selected) record.findings[finding.id] = recordedAs(finding, statuses.get(finding.id));
   const sorted = (object) => Object.fromEntries(Object.keys(object).sort().map((k) => [k, object[k]]));
   writeFileSync(EXPECTED, `${JSON.stringify({ recorded_with: version.stdout.trim(), findings: sorted(record.findings), scripts: sorted(record.scripts), flaky: record.flaky }, null, 1)}\n`);
   console.log(`\nexpected.json written: ${selected.length} findings, ${order.length} scripts${whole ? '' : ' (the rest left as they were)'}`);
@@ -334,6 +447,8 @@ if (options.record) {
 // ───────────────────────────── --expect ─────────────────────────────
 
 if (!options.expect) process.exit(errors.length ? 2 : 0);
+
+const isFixed = (recorded) => recorded === FIXED || recorded.startsWith(`${FIXED}, `);
 
 const differences = [];
 const tell = (heading, lines) => differences.push({ heading, lines });
@@ -362,14 +477,26 @@ for (const finding of selected) {
   const deciding = finding.scripts.filter((s) => s.decides && !flaky.has(s.key));
   const list = (wanted) => deciding.filter((s) => results.get(s.key).status === wanted).map((s) => `${s.key}${sharing(s.key, finding.id)}`);
   if (recorded === undefined) { tell(`NOT RECORDED  ${finding.id} is "${status}" and expected.json does not mention it`, []); continue; }
-  if ((finding.status === FIXED) !== (recorded === FIXED)) tell(`BOOKKEEPING  ${finding.id}: finding.json says "${finding.status}" and expected.json says "${recorded}"`, []);
-  if (recorded === FIXED) {
+  if (sharedOnly.has(finding.id)) {
+    tell(`SHARED ONLY  ${finding.id} has no reproduction of its own: every script that decides it also decides ${sharedOnly.get(finding.id).join(', ')}`, [
+      'Such a script stops as soon as one of those findings is fixed, and then nothing notices this one coming back. Give it a script that asserts this finding alone.',
+    ]);
+  }
+  if ((finding.status === FIXED) !== isFixed(recorded)) tell(`BOOKKEEPING  ${finding.id}: finding.json says "${finding.status}" and expected.json says "${recorded}"`, []);
+  if (finding.status === FIXED && unguarded(finding)) tell(`NO TEST  ${unguarded(finding)}`, ['A finding stays fixed only while the regression test it was closed with is there.']);
+  if (isFixed(recorded)) {
+    // "fixed": its reproductions do not reproduce. "fixed, no script" and the like: there was
+    // nothing to decide it when it was closed, and there must still be nothing.
+    const wanted = recorded === FIXED ? NOT : recorded.slice(FIXED.length + 2);
     if (status === REPRODUCES) tell(`REGRESSION  ${finding.id} is recorded as fixed and reproduces again`, list(REPRODUCES));
-    else if (status !== NOT) tell(`CHANGED  ${finding.id} is recorded as fixed and is now "${status}"`, []);
+    else if (status !== wanted) tell(`CHANGED  ${finding.id} is recorded as ${recorded === FIXED ? 'fixed' : `"${recorded}"`} and is now "${status}"`, []);
   } else if (recorded === REPRODUCES && status === NOT) {
+    const stopped = deciding.filter((s) => results.get(s.key).status === NOT);
     tell(`FIXED BUT NOT RECORDED  ${finding.id} is recorded as open and reproducing, and none of its scripts reproduces any more`, [
       ...list(NOT),
-      'A script that several findings share stops reproducing as soon as one of them is fixed: read its lines before closing this one.',
+      stopped.every((s) => alsoDecides(s.key, finding.id).length)
+        ? 'Every one of them also decides another finding, and stops as soon as that one is fixed: this says nothing about this finding. Give it a script of its own before closing it.'
+        : 'A script stops when any one thing it asserts changes, and that need not be the fix: read its lines (--verbose) before closing this one.',
     ]);
   } else if (recorded !== status) {
     tell(`CHANGED  ${finding.id} is recorded as "${recorded}" and is now "${status}"`, status === REPRODUCES ? list(REPRODUCES) : []);
