@@ -50,6 +50,12 @@
 //   An application lost DURING the round, after the other five completed:
 //     node scripts/eval-acceptance-2.mjs --reserve <name> --continue tests/acceptance/round-2/results-<revision>.json > output-2.txt
 //
+//   The rig itself stopped during the round (the machine went down, the process was killed):
+//   the working directory holds what was finished and names the application that was being
+//   run. That application was exposed and is not run again; it stays as a failure unless it is
+//   replaced with --reserve. The pass below runs what was never started.
+//     node scripts/eval-acceptance-2.mjs --continue ~/.cache/parity-bench/acceptance-2/results.json > output-2.txt
+//
 // `--only` exists in the harness and is refused here: a round is the six, in one pass.
 //
 // The results go to tests/acceptance/round-2/results-<revision>.json (never written over: a
