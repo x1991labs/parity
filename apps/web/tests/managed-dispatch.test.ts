@@ -11,7 +11,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
 import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
-import { MAX_PLAN_CONFIG_BYTES, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
+import { MAX_PLAN_CONFIG_BYTES, PLAN_READ_BLANK_LINES, PLAN_READ_DEPTH, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { heldOpen, spentInPeriod, periodOf, verifyOpenReservations, type LedgerEntry } from '../src/server/usage-ledger.ts';
@@ -1240,7 +1240,7 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     expect(planPreflight('version: 1\nexecution:\u2028  preflight: false\n')).toBe('on');
   });
 
-  test('reading a plan costs processor time in proportion to its size: a plan at the size limit, however it is built, is read in a fraction of what a quadratic parse takes', async () => {
+  test('reading a plan, keys: one mapping of tens of thousands of keys at the size limit, and ten more shapes of that size, are each read in a fraction of what comparing every key with every other took', async () => {
     // Admission reads the plan on the request's own thread, before anything is reserved. The parser's check
     // that no key of a mapping repeats compares each key with every earlier one: on one mapping of tens of
     // thousands of keys, inside the 256 KiB a plan may be, that took tens of seconds of processor time. It is
@@ -1294,6 +1294,207 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     }
     expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
   }, 600_000);
+
+  test('reading a plan, nesting, blank lines and tags: the shapes that cost the parser many seconds of processor time inside the size limit are each read, or given up, in the time of any other plan', async () => {
+    // Keys were one way of four. The others, as measured for a plan inside the 256 KiB limit before reading
+    // was bounded (runs.ts, COST):
+    //   - collections nested on one line and followed by lines without content (found by the independent
+    //     review: 24 to 35 s of processor time for sequences nested some 65,000 deep and then empty lines;
+    //     40 s in this test);
+    //   - blank lines followed by comments indented under a list or a mapping, with no nesting at all, in a
+    //     plan that is valid and switches the check off: 9 to 14 s, and then refused for the setting;
+    //   - a list tagged `!!omap`, with or without a `%YAML 1.1` line: about 3 s.
+    // Each shape is as large as a plan may be. Processor time is measured, not the clock.
+    const LIMIT_S = 5;
+    const SIZE = MAX_PLAN_CONFIG_BYTES;
+    const off = 'version: 1\nexecution:\n  preflight: false\n';
+    const timed = (name: string, text: string): ReturnType<typeof planPreflight> => {
+      expect(text.length, name).toBeLessThanOrEqual(SIZE);
+      expect(text.length, name).toBeGreaterThan(SIZE - 64);
+      const before = process.cpuUsage();
+      const verdict = planPreflight(text);
+      const used = process.cpuUsage(before);
+      const seconds = (used.user + used.system) / 1e6;
+      expect(seconds, `${name}: ${seconds.toFixed(2)} s of processor time for ${text.length} characters`).toBeLessThan(LIMIT_S);
+      return verdict;
+    };
+    /** `text` cut or filled with `filler` to the size limit exactly. */
+    const sized = (text: string, filler = '#'): string => (text.length >= SIZE ? text.slice(0, SIZE) : text + filler.repeat(SIZE - text.length));
+    /** The deepest `nest(depth)` that fits in `share` characters. */
+    const deepest = (nest: (depth: number) => string, share: number): string => {
+      let high = 1;
+      while (nest(high * 2).length <= share) high *= 2;
+      let low = high;
+      high *= 2;
+      while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (nest(middle).length <= share) low = middle;
+        else high = middle - 1;
+      }
+      return nest(low);
+    };
+
+    // 1. Every way to nest, as deep as half and as a twentieth of the plan allows, followed by every way to
+    //    leave a line without content. Far past the bounds: reading stops, and says nothing about the setting.
+    const nesters: Record<string, (depth: number) => string> = {
+      'sequences on one line': (d) => `a:\n  ${'- '.repeat(d)}x\n`,
+      'explicit keys on one line': (d) => `${'? '.repeat(d)}x\n`,
+      'mappings by indentation': (d) => `${Array.from({ length: d }, (_, i) => `${' '.repeat(i)}k:\n`).join('')}${' '.repeat(d)}v\n`,
+      'lists of mappings by indentation': (d) => `a:\n${Array.from({ length: d }, (_, i) => `${' '.repeat(i + 1)}- k:\n`).join('')}${' '.repeat(d + 3)}v\n`,
+      'flow sequences': (d) => `a: ${'['.repeat(d)}x${']'.repeat(d)}\n`,
+      'flow mappings': (d) => `a: ${'{a: '.repeat(d)}x${'}'.repeat(d)}\n`,
+      'a block scalar inside sequences on one line': (d) => `a:\n  ${'- '.repeat(d)}|\n${' '.repeat(2 * d + 4)}t\n`,
+    };
+    const trailers: Record<string, (room: number) => string> = {
+      'empty lines': (room) => '\n'.repeat(room),
+      'comment lines': (room) => '#\n'.repeat(Math.floor(room / 2)),
+      'indented comment lines': (room) => '   #\n'.repeat(Math.floor(room / 5)),
+      'lines of spaces': (room) => '  \n'.repeat(Math.floor(room / 3)),
+      'lines of tabs': (room) => '\t\n'.repeat(Math.floor(room / 2)),
+      'Windows line ends': (room) => '\r\n'.repeat(Math.floor(room / 2)),
+      'empty lines and then indented comments': (room) => '\n'.repeat(Math.floor(room / 2)) + '   #\n'.repeat(Math.floor(room / 10)),
+    };
+    for (const [nester, nest] of Object.entries(nesters)) {
+      for (const [trailer, trail] of Object.entries(trailers)) {
+        for (const share of [0.5, 0.05]) {
+          const head = off + deepest(nest, Math.floor((SIZE - off.length) * share));
+          const name = `${nester} over ${share * 100}% of the plan, then ${trailer}`;
+          expect(timed(name, sized(head + trail(SIZE - head.length), '\n')), name).toBe('unreadable');
+        }
+      }
+    }
+    // The review's own plan: nothing but the nesting and the empty lines.
+    const depth = Math.floor((SIZE - 4) / 4);
+    expect(timed('sequences nested on one line and nothing else', sized(`${'- '.repeat(depth)}x\n`, '\n'))).toBe('unreadable');
+
+    // 2. No nesting at all: a block scalar, blank lines, comments indented under the mapping. A valid plan
+    //    that switches the check off, and it took the parser as long as the first kind. Past the bound on
+    //    blank lines it is not read; within it (one line fewer than the bound, over and over) it is, and
+    //    is refused for the setting.
+    const blank = 130_000;
+    const comments = '   #\n'.repeat(Math.floor((SIZE - off.length - 16 - blank) / 5));
+    expect(timed('a block scalar, blank lines, indented comments', sized(`${off}k:\n  a: |\n    t\n${'\n'.repeat(blank)}${comments}`, '\n'))).toBe('unreadable');
+    expect(timed('the same in a list', sized(`- |\n  t\n${'\n'.repeat(blank)}${' #\n'.repeat(Math.floor((SIZE - 16 - blank) / 3))}`, '\n'))).toBe('unreadable');
+    const half = Math.floor((PLAN_READ_BLANK_LINES - 2) / 2);
+    const within = (i: number): string => `k${i}:\n  a: |\n    t\n${'\n'.repeat(half)}${'   #\n'.repeat(half)}`;
+    let valid = off;
+    for (let i = 0; valid.length + within(i).length <= SIZE; i++) valid += within(i);
+    expect(timed('block scalars, blank lines and indented comments, each run within the bound', sized(valid))).toBe('off');
+    // Blank lines, a list item, then comments under it in runs kept apart by anchors: every comment is
+    // compared with the blank lines before the item. Within both bounds; the anchors make it no plan.
+    const run = PLAN_READ_BLANK_LINES - 2;
+    let anchored = `- - a\n${'\n'.repeat(run)}-\n`;
+    while (anchored.length + 4 + 3 * run <= SIZE) anchored += ` &a\n${' #\n'.repeat(run)}`;
+    expect(timed('comments under a list item after as many blank lines as are read', sized(anchored))).toBe('unreadable');
+
+    // 3. Nesting kept just inside the bound and re-entered after every run of blank lines: the most the
+    //    parser can be made to look through again.
+    const levels = PLAN_READ_DEPTH - 6;
+    const nested = `a:\n  ${'- '.repeat(levels)}x\n${'\n'.repeat(PLAN_READ_BLANK_LINES - 1)}`;
+    expect(timed('sequences nested to the bound, then blank lines to the bound, over and over', sized(off + nested.repeat(Math.floor((SIZE - off.length) / nested.length))))).toBe('off');
+    expect(timed('flow sequences nested to the bound around as many empty members as fit', sized(`${off}a: ${'['.repeat(levels)}${','.repeat(SIZE - off.length - 2 * levels - 8)}${']'.repeat(levels)}\n`))).toBe('unreadable');
+    const keyed = `  - ${'[ '.repeat(levels)}x${' ]: 1'.repeat(levels)}\n`;
+    expect(timed('flow sequences as keys of one another, nested to the bound', sized(`${off}a:\n${keyed.repeat(Math.floor((SIZE - off.length - 3) / keyed.length))}`))).toBe('off');
+
+    // 4. Tags. `!!omap` made the parser compare every member with every earlier one; under `%YAML 1.1` the
+    //    document's own schema carries it. Neither is resolved now: the setting is read as it stands.
+    const members = (prefix: string): string => {
+      let text = prefix;
+      for (let i = 0; text.length + 12 <= SIZE; i++) text += `${i.toString(36)}: ,`;
+      return `${text}]\n`;
+    };
+    expect(timed('a list tagged !!omap', sized(members(`${off}v: !!omap [`)))).toBe('off');
+    expect(timed('the same after %YAML 1.1', sized(members(`%YAML 1.1\n---\n${off}v: !!omap [`)))).toBe('off');
+    expect(timed('a mapping tagged !!set after %YAML 1.1', sized(`%YAML 1.1\n---\n${off}v: !!set {${Array.from({ length: 30_000 }, (_, i) => `${i.toString(36)},`).join('')}}\n`))).toBe('off');
+
+    // And through admission itself, as requests. The review's plan is not one this side can read: it is not
+    // refused here on that ground (the executor refuses it before anything is sent), and it is answered in
+    // the time of any other. The valid plan that switches the check off is refused for the setting.
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '100';
+    const through = async (name: string, config: string): Promise<{ status: number; body: any }> => {
+      const before = process.cpuUsage();
+      const res = await admit(s, { plan: { config, files: {} } });
+      const used = process.cpuUsage(before);
+      expect((used.user + used.system) / 1e6, name).toBeLessThan(LIMIT_S);
+      return res;
+    };
+    expect((await through('the review\'s plan', sized(`${'- '.repeat(depth)}x\n`, '\n'))).status).toBe(201);
+    const refused = await through('a valid plan of blank lines and comments with the check off', sized(valid));
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED });
+    expect(await query<{ status: string }>('SELECT status FROM parity.managed_runs')).toEqual([{ status: 'queued' }]);
+  }, 600_000);
+
+  test('reading a plan stops at its bounds: a plan nested deeper than the engine reads any, or with more blank and comment lines in a row than this side reads, is left to the executor', () => {
+    const off = 'execution:\n  preflight: false\n';
+    // Nesting. What the engine's parser accepts (128 collections inside one another, crates/parity-executor
+    // `lib child::a_plan_nested_deeper_than_the_engine_reads_is_an_invalid_plan`) is read here, in every
+    // style; a dozen levels more is not, whatever the plan says about the setting.
+    const styles: Record<string, (collections: number) => string> = {
+      'mappings by indentation': (n) => `${Array.from({ length: n - 1 }, (_, i) => `${' '.repeat(i)}k:\n`).join('')}${' '.repeat(n - 1)}k: v\n`,
+      'flow sequences under a key': (n) => `a: ${'['.repeat(n - 1)}x${']'.repeat(n - 1)}\n`,
+      'flow mappings under a key': (n) => `a: ${'{a: '.repeat(n - 1)}x${'}'.repeat(n - 1)}\n`,
+      'sequences on one line under a key': (n) => `a:\n  ${'- '.repeat(n - 1)}x\n`,
+      'lists of mappings': (n) => `a:\n${Array.from({ length: (n - 2) / 2 }, (_, i) => `${'  '.repeat(i + 1)}- a:\n`).join('')}${'  '.repeat(n / 2 + 1)}x: 1\n`,
+    };
+    for (const [style, nest] of Object.entries(styles)) {
+      expect(planPreflight(`${nest(128)}${off}`), `${style}, 128 deep`).toBe('off');
+      expect(planPreflight(`${nest(140)}${off}`), `${style}, 140 deep`).toBe('unreadable');
+      expect(planPreflight(`${nest(140)}execution:\n  preflight: true\n`), `${style}, 140 deep, the check on`).toBe('unreadable');
+    }
+    expect(PLAN_READ_DEPTH).toBe(130);
+
+    // Blank and comment lines in a row: as many as the bound are read, one more is not. Wherever they
+    // stand: before the plan, between its members, after a block scalar, at its end.
+    const N = PLAN_READ_BLANK_LINES;
+    expect(N).toBe(1_000);
+    const lines: Record<string, (count: number) => string> = {
+      'empty lines': (n) => '\n'.repeat(n),
+      'comment lines': (n) => '# c\n'.repeat(n),
+      'indented comment lines': (n) => '    # c\n'.repeat(n),
+      'lines of spaces': (n) => '   \n'.repeat(n),
+      'Windows line ends': (n) => '\r\n'.repeat(n),
+      'a mixture': (n) => Array.from({ length: n }, (_, i) => ['\n', '# c\n', '  \n', '  # c\n'][i % 4]).join(''),
+    };
+    for (const [kind, make] of Object.entries(lines)) {
+      const places: Record<string, (run: string) => string> = {
+        'before the plan': (run) => `${run}${off}`,
+        'between two members': (run) => `version: 1\n${run}${off}`,
+        'inside the setting\'s mapping': (run) => `execution:\n${run}  preflight: false\n`,
+        'after a block scalar': (run) => `note: |\n  text\n${run}${off}`,
+        'at the end': (run) => `${off}${run}`,
+      };
+      for (const [place, at] of Object.entries(places)) {
+        // A block scalar takes the empty and the indented lines after it for its own text (below): what ends
+        // it, and is a line of the plan again, is a comment at the margin.
+        if (place === 'after a block scalar' && kind !== 'comment lines') continue;
+        expect(planPreflight(at(make(N))), `${N} ${kind} ${place}`).toBe('off');
+        expect(planPreflight(at(make(N + 1))), `${N + 1} ${kind} ${place}`).toBe('unreadable');
+      }
+    }
+    // Lines inside a scalar are its text, not lines of the plan: any number of them is read.
+    expect(planPreflight(`note: |\n  text\n${'\n'.repeat(5 * N)}  more\n${off}`)).toBe('off');
+    expect(planPreflight(`note: |+\n  text\n${'\n'.repeat(5 * N)}${off}`)).toBe('off');
+    expect(planPreflight(`note: "text\n${'\n'.repeat(5 * N)}  more"\n${off}`)).toBe('off');
+    expect(planPreflight(`note: |\n  text\n${'  # not a comment\n'.repeat(5 * N)}${off}`)).toBe('off');
+    // And a plan with comments on every line, or blank lines between all its members, is an ordinary plan.
+    expect(planPreflight(`${Array.from({ length: 5 * N }, (_, i) => `k${i}: 1 # c\n\n# c\n`).join('')}${off}`)).toBe('off');
+
+    // One schema whatever the plan says of itself: `true` and `false` are the booleans, as for the engine
+    // (`lib child::a_yaml_directive_changes_nothing_about_what_a_boolean_is`). Under `%YAML 1.1` this parser
+    // would otherwise read `no` as false and `yes` as true.
+    const older = (setting: string): string => `%YAML 1.1\n---\nexecution:\n  preflight: ${setting}\n`;
+    expect(planPreflight(older('false'))).toBe('off');
+    expect(planPreflight(older('true'))).toBe('on');
+    for (const word of ['no', 'off', 'n', 'yes', 'on', 'y']) expect(planPreflight(older(word)), word).toBe('not_boolean');
+    // A tag of the older schema is a tag this side does not resolve: the collection under it is read as
+    // what it is written as, and the setting as it stands.
+    expect(planPreflight(`v: !!omap [a: 1, a: 2]\n${off}`)).toBe('off');
+    expect(planPreflight(`v: !!set {a: 1}\n${off}`)).toBe('off');
+    expect(planPreflight('execution: !!set\n  preflight: false\n')).toBe('off');
+    expect(planPreflight('execution:\n  preflight: !!binary ZmFsc2U=\n')).toBe('not_boolean');
+  });
 
   test('a plan this side reads differently from the engine is refused by the executor before anything is sent, and costs nothing', async () => {
     const s = await scene();

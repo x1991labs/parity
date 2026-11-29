@@ -67,7 +67,7 @@
  *     as a successful check either. Whether such a plan should be refused
  *     instead is the owner's to decide (MANAGED_EXECUTION.md §14, row 30).
  */
-import { isAlias, isMap, isScalar, parseAllDocuments, type YAMLMap } from 'yaml';
+import { CST, Composer, Lexer, Parser, isAlias, isMap, isScalar, type Document, type YAMLMap } from 'yaml';
 import { z } from 'zod';
 import type { ManagedRunDto, ManagedRunResponse, ManagedRunsResponse, RunCostResponse } from '../../lib/api-types.ts';
 import { requireProject, type AuthContext } from '../access.ts';
@@ -352,35 +352,127 @@ export const DEFAULT_SHARE: WireShare = 'differences';
  * and a plan it cannot parse (`plan`) before anything is sent. Whatever this
  * function makes of a plan, a run without the setting does not happen.
  *
- * COST. This runs on the request's own thread, on text the caller wrote, so
- * it must cost time in proportion to the plan's size and no more:
- *   - The parser's own check that no key of a mapping is given twice compares
- *     every key with every earlier key of its mapping: quadratic, and tens of
- *     seconds of processor time for one mapping of tens of thousands of keys
- *     inside the 256 KiB a plan may be. It is switched off (`uniqueKeys`),
- *     and the two keys that are read are counted instead, in one pass each.
- *     A key given twice anywhere else is not looked for: the engine refuses
- *     such a plan as invalid, and it changes nothing about the setting.
- *   - Aliases are followed to the one node asked about; the document is never
- *     expanded, so a plan built to grow when expanded is not grown.
- * What remains is one parse: a few tenths of a second of processor time for
- * a plan at the size limit, measured in tests/managed-dispatch.test.ts
- * ("reading a plan costs processor time in proportion to its size"). It is
- * also why admission reads the plan only after the checks that cost less.
+ * COST. This runs on the request's own thread, on text the caller wrote, and
+ * the parser is a general one that was not written to be fed by an adversary.
+ * Four ways of making it work far out of proportion to the size of its input
+ * are known, each worth between three and forty-five seconds of processor
+ * time inside the 256 KiB a plan may be. Each is closed where it starts
+ * (readPlan, below); none is left to the parser's good behaviour.
+ *
+ *   1. Keys. The parser compares every key of a mapping with every earlier
+ *      one. Switched off (`uniqueKeys`); the two keys that are read are
+ *      counted here instead, in one pass each. A key given twice anywhere
+ *      else is not looked for: the engine refuses such a plan as invalid, and
+ *      it changes nothing about the setting.
+ *   2. Nesting. When a nested collection ends, the parser hands the blank and
+ *      comment lines after it to the collection around it and looks through
+ *      them again, once for every level. The plan is fed to the parser piece
+ *      by piece, and reading stops as soon as it is nested deeper than
+ *      PLAN_READ_DEPTH: deeper than the engine reads any plan.
+ *   3. Blank and comment lines. A comment indented under a list or mapping is
+ *      compared with every blank line that precedes it in the same place: no
+ *      nesting is needed, and the plan can be a valid one. Reading stops at
+ *      more than PLAN_READ_BLANK_LINES lines in a row that are blank or hold
+ *      only a comment.
+ *   4. Tags. The parser's resolver for `!!omap` compares every member of the
+ *      collection with every earlier one, and a `%YAML 1.1` line switches
+ *      the whole document to the older schema that carries it. The document
+ *      is always read with the core schema and no other tag is resolved: the
+ *      engine reads `true` and `false` and nothing else as a boolean, under
+ *      either directive.
+ *
+ * Reading also stops at the first thing the parser calls an error where it
+ * stands, and at a second document. A plan on which reading stopped is
+ * `unreadable`, like any plan this side cannot read: nothing is refused here,
+ * and the executor decides. Aliases cost nothing more: each is followed to
+ * the one node asked about, and the document is never expanded.
+ *
+ * What that leaves is MEASURED, NOT PROVEN. The parser is not ours; the
+ * second of these was found after the first had been closed and the cost
+ * declared proportional to the plan's size, the third and fourth while the
+ * second was being closed, and a fifth may exist. What has
+ * been tried since (the four at their bounds, every way to nest crossed with
+ * every way to leave a line empty, some thousands of generated shapes) is
+ * read in under a second and a half of processor time at 256 KiB on the
+ * development machine, the slowest being plans the parser answers with an
+ * error for nearly every character, and an ordinary plan of that size in
+ * about a fifth of a second; tests/managed-dispatch.test.ts ("reading a plan, keys…", "reading
+ * a plan, nesting, blank lines and tags…") holds the known ones under five.
+ * It is also why admission reads the plan only after the checks that cost
+ * less. Not reading a customer's text with a general parser on the request's
+ * thread at all is the owner's to decide (MANAGED_EXECUTION.md §14, row 31).
  */
 export type PlanPreflight = 'on' | 'off' | 'not_boolean' | 'unreadable';
 
+/**
+ * How deeply nested a plan this side reads, as the parser counts: the document,
+ * one for each collection around the place being read, and the scalar there.
+ * The engine's parser refuses a plan with more than 128 collections inside one
+ * another ("recursion limit exceeded"), which is 130 here.
+ */
+export const PLAN_READ_DEPTH = 130;
+/** How many lines in a row may be blank or hold only a comment in a plan this side reads. */
+export const PLAN_READ_BLANK_LINES = 1_000;
+
+/**
+ * The plan as one parsed document, or null where this side does not read it:
+ * no document or more than one, anything the parser calls an error, or one of
+ * the bounds of COST (above). The text is given to the parser one lexical
+ * token at a time so that reading can stop the moment a bound is passed,
+ * before the parser has done the work the bound is there to prevent.
+ */
+function readPlan(text: string): Document.Parsed | null {
+  const parser = new Parser();
+  // Errors are kept and warnings are not printed. The rest: COST, 1 and 4.
+  const composer = new Composer({ logLevel: 'error', prettyErrors: false, uniqueKeys: false, schema: 'core', resolveKnownTags: false });
+  const documents: Document.Parsed[] = [];
+  let seen = 0;
+  /** Hands what the parser has finished to the composer. False: there is nothing more to learn. */
+  const compose = (tokens: Iterable<CST.Token>): boolean => {
+    for (const token of tokens) {
+      if (token.type === 'error') return false;
+      if (token.type === 'document' && ++seen > 1) return false;
+      for (const document of composer.next(token)) documents.push(document);
+    }
+    return true;
+  };
+  let scalarFollows = false;
+  // Line ends with nothing but spaces and comments between them: one more than the blank and comment lines in a row.
+  let lineEnds = 1;
+  for (const lexeme of new Lexer().lex(text)) {
+    if (scalarFollows) {
+      scalarFollows = false;
+      // A block scalar's text ends with its last line's end.
+      lineEnds = lexeme.endsWith('\n') ? 1 : 0;
+    } else {
+      const type = CST.tokenType(lexeme);
+      if (type === 'newline') {
+        if (++lineEnds > PLAN_READ_BLANK_LINES + 1) return null;
+      } else if (type === 'scalar') {
+        // The lexer's mark that the next piece is a scalar's text, whatever it looks like.
+        scalarFollows = true;
+        lineEnds = 0;
+      } else if (type !== 'space' && type !== 'comment') {
+        lineEnds = 0;
+      }
+    }
+    if (!compose(parser.next(lexeme))) return null;
+    if (parser.stack.length > PLAN_READ_DEPTH) return null;
+  }
+  if (!compose(parser.end())) return null;
+  for (const document of composer.end()) documents.push(document);
+  if (documents.length !== 1 || documents[0]!.errors.length > 0) return null;
+  return documents[0]!;
+}
+
 export function planPreflight(configText: string): PlanPreflight {
-  let documents: ReturnType<typeof parseAllDocuments>;
+  let document: Document.Parsed | null;
   try {
-    // Errors are kept (a second document, broken syntax); warnings are not printed. `uniqueKeys: false`: see COST.
-    documents = parseAllDocuments(configText, { logLevel: 'error', prettyErrors: false, uniqueKeys: false });
+    document = readPlan(configText);
   } catch {
     return 'unreadable';
   }
-  if (!Array.isArray(documents) || documents.length !== 1) return 'unreadable';
-  const document = documents[0]!;
-  if (document.errors.length > 0) return 'unreadable';
+  if (document === null) return 'unreadable';
   /** The node an alias stands for; any other node as it is. (An alias cannot itself be anchored: one step.) */
   const resolved = (node: unknown): unknown => {
     for (let hops = 0; isAlias(node) && hops < 8; hops++) node = node.resolve(document);
