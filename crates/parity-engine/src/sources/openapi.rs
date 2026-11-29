@@ -859,14 +859,20 @@ fn build_scenario(
         if let (Some(_), Some(body)) = (&chain.creates, body.as_mut()) {
             make_unique(body, &|member| varies(&format!("body.{member}")));
         }
-        if let (Some(created), true) = (&chain.creates, valid) {
-            // This request creates a resource: read it back, so what was stored is compared too.
+        if let Some(created) = &chain.creates {
+            // This request creates a resource, in whatever variation the application accepts.
+            // It is read back by the identifier the answer gave: what was stored is compared
+            // too, and the identifier is confirmed by a second answer from each environment,
+            // which is what lets two different identifiers be called the same resource. A
+            // variation the application rejects creates nothing: the identifier is then
+            // absent, and the steps that need it are not run.
             extract.insert(
                 created.var.clone(),
                 crate::scenario::Extract {
                     from: ExtractFrom::Body(created.pointer.clone()),
                     correlate: true,
-                    optional: false,
+                    optional: !valid,
+                    created: Some(created.kind.clone()),
                 },
             );
             after.push(plain_step("read-back", "GET", &created.read_path));
@@ -876,7 +882,9 @@ fn build_scenario(
                     ..plain_step("cleanup", "DELETE", path)
                 });
             }
-            tags.push("chained".to_string());
+            if valid {
+                tags.push("chained".to_string());
+            }
         } else if used && valid && !crate::scenario::is_safe_method(method) && method != "DELETE" {
             // A write to an existing resource: read the resource back afterwards.
             if let Some(read) = &chain.read_back {
@@ -888,23 +896,11 @@ fn build_scenario(
         }
     }
 
-    // A request that creates something returns an identifier that differs between the two
-    // environments by construction. Pair the two, when they are there, so the identifier is
-    // recognised wherever it reappears instead of being reported as a difference.
-    if extract.is_empty() && !crate::scenario::is_safe_method(method) && method != "DELETE" {
-        let pointer = match chain.and_then(|c| c.creates.as_ref()) {
-            Some(created) => created.pointer.clone(),
-            None => JsonPath::parse("$.id").expect("a valid path"),
-        };
-        extract.insert(
-            "created_id".to_string(),
-            crate::scenario::Extract {
-                from: ExtractFrom::Body(pointer),
-                correlate: true,
-                optional: true,
-            },
-        );
-    }
+    // Nothing is taken from the answer of any other write. An update, a request on a fixed
+    // address and an action create no resource, so an identifier in their answer is compared
+    // like any value; and a request that does create one, with no address to read it back at,
+    // has no later step that could use its identifier (the runner says so where the two
+    // environments answer with different ones).
 
     let mut steps = vec![Step {
         id: "request".to_string(),
@@ -1013,6 +1009,8 @@ struct Chain {
 #[derive(Debug, Clone)]
 struct Created {
     var: String,
+    /// The kind of resource created: `order` for `POST /orders`.
+    kind: String,
     pointer: JsonPath,
     read_path: String,
     delete_path: Option<String>,
@@ -1149,6 +1147,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
             from: ExtractFrom::Body(id_pointer(plan.response.as_ref(), &param, thing)),
             correlate: true,
             optional: false,
+            created: Some(thing.to_string()),
         },
     );
     out.setup.push(Step {
@@ -1225,6 +1224,7 @@ fn chain_for(plans: &Plans, method: &str, path: &str) -> Option<Chain> {
             if plan_at(plans, "GET", &item).is_some() {
                 let var = format!("created_{thing}_id");
                 chain.creates = Some(Created {
+                    kind: thing.clone(),
                     pointer: id_pointer(own.response.as_ref(), &param, &thing),
                     read_path: format!("{collection}/{{{{{var}}}}}"),
                     delete_path: plan_at(plans, "DELETE", &item).map(|_| format!("{collection}/{{{{{var}}}}}")),
