@@ -37,6 +37,11 @@
   {
    "path": "11-resolved-prints-and-rewrites-a-query-credential.mjs",
    "origin": "h5-secrets/11-resolved-prints-and-rewrites-a-query-credential.mjs"
+  },
+  {
+   "path": "own-01-offset-numbering.mjs",
+   "note": "Written during verification: an application with auto-increment identifiers whose candidate numbered its users one higher. After the proposed users key is accepted, `/boards/1` is sent to the candidate as `/boards/2`, a DELETE reaches a board the scenario never named, and a +1 fault on a card's `board_id` is unchanged (verified). It exits 0 only when all eight of its observations hold.",
+   "origin": "verify-F05/scripts/own-01-offset-numbering.mjs"
   }
  ]
 }

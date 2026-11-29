@@ -111,6 +111,7 @@
   "F05-identity-pairs-by-bare-value/02-derived-pair-spreads.mjs": "reproduces",
   "F05-identity-pairs-by-bare-value/08-pair-of-one-resource-applied-to-another-item-read.mjs": "reproduces",
   "F05-identity-pairs-by-bare-value/11-resolved-prints-and-rewrites-a-query-credential.mjs": "reproduces",
+  "F05-identity-pairs-by-bare-value/own-01-offset-numbering.mjs": "reproduces",
   "F06-prerequisite-missing-differs-between-runs/02-item-read-verdict-differs-between-identical-runs.mjs": "reproduces",
   "F06-prerequisite-missing-differs-between-runs/06-empty-list-then-not.mjs": "reproduces",
   "F07-credential-check-accepts-under-400/03-expired-session-redirect-accepted-and-all-unchanged.mjs": "reproduces",
