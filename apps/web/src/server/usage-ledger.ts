@@ -37,7 +37,9 @@
  *     charge is bound in the same way. The cost of the difference is ours.
  *   - The limit cannot be lowered beneath what runs in progress have reserved
  *     against it. Otherwise lowering it mid-run would be a way not to pay for
- *     a run that was admitted in good faith.
+ *     a run that was admitted in good faith. Credits are counted towards those
+ *     reservations as a settlement would use them: for a run, only a credit
+ *     that was usable when that run was reserved (`heldBeyondCredits`).
  *   - Nothing for a run that failed for a reason attributable to us; the
  *     settlement says why.
  *   - Promotional credits first (the one that expires soonest first, then the
@@ -343,6 +345,49 @@ const usableAt = (credit: CreditBalance, at: number): boolean =>
 
 export const creditsAvailable = (credits: CreditBalance[], at: number): number =>
   credits.filter((c) => usableAt(c, at)).reduce((sum, c) => sum + c.remaining_micro_usd, 0);
+
+/** An open reservation, as the limit sees it: what it holds and when it was reserved. */
+export interface OpenHold {
+  held_micro_usd: number;
+  created_at: number;
+}
+
+/**
+ * The most that the open holds can still need from the hard limit, in whatever order their
+ * runs finish: what they hold, less the credit that is certain to be spent on them.
+ *
+ * A settlement uses only the credits that were usable when its run was reserved, so a credit
+ * counts for a hold by that rule and by no other: not because it is usable now (it may have
+ * been granted since, and then it cannot pay), and still if it has expired since (it can).
+ * Holds that can draw on a common credit stand together. Of the credits such a group can
+ * use, only those that every hold in it can use are counted: whichever run settles first,
+ * they go to that group and to nothing else that is open. A credit that only some of the
+ * group can use may be left over by a run that used up a common one instead, so it is not
+ * counted. Where this is not exact it is too high, never too low. It speaks for the holds
+ * that are open now: a run reserved afterwards can still use up an older credit first, which
+ * is one of the cases the limit at settlement is there for.
+ *
+ * A credit is usable over one stretch of time, so in reservation order the holds a credit
+ * can pay for are neighbours: a group is a run of neighbours, and what all of it can use is
+ * what its first and its last hold can both use.
+ */
+export function heldBeyondCredits(holds: OpenHold[], credits: CreditBalance[]): number {
+  const open = [...holds].sort((a, b) => a.created_at - b.created_at);
+  const shared = (first: OpenHold, last: OpenHold): number =>
+    credits.reduce((sum, credit) => (usableAt(credit, first.created_at) && usableAt(credit, last.created_at) ? sum + credit.remaining_micro_usd : sum), 0);
+  let beyond = 0;
+  for (let first = 0; first < open.length; ) {
+    let last = first;
+    let held = open[first]!.held_micro_usd;
+    while (last + 1 < open.length && shared(open[last]!, open[last + 1]!) > 0) {
+      last += 1;
+      held += open[last]!.held_micro_usd;
+    }
+    beyond += Math.max(0, held - shared(open[first]!, open[last]!));
+    first = last + 1;
+  }
+  return beyond;
+}
 
 function effectiveLimit(account: AccountRow | undefined, limits: { defaultLimitMicroUsd: number; maxLimitMicroUsd: number }): { limit: number; source: 'default' | 'custom' } {
   const custom = account?.hard_limit_micro_usd;
@@ -1003,18 +1048,23 @@ export async function setSpendingLimit(auth: AuthContext, orgRef: string, body: 
     if (after < before) {
       // Runs in progress were admitted against the limit as it was. A settlement never bills above
       // the limit in force when it is written, so a limit lowered beneath them would make them free.
-      const held = await heldOpen(org.id, PARITY_PRODUCT);
+      const open = await query<OpenHold>('SELECT held_micro_usd, created_at FROM x1991.usage_open_reservations WHERE org_id = $1 AND product = $2', [org.id, PARITY_PRODUCT]);
+      const held = open.reduce((sum, hold) => sum + hold.held_micro_usd, 0);
       const spent = await spentInPeriod(org.id, PARITY_PRODUCT, periodOf(now));
-      const credits = creditsAvailable(await creditBalances(org.id, PARITY_PRODUCT), now);
-      // What only the limit covers of the open holds.
-      const uncovered = held - credits;
+      const balances = await creditBalances(org.id, PARITY_PRODUCT);
+      // What only the limit can pay of the open holds, and so what credits are counted on for.
+      const uncovered = heldBeyondCredits(open, balances);
+      const credits = held - uncovered;
       if (uncovered > Math.max(0, after - spent)) {
-        const lowest = spent + uncovered;
+        const lowest = Math.min(before, spent + uncovered);
+        // True of most refusals, and not of one where a credit granted since can pay for a new run.
+        const stopsNewRuns = creditsAvailable(balances, now) + Math.max(0, lowest - spent) - held <= 0;
         throw new HttpError(
           409,
           'limit_below_reserved',
           `Runs in progress have reserved up to ${formatMicroUsd(held)} against the current limit, so the limit cannot go below ${formatMicroUsd(lowest)} until they finish ` +
-            `(${formatMicroUsd(spent)} spent this month, ${formatMicroUsd(credits)} in credits). Nothing was changed. A limit of ${formatMicroUsd(lowest)} already stops new runs.`,
+            `(${formatMicroUsd(spent)} spent this month, ${formatMicroUsd(credits)} in credits those runs can use). Nothing was changed.` +
+            (stopsNewRuns ? ` A limit of ${formatMicroUsd(lowest)} already stops new runs.` : ''),
           { spent_micro_usd: spent, held_micro_usd: held, credits_micro_usd: credits, lowest_limit_micro_usd: lowest },
         );
       }
