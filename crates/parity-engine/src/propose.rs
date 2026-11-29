@@ -7,7 +7,11 @@
 //!
 //! * **What is sent** is a [`digest`]: operations, parameter names and schemas from the
 //!   description, and the *shapes* of observed requests. Never credentials, never header
-//!   values, never response bodies, never the values of recorded requests.
+//!   values, never response bodies, never the values of recorded requests. Of a recorded
+//!   request, only the words the description itself uses are sent as written: a path segment,
+//!   a header name or a member name that the description does not write may be a person's
+//!   name, a tenant or an identifier as easily as a route, and nothing in the request says
+//!   which. A person may allow the others ([`DigestOptions::recorded_names`]).
 //! * **What comes back** is data ([`Proposal`]), turned into ordinary workflow files by
 //!   [`render`]. Every file states that it is a proposal and lists its assumptions.
 //! * **Nothing is trusted.** [`review`] parses each file with the real workflow parser and
@@ -150,9 +154,135 @@ fn json_schema(root: &Value, content: Option<&Value>) -> Value {
         .map_or(Value::Null, |schema| resolve(root, schema, 0))
 }
 
+#[derive(Debug, Clone, Copy, Default)]
 pub struct DigestOptions {
     /// Keep `example`, `examples` and `default` values from the description.
     pub examples: bool,
+    /// Keep, of the requests the project already has, the path segments, header names and
+    /// member names that the API description does not use, when they read as names. Without
+    /// it only what the description writes is sent as written; everything else is `{value}`,
+    /// a count, or `{member}`. A name that reads as a word can be a person's or a tenant's:
+    /// nothing in a recorded request tells `customers` from `johnsmith`, so sending such
+    /// words is a person's decision.
+    pub recorded_names: bool,
+}
+
+/// What the API description itself writes: the words a recorded request may be described in.
+#[derive(Debug, Default)]
+struct Vocabulary {
+    /// The path templates, as their segments.
+    templates: Vec<Vec<String>>,
+    /// Segments of paths that are not parameters.
+    routes: std::collections::HashSet<String>,
+    /// Header parameters, in lower case.
+    headers: std::collections::HashSet<String>,
+    /// The names of the properties of every schema.
+    members: std::collections::HashSet<String>,
+}
+
+impl Vocabulary {
+    fn of(documents: &[Value]) -> Self {
+        fn properties(value: &Value, out: &mut std::collections::HashSet<String>, headers: &mut std::collections::HashSet<String>) {
+            match value {
+                Value::Object(map) => {
+                    if let Some(Value::Object(named)) = map.get("properties") {
+                        out.extend(named.keys().cloned());
+                    }
+                    if let (Some("header"), Some(name)) = (map.get("in").and_then(Value::as_str), map.get("name").and_then(Value::as_str)) {
+                        headers.insert(name.to_ascii_lowercase());
+                    }
+                    map.values().for_each(|item| properties(item, out, headers));
+                }
+                Value::Array(items) => items.iter().for_each(|item| properties(item, out, headers)),
+                _ => {}
+            }
+        }
+        let mut vocabulary = Vocabulary::default();
+        for root in documents {
+            for path in root
+                .get("paths")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|paths| paths.keys())
+            {
+                let segments: Vec<String> = path.split('/').map(str::to_string).collect();
+                vocabulary
+                    .routes
+                    .extend(segments.iter().filter(|s| !s.is_empty() && !s.contains('{')).cloned());
+                vocabulary.templates.push(segments);
+            }
+            properties(root, &mut vocabulary.members, &mut vocabulary.headers);
+        }
+        vocabulary
+    }
+
+    /// The description's own path for a recorded address, when the address is one of its
+    /// operations: the template with the most segments written out.
+    fn template(&self, segments: &[&str]) -> Option<String> {
+        self.templates
+            .iter()
+            .filter(|template| {
+                template.len() == segments.len()
+                    && template
+                        .iter()
+                        .zip(segments)
+                        .all(|(t, s)| t == s || (t.starts_with('{') && !s.is_empty()) || (s.starts_with("{{") && !t.is_empty()))
+            })
+            .max_by_key(|template| template.iter().filter(|t| !t.starts_with('{')).count())
+            .map(|template| template.join("/"))
+    }
+}
+
+/// Whether a segment reads as a word: letters in one case or in camel case, no digits but a
+/// version's (`v2`), nothing that marks a value (`@`, `%`, `=`, `:`), and sayable.
+fn reads_as_a_word(segment: &str) -> bool {
+    let letters: Vec<char> = segment.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    let digits = segment.chars().filter(char::is_ascii_digit).count();
+    let version = segment.len() <= 4 && segment.starts_with('v') && segment[1..].bytes().all(|b| b.is_ascii_digit());
+    let plain = segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let upper = letters.iter().filter(|c| c.is_ascii_uppercase()).count();
+    let cased = upper == 0 || upper == letters.len() || (upper <= 3 && letters.first().is_some_and(char::is_ascii_lowercase));
+    // A word can be said: it has vowels, and no long stretch without one.
+    let mut run = 0;
+    let mut longest = 0;
+    for c in &letters {
+        if matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
+            run = 0;
+        } else {
+            run += 1;
+            longest = longest.max(run);
+        }
+    }
+    let sayable = letters.len() <= 3 || longest <= 4;
+    let begins = segment.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    plain && begins && segment.len() <= 32 && (digits == 0 || version) && cased && sayable
+}
+
+/// The shape of a recorded body in the words that may be sent: a member the description
+/// does not name is `{member}`, unless names are allowed and it reads as one.
+fn shape_named(value: &Value, vocabulary: &Vocabulary, names: bool) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (name, item) in map {
+                let identifier = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && reads_as_a_word(name);
+                let mut shown = if vocabulary.members.contains(name) || (names && identifier) {
+                    name.clone()
+                } else {
+                    "{member}".to_string()
+                };
+                let mut n = 2;
+                while out.contains_key(&shown) {
+                    shown = format!("{{member}} {n}");
+                    n += 1;
+                }
+                out.insert(shown, shape_named(item, vocabulary, names));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().take(1).map(|item| shape_named(item, vocabulary, names)).collect()),
+        other => shape(other),
+    }
 }
 
 /// Everything a provider is given. Built only from the API description, from the method,
@@ -216,78 +346,126 @@ pub fn digest(documents: &[Value], known: &[Scenario], not_reached: &[String], o
     // and what their bodies look like, never what the bodies contain. Where they go is a
     // route: the identifiers, tokens and addresses a recorded path names are values, and
     // are left out like the rest.
-    let mut routes: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for root in documents {
-        for path in root
-            .get("paths")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flat_map(|paths| paths.keys())
-        {
-            routes.extend(path.split('/').filter(|s| !s.is_empty() && !s.contains('{')).map(str::to_string));
-        }
-    }
+    let vocabulary = Vocabulary::of(documents);
+    let recorded: Vec<&scenario::Step> = known
+        .iter()
+        .filter(|s| s.source.kind != scenario::SourceKind::Openapi)
+        .flat_map(|s| s.all_steps())
+        .collect();
+    let addresses: Vec<&str> = recorded.iter().map(|step| step.request.path.as_str()).collect();
+    let positions = value_positions(&addresses, &vocabulary.routes);
     let mut observed: Vec<Value> = Vec::new();
-    for scenario in known.iter().filter(|s| s.source.kind != scenario::SourceKind::Openapi) {
-        for step in scenario.all_steps() {
-            let entry = json!({
-                "method": step.request.method,
-                "path": route_of(&step.request.path, &routes),
-                "headers": step.request.headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
-                "body_shape": match &step.request.body { Body::Json(body) => shape(body), _ => Value::Null },
-            });
-            if !observed.contains(&entry) {
-                observed.push(entry);
-            }
+    for step in recorded {
+        let (named, other): (Vec<&String>, Vec<&String>) = step.request.headers.iter().map(|(name, _)| name).partition(|name| {
+            vocabulary.headers.contains(&name.to_ascii_lowercase())
+                || (options.recorded_names
+                    && name
+                        .split(['-', '_'])
+                        .all(|part| !part.is_empty() && reads_as_a_word(&part.to_ascii_lowercase())))
+        });
+        let mut entry = json!({
+            "method": step.request.method,
+            "path": route(&step.request.path, &vocabulary, options.recorded_names, &positions),
+            "headers": named,
+            "body_shape": match &step.request.body { Body::Json(body) => shape_named(body, &vocabulary, options.recorded_names), _ => Value::Null },
+        });
+        if !other.is_empty() {
+            // That there are others is said; what they are called is not.
+            entry["other_headers"] = json!(other.len());
+        }
+        if !observed.contains(&entry) {
+            observed.push(entry);
         }
     }
 
     json!({ "operations": operations, "observed_requests": observed, "not_reached": not_reached })
 }
 
-/// The route a recorded address belongs to: its query is dropped, a `{{variable}}` is kept by
-/// name, and every other segment is kept only if it is the name of a route. A segment is one
-/// when the API description writes it in a path, or when it reads as a word: letters in one
-/// case or in camel case, at most two digits (`v2`, `oauth2`), nothing that marks a value
-/// (`@`, `%`, `=`, `:`, a long run of consonants). Everything else is `{value}`.
-pub fn route_of(path: &str, routes: &std::collections::HashSet<String>) -> String {
-    let address = path.split(['?', '#']).next().unwrap_or_default();
-    let word = |segment: &str| {
-        let letters: Vec<char> = segment.chars().filter(|c| c.is_ascii_alphabetic()).collect();
-        let digits = segment.chars().filter(char::is_ascii_digit).count();
-        let plain = segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        let upper = letters.iter().filter(|c| c.is_ascii_uppercase()).count();
-        let cased = upper == 0 || upper == letters.len() || (upper <= 3 && letters.first().is_some_and(char::is_ascii_lowercase));
-        // A word can be said: it has vowels, and no long stretch without one.
-        let mut run = 0;
-        let mut longest = 0;
-        for c in &letters {
-            if matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
-                run = 0;
-            } else {
-                run += 1;
-                longest = longest.max(run);
+/// The positions at which a recording holds values, by what the recording itself shows: under
+/// the same preceding segments, two different segments that the description does not name
+/// and that are followed by the same thing (`/users/ada/orders`, `/users/bob/orders`). The
+/// same route is not reached through two different names. Returned as the preceding segments.
+fn value_positions(addresses: &[&str], routes: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+    use std::collections::{HashMap, HashSet};
+    let paths: Vec<Vec<&str>> = addresses
+        .iter()
+        .map(|path| path.split(['?', '#']).next().unwrap_or_default().split('/').collect())
+        .collect();
+    let mut found: HashSet<String> = HashSet::new();
+    let depth = paths.iter().map(Vec::len).max().unwrap_or(0);
+    // Shallow positions first: what precedes a position is written as it will be sent.
+    for at in 0..depth {
+        let mut seen: HashMap<String, HashMap<&str, HashSet<&str>>> = HashMap::new();
+        for path in paths.iter().filter(|path| path.len() > at) {
+            let before = preceding(&path[..at], routes, &found);
+            // What follows it, when something does: two last segments have nothing in common.
+            let followed = seen.entry(before).or_default().entry(path[at]).or_default();
+            followed.extend(path.get(at + 1).filter(|next| !next.is_empty()));
+        }
+        for (before, children) in seen {
+            let unnamed: Vec<(&&str, &HashSet<&str>)> = children
+                .iter()
+                .filter(|(segment, _)| !segment.is_empty() && !routes.contains(**segment) && !segment.starts_with("{{"))
+                .collect();
+            let shared = unnamed
+                .iter()
+                .enumerate()
+                .any(|(i, (_, a))| unnamed[i + 1..].iter().any(|(_, b)| a.intersection(b).next().is_some()));
+            if shared {
+                found.insert(before);
             }
         }
-        let sayable = letters.len() <= 3 || longest <= 4;
-        let begins = segment.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-        plain && begins && segment.len() <= 32 && digits <= 2 && cased && sayable
+    }
+    found
+}
+
+/// The segments before a position, as a key: values written as `{value}`.
+fn preceding(segments: &[&str], routes: &std::collections::HashSet<String>, positions: &std::collections::HashSet<String>) -> String {
+    let mut out = String::new();
+    for segment in segments {
+        let value = !segment.is_empty() && !routes.contains(*segment) && positions.contains(&out);
+        out.push('/');
+        out.push_str(if value { "{value}" } else { segment });
+    }
+    out
+}
+
+/// The route a recorded address belongs to. Its query is dropped and a `{{variable}}` is kept
+/// by name. When the address is one of the description's operations it is written as the
+/// description writes it. Otherwise every segment is kept only if the description writes it
+/// as part of a path; or, when names are allowed, if it reads as a word and does not stand
+/// where the recording holds values ([`value_positions`]). Everything else is `{value}`.
+fn route(path: &str, vocabulary: &Vocabulary, names: bool, positions: &std::collections::HashSet<String>) -> String {
+    let address = path.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<&str> = address.split('/').collect();
+    if let Some(template) = vocabulary.template(&segments) {
+        return template;
+    }
+    let mut out: Vec<String> = Vec::with_capacity(segments.len());
+    for (at, segment) in segments.iter().enumerate() {
+        out.push(if segment.is_empty() {
+            String::new()
+        } else if let Some(variable) = segment.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
+            format!("{{{}}}", variable.trim().trim_start_matches('$'))
+        } else if vocabulary.routes.contains(*segment)
+            || (names && reads_as_a_word(segment) && !positions.contains(&preceding(&segments[..at], &vocabulary.routes, positions)))
+        {
+            segment.to_string()
+        } else {
+            "{value}".to_string()
+        });
+    }
+    out.join("/")
+}
+
+/// [`route`] for one address on its own, with names allowed: for telling whether a proposed
+/// request is one of the project's.
+pub fn route_of(path: &str, routes: &std::collections::HashSet<String>) -> String {
+    let vocabulary = Vocabulary {
+        routes: routes.clone(),
+        ..Vocabulary::default()
     };
-    address
-        .split('/')
-        .map(|segment| {
-            if segment.is_empty() {
-                String::new()
-            } else if let Some(variable) = segment.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
-                format!("{{{}}}", variable.trim().trim_start_matches('$'))
-            } else if routes.contains(segment) || word(segment) {
-                segment.to_string()
-            } else {
-                "{value}".to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    route(path, &vocabulary, true, &std::collections::HashSet::new())
 }
 
 // ───────────────────────────── providers ─────────────────────────────
@@ -1157,7 +1335,10 @@ components:
             &[shop()],
             &observed(),
             &["POST /payments".into()],
-            &DigestOptions { examples: false },
+            &DigestOptions {
+                examples: false,
+                recorded_names: true,
+            },
         );
         let text = sent.to_string();
         for private in [
@@ -1192,7 +1373,16 @@ components:
         assert_eq!(create["request_body"]["required"], json!(["name", "email"]));
         assert_eq!(sent["not_reached"], json!(["POST /payments"]));
         // With examples allowed, the description's own examples are kept; recorded values still are not.
-        let with = digest(&[shop()], &observed(), &[], &DigestOptions { examples: true }).to_string();
+        let with = digest(
+            &[shop()],
+            &observed(),
+            &[],
+            &DigestOptions {
+                examples: true,
+                recorded_names: true,
+            },
+        )
+        .to_string();
         assert!(with.contains("cus_real_looking_1") && !with.contains("Quarterly numbers"));
     }
 
@@ -1200,7 +1390,15 @@ components:
     /// the payment sent twice with one key, and the order's payments listed.
     #[tokio::test]
     async fn the_offline_provider_proposes_the_idempotency_workflow() {
-        let sent = digest(&[shop()], &[], &[], &DigestOptions { examples: true });
+        let sent = digest(
+            &[shop()],
+            &[],
+            &[],
+            &DigestOptions {
+                examples: true,
+                ..Default::default()
+            },
+        );
         let answer = Heuristic.propose(&sent).await.unwrap();
         assert!(answer.usage.is_none());
         let payment = answer
@@ -1255,7 +1453,7 @@ components:
     /// nothing defines and a body that is not JSON are each rejected, by name.
     #[test]
     fn proposals_that_leave_the_description_are_rejected() {
-        let sent = digest(&[shop()], &[], &[], &DigestOptions { examples: false });
+        let sent = digest(&[shop()], &[], &[], &DigestOptions::default());
         let step = |id: &str, method: &str, path: &str| ProposedStep {
             id: id.into(),
             name: id.into(),
@@ -1294,6 +1492,129 @@ components:
         assert_eq!(problems(&workflow(vec![step("a", "GET", "/orders/ord_1")])), "");
     }
 
+    /// F92, the repair: a name reads as a word, and a recorded address does not say whether
+    /// `/users/berlin` names a route or a customer. What is sent as written is what the API
+    /// description itself writes: an address that is one of its operations is sent as its
+    /// path template, and of any other address, of the headers and of a body's members, the
+    /// words the description uses. A person's name, a tenant's slug, a short identifier, a
+    /// member that is an e-mail address and a header that carries a tenant in its name are
+    /// not among them.
+    #[test]
+    fn a_recorded_request_is_described_in_the_words_of_the_description() {
+        let values = [
+            "ada.lovelace",
+            "johnsmith",
+            "acme-corp",
+            "a17",
+            "u42",
+            "AB12",
+            "inv-7",
+            "berlin",
+            "q3-forecast",
+            "margaret_hamilton",
+            "x7",
+            "stjohns-hospital",
+            "r2d2",
+            "Ada",
+            "jdoe",
+            "ACME",
+            "sess1",
+            "v2",
+        ];
+        let mut requests = String::from("requests:\n");
+        for (n, value) in values.iter().enumerate() {
+            // One of the description's operations, a path it does not have, and a last segment.
+            requests.push_str(&format!("  - {{ name: a{n}, path: /orders/{value}/payments }}\n"));
+            requests.push_str(&format!("  - {{ name: b{n}, path: /api/users/{value}/invoices }}\n"));
+            requests.push_str(&format!("  - {{ name: c{n}, path: /api/tenants/t-{value} }}\n"));
+        }
+        requests.push_str("  - { name: lone, path: /api/people/grace.hopper/profile }\n");
+        requests.push_str("  - { name: hdr, path: /payments, method: POST, headers: { X-Tenant-acme-corp: '1', Idempotency-Key: k1, X-Trace: t }, body: { order_id: o1, amount: 2, \"ada.lovelace@corp.example\": { \"ssn-123-45-6789\": 1 }, nickname: x } }\n");
+        let known = scenario::parse_requests(&requests, Path::new("r.yaml"), "r.yaml").unwrap();
+        let sent = digest(&[shop()], &known, &[], &DigestOptions::default());
+        let text = sent.to_string();
+        for value in values.iter().filter(|value| **value != "v2") {
+            for form in [format!("/{value}/"), format!("/{value}\"")] {
+                assert!(!text.contains(&form), "`{value}` is in the digest: {text}");
+            }
+        }
+        for private in [
+            "grace.hopper",
+            "ada.lovelace@corp.example",
+            "ssn-123-45-6789",
+            "X-Tenant-acme-corp",
+            "nickname",
+            "X-Trace",
+        ] {
+            assert!(!text.contains(private), "`{private}` is in the digest: {text}");
+        }
+        let observed = sent["observed_requests"].as_array().unwrap();
+        let paths: Vec<&str> = observed.iter().map(|r| r["path"].as_str().unwrap()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/orders/{id}/payments",
+                "/{value}/{value}/{value}/{value}",
+                "/{value}/{value}/{value}",
+                "/payments"
+            ],
+            "{text}"
+        );
+        let payment = observed.iter().find(|r| r["path"] == "/payments").unwrap();
+        assert_eq!(payment["headers"], json!(["Idempotency-Key"]));
+        assert_eq!(payment["other_headers"], json!(2));
+        assert_eq!(
+            payment["body_shape"],
+            json!({"order_id": "string", "amount": "number", "{member}": {"{member}": "number"}, "{member} 2": "string"})
+        );
+        // A proposal against the description's own path is still one of the project's requests.
+        let step = ProposedStep {
+            id: "a".into(),
+            name: "a".into(),
+            role: "step".into(),
+            method: "GET".into(),
+            path: "/orders/ord_1/payments".into(),
+            ..Default::default()
+        };
+        let workflow = ProposedWorkflow {
+            name: "x".into(),
+            kind: "positive".into(),
+            steps: vec![step],
+            ..Default::default()
+        };
+        assert_eq!(review(&workflow, &sent, "test").problems, Vec::<String>::new());
+
+        // When a person allows names, words are sent: but not where the recording itself
+        // shows that a position holds values, and not a segment with a digit in it.
+        let named = digest(
+            &[shop()],
+            &known,
+            &[],
+            &DigestOptions {
+                examples: false,
+                recorded_names: true,
+            },
+        );
+        let text = named.to_string();
+        let paths: Vec<&str> = named["observed_requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"/api/users/{value}/invoices"), "{paths:?}");
+        for value in ["johnsmith", "berlin", "margaret_hamilton", "acme-corp", "stjohns-hospital"] {
+            assert!(!text.contains(&format!("/users/{value}/")), "`{value}` is in the digest: {text}");
+        }
+        for value in ["a17", "u42", "AB12", "r2d2", "sess1", "x7"] {
+            assert!(!text.contains(&format!("/{value}")), "`{value}` is in the digest: {text}");
+        }
+        assert!(
+            !text.contains("ada.lovelace@corp.example") && !text.contains("ssn-123-45-6789"),
+            "{text}"
+        );
+    }
+
     /// F92: a recorded address names a route and, in it, values: a token, an identifier, an
     /// e-mail address, a key in the query. The digest carries the route. A proposal written
     /// against that route is still recognised as one of the project's requests.
@@ -1305,7 +1626,15 @@ components:
             "r.yaml",
         )
         .unwrap();
-        let sent = digest(&[shop()], &known, &[], &DigestOptions { examples: false });
+        let sent = digest(
+            &[shop()],
+            &known,
+            &[],
+            &DigestOptions {
+                examples: false,
+                recorded_names: true,
+            },
+        );
         let text = sent.to_string();
         for private in [
             "PATHTOK-u1u1v2v2w3w3x4x4",
@@ -1333,7 +1662,8 @@ components:
                 "/api/sessions/{session_id}/items/{value}",
                 "/api/keys/{value}",
                 "/api/positions",
-                "/oauth2/userProfiles/customers",
+                // A segment with a digit in it is a value unless the description writes it.
+                "/{value}/userProfiles/customers",
             ]
         );
         // A step that reads one of those items is still one of the project's requests.

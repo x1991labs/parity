@@ -48,6 +48,13 @@ pub struct ProposeArgs {
     #[arg(long)]
     examples: bool,
 
+    /// Include, of the requests the project already has, the path segments, header names and
+    /// member names that the API description does not use, when they read as words. Without
+    /// this they are sent as `{value}`, a count and `{member}`: a recorded address does not
+    /// say whether `/users/berlin` names a route or a customer
+    #[arg(long)]
+    recorded_names: bool,
+
     /// Model to ask (provider `anthropic`)
     #[arg(long, value_name = "MODEL", default_value = Anthropic::DEFAULT_MODEL)]
     model: String,
@@ -144,7 +151,15 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
         },
     };
     let roots: Vec<_> = documents.iter().map(|(_, document)| document.clone()).collect();
-    let mut digest = propose::digest(&roots, &loaded.scenarios, &missing, &DigestOptions { examples: args.examples });
+    let mut digest = propose::digest(
+        &roots,
+        &loaded.scenarios,
+        &missing,
+        &DigestOptions {
+            examples: args.examples,
+            recorded_names: args.recorded_names,
+        },
+    );
     // The digest is what may leave the machine. No secret the configuration names is in it,
     // and nothing that is a credential by its shape; if that cannot be checked it is not made.
     match parity_engine::redact::Redactor::for_config(&config) {
