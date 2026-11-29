@@ -1888,6 +1888,12 @@ async fn recorded_shortly_before(form: Form, member: &'static str, before: i64, 
 /// F02 — the same for a number under a name the engine does not read as a time: recorded
 /// just before the run and the same on both sides it is a match, and one apart it is the
 /// change it is at any other age. Only a value that moves when asked again is a clock.
+///
+/// The two cases here are two different states of the environments, given by the test, in a
+/// run that changes nothing: what each environment holds was there before the run. Where the
+/// run itself makes the environments record the value (a reset that stamps, a write), whether
+/// the two agree is a matter of a tick and the outcome does not follow it:
+/// `f02_a_time_each_environment_recorded_during_this_run_is_the_same_on_either_side_of_a_tick`.
 #[tokio::test]
 async fn f02_a_number_recorded_just_before_the_run_is_compared_as_the_number_it_is() {
     let mut cases = Vec::new();
