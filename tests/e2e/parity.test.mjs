@@ -1158,3 +1158,58 @@ test('F17: a regression in a list of paired resources is a change, and the run e
   assert.doesNotMatch(JSON.stringify(report), /varies between two baseline runs|differently from one moment to the next/);
   assert.equal(new Set(bodies).size, 1, 'the baseline served one body throughout');
 });
+
+// F02, H4: the evaluation makes its twenty identical comparisons one after the other against
+// environments it does not reset. What one run writes, the next one reads a moment later: a
+// time recorded a fraction of a second before that run began. The first version of the F02
+// fix took every time within about two seconds of the start of a run for a reading of the
+// server's clock, so the reads were `unchanged` in the first run and
+// `inconclusive:rule_needed` in every later one. Asked again more than a second later, both
+// environments give such a time again: it is a value they hold, and it is compared as one.
+test('F02: runs made one after the other against environments that keep their state have the same outcomes', async () => {
+  const pad = (n) => String(n).padStart(2, '0');
+  const sql = (t) => { const d = new Date(t); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`; };
+  const epoch = (t) => Math.floor(t / 1000);
+  for (const stamp of [sql, epoch]) {
+    // Both copies stamp the same reading of the clock for their n-th write, so that nothing here
+    // is left to whether two requests fell in the same second.
+    const readings = [];
+    const copy = () => {
+      const seeded = Date.now() - 86_400_000;
+      const state = { settings: { theme: 'light', updated_at: stamp(seeded) }, notes: [{ id: 1, text: 'seed', created_at: stamp(seeded) }], writes: 0 };
+      const now = () => (readings[state.writes++] ??= Date.now());
+      return createServer((req, res) => {
+        const route = `${req.method} ${req.url.split('?')[0]}`;
+        let status = 200;
+        let body;
+        if (route === 'GET /settings') body = state.settings;
+        else if (route === 'PUT /settings') body = state.settings = { theme: 'dark', updated_at: stamp(now()) };
+        else if (route === 'GET /notes') body = { items: state.notes.slice(-5), total: state.notes.length };
+        else if (route === 'GET /notes/latest') body = state.notes[state.notes.length - 1];
+        else if (route === 'POST /notes') { status = 201; state.notes.push(body = { id: state.notes.length + 1, text: 'note', created_at: stamp(now()) }); }
+        else { status = 404; body = { error: 'not found' }; }
+        req.resume();
+        req.on('end', () => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
+      });
+    };
+    const [b, c] = [await serve(copy()), await serve(copy())];
+    const dir = scratch({
+      'calls.yaml': 'requests:\n  - { name: read settings, path: /settings }\n  - { name: list notes, path: /notes }\n  - { name: latest note, path: /notes/latest }\n  - { name: update settings, method: PUT, path: /settings, body: { theme: dark } }\n  - { name: add note, method: POST, path: /notes, body: { text: note } }\n',
+      'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests: ./calls.yaml\nidentity:\n  discover: 0\n`,
+    });
+    const runs = [];
+    for (let i = 0; i < 5; i++) {
+      const run = await parity(['compare', '--quiet'], { cwd: dir });
+      assert.ok([0, 4].includes(run.code), run.stdout + run.stderr);
+      runs.push(readReport(dir));
+    }
+    assert.deepEqual(unstable(runs), []);
+    for (const report of runs) {
+      assert.deepEqual(
+        report.scenarios.map((s) => [s.name, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`]),
+        [['read settings', 'unchanged'], ['list notes', 'unchanged'], ['latest note', 'unchanged'], ['update settings', 'inconclusive:rule_needed'], ['add note', 'inconclusive:rule_needed']],
+      );
+      assert.doesNotMatch(JSON.stringify(report), /taken from a (server's )?clock (during|while)/);
+    }
+  }
+});

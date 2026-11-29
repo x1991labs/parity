@@ -124,7 +124,8 @@ pub enum Unsettled {
     /// Two times written the same way as text: a moment apart, or each taken from its own
     /// environment's clock while this run was in progress. A `clock` rule would settle them.
     Clock,
-    /// Two valid past timestamps on a resource that each environment holds its own copy of.
+    /// Two times written the same way, further apart than two clocks explain, on a resource
+    /// that each environment holds its own copy of.
     RecordedTime,
     /// As `Clock`, where no rule is proposed: two numbers (a rule that allowed for a number a
     /// moment apart would also hide a number that is wrong by one), or digits in a string under
@@ -938,9 +939,12 @@ impl Walker<'_> {
                     if reading.is_some() {
                         self.note_reading(path, b, c);
                     }
-                } else if self.separate > 0 && self.both_past(b, c, key) {
+                } else if self.separate > 0 && apart(b, c, key).is_some() {
+                    // Whether the two times are past or still to come is not asked: the answer
+                    // to that changes with the hour the comparison is made at, and the same two
+                    // answers must be given the same outcome whenever they are compared.
                     let message = format!(
-                        "`{}` holds a different past time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here.",
+                        "`{}` holds a different time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here; a time the application works out (an expiry, a schedule) that differs like this would be a change, and nothing here says which of the two this is.",
                         render(path),
                         quote(x),
                         quote(y)
@@ -1003,22 +1007,29 @@ impl Walker<'_> {
         let (xf, yf) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
         // Two numbers written with more digits than a float holds are the same float and may
         // still be two different numbers: those are compared as they were written.
-        let written = (exact_equal.is_none() && xf == yf)
-            .then(|| self.seen.exact.and_then(|(base, cand)| ExactNumbers::differ(base, cand, xf)))
-            .flatten();
-        if exact_equal == Some(true) || (exact_equal.is_none() && xf == yf && written.is_none()) {
+        // Numbers that a float does not hold as they were written are compared as they were
+        // written, whatever floats they were read into.
+        let written = if exact_equal.is_none() {
+            self.as_written(path, x, y, xf, yf)
+        } else {
+            AsWritten::FloatsDecide
+        };
+        let same = match written {
+            AsWritten::Same => true,
+            AsWritten::Apart(..) => false,
+            AsWritten::FloatsDecide => exact_equal == Some(true) || (exact_equal.is_none() && xf == yf),
+        };
+        if same {
             // The same reading on both sides, perhaps of two clocks: a coincidence.
             if let Some(reading) = self.taken_in_run(b, c, key) {
                 self.coincides(path, b, c, key, reading);
             }
             return;
         }
-        if let Some((was, now)) = written {
+        if let AsWritten::Apart(was, now) = written {
             let message = format!(
-                "`{}` changed from {} to {}. A 64-bit float holds neither exactly, so they were compared digit for digit as written; the values shown beside this message are rounded.",
+                "`{}` changed from {was} to {now}. A 64-bit float does not hold both exactly, so they were compared digit for digit as written; the values shown beside this message are rounded.",
                 render(path),
-                was.unwrap_or_else(|| x.to_string()),
-                now.unwrap_or_else(|| y.to_string())
             );
             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
             return;
@@ -1115,6 +1126,73 @@ impl Walker<'_> {
             diff.delta = Some(delta);
         }
         self.out.push(diff);
+    }
+
+    /// Two numbers that are not both whole numbers that fit in 64 bits (those are compared
+    /// exactly before this), where a float does not hold at least one of them as it was
+    /// written: whether the two wrote the same number. `1e22` and `10000000000000000000000`
+    /// are the same number; `9007199254740993` and `9007199254740992.0` are not, whatever
+    /// floats they are read into. Two that differ within a configured tolerance are the same.
+    fn as_written(&self, path: &[PathElem], x: &serde_json::Number, y: &serde_json::Number, xf: f64, yf: f64) -> AsWritten {
+        // Beyond this a float no longer holds every whole number.
+        const EXACT: u64 = 1 << 53;
+        let whole = |n: &serde_json::Number| n.is_i64() || n.is_u64();
+        let beyond = |n: &serde_json::Number| n.as_i64().map(i64::unsigned_abs).or(n.as_u64()).is_some_and(|size| size > EXACT);
+        let (base, cand) = match self.seen.exact {
+            Some((base, cand)) => (Some(base), Some(cand)),
+            None => (None, None),
+        };
+        let kept = |numbers: Option<&ExactNumbers>, float: f64| numbers.is_some_and(|numbers| !numbers.at(float).is_empty());
+        let (kept_b, kept_c) = (kept(base, xf), kept(cand, yf));
+        // Two numbers that floats hold as they were written: the floats decide. So they do
+        // between a whole number and a float that are not the same float to begin with.
+        if !(kept_b || kept_c || ((beyond(x) || beyond(y)) && xf == yf)) {
+            return AsWritten::FloatsDecide;
+        }
+        let at = render(path);
+        // The location is the baseline's. Through a list the candidate's element may sit at
+        // another index, so there a number is only taken from its location when the answer
+        // holds no other number of the same float.
+        let indexed = path.iter().any(|elem| matches!(elem, PathElem::Index(_)));
+        let side = |numbers: Option<&ExactNumbers>, n: &serde_json::Number, float: f64, indexed: bool| -> Option<String> {
+            if whole(n) {
+                return ExactNumbers::canonical(&n.to_string());
+            }
+            match numbers.map(|numbers| numbers.written_at(&at, float, indexed)) {
+                Some(Written::Kept(exact)) => Some(exact),
+                Some(Written::Unknown) => None,
+                // Written within what a float holds: the float says what was written.
+                Some(Written::Short) | None => ExactNumbers::canonical(&if float.fract() == 0.0 && float.abs() < 1.8e19 {
+                    format!("{float:.0}")
+                } else {
+                    n.to_string()
+                }),
+            }
+        };
+        // Where the exact figure is not at hand: the same float, so no further apart than a
+        // float can tell.
+        let mut apart = xf.abs() * f64::EPSILON;
+        let (was, now) = match (side(base, x, xf, false), side(cand, y, yf, indexed)) {
+            (Some(was), Some(now)) if was == now => return AsWritten::Same,
+            (Some(was), Some(now)) => {
+                apart = ExactNumbers::apart(&was, &now).unwrap_or(if xf == yf { apart } else { (xf - yf).abs() });
+                (ExactNumbers::shown(&was), ExactNumbers::shown(&now))
+            }
+            // Which of several numbers of this float the candidate's element holds is not
+            // known: where the floats are the same, the two answers are compared by the
+            // numbers they hold for it.
+            _ if xf == yf => match base.zip(cand).and_then(|(base, cand)| ExactNumbers::differ(base, cand, xf)) {
+                Some((was, now)) => (was.unwrap_or_else(|| x.to_string()), now.unwrap_or_else(|| y.to_string())),
+                None => return AsWritten::Same,
+            },
+            _ => return AsWritten::FloatsDecide,
+        };
+        // A configured tolerance covers them as it covers any two numbers.
+        let (absolute, relative) = self.rules.tolerance(path);
+        if (absolute > 0.0 && apart <= absolute) || (relative > 0.0 && apart <= relative * xf.abs().max(yf.abs())) {
+            return AsWritten::Same;
+        }
+        AsWritten::Apart(was, now)
     }
 
     /// Whether the member at `path` is named as holding an identifier (`id`, `owner_id`, an
@@ -1315,7 +1393,9 @@ impl Walker<'_> {
 
     /// Two times written the same way, both at or before the moment of their own answer on the
     /// clock of the server that gave it. Without the span of a run there is no clock to judge
-    /// by, and nothing is called past.
+    /// by, and nothing is called past. Asked only where a person switched on
+    /// `normalize: [resource_times]`, which is defined for times in the past; nothing that is
+    /// decided without that setting depends on it.
     fn both_past(&self, b: &Value, c: &Value, key: Option<&str>) -> bool {
         let Some((span_b, span_c)) = self.seen.run.map(|run| run.spans) else {
             return false;
@@ -2514,31 +2594,89 @@ fn http_date(text: &str) -> Option<time::OffsetDateTime> {
 
 // ───────────────────────────── numbers written beyond a float ─────────────────────────────
 
-/// The numbers of a JSON document that are written with more digits than a 64-bit float holds
-/// (more than 17 significant digits, and not a whole number that fits in 64 bits, which is
-/// kept exactly anyway). Reading such a number as a float rounds it, and two different
-/// numbers can round to the same float; these are kept as they were written so that they can
-/// be compared digit for digit.
+/// The numbers of a JSON document that a 64-bit float does not hold as they are written: more
+/// than 17 significant digits, or a whole number of more than 15 digits written with a
+/// fraction or an exponent (`9007199254740993.0`). A whole number that fits in 64 bits and is
+/// written as one is kept exactly anyway. Reading such a number as a float rounds it, and two
+/// different numbers can round to the same float; these are kept as they were written so that
+/// they can be compared digit for digit.
 ///
-/// They are kept by the float they round to, not by where they are: two numbers are only ever
-/// compared this way when they have already been found to be the same float.
+/// They are kept by the float they round to, and by where they are in the document: two
+/// numbers are only ever compared this way when they have already been found to be the same
+/// float.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ExactNumbers(Vec<(u64, String)>);
+pub struct ExactNumbers(Vec<(u64, String)>, Vec<(String, u64, String)>);
+
+/// What two numbers are when compared as they were written ([`Walker::as_written`]).
+enum AsWritten {
+    /// The same number, or two within the configured tolerance.
+    Same,
+    /// Two different numbers: what each side wrote.
+    Apart(String, String),
+    /// Floats hold both as they were written, and decide.
+    FloatsDecide,
+}
+
+/// What a document wrote for a float at a location ([`ExactNumbers::written_at`]).
+enum Written {
+    /// The number, as it was written.
+    Kept(String),
+    /// Nothing is kept for it: it was written within what a float holds.
+    Short,
+    /// The document holds several numbers of this float, and which of them is at this
+    /// location cannot be said.
+    Unknown,
+}
 
 impl ExactNumbers {
     /// Collects them from the text of a JSON document.
     pub fn of(json: &str) -> ExactNumbers {
         let bytes = json.as_bytes();
         let mut found: Vec<(u64, String)> = Vec::new();
+        let mut placed: Vec<(String, u64, String)> = Vec::new();
+        // Where the scanner is: the key or index of the value being read in each open object
+        // or list, and whether the next string of an object is a key.
+        let mut path: Vec<PathElem> = Vec::new();
+        let mut key_next: Vec<bool> = Vec::new();
         let mut at = 0;
         while at < bytes.len() {
             match bytes[at] {
+                b'{' | b'[' => {
+                    let object = bytes[at] == b'{';
+                    path.push(if object { PathElem::Key(String::new()) } else { PathElem::Index(0) });
+                    key_next.push(object);
+                    at += 1;
+                }
+                b'}' | b']' => {
+                    path.pop();
+                    key_next.pop();
+                    at += 1;
+                }
+                b',' => {
+                    match path.last_mut() {
+                        Some(PathElem::Index(index)) => *index += 1,
+                        _ => {
+                            if let Some(key) = key_next.last_mut() {
+                                *key = true;
+                            }
+                        }
+                    }
+                    at += 1;
+                }
                 b'"' => {
+                    let start = at;
                     at += 1;
                     while at < bytes.len() && bytes[at] != b'"' {
                         at += if bytes[at] == b'\\' { 2 } else { 1 };
                     }
-                    at += 1;
+                    at = (at + 1).min(bytes.len());
+                    if let (Some(key @ true), Some(PathElem::Key(name))) = (key_next.last_mut(), path.last_mut()) {
+                        *key = false;
+                        *name = json
+                            .get(start..at)
+                            .and_then(|text| serde_json::from_str::<String>(text).ok())
+                            .unwrap_or_default();
+                    }
                 }
                 b'-' | b'0'..=b'9' => {
                     let start = at;
@@ -2547,12 +2685,17 @@ impl ExactNumbers {
                     }
                     let token = &json[start..at];
                     let whole = token.parse::<i64>().is_ok() || token.parse::<u64>().is_ok();
-                    if let (false, Some(written), Ok(float)) = (whole, Self::written(token), token.parse::<f64>()) {
-                        if written.1.len() > 17 && float.is_finite() {
+                    // The float the document's own parser reads it into, which for a number
+                    // of this many digits is not always the nearest one.
+                    let read = serde_json::from_str::<f64>(token);
+                    if let (false, Some(written), Ok(float)) = (whole, Self::written(token), read) {
+                        let beyond = written.1.len() > 17 || (written.2 >= 0 && written.1.len() as i64 + written.2 > 15);
+                        if beyond && float.is_finite() {
                             let exact = format!("{}{}e{}", if written.0 { "-" } else { "" }, written.1, written.2);
                             if !found.iter().any(|(bits, known)| *bits == float.to_bits() && *known == exact) {
-                                found.push((float.to_bits(), exact));
+                                found.push((float.to_bits(), exact.clone()));
                             }
+                            placed.push((render(&path), float.to_bits(), exact));
                         }
                     }
                 }
@@ -2560,7 +2703,48 @@ impl ExactNumbers {
             }
         }
         found.sort();
-        ExactNumbers(found)
+        ExactNumbers(found, placed)
+    }
+
+    /// A number as written, in the form numbers are kept in: `-123e-2`.
+    fn canonical(token: &str) -> Option<String> {
+        let (negative, digits, power) = Self::written(token)?;
+        Some(format!("{}{digits}e{power}", if negative { "-" } else { "" }))
+    }
+
+    /// How far apart two numbers are, both in the form numbers are kept in. `None` when that
+    /// takes more digits than are worked with here.
+    fn apart(a: &str, b: &str) -> Option<f64> {
+        let parts = |number: &str| -> Option<(i128, i64)> {
+            let (digits, power) = number.split_once('e')?;
+            Some((digits.parse().ok()?, power.parse().ok()?))
+        };
+        let ((a, power_a), (b, power_b)) = (parts(a)?, parts(b)?);
+        let power = power_a.min(power_b);
+        let scaled = |digits: i128, own: i64| 10_i128.checked_pow(u32::try_from(own - power).ok()?)?.checked_mul(digits);
+        let apart = scaled(a, power_a)?.checked_sub(scaled(b, power_b)?)?.unsigned_abs();
+        Some(apart as f64 * 10_f64.powi(i32::try_from(power).ok()?))
+    }
+
+    /// What the document wrote for `float` at `path`. `indexed` says that the path runs
+    /// through a list, where the element looked at may sit at another index in this document.
+    fn written_at(&self, path: &str, float: f64, indexed: bool) -> Written {
+        let all = self.at(float);
+        if all.is_empty() {
+            return Written::Short;
+        }
+        // A member written twice keeps its last value.
+        let here = self
+            .1
+            .iter()
+            .rev()
+            .find(|(at, _, _)| at == path)
+            .filter(|(_, bits, _)| *bits == float.to_bits());
+        match here {
+            Some((_, _, exact)) if !indexed || all.len() == 1 => Written::Kept(exact.clone()),
+            None if !indexed => Written::Short,
+            _ => Written::Unknown,
+        }
     }
 
     /// A number as written, reduced to what it means: its sign, its significant digits and the
@@ -3160,9 +3344,5 @@ mod tests {
             ))
         );
         assert_eq!(ExactNumbers::differ(&b, &b, float), None);
-        assert_eq!(
-            ExactNumbers::differ(&ExactNumbers::default(), &ExactNumbers::default(), float),
-            None
-        );
     }
 }

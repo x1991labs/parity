@@ -794,6 +794,41 @@ async fn no_fault_is_hidden(form: Form, container: &'static str, wrap: fn(Value)
     }
 }
 
+/// F03 — a `clock` rule written by hand on a location that holds a number is told why it
+/// decided nothing, whatever identifier it was given. With an identifier other than the one
+/// the engine computes it used to get "the operation or the location it names may no longer
+/// exist", which is not so.
+#[tokio::test]
+async fn f03_a_clock_rule_written_by_hand_under_any_identifier_is_told_why_it_settles_no_number() {
+    let mut cfg = config("");
+    for member in ["created_at", "updated_at"] {
+        let mut rule = Rule::new(RuleKind::Clock, "GET /thing", &format!("$.items[*].{member}"));
+        rule.id = format!("mine-{member}");
+        rule.seconds = Some(60);
+        cfg.approved.push(rule);
+    }
+    let report = compare(&cfg, &read("/thing"), &copies(Form::EpochSeconds, listed, None)).await;
+    assert_eq!(verdicts(&report), ["inconclusive:rule_needed"]);
+    assert!(report.suggestions.is_empty(), "{:?}", proposals(&report));
+    let json = serde_json::to_value(&report).unwrap();
+    for rule in json["rules"].as_array().unwrap() {
+        assert_eq!(rule["applied"], 0);
+        assert!(
+            rule["unused_because"].as_str().unwrap_or_default().contains("holds a number"),
+            "{rule}"
+        );
+    }
+    let warnings = report.policy.warnings.join(" | ");
+    assert!(
+        warnings.contains("mine-created_at") && warnings.contains("holds a number"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("may no longer exist"), "{warnings}");
+    // And the difference names the rule a person wrote.
+    let message = &report.scenarios[0].steps[0].differences[0].message;
+    assert!(message.contains("mine-created_at"), "{message}");
+}
+
 /// F03 — what an accepted `clock` rule still cannot see, stated and pinned: a time written as
 /// text that is wrong by less than the allowance. The evaluation cannot plant it (its value
 /// fault appends a character, which is seen); a person accepting the rule is told so.
@@ -1623,12 +1658,16 @@ async fn f69_a_gap_beyond_the_allowance_is_named_with_the_allowance_it_exceeds()
     );
 }
 
-/// F70 — whether a recorded time is in the past is judged against the moment of the answer on
-/// the clock of the server that gave it, which is part of what was observed, and not against
-/// the clock of the machine the comparison runs on. The same two bodies, compared at the same
-/// moment, with the servers' clocks before and after the candidate's time.
+/// F70 — the same two answers are given the same outcome whenever they are compared. Two
+/// times further apart than two clocks explain, on a resource each environment holds its own
+/// copy of, used to be a change while one of them was still to come and unsettled once both
+/// were past: the comparison asked what time it was. (The first version of this fix asked the
+/// answer's `Date` header instead of the engine's clock, which still made the outcome depend
+/// on the hour.) Now it does not ask: with the servers' clocks before and after the
+/// candidate's time the outcome is the same, unsettled, and says it cannot tell a record of
+/// each copy's history from a time the application works out.
 #[tokio::test]
-async fn f70_past_is_judged_by_the_answers_own_clock_not_the_engines() {
+async fn f70_the_outcome_does_not_depend_on_whether_a_time_has_passed() {
     let base = OffsetDateTime::now_utc();
     let jobs = move |side: Side| {
         let (id, next) = if side == Side::Baseline {
@@ -1651,11 +1690,24 @@ async fn f70_past_is_judged_by_the_answers_own_clock_not_the_engines() {
     for clock in [DateHeader::Sent, DateHeader::ServerOff(3600)] {
         let api = Api::new(clock, move |asked| (200, jobs(asked.side)));
         let report = compare(&cfg, &read("/jobs"), &api).await;
-        seen.push((verdicts(&report), unsettled(&report)));
+        let message = report.scenarios[0].steps[0].differences[0].message.clone();
+        seen.push((verdicts(&report), unsettled(&report), proposals(&report), message));
     }
-    assert_eq!(seen[0].0, ["changed"], "a time still to come is not a recorded one: {:?}", seen[0]);
-    assert_eq!(seen[1].0, ["inconclusive:rule_needed"], "{:?}", seen[1]);
-    assert_eq!(seen[1].1, ["$[0].next_run_at recorded_time"]);
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0].0, ["inconclusive:rule_needed"]);
+    assert_eq!(seen[0].1, ["$[0].next_run_at recorded_time"]);
+    assert!(seen[0].3.contains("an expiry, a schedule"), "{}", seen[0].3);
+    // Nothing is made equal by it, and a fault at the time is still seen as one.
+    for fault in [json!(null), json!(17), json!("2026-11-28T23:22:26Zx")] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let mut answer = jobs(asked.side);
+            if asked.side == Side::Candidate {
+                answer[0]["next_run_at"] = fault.clone();
+            }
+            (200, answer)
+        });
+        assert_eq!(verdicts(&compare(&cfg, &read("/jobs"), &api).await), ["changed"]);
+    }
 }
 
 // ───────────────────────────── F83: numbers a float does not hold ─────────────────────────────
@@ -2106,5 +2158,128 @@ async fn f02_a_clock_inside_a_longer_text_is_the_same_on_either_side_of_a_tick()
             (201, json!({"id": 7, "reference": reference}))
         });
         assert_eq!(verdicts(&compare(&config(""), &scenarios, &api).await), [expected], "{candidate}");
+    }
+}
+
+// ───────────────────────────── F83: where a number is, and what a tolerance covers ─────────────────────────────
+
+/// F83 — numbers a float does not hold are compared where they are, not only by which
+/// numbers an answer holds: two of them swapped between two members used to be a match. A
+/// whole number written as one and the same number written with a fraction or an exponent are
+/// the same number, and are told from its neighbour. A configured tolerance covers such
+/// numbers as it covers any others; the first version of this fix reported them whatever the
+/// tolerance.
+#[tokio::test]
+async fn f83_numbers_beyond_a_float_are_compared_where_they_are_and_within_a_tolerance() {
+    const BIG: &str = "12345678901234567890123";
+    const NEXT: &str = "12345678901234567890124";
+    let keyed = "comparison:\n  array_rules:\n    - { path: \"$.rows\", key: k }\n";
+    let unordered = "comparison:\n  array_rules:\n    - { path: \"$.rows\", order: unordered }\n";
+    // (baseline, candidate, configuration, outcome)
+    let cases: Vec<(String, String, &str, &str)> = vec![
+        // Swapped between two members, and one of two that were the same.
+        (
+            format!("{{\"a\": {BIG}, \"b\": {NEXT}}}"),
+            format!("{{\"a\": {NEXT}, \"b\": {BIG}}}"),
+            "",
+            "changed",
+        ),
+        (
+            format!("{{\"a\": {BIG}, \"b\": {BIG}}}"),
+            format!("{{\"a\": {BIG}, \"b\": {NEXT}}}"),
+            "",
+            "changed",
+        ),
+        (
+            format!("{{\"a\": {BIG}, \"b\": {NEXT}}}"),
+            format!("{{\"b\": {NEXT}, \"a\": {BIG}}}"),
+            "",
+            "unchanged",
+        ),
+        // A whole number beyond 2^53, written as a whole number, with a fraction, with an exponent.
+        (
+            "{\"n\": 9007199254740993}".into(),
+            "{\"n\": 9007199254740993.0}".into(),
+            "",
+            "unchanged",
+        ),
+        (
+            "{\"n\": 9007199254740993}".into(),
+            "{\"n\": 9.007199254740993e15}".into(),
+            "",
+            "unchanged",
+        ),
+        (
+            "{\"n\": 9007199254740993}".into(),
+            "{\"n\": 9007199254740992.0}".into(),
+            "",
+            "changed",
+        ),
+        (
+            "{\"n\": 9007199254740993.0}".into(),
+            "{\"n\": 9007199254740992.0}".into(),
+            "",
+            "changed",
+        ),
+        (
+            "{\"n\": 9007199254740992.0}".into(),
+            "{\"n\": 9007199254740992}".into(),
+            "",
+            "unchanged",
+        ),
+        ("{\"n\": 1e22}".into(), "{\"n\": 10000000000000000000000}".into(), "", "unchanged"),
+        ("{\"n\": 1e22}".into(), "{\"n\": 10000000000000000000001}".into(), "", "changed"),
+        // A tolerance covers what lies within it, and nothing beyond.
+        (
+            format!("{{\"total\": {BIG}}}"),
+            format!("{{\"total\": {NEXT}}}"),
+            "comparison:\n  tolerances:\n    - { path: \"$.total\", absolute: 10 }\n",
+            "unchanged",
+        ),
+        (
+            format!("{{\"total\": {BIG}}}"),
+            format!("{{\"total\": {NEXT}}}"),
+            "comparison:\n  tolerances:\n    - { path: \"$.total\", absolute: 0.5 }\n",
+            "changed",
+        ),
+        (
+            "{\"total\": 1000000000000000.12}".into(),
+            "{\"total\": 1000000000000000.13}".into(),
+            "comparison:\n  numeric_tolerance: 0.05\n",
+            "unchanged",
+        ),
+        (
+            "{\"total\": 1000000000000000.12}".into(),
+            "{\"total\": 1000000000000000.13}".into(),
+            "comparison:\n  numeric_tolerance: 0.001\n",
+            "changed",
+        ),
+        // The same elements at other positions, in a list compared by key or as a set: a match.
+        (
+            format!("{{\"rows\": [{{\"k\": \"a\", \"n\": {BIG}}}, {{\"k\": \"b\", \"n\": {NEXT}}}]}}"),
+            format!("{{\"rows\": [{{\"k\": \"b\", \"n\": {NEXT}}}, {{\"k\": \"a\", \"n\": {BIG}}}]}}"),
+            keyed,
+            "unchanged",
+        ),
+        (
+            format!("{{\"rows\": [{BIG}, {NEXT}]}}"),
+            format!("{{\"rows\": [{NEXT}, {BIG}]}}"),
+            unordered,
+            "unchanged",
+        ),
+        // In a list compared by key, a number changed in the one element that holds it is seen.
+        (
+            format!("{{\"rows\": [{{\"k\": \"a\", \"n\": {BIG}}}, {{\"k\": \"b\", \"n\": 5}}]}}"),
+            format!("{{\"rows\": [{{\"k\": \"b\", \"n\": 5}}, {{\"k\": \"a\", \"n\": {NEXT}}}]}}"),
+            keyed,
+            "changed",
+        ),
+    ];
+    for (baseline, candidate, extra, expected) in cases {
+        let api = Api::new(DateHeader::Sent, |_| (200, json!({})));
+        api.serve_raw(Side::Baseline, "GET /ledger", &baseline);
+        api.serve_raw(Side::Candidate, "GET /ledger", &candidate);
+        let report = compare(&config(extra), &read("/ledger"), &api).await;
+        assert_eq!(verdicts(&report), [expected], "{baseline} / {candidate} with {extra:?}");
     }
 }

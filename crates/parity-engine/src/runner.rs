@@ -719,8 +719,15 @@ fn propose_rules(
             let operation = operation_of(&source, step);
             for difference in &mut step.differences {
                 if matches!(difference.unsettled, Some(Unsettled::Clock | Unsettled::NumericTime)) {
-                    let id = rule_id(RuleKind::Clock, &operation, &generalise(&difference.path), &[]);
-                    if let Some(rule) = config.approved.iter().find(|rule| rule.id == id) {
+                    // The approved `clock` rule for this operation and location, whatever
+                    // identifier it was given: one written by hand need not have the engine's.
+                    let at = generalise(&difference.path);
+                    let id = rule_id(RuleKind::Clock, &operation, &at, &[]);
+                    let in_force = |rule: &&Rule| {
+                        rule.kind == RuleKind::Clock && (rule.id == id || (rule.operation == operation && generalise(&rule.path) == at))
+                    };
+                    if let Some(rule) = config.approved.iter().find(in_force) {
+                        let id = rule.id.clone();
                         let why = if difference.unsettled == Some(Unsettled::NumericTime) {
                             "the location holds a number, and a `clock` rule settles times written as text; a tolerance can be written by hand, as the difference there says".to_string()
                         } else {
@@ -786,7 +793,7 @@ fn propose_rules(
                         // Written below, from every difference the rule would cover.
                         RuleKind::Clock => String::new(),
                         RuleKind::RecordedTime => {
-                            "Both values are valid timestamps in the past, on a resource that is established to be the same one under a different identifier in each environment.".to_string()
+                            "Both values are times written the same way, further apart than two clocks explain, on a resource that is established to be the same one under a different identifier in each environment. Whether they record what happened to each copy, or are worked out by the application, was not observed.".to_string()
                         }
                         RuleKind::Unordered if difference.nondeterministic => {
                             "The list holds the same elements in a different order, and its order also differs between two requests to the baseline alone.".to_string()
