@@ -12,7 +12,7 @@
    "the_same_web_page_from_both_sides_is_never_a_success_whatever_the_source",
    "an_accept_header_that_names_no_page_does_not_ask_for_one",
    "a_status_named_with_expect_says_nothing_about_the_content",
-   "a_curl_commands_accept_header_is_neither_sent_nor_taken_as_asking_for_a_page"
+   "a_curl_commands_accept_header_is_not_sent_and_a_range_in_it_asks_for_no_page"
   ]
  },
  "verification": "confirmed",
