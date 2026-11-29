@@ -183,6 +183,7 @@ function applyFault(fault, status, body) {
  * the proxy's; without this the rig itself would look like a difference). `state.fault`, when
  * set, is applied to the first matching JSON response; `state.seen` records what passed.
  */
+const SENT_TWICE_SAFELY = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
 export function proxy(upstream, state) {
   const target = new URL(upstream);
   const server = http.createServer((req, res) => {
@@ -190,9 +191,7 @@ export function proxy(upstream, state) {
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
       const own = `http://${req.headers.host}`;
-      const forward = http.request(
-        { host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host, 'accept-encoding': 'identity' } },
-        (origin) => {
+      const answer = (origin) => {
           // Only bodies the proxy may need to rewrite are held in memory, and only up to a
           // limit: an endpoint that streams gigabytes of random bytes is passed straight through.
           const kind = String(origin.headers['content-type'] ?? '');
@@ -250,10 +249,25 @@ export function proxy(upstream, state) {
             res.writeHead(status, headers);
             res.end(body);
           });
-        },
-      );
-      forward.on('error', () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
-      forward.end(Buffer.concat(chunks));
+      };
+      // The connection to the application is the rig's own. When a request that can be sent
+      // twice fails on a connection the proxy was reusing, before any answer, the application
+      // had closed a connection it had kept (uWSGI's HTTP front does so after every answer)
+      // and never read the request: it is sent once more, on a connection of its own. Nothing
+      // else is sent again: a failure on a new connection, any failure of a POST or a PATCH,
+      // and every answer the application gives (429 and 5xx included) reach Parity as before.
+      const send = (again) => {
+        const headers = { ...req.headers, host: target.host, 'accept-encoding': 'identity' };
+        // A connection of its own is not kept afterwards; the application is told what it was told before.
+        if (again) headers.connection ??= 'keep-alive';
+        const forward = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers, ...(again ? { agent: false } : {}) }, answer);
+        forward.on('error', () => {
+          if (!again && forward.reusedSocket && SENT_TWICE_SAFELY.has(req.method) && !res.headersSent) return send(true);
+          return res.headersSent ? res.destroy() : res.writeHead(502).end();
+        });
+        forward.end(Buffer.concat(chunks));
+      };
+      send(false);
     });
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() })));

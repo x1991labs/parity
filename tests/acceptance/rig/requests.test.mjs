@@ -218,3 +218,98 @@ test('the proxy still injects a fault into a successful answer on the faulted ro
     await app.close();
   }
 });
+
+// ───────────────────────────── connections the application had kept and closed ─────────────────────────────
+
+/**
+ * A server in the manner of uWSGI's own HTTP front (Linkding runs behind one): it answers a
+ * request as if the connection would be kept, and closes it a moment later. A second request
+ * sent on that connection is never read. `processed` counts the requests it acted on.
+ */
+async function closingServer({ dropFirst = false } = {}) {
+  const state = { processed: [], connections: 0 };
+  const s = net.createServer((socket) => {
+    state.connections += 1;
+    const first = state.connections === 1;
+    let text = '';
+    let answered = false;
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      if (answered) return;
+      text += chunk.toString('latin1');
+      const end = text.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const length = Number(/content-length: (\d+)/i.exec(text)?.[1] ?? 0);
+      if (text.length < end + 4 + length) return;
+      answered = true;
+      state.processed.push(text.split('\r\n')[0]);
+      if (dropFirst && first) return socket.destroy();
+      const body = JSON.stringify({ n: state.processed.length, name: 'north' });
+      socket.write(`HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      setTimeout(() => socket.destroy(), 2);
+    });
+  });
+  await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${s.address().port}`, state, close: () => new Promise((resolve) => s.close(resolve)) };
+}
+
+test('a connection the application had kept and then closed is the rig\'s to replace: Parity is not handed a 502 for it', async () => {
+  // Found on Linkding while its target was verified: 1 or 2 of 300 requests sent over reused
+  // connections got no answer. Between Parity and the application stands the rig's proxy, and
+  // the reused connection is the proxy's own; without this, Parity would be handed a 502 that
+  // the application never gave, on one side only and not the same one from run to run.
+  const app = await closingServer();
+  const through = await proxy(app.url, { seen: new Map() });
+  try {
+    const statuses = {};
+    for (let i = 0; i < 200; i++) {
+      const res = await fetch(`${through.url}/api/bookmarks/${i}`);
+      statuses[res.status] = (statuses[res.status] ?? 0) + 1;
+      if (res.status === 200) assert.equal((await res.json()).name, 'north');
+      else await res.arrayBuffer();
+    }
+    assert.deepEqual(statuses, { 200: 200 });
+    // Each request was acted on once: the ones sent again had never been read.
+    assert.equal(app.state.processed.length, 200);
+    assert.deepEqual(app.state.processed.slice(0, 2), ['GET /api/bookmarks/0 HTTP/1.1', 'GET /api/bookmarks/1 HTTP/1.1']);
+    // The test did meet the situation: connections were reused, or there would be 200 of them.
+    assert.ok(app.state.connections >= 1);
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('an application that takes a request and drops the connection is still passed on as it was: 502, once, not sent again', async () => {
+  for (const method of ['GET', 'POST']) {
+    const app = await closingServer({ dropFirst: true });
+    const through = await proxy(app.url, { seen: new Map() });
+    try {
+      const res = await fetch(`${through.url}/api/things`, { method, ...(method === 'POST' ? { body: '{"a":1}', headers: { 'content-type': 'application/json' } } : {}) });
+      assert.equal(res.status, 502, method);
+      assert.equal(app.state.processed.length, 1, `${method}: the application received it once`);
+    } finally {
+      through.close();
+      await app.close();
+    }
+  }
+});
+
+test('a write is never sent a second time by the proxy, whatever happens to its connection', async () => {
+  const app = await closingServer();
+  const through = await proxy(app.url, { seen: new Map() });
+  try {
+    let answered = 0;
+    for (let i = 0; i < 60; i++) {
+      const res = await fetch(`${through.url}/api/things`, { method: 'POST', body: `{"i":${i}}`, headers: { 'content-type': 'application/json' } });
+      await res.arrayBuffer();
+      if (res.status === 200) answered += 1;
+      else assert.equal(res.status, 502);
+    }
+    // Every POST the application acted on was answered, and none was acted on twice.
+    assert.equal(app.state.processed.length, answered);
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
