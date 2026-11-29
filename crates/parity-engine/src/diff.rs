@@ -213,8 +213,9 @@ impl Observed {
 /// by nobody's declaration. It is honoured only where that resource's identifier is known to
 /// be (see [`Created`]), and it counts as equal only once a later request of the scenario has
 /// been answered by both environments under it. Until then it is neither equal nor a change.
-/// Where the two identifiers stand at a member that nothing ties to the created resource they
-/// are neither either: a reference to it cannot be told from a coincidence there.
+/// Where two identifiers that are numbers stand at a member that nothing ties to the created
+/// resource they are neither either: a reference to it cannot be told from a coincidence
+/// there. What an identifier holds, and how long it is, decides none of this.
 ///
 /// Either way a pair is two values of the same JSON type, a string or a number: an identifier
 /// that changes type has changed, and nothing else is an identifier.
@@ -246,7 +247,8 @@ pub struct Correlation {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Uses {
     /// The variable that is the last segment of the address, when one is: the request is
-    /// addressed to that resource itself (`/orders/{{order_id}}`).
+    /// addressed to that resource itself (`/orders/{{order_id}}`). Or the variable that names
+    /// the resource the description says the request is answered with.
     pub target: Option<String>,
     /// Places of the body, and query parameters, that hold exactly one variable, as
     /// `(place, variable)`: `customer_id: "{{customer_id}}"` at `$.customer_id`.
@@ -261,10 +263,11 @@ pub struct Uses {
 /// The identifier one request of the scenario created, as each environment issued it.
 ///
 /// It is known by the request that created it, and never by what it looks like. Where it is
-/// honoured is decided by the kind of place, by its JSON type and, for a text, by its length:
-/// by nothing a value happens to hold. An application that issues random identifiers issues
-/// some with no digit in them and some with nothing else, and every one of them is judged
-/// like every other.
+/// honoured is decided by the kind of place and by its JSON type: by nothing a value happens
+/// to hold, and not by how long it is. An application that issues random identifiers issues
+/// some with no digit in them, some with nothing else, some a character shorter than the
+/// rest, and every one of them is judged like every other: a rule that asked any of that
+/// would give one scenario two outcomes in two runs.
 ///
 /// It is the same thing in both environments, and not a difference, in these places only:
 ///
@@ -272,36 +275,36 @@ pub struct Uses {
 /// * in the creating answer, and in the answer to a later request built from it (directly, or
 ///   from a resource that was itself created from it):
 ///   * when the request is addressed to the created resource (`GET /orders/{{order_id}}`),
-///     where the creating answer held it: the answer's own identifier, and never the same
-///     member of something inside the answer (`maker.id`, `parts[0].id`, `data.id`);
+///     or the description says the answer is that resource, where the creating answer held
+///     it: the answer's own identifier, and never the same member of something inside the
+///     answer (`maker.id`, `parts[0].id`, `data.id`);
 ///   * at a member called as one the scenario sent it in (`customer_id` in a request body),
 ///     and at a member named for that kind of resource: as its identifier (`customer_id`,
 ///     `customerId`, the `id` of an object called `customer`; `todoListId` for what
 ///     `/todo-lists` holds), or, in the answer about some other resource, by the kind's noun
 ///     alone (`customer: 17` in an order). In the created resource's own answer the noun
 ///     alone is a property of it: `level` in what `/levels` holds is a number the level has;
-///   * at any member, and quoted as a whole word inside a longer text (`/avatars/<id>.png`,
-///     `urn:user:<id>`, a sentence), when the two identifiers are texts long enough that
-///     nothing else is met as exactly them by coincidence (see [`unmistakable`]): an
-///     environment that answers with the identifier it issued refers to what was created
+///   * where the two identifiers are texts: at any member, and quoted as a word of its own
+///     inside a longer text (`/avatars/<id>.png`, `urn:user:<id>`, a sentence). An
+///     environment that answers with exactly the text it issued refers to what was created
 ///     there;
 /// * inside the address of the created resource (`/orders/17` against `/orders/23`), in any
 ///   answer, and where one text holds the addresses of several.
 ///
-/// Anywhere else in those answers, exactly these two identifiers at a member that could hold
-/// an identifier are a reference to the created resource or two unrelated values that happen
-/// to match, and nothing says which: that is neither equal nor a change
-/// ([`Open::Reference`]). A short text could be one anywhere. A number could be one under a
-/// member named as an identifier; and, in the answer to a later request built from the
-/// identifier, under a member of any name. And a number under any other member of the
-/// creating answer is compared as a number.
+/// Where the two identifiers are numbers, anywhere else in those answers exactly the two at
+/// a member are a reference to the created resource or two unrelated numbers that happen to
+/// match (a count, a rank, another table's row), and nothing says which: that is neither
+/// equal nor a change ([`Open::Reference`]). A number is a quantity as well as a name, and a
+/// text is not; that is a property of every identifier an application issues, which its
+/// length or its digits are not.
 ///
-/// The same holds for two texts that are one text but for these two identifiers, each
-/// environment quoting its own as a whole word, where the identifiers are numbers or short
-/// texts (`17`, `usr_3`, `k5`): the text quotes the created resource, or differs by
-/// coincidence, and that is neither equal nor a change ([`Open::Quoted`]). A number is quoted
-/// where it stands as a number of its own; as a part of a longer one (`3.50`, `1.3.0`, a
-/// date) it is that number's digits, and compared as text.
+/// The same holds for two texts that are one text but for these two identifiers, where
+/// nothing says that what they differ by is the created resource ([`Open::Quoted`]): a
+/// number quoted as a number of its own (`7 comments`); a text identifier inside a longer
+/// word (`INK<id>`), where the same characters may be a piece of something else; a text
+/// identifier one environment quotes where the other holds the very same characters. A
+/// number that is a part of a longer one (`3.50`, `1.3.0`, a date) is that number's digits,
+/// and compared as text.
 ///
 /// None of this holds where one environment answers with a value the scenario itself sent at
 /// that place: that is the scenario's value coming back, whatever the member is called, and
@@ -309,30 +312,31 @@ pub struct Uses {
 /// a change whether or not the scenario created rows 3 and 4.
 ///
 /// It is also what each environment is held to, where the run itself says what the place
-/// holds. A request addressed to the created resource that one environment answers under the
-/// identifier it was asked for, and the other under a different one, is a change in the one
-/// that contradicts itself, whatever else is known about the two environments' identifiers;
-/// and so is an answer that holds, at a place the scenario sent the identifier at, what one
-/// environment was sent and not what the other was. (For that the identifier is kept even
-/// when both environments issued the same one.) Two answers that hold the same value there,
-/// where the two environments issued different identifiers, do not agree: one of them is not
-/// answering with its own. A member's name alone never makes two equal answers a change,
-/// whether it is the kind's name or one the scenario sent the identifier under somewhere
-/// else in the document: that would take one value that happens to be a row's number for a
-/// contradiction.
+/// holds, and that comes before everything above. A request addressed to the created
+/// resource that one environment answers under the identifier it was asked for, and the
+/// other under a different one, is a change in the one that contradicts itself, whatever
+/// else is known about the two environments' identifiers and whatever else the other value
+/// happens to be; and so is an answer that holds, at a place the scenario sent the identifier
+/// at, what one environment was sent and not what the other was. (For that the identifier is
+/// kept even when both environments issued the same one.) Two answers that hold the same
+/// value there, where the two environments issued different identifiers, do not agree: one
+/// of them is not answering with its own. A member's name alone never makes two equal
+/// answers a change, whether it is the kind's name or one the scenario sent the identifier
+/// under somewhere else in the document: that would take one value that happens to be a
+/// row's number for a contradiction.
 ///
 /// One with no variable is the reading of a lone `201 Created`: each environment issued an
 /// identifier that no later request can confirm. It settles nothing, and says only that the
 /// difference is neither equal nor a change: at the identifier, in the created resource's
-/// address, and in any other text of that answer that quotes the identifier.
+/// address, and in any other text of that answer that is one text but for the identifier.
 ///
 /// Either kind can be in doubt as a whole ([`Correlation::doubted`]): one environment
-/// answered with a number, or a short text, that its own request carried, and the other did
-/// not. That is an identifier that was the request's to give (a resource it named, a key it
-/// chose), which the other environment answers differently, or an identifier each environment
-/// issued, one of which happens to be the one that was sent. Nothing says which, so such a
-/// pair is never equal, whatever confirms it, and never a change: the difference says what is
-/// in doubt.
+/// answered with an identifier its own request carried, and the other did not. That is an
+/// identifier that was the request's to give (a resource it named, a key it chose), which
+/// the other environment answers differently, or an identifier each environment issued, one
+/// of which happens to be the one that was sent. Nothing says which, whatever the identifier
+/// is, so such a pair is never equal, whatever confirms it, and never a change: the
+/// difference says what is in doubt.
 ///
 /// Both of these open questions ([`Correlation::open_at`]) come after a pair that is
 /// established for either of the two identifiers (stated, declared by a key, recorded in the
@@ -358,7 +362,8 @@ struct Created {
     /// The request of the step being compared is built from it, directly or through a
     /// resource created from it.
     in_use: bool,
-    /// The request of the step being compared is addressed to the created resource itself.
+    /// The request of the step being compared is addressed to the created resource itself,
+    /// or the description says that its answer is that resource.
     target: bool,
     /// Members the scenario has sent it in, by name.
     names: Vec<String>,
@@ -367,7 +372,7 @@ struct Created {
     places: Vec<Vec<PathElem>>,
     /// A later request built from it was answered by both environments with success.
     confirmed: bool,
-    /// One environment (the baseline when `true`) answered with a number its own request
+    /// One environment (the baseline when `true`) answered with an identifier its own request
     /// carried, and the other did not. Whether either environment issued this identifier is
     /// then itself in doubt, and so is everything that rests on it.
     carried: Option<bool>,
@@ -394,8 +399,8 @@ pub struct Met {
     /// The two identifiers stand at a member nothing ties to the created resource. No
     /// confirmation settles that.
     pub reference: bool,
-    /// It is in doubt that either environment issued the identifier: one answered with a
-    /// number its own request carried, and the other did not. No confirmation settles that.
+    /// It is in doubt that either environment issued the identifier: one answered with an
+    /// identifier its own request carried, and the other did not. No confirmation settles that.
     pub doubted: bool,
 }
 
@@ -418,9 +423,10 @@ enum Open {
     Unconfirmed(Held),
     /// Exactly the two created identifiers, at a member nothing ties to the created resource.
     Reference(Held),
-    /// Two texts that are one text but for the created identifiers, each environment quoting
-    /// its own, where one of them is a number or a text too short to name one thing wherever
-    /// it stands.
+    /// Two texts that are one text but for the created identifiers, each environment with
+    /// its own, where nothing says that what they differ by is the created resource: a
+    /// number, a text inside a longer word, or a text one environment quotes where the other
+    /// holds the same characters.
     Quoted(Held),
 }
 
@@ -432,30 +438,10 @@ fn pairable(baseline: &Value, candidate: &Value) -> bool {
     )
 }
 
-/// The length from which a text is taken to be met as itself by nothing else. What a workflow
-/// captured is replaced inside longer strings from this length on; an identifier a request
-/// created is the created resource under any member, and inside a longer text, from this
-/// length on. A shorter one (`7`, `k5`, `usr_3`) is what a counter issues, written as text: it
-/// names a resource only relative to a kind of resource, as a number does.
-const UNAMBIGUOUS: usize = 6;
-
-/// Whether two identifiers name one thing whatever member holds them: both are texts, and
-/// both are long enough that nothing else is met as exactly them by coincidence.
-///
-/// This is decided by the JSON type and the length, and by nothing a text happens to hold.
-/// Whether an identifier has a digit in it, is all letters, or is written like a UUID is
-/// chance where identifiers are random: two runs of one scenario would be judged differently.
-/// No rule about a created identifier may give two answers for two values one generator can
-/// issue.
-fn unmistakable(baseline: &Value, candidate: &Value) -> bool {
-    unambiguous(baseline) && unambiguous(candidate)
-}
-
-/// Whether a value is a text long enough that nothing else is met as exactly it by
-/// coincidence. A number never is, and neither is a short text, whatever either holds.
-pub fn unambiguous(value: &Value) -> bool {
-    matches!(value, Value::String(text) if text.len() >= UNAMBIGUOUS)
-}
+/// The length from which what a workflow captured is replaced inside longer strings: the
+/// documented meaning of `extract` in a workflow written by hand, which pairs by value. It
+/// decides nothing about an identifier a request created.
+const CAPTURED_INSIDE: usize = 6;
 
 /// A name without its capitals and separators: `todoList`, `todo_list` and `todo-list` are
 /// one name.
@@ -473,17 +459,20 @@ fn refers_to(member: &str, kind: &str) -> bool {
         .is_some_and(|head| !head.is_empty() && squashed(head) == kind)
 }
 
-/// How an occurrence of something a text is searched for has to stand in the text to be it.
+/// What a text is searched for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Whole {
-    /// An address: nothing that could continue its last segment follows (`/orders/17` is not
-    /// in `/orders/171`).
+enum Sought {
+    /// The address of a created resource. It stands where nothing that could continue its
+    /// last segment follows (`/orders/17` is not in `/orders/171`), and names one thing
+    /// wherever it stands: an environment that quotes the other's has not quoted its own.
     Address,
-    /// An identifier that is a text: no letter or digit stands directly before or after it.
-    /// There it would be a piece of a longer word, and some other identifier.
-    Word,
-    /// An identifier that is a number: as a word, and not a part of a longer number either
-    /// (`3` is not in `3.50`, in `1.3.4`, in `2026-03-11` or in `10:03`).
+    /// A created identifier that is a text. It is quoted where it stands as a word of its
+    /// own, with no letter or digit directly before or after it. Inside a longer word the
+    /// same characters may be a piece of something else.
+    Text,
+    /// A created identifier that is a number. It is quoted where it stands as a number of
+    /// its own: as a word, and not a part of a longer number either (`3` is not in `3.50`,
+    /// in `1.3.4`, in `2026-03-11` or in `10:03`). Anywhere else it is that number's digits.
     Number,
 }
 
@@ -492,80 +481,124 @@ enum Whole {
 struct Quoted<'a> {
     from: &'a str,
     to: &'a str,
-    whole: Whole,
-    /// It names one thing wherever it stands (an address, a long text): an environment
-    /// that quotes the other's has not quoted its own, and the two texts are not one text.
-    /// Otherwise the same characters in both texts may be anything (a count of 3 beside the
-    /// identifier 3), and are the same characters.
-    strict: bool,
+    what: Sought,
 }
 
-impl Whole {
-    /// Whether what stands at `at` of `text`, `length` bytes long, stands there as this asks.
-    fn stands(self, text: &str, at: usize, length: usize) -> bool {
+/// How what was found at one place of a text stands there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Standing {
+    /// As the thing itself.
+    Whole,
+    /// A text identifier inside a longer word.
+    Inside,
+    /// Not as the thing at all.
+    Not,
+}
+
+impl Sought {
+    /// How what stands at `at` of `text`, `length` bytes long, stands there.
+    fn stands(self, text: &str, at: usize, length: usize) -> Standing {
         let joins = |c: char| matches!(c, '.' | ',' | ':' | '-');
         let mut before = text[..at].chars().rev();
         let (last, earlier) = (before.next(), before.next());
         let mut after = text[at + length..].chars();
         let (first, later) = (after.next(), after.next());
         let word = !(last.is_some_and(char::is_alphanumeric) || first.is_some_and(char::is_alphanumeric));
+        let whole = |is: bool| if is { Standing::Whole } else { Standing::Not };
         match self {
-            Whole::Address => first.map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~'))),
-            Whole::Word => word,
-            Whole::Number => {
+            Sought::Address => whole(first.map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~')))),
+            Sought::Text if word => Standing::Whole,
+            Sought::Text => Standing::Inside,
+            Sought::Number => {
                 let joined_before = last.is_some_and(joins) && earlier.is_some_and(|c| c.is_ascii_digit());
                 let joined_after = first.is_some_and(joins) && later.is_some_and(|c| c.is_ascii_digit());
-                word && !joined_before && !joined_after
+                whole(word && !joined_before && !joined_after)
             }
         }
     }
 }
 
-/// Whether `candidate` is `baseline` but for whole occurrences of what is `quoted`, each
-/// standing in the candidate as its counterpart: which of them were met, the first that fits
-/// in the order given, or `None` when the two texts differ by anything else, or by nothing
-/// of the kind.
+/// What two texts that are one text but for what was sought differ by.
+#[derive(Debug, PartialEq)]
+struct Reading {
+    /// Which of the things sought were met, the first that fits in the order given.
+    met: Vec<usize>,
+    /// Every one of them stands as the thing itself, and nowhere does one environment quote
+    /// a text identifier where the other holds the very same characters.
+    whole: bool,
+}
+
+/// Whether `candidate` is `baseline` but for occurrences of what is `quoted`, each standing in
+/// the candidate as its counterpart, and how they stand; `None` when the two texts differ by
+/// anything else, or by nothing of the kind.
 ///
 /// The two texts are read side by side, once. So what one pair explains is never taken for
 /// an occurrence of another: where one environment's identifier is the other's for something
 /// else (`usr_11` for `usr_12`, and `usr_12` for `usr_13`), each stands for its own
-/// counterpart. And for a number or a short text, the same characters standing in both
-/// texts are the same characters, whatever they are: `user 3 has 3 posts` against
-/// `user 7 has 3 posts` differs by the one identifier, although the other 3 is written like
-/// it. For what names one thing wherever it stands they are not: a candidate that quotes the
-/// baseline's identifier has not quoted its own.
-fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Vec<usize>> {
-    let mut met: Vec<usize> = Vec::new();
+/// counterpart. The same characters standing in both texts are the same characters,
+/// whatever they are: `user 3 has 3 posts` against `user 7 has 3 posts` differs by the one
+/// identifier, although the other 3 is written like it. Whether that other one is a count or
+/// an identifier one environment did not answer with its own is not known, and for a text
+/// identifier it is said ([`Reading::whole`]). An address is held to its counterpart: a
+/// candidate that quotes the baseline's has not quoted its own, and the texts are not one.
+///
+/// Nothing here asks what an identifier holds or how long it is. How an occurrence is read
+/// is decided by the kind of thing sought and by what stands around it in the text, which
+/// is the same for every identifier an application can issue.
+fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Reading> {
+    let mut reading = Reading {
+        met: Vec::new(),
+        whole: true,
+    };
     let (mut b, mut c) = (0, 0);
     loop {
         let (ahead_b, ahead_c) = (&baseline[b..], &candidate[c..]);
-        let hit = quoted.iter().position(|one| {
-            !one.from.is_empty()
-                && one.from != one.to
-                && ahead_b.starts_with(one.from)
-                && ahead_c.starts_with(one.to)
-                && one.whole.stands(baseline, b, one.from.len())
-                && one.whole.stands(candidate, c, one.to.len())
-        });
-        if let Some(index) = hit {
-            if !met.contains(&index) {
-                met.push(index);
+        let hit = quoted.iter().enumerate().find_map(|(index, one)| {
+            if one.from.is_empty()
+                || one.to.is_empty()
+                || one.from == one.to
+                || !ahead_b.starts_with(one.from)
+                || !ahead_c.starts_with(one.to)
+            {
+                return None;
             }
+            match (
+                one.what.stands(baseline, b, one.from.len()),
+                one.what.stands(candidate, c, one.to.len()),
+            ) {
+                (Standing::Not, _) | (_, Standing::Not) => None,
+                (Standing::Whole, Standing::Whole) => Some((index, one.what != Sought::Number)),
+                _ => Some((index, false)),
+            }
+        });
+        if let Some((index, whole)) = hit {
+            if !reading.met.contains(&index) {
+                reading.met.push(index);
+            }
+            reading.whole &= whole;
             b += quoted[index].from.len();
             c += quoted[index].to.len();
             continue;
         }
-        // One environment quotes what names one thing, and the other does not answer with its
-        // counterpart.
-        let unanswered = quoted.iter().any(|one| {
-            one.strict
-                && !one.from.is_empty()
-                && one.from != one.to
-                && ((ahead_b.starts_with(one.from) && one.whole.stands(baseline, b, one.from.len()))
-                    || (!one.to.is_empty() && ahead_c.starts_with(one.to) && one.whole.stands(candidate, c, one.to.len())))
-        });
-        if unanswered {
+        // One environment quotes something here as the thing itself, and the other does not
+        // answer with its counterpart.
+        let unanswered = |what: Sought| {
+            quoted.iter().any(|one| {
+                one.what == what
+                    && one.from != one.to
+                    && ((!one.from.is_empty()
+                        && ahead_b.starts_with(one.from)
+                        && one.what.stands(baseline, b, one.from.len()) == Standing::Whole)
+                        || (!one.to.is_empty()
+                            && ahead_c.starts_with(one.to)
+                            && one.what.stands(candidate, c, one.to.len()) == Standing::Whole))
+            })
+        };
+        if unanswered(Sought::Address) {
             return None;
+        }
+        if unanswered(Sought::Text) {
+            reading.whole = false;
         }
         match (ahead_b.chars().next(), ahead_c.chars().next()) {
             (None, None) => break,
@@ -576,7 +609,7 @@ fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Vec<usi
             _ => return None,
         }
     }
-    (!met.is_empty()).then_some(met)
+    (!reading.met.is_empty()).then_some(reading)
 }
 
 /// The member a value at `path` is under (for an element of a list, the list's member).
@@ -658,8 +691,7 @@ impl Created {
             let address = Quoted {
                 from,
                 to,
-                whole: Whole::Address,
-                strict: true,
+                what: Sought::Address,
             };
             std::iter::once(baseline)
                 .chain(moved)
@@ -667,27 +699,27 @@ impl Created {
         })
     }
 
-    /// Whether two texts are one text but for this identifier, each environment quoting its
-    /// own as a whole word; `moved` is the baseline's text behind the candidate's own address.
+    /// Whether two texts are one text but for this identifier, each environment with its own,
+    /// however it stands there; `moved` is the baseline's text behind the candidate's own
+    /// address.
     fn quotes(&self, baseline: &str, candidate: &str, moved: Option<&str>) -> bool {
-        let Some((from, to, whole)) = self.quoted() else { return false };
+        let Some((from, to, what)) = self.quoted() else { return false };
         let one = Quoted {
             from: &from,
             to: &to,
-            whole,
-            strict: unmistakable(&self.baseline, &self.candidate),
+            what,
         };
         std::iter::once(baseline)
             .chain(moved)
             .any(|text| quoting(text, candidate, &[one]).is_some())
     }
 
-    /// The identifier as each environment writes it inside a text, and how it has to stand
-    /// there. Decided by its JSON type alone.
-    fn quoted(&self) -> Option<(String, String, Whole)> {
+    /// The identifier as each environment writes it inside a text, and what it is sought
+    /// as. Decided by its JSON type alone.
+    fn quoted(&self) -> Option<(String, String, Sought)> {
         match (&self.baseline, &self.candidate) {
-            (Value::String(b), Value::String(c)) => Some((b.clone(), c.clone(), Whole::Word)),
-            (Value::Number(b), Value::Number(c)) => Some((b.to_string(), c.to_string(), Whole::Number)),
+            (Value::String(b), Value::String(c)) => Some((b.clone(), c.clone(), Sought::Text)),
+            (Value::Number(b), Value::Number(c)) => Some((b.to_string(), c.to_string(), Sought::Number)),
             _ => None,
         }
     }
@@ -738,7 +770,7 @@ impl Correlation {
 
     /// Records what the request of the current step was answered with where an identifier is
     /// expected, when it is in doubt that either environment issued it: one of them (the
-    /// baseline when `by_baseline`) answered with a number its own request carried, and the
+    /// baseline when `by_baseline`) answered with a value its own request carried, and the
     /// other did not. `name` is the variable later requests use it by, empty when there is
     /// none. It is recognised where a created identifier would be, and reported there as
     /// that doubt: never equal, never a change.
@@ -907,19 +939,21 @@ impl Correlation {
             .any(|(place, value)| place == path && (value == baseline || value == candidate))
     }
 
-    /// The created identifier that `baseline` and `candidate` are: at the resource's own
-    /// identifier; at a member called as one the scenario sent it in or one named for its
-    /// kind, unless it is the scenario's own value that stands there; or anywhere, when the
-    /// two are texts long enough to name one thing wherever they stand.
+    /// The created identifier that `baseline` and `candidate` are, exactly: at the
+    /// resource's own identifier; at a member called as one the scenario sent it in or one
+    /// named for its kind; and, when the two are texts, at any member of an answer that may
+    /// hold it. Not where it is the scenario's own value that stands there. Asked only after
+    /// [`Correlation::contradicted_at`]: a place the run ties to one created resource is
+    /// judged by that resource first.
     fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Held> {
         let stated = self.stated_at(path, baseline, candidate);
+        let texts = matches!((baseline, candidate), (Value::String(_), Value::String(_)));
         self.created
             .iter()
             .filter(|pair| !pair.name.is_empty() && pair.baseline == *baseline && pair.candidate == *candidate)
             .find(|pair| {
                 pair.own_at(self.step, path)
-                    || (!stated && (pair.sent_at(self.step, path) || pair.named_at(self.step, path)))
-                    || (pair.reached(self.step) && unmistakable(baseline, candidate))
+                    || (!stated && (pair.sent_at(self.step, path) || pair.named_at(self.step, path) || (texts && pair.reached(self.step))))
             })
             .map(Created::held)
     }
@@ -930,21 +964,29 @@ impl Correlation {
     /// addressed to the resource and the answer holds its identifier, and a place the
     /// scenario sent the identifier at (unless what stands there is a value of the scenario's
     /// own). The two values may well be equal: an environment that answers with the other's
-    /// identifier is not answering with its own. A place that only its name ties to the
-    /// resource is not asked about, whether the name is the kind's or one the scenario sent
-    /// the identifier under somewhere else: one value that happens to be a row's number is no
-    /// contradiction.
+    /// identifier is not answering with its own. And they may well be the two identifiers of
+    /// something else this scenario created (a note numbered like its user in one
+    /// environment): that the other value is somebody's identifier does not make it the one
+    /// that belongs here. A place that only its name ties to the resource is not asked about,
+    /// whether the name is the kind's or one the scenario sent the identifier under somewhere
+    /// else: one value that happens to be a row's number is no contradiction.
     fn contradicted_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Contradiction> {
         let stated = self.stated_at(path, baseline, candidate);
-        self.created.iter().find_map(|pair| {
-            if pair.name.is_empty() {
-                return None;
-            }
+        let tied = |pair: &&Created| {
+            !pair.name.is_empty()
+                && ((pair.target && path == pair.pointer.as_slice()) || (!stated && pair.sent_exactly_at(self.step, path)))
+        };
+        // The place holds exactly the two identifiers of a resource it is tied to.
+        if self
+            .created
+            .iter()
+            .filter(tied)
+            .any(|pair| pair.baseline == *baseline && pair.candidate == *candidate)
+        {
+            return None;
+        }
+        self.created.iter().filter(tied).find_map(|pair| {
             let asked = pair.target && path == pair.pointer.as_slice();
-            let sent = !stated && pair.sent_exactly_at(self.step, path);
-            if !asked && !sent {
-                return None;
-            }
             let by_candidate = match (pair.baseline == *baseline, pair.candidate == *candidate) {
                 (true, false) if pairable(&pair.candidate, candidate) => true,
                 (false, true) if pairable(&pair.baseline, baseline) => false,
@@ -958,18 +1000,20 @@ impl Correlation {
     /// known to be it: the address of a created resource (`/orders/17/items` against
     /// `/orders/23/items`, also behind each environment's own address, and also where one
     /// text holds the addresses of several, `/users/9/comments/10`); and, in the creating
-    /// answer and in the answer to a request built from it, the identifier itself quoted as
-    /// a whole word (`/avatars/<id>.png`, `urn:user:<id>`, a sentence), where it is a text
-    /// long enough to name one thing wherever it stands (see [`unmistakable`]).
+    /// answer and in the answer to a request built from it, the identifier itself where it is
+    /// a text, quoted as a word of its own (`/avatars/<id>.png`, `urn:user:<id>`, a sentence).
     fn created_in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
         self.in_text(baseline, candidate, rules)
             .filter(|(_, certain)| *certain)
             .map(|(held, _)| held)
     }
 
-    /// The same where one of the identifiers the texts differ by is a number or a shorter
-    /// text (`7`, `usr_3`, `k5`), quoted outside the created resource's own address: such a
-    /// text quotes the created resource or differs by coincidence, and nothing says which.
+    /// The same where what the texts differ by is not known to be the created resource: an
+    /// identifier that is a number, quoted as a number of its own outside the created
+    /// resource's address (`7 comments`); a text identifier inside a longer word (`INK<id>`);
+    /// or a text identifier one environment quotes where the other holds the same characters.
+    /// Such a text quotes the created resource or differs by coincidence, and nothing says
+    /// which.
     fn quoted_in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
         self.in_text(baseline, candidate, rules)
             .filter(|(_, certain)| !*certain)
@@ -994,24 +1038,24 @@ impl Correlation {
     /// The created resource two texts differ by and by nothing else, and whether everything
     /// they differ by is known to be it. The addresses of the resources this scenario created
     /// are looked for in any answer; their identifiers, in the answers that may hold them.
-    /// What is looked for is decided by the JSON type of an identifier, and what is made of
-    /// an occurrence by its length, never by the characters it holds. The two texts are read
-    /// side by side, once for all of them. Where they quote several, the one returned is one
-    /// that is still open (unconfirmed, or in doubt as a whole), when there is one.
+    /// What is looked for, and what is made of an occurrence, is decided by the JSON type of
+    /// an identifier and by how it stands in the text: never by the characters it holds or by
+    /// how many they are. The two texts are read side by side, once for all of them. Where
+    /// they quote several, the one returned is one that is still open (unconfirmed, or in
+    /// doubt as a whole), when there is one.
     fn in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<(Held, bool)> {
         if baseline == candidate {
             return None;
         }
-        // What to look for, with the resource it belongs to and whether an occurrence is
-        // known to be that resource.
-        let mut sought: Vec<(String, String, Whole, &Created, bool)> = Vec::new();
+        // What to look for, with the resource it belongs to.
+        let mut sought: Vec<(String, String, Sought, &Created)> = Vec::new();
         for pair in self.created.iter().filter(|pair| !pair.name.is_empty()) {
             if let Some((from, to)) = &pair.address {
-                sought.push((from.clone(), to.clone(), Whole::Address, pair, true));
+                sought.push((from.clone(), to.clone(), Sought::Address, pair));
             }
             if pair.baseline != pair.candidate && pair.reached(self.step) {
-                if let Some((from, to, whole)) = pair.quoted() {
-                    sought.push((from, to, whole, pair, unmistakable(&pair.baseline, &pair.candidate)));
+                if let Some((from, to, what)) = pair.quoted() {
+                    sought.push((from, to, what, pair));
                 }
             }
         }
@@ -1021,22 +1065,13 @@ impl Correlation {
         // Longest first, so that `usr_171` is not taken for `usr_17` and something after it,
         // and an address is taken before the identifier at its end.
         sought.sort_by_key(|(from, ..)| std::cmp::Reverse(from.len()));
-        let quoted: Vec<Quoted> = sought
-            .iter()
-            .map(|(from, to, whole, _, certain)| Quoted {
-                from,
-                to,
-                whole: *whole,
-                strict: *certain,
-            })
-            .collect();
+        let quoted: Vec<Quoted> = sought.iter().map(|(from, to, what, _)| Quoted { from, to, what: *what }).collect();
         let moved = rules.in_candidate_terms(baseline);
         std::iter::once(baseline).chain(moved.as_deref()).find_map(|text| {
-            let met = quoting(text, candidate, &quoted)?;
-            let certain = met.iter().all(|index| sought[*index].4);
-            let mut pairs = met.iter().map(|index| sought[*index].3);
+            let reading = quoting(text, candidate, &quoted)?;
+            let mut pairs = reading.met.iter().map(|index| sought[*index].3);
             let open = pairs.clone().find(|pair| !pair.confirmed || pair.carried.is_some());
-            open.or(pairs.next()).map(|pair| (pair.held(), certain))
+            open.or(pairs.next()).map(|pair| (pair.held(), reading.whole))
         })
     }
 
@@ -1115,7 +1150,7 @@ impl Correlation {
                 return format!("\u{27E8}{name}\u{27E9}");
             }
             // Substring replacement only for values long enough to be unambiguous.
-            if needle.len() >= UNAMBIGUOUS && out.contains(needle.as_str()) {
+            if needle.len() >= CAPTURED_INSIDE && out.contains(needle.as_str()) {
                 out = out.replace(needle.as_str(), &format!("\u{27E8}{name}\u{27E9}"));
             }
         }
@@ -1392,8 +1427,8 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
 const QUOTED: &str = "is one text in both environments but for the identifiers a request of this scenario created, each environment with its own, and nothing ties this text to the created resource: it quotes that resource in both environments, or the two texts happen to differ by exactly those identifiers, and nothing in this run says which";
 
 /// Two texts (a header, a text body) that are one text but for identifiers this scenario
-/// created, where one of them is a number or a short text: neither equal nor a change, and no
-/// confirmation settles it.
+/// created, where nothing says that what they differ by is the created resource (a number, a
+/// text inside a longer word): neither equal nor a change, and no confirmation settles it.
 fn created_quote(
     corr: &Correlation,
     held: Held,
@@ -1424,7 +1459,7 @@ fn created_quote(
 }
 
 /// What is said of an identifier where one environment (`by_baseline`: the baseline) answered
-/// with a number its own request carried, and the other did not.
+/// with an identifier its own request carried, and the other did not.
 fn doubt(by_baseline: bool) -> String {
     let (one, other) = if by_baseline {
         ("baseline", "candidate")
@@ -1440,8 +1475,8 @@ fn doubt(by_baseline: bool) -> String {
 const UNCONFIRMED: &str = "No later request of the scenario was answered by both environments under these identifiers, so nothing confirms that each one names what was created.";
 
 /// Two texts (a header, a text body) that differ only by the address of the resource `held`,
-/// which this scenario created, or by its identifier where that names one thing wherever it
-/// stands. They are the same text once the created identifier is confirmed, and until then
+/// which this scenario created, or by its identifier where that is a text quoted as a word
+/// of its own. They are the same text once the created identifier is confirmed, and until then
 /// the difference is reported as unsettled: neither equal nor a change.
 fn created_address(
     corr: &Correlation,
@@ -1756,14 +1791,18 @@ impl Walker<'_> {
                     } else if x != y && !self.probe {
                         tally(|t| t.created += 1);
                     }
-                } else if let Some(held) = self
-                    .corr
-                    .created_at(path, b, c)
-                    .or_else(|| self.corr.created_in_text(x, y, self.rules))
-                {
-                    self.held(held, path, b, c);
                 } else if let Some(found) = self.corr.contradicted_at(path, b, c) {
+                    // A place the run ties to one created resource, where one environment
+                    // answers with that resource's identifier and the other does not:
+                    // before anything else the two values might be.
                     self.contradicted(found, path, b, c);
+                } else if let Some(held) = self.corr.created_at(path, b, c).or_else(|| {
+                    // The scenario's own text coming back is the scenario's text.
+                    (!self.corr.stated_at(path, b, c))
+                        .then(|| self.corr.created_in_text(x, y, self.rules))
+                        .flatten()
+                }) {
+                    self.held(held, path, b, c);
                 } else if self.same_moment(x, y) {
                     // `normalize: [clock]` in the configuration.
                     if !self.probe {
@@ -1869,12 +1908,12 @@ impl Walker<'_> {
             }
             return;
         }
-        if let Some(held) = self.corr.created_at(path, b, c) {
-            self.held(held, path, b, c);
-            return;
-        }
         if let Some(found) = self.corr.contradicted_at(path, b, c) {
             self.contradicted(found, path, b, c);
+            return;
+        }
+        if let Some(held) = self.corr.created_at(path, b, c) {
+            self.held(held, path, b, c);
             return;
         }
         // Two numbers under a member named as a time, both plausible as seconds (or both as
@@ -3711,10 +3750,10 @@ mod tests {
         assert!(!compare_json(&json!({"listId": 17}), &json!({"listId": 23}), &r, &corr).is_empty());
     }
 
-    /// F01: an identifier that is a text long enough to name one thing whatever holds it is the
-    /// created resource under any member of an answer to a request built from it, and under
-    /// none of an answer to a request that was not. A different identifier there is a change.
-    /// A shorter text names a resource only relative to a kind, as a number does.
+    /// F01: an identifier that is a text is the created resource under any member of an
+    /// answer to a request built from it, and under none of an answer to a request that was
+    /// not. A different identifier there is a change. That holds for a text of any length:
+    /// what one draw of a generator is, every draw is.
     #[test]
     fn an_identifier_that_names_one_thing_is_the_created_resource_under_any_member() {
         let r = rules(Comparison::default());
@@ -3767,9 +3806,16 @@ mod tests {
             assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.written_by")]);
             assert_eq!(d[0].unsettled, None);
         }
-        // A shorter text names nothing by itself: a reference or a coincidence.
+        // A shorter text is judged as a longer one is: the created resource, and another
+        // identifier at the same member a change.
         let mut corr = Correlation::default();
-        corr.begin_step(0, Uses::default());
+        corr.begin_step(
+            0,
+            Uses {
+                stated: vec![(at("rank"), json!("u-17"))],
+                ..Uses::default()
+            },
+        );
         corr.created(
             "user_id",
             &json!("u-17"),
@@ -3786,9 +3832,23 @@ mod tests {
             },
         );
         corr.confirm();
-        let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
-        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
-        assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        let (d, counts) = compare_tallied(
+            &observed(json!({"written_by": "u-17"})),
+            &observed(json!({"written_by": "u-23"})),
+            &r,
+            &corr,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(counts.created, 1);
+        for (left, right) in [("u-17", "u-24"), ("u-18", "u-23"), ("u-23", "u-17")] {
+            let d = compare_json(&json!({"written_by": left}), &json!({"written_by": right}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.written_by")]);
+            assert_eq!(d[0].unsettled, None, "{left} / {right}");
+        }
+        // A text the scenario itself sent at that place is the scenario's, coming back
+        // changed, whatever it happens to be.
+        let d = compare_json(&json!({"rank": "u-17"}), &json!({"rank": "u-23"}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
         // A request that was not built from it says nothing about it.
         corr.begin_step(2, Uses::default());
         let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
@@ -3937,13 +3997,15 @@ mod tests {
         assert!(!compare_json(&json!({"user_id": 17}), &json!({"user_id": 23}), &r, &corr).is_empty());
     }
 
-    /// F01: an identifier that is a text long enough to name one thing wherever it stands is
-    /// the created resource inside a longer text as well, in the answers that may hold it:
-    /// each environment quotes its own, and the two texts are otherwise one. A different text,
-    /// a different identifier and a piece of a longer word are compared as text. A shorter
-    /// text (`u-17`, `17` written as a string) is the created resource quoted or a
-    /// coincidence: neither equal nor a change, and so is a number. What decides is the JSON
-    /// type and the length, never what the identifier holds.
+    /// F01: an identifier that is a text is the created resource inside a longer text as
+    /// well, in the answers that may hold it, where it stands as a word of its own: each
+    /// environment quotes its own, and the two texts are otherwise one. A different text and
+    /// a different identifier are compared as text. Inside a longer word, and where one
+    /// environment quotes it and the other holds the same characters, the two texts differ
+    /// by exactly the identifiers and nothing says that they are the created resource:
+    /// neither equal nor a change. So is a number that is quoted. What decides is the JSON
+    /// type and how the identifier stands in the text, never what it holds or how long it
+    /// is.
     #[test]
     fn an_identifier_that_names_one_thing_is_the_created_resource_inside_a_text() {
         let r = rules(Comparison::default());
@@ -4008,9 +4070,9 @@ mod tests {
             (format!("written by {b}"), format!("written by {other}")),
             (format!("written by {b}"), format!("written by {b}")),
             (format!("written by {c}"), format!("written by {b}")),
-            (format!("{b} follows {b}"), format!("{c} follows {b}")),
-            (format!("key {b}a"), format!("key {c}a")),
-            (format!("key x{b}"), format!("key x{c}")),
+            (format!("{b} follows {b}"), format!("{c} follows {other}")),
+            (format!("key {b}a"), format!("key {c}b")),
+            (format!("key x{b}"), format!("key y{c}")),
         ] {
             let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
             if left == right {
@@ -4019,6 +4081,25 @@ mod tests {
             }
             assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.note")], "{left} / {right}");
             assert_eq!(d[0].unsettled, None, "{left} / {right}");
+        }
+        // The two identifiers inside a longer word, and one environment quoting its own
+        // where the other holds the same characters: one text but for the identifiers, and
+        // nothing says that they are the created user. Never the same thing, never a change.
+        for (left, right) in [
+            (format!("key {b}a"), format!("key {c}a")),
+            (format!("key x{b}"), format!("key x{c}")),
+            (format!("{b} follows {b}"), format!("{c} follows {b}")),
+        ] {
+            let (d, counts) = compare_tallied(
+                &observed(json!({"note": left}), ""),
+                &observed(json!({"note": right}), ""),
+                &r,
+                &corr,
+            );
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.note")], "{left} / {right}");
+            assert_eq!(d[0].unsettled, Some(Unsettled::Identity), "{left} / {right}");
+            assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+            assert_eq!(counts.created, 0);
         }
         // A text body.
         let text = |body: String| Observed {
@@ -4041,14 +4122,15 @@ mod tests {
         );
         assert_eq!(d[0].unsettled, None);
 
-        // A number and a short text are neither equal nor a change there, whatever they
-        // hold, and no confirmation settles it. A long text is the created resource, whatever
-        // it holds.
+        // A number is neither equal nor a change there, and no confirmation settles it. A
+        // text is the created resource, whatever it holds and however long it is.
         for (b, c, expected) in [
             (json!(17), json!(23), Some(Some(Unsettled::Identity))),
-            (json!("17"), json!("23"), Some(Some(Unsettled::Identity))),
-            (json!("u-17"), json!("u-23"), Some(Some(Unsettled::Identity))),
-            (json!("ab-de"), json!("gh-jk"), Some(Some(Unsettled::Identity))),
+            (json!(1_763_298_478_123_450_368_u64), json!(7), Some(Some(Unsettled::Identity))),
+            (json!("17"), json!("23"), None),
+            (json!("u-17"), json!("u-23"), None),
+            (json!("ab-de"), json!("gh-jk"), None),
+            (json!("k5"), json!("usr_4f8Kq2ZtB7xLmP"), None),
             (json!("aB3xY9_q"), json!("Zk81mPq0"), None),
             (json!("48213370"), json!("90022417"), None),
             (json!("abcdefab"), json!("fedcbafe"), None),
@@ -4101,15 +4183,16 @@ mod tests {
                 assert!(corr.met().iter().all(|met| met.reference), "no confirmation settles it");
                 assert_eq!(corr.met().len(), 2);
             }
-            // Anything else that differs in the text is a change, and so is a piece of a
-            // longer word.
-            for (left, right) in [
-                (format!("written by {}", quote(&b)), format!("signed by {}", quote(&c))),
-                (format!("written by {}x", quote(&b)), format!("written by {}x", quote(&c))),
-            ] {
-                let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
-                assert_eq!(d[0].unsettled, None, "{left} / {right}");
-            }
+            // Anything else that differs in the text is a change.
+            let (left, right) = (format!("written by {}", quote(&b)), format!("signed by {}", quote(&c)));
+            let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
+            assert_eq!(d[0].unsettled, None, "{left} / {right}");
+            // A piece of a longer word: for a number, that longer number's digits, and a
+            // change; for a text, neither equal nor a change.
+            let (left, right) = (format!("written by {}x", quote(&b)), format!("written by {}x", quote(&c)));
+            let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
+            let inside = if b.is_number() { None } else { Some(Unsettled::Identity) };
+            assert_eq!(d[0].unsettled, inside, "{left} / {right}");
             // The scenario's own text coming back is the scenario's text.
             let d = compare_json(&json!({"label": "for u-17"}), &json!({"label": "for u-23"}), &r, &corr);
             assert_eq!(d[0].unsettled, None);
@@ -4175,10 +4258,10 @@ mod tests {
         assert_eq!(d[0].unsettled, None);
     }
 
-    /// F01: what a created identifier holds decides nothing. Identifiers of one length, as one
-    /// generator issues them, are judged alike whether a draw holds digits only, letters
-    /// only, or both: under a member nothing ties to the kind, and inside a text. What
-    /// decides is the JSON type and the length.
+    /// F01: what a created identifier holds decides nothing. Identifiers as one generator
+    /// issues them are judged alike whether a draw holds digits only, letters only, or both:
+    /// under a member nothing ties to the kind, and inside a text. What decides is the JSON
+    /// type.
     #[test]
     fn what_an_identifier_holds_decides_nothing() {
         let r = rules(Comparison::default());
@@ -4219,14 +4302,7 @@ mod tests {
                 ],
                 Vec::new(),
             ),
-            (
-                ["k5", "17", "ab"],
-                vec![
-                    ("$.holder".to_string(), Some(Unsettled::Identity)),
-                    ("$.avatar".to_string(), Some(Unsettled::Identity)),
-                    ("$.note".to_string(), Some(Unsettled::Identity)),
-                ],
-            ),
+            (["k5", "17", "ab"], Vec::new()),
         ] {
             for b in draws {
                 for c in draws.iter().filter(|c| **c != b) {
@@ -4247,6 +4323,131 @@ mod tests {
                 ],
                 "{b} / {c}"
             );
+        }
+    }
+
+    /// F01: nor does its length. One generator issues texts of several lengths (a random
+    /// number written in base 36 is one to seven characters long), and every draw is judged
+    /// like every other, against every other: the created resource under a member nothing
+    /// ties to the kind and quoted as a word of its own in a text; neither equal nor a change
+    /// inside a longer word. A number of any size is judged like any other number.
+    #[test]
+    fn no_draw_of_a_generator_decides() {
+        let r = rules(Comparison::default());
+        let judged = |b: &Value, c: &Value| {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses::default());
+            corr.created("user_id", b, c, at("id"), Some("user"), None);
+            corr.begin_step(
+                1,
+                Uses {
+                    all: vec!["user_id".to_string()],
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+            let text = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            let answer = |v: &Value| {
+                json!({
+                    "holder": v,
+                    "seen_by": [v],
+                    "avatar": format!("/avatars/{}.png", text(v)),
+                    "note": format!("written by {}", text(v)),
+                    "code": format!("INK{}", text(v)),
+                })
+            };
+            compare_json(&answer(b), &answer(c), &r, &corr)
+                .iter()
+                .map(|d| (d.path.clone(), d.unsettled))
+                .collect::<Vec<_>>()
+        };
+        let draws = [
+            "7",
+            "k5",
+            "4f8",
+            "4f8K",
+            "x4f8K",
+            "4f8Kq2",
+            "4f8Kq2Z",
+            "48213",
+            "482133",
+            "usr_3",
+            "usr_4f8Kq2ZtB7xLmP",
+            "0b5e11e0-0000-4000-8000-000000000001",
+        ];
+        for b in draws {
+            for c in draws.iter().filter(|c| **c != b) {
+                assert_eq!(
+                    judged(&json!(b), &json!(c)),
+                    vec![("$.code".to_string(), Some(Unsettled::Identity))],
+                    "{b} / {c}"
+                );
+            }
+        }
+        for (b, c) in [(3_u64, 4_u64), (100, 100_000), (1_763_298_478_123_450_368, 7)] {
+            assert_eq!(
+                judged(&json!(b), &json!(c)),
+                vec![
+                    ("$.holder".to_string(), Some(Unsettled::Identity)),
+                    ("$.seen_by[0]".to_string(), Some(Unsettled::Identity)),
+                    ("$.avatar".to_string(), Some(Unsettled::Identity)),
+                    ("$.note".to_string(), Some(Unsettled::Identity)),
+                    ("$.code".to_string(), None),
+                ],
+                "{b} / {c}"
+            );
+        }
+    }
+
+    /// F01: a place the run itself ties to one created resource is judged by that resource,
+    /// whatever else the two values happen to be. A note is created for a user and answers
+    /// with the user under the member the request sent it in. The candidate answers there
+    /// with the note's own identifier, and in the baseline the user and the note happen to
+    /// have the same one (each table numbers its own rows): the two values are then exactly
+    /// the note's two identifiers, and still the candidate has not answered with the user it
+    /// was sent. For identifiers of every form.
+    #[test]
+    fn a_place_tied_to_one_created_resource_is_not_read_as_another() {
+        let r = rules(Comparison::default());
+        for (user, note) in [
+            ((json!("k5"), json!("k7")), (json!("k5"), json!("k9"))),
+            ((json!("row_0005"), json!("row_0007")), (json!("row_0005"), json!("row_0009"))),
+            ((json!(5), json!(7)), (json!(5), json!(9))),
+        ] {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses::default());
+            corr.created("user_id", &user.0, &user.1, at("id"), Some("user"), None);
+            corr.begin_step(
+                1,
+                Uses {
+                    sent: vec![(at("user_id"), "user_id".to_string())],
+                    all: vec!["user_id".to_string()],
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+            corr.created("note_id", &note.0, &note.1, at("id"), Some("note"), None);
+            let d = compare_json(
+                &json!({"id": note.0, "user_id": user.0}),
+                &json!({"id": note.1, "user_id": note.1}),
+                &r,
+                &corr,
+            );
+            let found: Vec<_> = d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect();
+            assert_eq!(found, vec![("$.id", Some(Unsettled::Identity)), ("$.user_id", None)], "{}", user.0);
+            assert!(
+                d[1].message.contains("refers to the resource this scenario created"),
+                "{}",
+                d[1].message
+            );
+            // Where each answers with the user it was sent, that is the user.
+            let d = compare_json(
+                &json!({"id": note.0, "user_id": user.0}),
+                &json!({"id": note.1, "user_id": user.1}),
+                &r,
+                &corr,
+            );
+            assert_eq!(d.len(), 1, "{}: {d:?}", user.0);
         }
     }
 
@@ -4404,18 +4605,24 @@ mod tests {
         assert_eq!(d[0].unsettled, None);
     }
 
+    /// How two texts that differ by a text identifier are read: as the identifier itself
+    /// where it stands as a word of its own in both, and as no more than a difference of
+    /// exactly those characters inside a longer word, or where one environment quotes it
+    /// and the other holds the same characters. Whatever the identifier holds, and however
+    /// long it is.
     #[test]
     fn an_identifier_is_renamed_only_as_a_whole_word() {
-        let quoted = |baseline: &str, candidate: &str, from: &str, to: &str, strict: bool| {
+        // `Some(true)`: one text but for the identifier, standing as itself. `Some(false)`:
+        // one text but for those characters, which may be a piece of something else.
+        let read = |baseline: &str, candidate: &str, from: &str, to: &str| {
             let word = Quoted {
                 from,
                 to,
-                whole: Whole::Word,
-                strict,
+                what: Sought::Text,
             };
-            quoting(baseline, candidate, &[word]).is_some()
+            quoting(baseline, candidate, &[word]).map(|reading| reading.whole)
         };
-        let renamed = |baseline: &str, candidate: &str, from: &str, to: &str| quoted(baseline, candidate, from, to, false);
+        let renamed = |baseline: &str, candidate: &str, from: &str, to: &str| read(baseline, candidate, from, to) == Some(true);
         assert!(renamed("urn:user:abc", "urn:user:xyz", "abc", "xyz"));
         assert!(renamed("abc and abc.", "xyz and xyz.", "abc", "xyz"));
         assert!(renamed("abc", "xyz", "abc", "xyz"));
@@ -4425,16 +4632,52 @@ mod tests {
         assert!(!renamed("nothing here", "nothing there", "abc", "xyz"));
         assert!(!renamed("anything", "anything", "", "xyz"));
         assert!(renamed("é-abc-é", "é-xyz-é", "abc", "xyz"));
-        // The same characters standing in both texts are the same characters, unless they
-        // are what names one thing wherever it stands.
-        assert!(renamed("abc of abc", "xyz of abc", "abc", "xyz"));
-        assert!(renamed("abc of abc", "abc of xyz", "abc", "xyz"));
-        assert!(quoted("abc of abc", "xyz of xyz", "abc", "xyz", true));
-        assert!(!quoted("abc of abc", "xyz of abc", "abc", "xyz", true));
-        assert!(!quoted("abc of xyz", "xyz of xyz", "abc", "xyz", true));
+        // Inside a longer word the two texts still differ by exactly those characters.
+        assert_eq!(read("abcd xabc", "xyzd xxyz", "abc", "xyz"), Some(false));
+        assert_eq!(read("INKabc", "INKxyz", "abc", "xyz"), Some(false));
+        assert_eq!(read("abc7 of abc", "xyz7 of xyz", "abc", "xyz"), Some(false));
+        // The same characters standing in both texts are the same characters; where they
+        // stand as a word of their own, that one environment did not answer with its own
+        // identifier there cannot be told from a coincidence.
+        assert!(renamed("abc of abc", "xyz of xyz", "abc", "xyz"));
+        assert_eq!(read("abc of abc", "xyz of abc", "abc", "xyz"), Some(false));
+        assert_eq!(read("abc of abc", "abc of xyz", "abc", "xyz"), Some(false));
+        assert_eq!(read("abc of xyz", "xyz of xyz", "abc", "xyz"), Some(false));
         // One text longer than the other, or the identifiers the other way round.
-        assert!(!renamed("by abc", "by xyz and more", "abc", "xyz"));
-        assert!(!renamed("by xyz", "by abc", "abc", "xyz"));
+        assert_eq!(read("by abc", "by xyz and more", "abc", "xyz"), None);
+        assert_eq!(read("by xyz", "by abc", "abc", "xyz"), None);
+        assert_eq!(read("nothing here", "nothing there", "abc", "xyz"), None);
+        assert_eq!(read("anything", "anything", "", "xyz"), None);
+        // Of any length, and whatever it holds.
+        for (from, to) in [("7", "9"), ("k5", "k61"), ("4f8Kq", "9aZ0b1"), ("482133", "17")] {
+            assert_eq!(read(&format!("by {from}."), &format!("by {to}."), from, to), Some(true), "{from}");
+            assert_eq!(read(&format!("T{from}"), &format!("T{to}"), from, to), Some(false), "{from}");
+        }
+        // A number is its own digits only where it stands as a number of its own, and is
+        // never known to be the identifier; an address is held to its counterpart.
+        let number = |baseline: &str, candidate: &str| {
+            let one = Quoted {
+                from: "3",
+                to: "4",
+                what: Sought::Number,
+            };
+            quoting(baseline, candidate, &[one]).map(|reading| reading.whole)
+        };
+        assert_eq!(number("3 of 3", "4 of 3"), Some(false));
+        assert_eq!(number("3 comments", "4 comments"), Some(false));
+        assert_eq!(number("T3", "T4"), None);
+        assert_eq!(number("3.50", "4.50"), None);
+        let address = |baseline: &str, candidate: &str| {
+            let one = Quoted {
+                from: "/users/3",
+                to: "/users/4",
+                what: Sought::Address,
+            };
+            quoting(baseline, candidate, &[one]).map(|reading| reading.whole)
+        };
+        assert_eq!(address("see /users/3.", "see /users/4."), Some(true));
+        assert_eq!(address("/users/3 and /users/3", "/users/4 and /users/3"), None);
+        assert_eq!(address("/users/31", "/users/41"), None);
     }
 
     /// F71: what a lone request created settles nothing and is never confirmed. Its identifier
@@ -4476,12 +4719,12 @@ mod tests {
         assert_eq!(counts.created, 0);
         assert_eq!(corr.met().len(), 2);
         assert!(corr.met().iter().all(|met| !met.confirmed && !met.reference));
-        // Any other text of that answer that quotes the identifier, as a whole word, is as
-        // unsettled as the identifier: a link to a receipt, a label. A text that differs by
-        // anything else is a change.
+        // Any other text of that answer that is one text but for the identifier is as
+        // unsettled as the identifier: a link to a receipt, a label, a code that holds it
+        // inside a longer word. A text that differs by anything else is a change.
         let d = compare_json(
-            &json!({"receipt": "/receipts/ord_1001.pdf", "label": "Order ord_1001", "ref": "ord_10019", "title": "Order ord_1001"}),
-            &json!({"receipt": "/receipts/ord_7301.pdf", "label": "Order ord_7301", "ref": "ord_73019", "title": "Invoice ord_7301"}),
+            &json!({"receipt": "/receipts/ord_1001.pdf", "label": "Order ord_1001", "ref": "ord_10019", "code": "ord_10019", "title": "Order ord_1001"}),
+            &json!({"receipt": "/receipts/ord_7301.pdf", "label": "Order ord_7301", "ref": "ord_73019", "code": "ord_73018", "title": "Invoice ord_7301"}),
             &r,
             &corr,
         );
@@ -4490,7 +4733,8 @@ mod tests {
             vec![
                 ("$.receipt", Some(Unsettled::Identity)),
                 ("$.label", Some(Unsettled::Identity)),
-                ("$.ref", None),
+                ("$.ref", Some(Unsettled::Identity)),
+                ("$.code", None),
                 ("$.title", None)
             ]
         );
@@ -4526,7 +4770,7 @@ mod tests {
         }
     }
 
-    /// F01, F71: where one environment answered with a number its own request carried and
+    /// F01, F71: where one environment answered with an identifier its own request carried and
     /// the other did not, it is in doubt that either issued the identifier. The difference
     /// is neither equal nor a change, says which environment, and is remembered as that
     /// doubt; what differs beside it is still a change. A later request that confirms such

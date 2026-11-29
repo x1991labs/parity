@@ -1394,7 +1394,14 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             continue;
         }
         let step_rules = compiled_for(ctx, scenario, Some(step));
-        corr.begin_step(steps.len(), created_uses(&step.request));
+        let mut uses = created_uses(&step.request);
+        // Where the description says the answer is the resource the request names by one of
+        // its variables, the answer is that resource's as much as the answer to a request
+        // addressed to it.
+        if let Some(named) = step.promise.resource.as_ref().filter(|named| uses.all.contains(named)) {
+            uses.target.get_or_insert_with(|| named.clone());
+        }
+        corr.begin_step(steps.len(), uses);
         let executed = execute_step(ctx, scenario, phase, step, &step_rules, &mut vars_b, &mut vars_c, &mut corr).await;
         if let Some(observed) = executed.baseline_observed {
             if step.compare {
@@ -3356,7 +3363,7 @@ async fn execute_step<T: Transport>(
                     // supplied was created by neither environment, and is compared as it is;
                     // the resource it names was still created from whatever this request was
                     // built from, and a later request for it is built from that too. Where
-                    // only one environment answered with a number the request carried, it
+                    // only one environment answered with a value the request carried, it
                     // is in doubt which of the two this is.
                     Some(kind) => {
                         let pointer = match &spec.from {
@@ -3419,14 +3426,14 @@ async fn execute_step<T: Transport>(
     // established for the identifier (stated, declared, in the identity map) comes before
     // them. An environment that answered with an identifier its own request carried issued
     // none: one that is a segment of its address, one its body held at the same member, or
-    // one its query or body carried as one of the scenario's variables. Where both did, or
-    // what was carried is a text long enough that it cannot match by chance, nothing is
-    // recorded, and the answer is compared as it is. Where only one environment answered
-    // with a number, or a short text, that it was sent, that is the resource the request
-    // named or a new one whose number happens to match, and it is recorded as that doubt:
-    // neither a create each environment numbered for itself, nor a change. That holds
-    // wherever the request carried it, a segment of the address included: a row created below
-    // another gets that row's number as easily as any other.
+    // one its query or body carried as one of the scenario's variables. Where both did,
+    // nothing is recorded, and the answer is compared as it is. Where only one environment
+    // answered with an identifier it was sent, that is the resource the request named or a
+    // new one whose identifier happens to match, and it is recorded as that doubt: neither a
+    // create each environment numbered for itself, nor a change. That holds whatever the
+    // identifier is (a number, a word, a row's number written as a long text) and wherever
+    // the request carried it, a segment of the address included: a row created below another
+    // gets that row's number as easily as any other.
     if step.compare && step.request.method.eq_ignore_ascii_case("POST") && observed_b.status == 201 && observed_c.status == 201 {
         if let (Some(Value::Object(b)), Some(Value::Object(c))) = (observed_b.json(), observed_c.json()) {
             if let Ok(Some(member)) = crate::identity::id_member(b, &ctx.config.identity.fields) {
@@ -3438,8 +3445,8 @@ async fn execute_step<T: Transport>(
                 if let (false, Some(x), Some(y)) = (captured, b.get(member), c.get(member)) {
                     let given = |prepared: &PreparedRequest, env: &Environment, value: &Value| {
                         supplied(&pointer, &step.request, prepared, value)
-                            .max(named_with(&step.request, prepared, value))
-                            .max(addressed_with(prepared, env, value))
+                            || named_with(&step.request, prepared, value)
+                            || addressed_with(prepared, env, value)
                     };
                     let carried = (
                         given(&built_b.prepared, &environments.baseline, x),
@@ -3667,39 +3674,12 @@ fn request_path(prepared: &PreparedRequest, env: &Environment) -> Option<String>
 
 /// Whether a request was addressed with `value`: one segment of the address it was sent to
 /// is exactly that value.
-fn addressed_with(prepared: &PreparedRequest, env: &Environment, value: &Value) -> Carried {
+fn addressed_with(prepared: &PreparedRequest, env: &Environment, value: &Value) -> bool {
     let wanted = scalar_text(value);
-    let addressed = request_path(prepared, env).is_some_and(|path| {
+    request_path(prepared, env).is_some_and(|path| {
         path.split('/')
             .any(|segment| !segment.is_empty() && percent_encoding::percent_decode_str(segment).decode_utf8_lossy() == wanted.as_str())
-    });
-    Carried::when(addressed, value)
-}
-
-/// Whether an answer holds a value its own request carried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Carried {
-    No,
-    /// A number, or a text too short to name one thing wherever it stands, that the request
-    /// carried: the request's own value coming back, or what a counter issued for a new row
-    /// and happens to match.
-    Perhaps,
-    /// What the request carried, as a text long enough that nothing else is met as exactly it
-    /// by coincidence.
-    Surely,
-}
-
-impl Carried {
-    /// How sure it is that `value`, which the request carried, is the request's own coming
-    /// back. Decided by the JSON type and the length of the value, and by nothing it happens
-    /// to hold: see [`diff::unambiguous`].
-    fn when(carried: bool, value: &Value) -> Self {
-        match carried {
-            false => Carried::No,
-            true if diff::unambiguous(value) => Carried::Surely,
-            true => Carried::Perhaps,
-        }
-    }
+    })
 }
 
 /// Where the identifier in the two answers to one request comes from.
@@ -3707,20 +3687,25 @@ impl Carried {
 enum Origin {
     /// Each environment issued its own.
     Issued,
-    /// The request gave it: both environments answered with what they were sent, or one did
-    /// and it cannot be chance; or the two are one key written two ways. Neither environment
-    /// issued anything.
+    /// The request gave it: both environments answered with a value their own request
+    /// carried, or the two are one key written two ways. Neither environment issued anything.
     Given,
-    /// One environment (the baseline when `true`) answered with a value its request carried
-    /// that a counter could have issued as well, and the other did not: given, and answered
-    /// differently by the other, or issued by both, one matching by chance.
+    /// One environment (the baseline when `true`) answered with a value its request carried,
+    /// and the other did not: given, and answered differently by the other, or issued by
+    /// both, one matching by chance.
     Doubt(bool),
 }
 
 impl Origin {
     /// `carried` says whether each environment answered with a value its own request carried;
     /// `answered` is what the two answered with.
-    fn of(carried: (Carried, Carried), answered: (&Value, &Value)) -> Self {
+    ///
+    /// What the value is decides nothing: a number, a short word and a long text that one
+    /// environment's request carried and the other's did not are the same observation, and
+    /// leave the same doubt. A row numbered as text (`100008`, `row_0008`) is met by
+    /// coincidence as a number is, and a rule that took a long text for surely the
+    /// request's own would call that coincidence a change.
+    fn of(carried: (bool, bool), answered: (&Value, &Value)) -> Self {
         // Two identifiers that differ only in their capitals and in what stands between
         // their letters and digits (`tag-new-checkout`, `tag_new_checkout`) are one key the
         // two environments write differently. Two identifiers issued independently are
@@ -3731,10 +3716,10 @@ impl Origin {
             }
         }
         match carried {
-            (Carried::No, Carried::No) => Origin::Issued,
-            (Carried::Surely, _) | (_, Carried::Surely) | (Carried::Perhaps, Carried::Perhaps) => Origin::Given,
-            (Carried::Perhaps, Carried::No) => Origin::Doubt(true),
-            (Carried::No, Carried::Perhaps) => Origin::Doubt(false),
+            (false, false) => Origin::Issued,
+            (true, true) => Origin::Given,
+            (true, false) => Origin::Doubt(true),
+            (false, true) => Origin::Doubt(false),
         }
     }
 }
@@ -3743,7 +3728,7 @@ impl Origin {
 /// a member of its JSON body at any depth, where the scenario put one of its variables, was
 /// sent with exactly that value. A variable holds an identifier an earlier answer gave; a
 /// value the scenario wrote itself (a quantity, a number in a request file) is not counted.
-fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest, value: &Value) -> Carried {
+fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest, value: &Value) -> bool {
     fn holds(at: &Value, under: Option<&str>, names: &dyn Fn(&str) -> bool, wanted: &str) -> bool {
         match at {
             Value::Array(items) => items.iter().any(|item| holds(item, under, names, wanted)),
@@ -3754,7 +3739,7 @@ fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest
     }
     let uses = created_uses(request);
     if uses.sent.is_empty() {
-        return Carried::No;
+        return false;
     }
     let names = |member: &str| {
         uses.sent.iter().any(|(place, _)| {
@@ -3767,13 +3752,12 @@ fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest
     let wanted = scalar_text(value);
     let in_query =
         url::Url::parse(&prepared.url).is_ok_and(|url| url.query_pairs().any(|(name, text)| names(&name) && text == wanted.as_str()));
-    let named = in_query
+    in_query
         || prepared
             .body
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .is_some_and(|body| holds(&body, None, &names, &wanted));
-    Carried::when(named, value)
+            .is_some_and(|body| holds(&body, None, &names, &wanted))
 }
 
 /// A text without its capitals and whatever stands between its letters and digits.
@@ -3803,7 +3787,7 @@ fn supplied(
     request: &crate::scenario::RequestSpec,
     prepared: &PreparedRequest,
     answered: &Value,
-) -> Carried {
+) -> bool {
     // The texts the scenario itself wrote: those of the request as it is written, before
     // anything is put in for a variable.
     fn written<'v>(at: &'v Value, out: &mut Vec<&'v str>) {
@@ -3820,7 +3804,7 @@ fn supplied(
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
         .filter(|_| !pointer.is_empty())
     else {
-        return Carried::No;
+        return false;
     };
     let sent = pointer.iter().try_fold(&body, |at, elem| match elem {
         crate::jsonpath::PathElem::Key(key) => at.get(key),
@@ -3839,7 +3823,7 @@ fn supplied(
         written(template, &mut texts);
         texts.iter().any(|sent| same_letters(sent, answered))
     };
-    Carried::when(there || elsewhere(), answered)
+    there || elsewhere()
 }
 
 /// What a scenario's steps left open about identifiers the scenario created, by location.
@@ -3850,7 +3834,7 @@ struct OpenCreated {
     /// The two created identifiers, at a member nothing ties to the created resource, or
     /// inside a text nothing ties to it.
     referred: Vec<String>,
-    /// Identifiers of which one environment answered with a number its own request carried
+    /// Identifiers of which one environment answered with a value its own request carried
     /// and the other did not: given by the request, or issued by each environment.
     doubted: Vec<String>,
 }

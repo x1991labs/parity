@@ -763,6 +763,8 @@ struct OperationPlan {
     response: Option<Value>,
     /// Every response the operation declares, as the kind of answer to expect.
     promise: crate::answer::Promise,
+    /// The named schema the operation's success response refers to, when it refers to one.
+    component: Option<String>,
     /// `x-parity-chain: false` on the operation: send it exactly as described.
     unchained: bool,
     /// The operation's own `security`, or the document's, asks for credentials.
@@ -923,7 +925,11 @@ fn build_scenario(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promise: promise.clone(),
+        promise: crate::answer::Promise {
+            // Only where this very request names the resource by that variable.
+            resource: chain.and_then(|chain| chain.answered.clone()).filter(|_| used),
+            ..promise.clone()
+        },
     }];
     steps.extend(after);
     Scenario {
@@ -1005,6 +1011,9 @@ struct Chain {
     read_back: Option<String>,
     /// For a request that itself creates a resource.
     creates: Option<Created>,
+    /// The variable that holds the identifier of the resource this request is answered
+    /// with, where the description says so: see [`answered_with`].
+    answered: Option<String>,
     /// Deletes what the setup created. Not compared.
     teardown: Vec<Step>,
 }
@@ -1237,11 +1246,43 @@ fn chain_for(plans: &Plans, method: &str, path: &str) -> Option<Chain> {
         }
     }
 
+    if chain.creates.is_none() {
+        chain.answered = answered_with(plans, own, &chain);
+    }
+
     (chain.path_var.is_some() || !chain.body_vars.is_empty() || chain.creates.is_some()).then_some(chain)
 }
 
-/// The JSON schema of the first success response an operation declares.
-fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
+/// The variable that names the resource an operation is answered with, where the description
+/// says that it is: the operation's success response refers to the same named schema as the
+/// read of one item of the kind of resource the request names, in its address or in its
+/// body. `POST /things/{id}/publish` and `POST /publish` with a `thing_id`, both answering a
+/// `Thing` as `GET /things/{id}` does, are answered with a thing.
+///
+/// This is what lets an answer under another identifier than the one the request named be
+/// called a change: of one kind of resource, no new row has the identifier of a row that
+/// exists. Where the description spells the members out instead of naming a schema, or the
+/// request names two resources of that kind, nothing is said.
+fn answered_with(plans: &Plans, own: &OperationPlan, chain: &Chain) -> Option<String> {
+    let component = own.component.as_ref()?;
+    let names_it = |var: &&String| {
+        let Some(thing) = var.strip_suffix("_id") else { return false };
+        collection_for(plans, thing)
+            .and_then(|(collection, param)| plan_at(plans, "GET", &format!("{collection}/{{{param}}}")))
+            .is_some_and(|item| item.component.as_ref() == Some(component))
+    };
+    let mut named = chain
+        .path_var
+        .iter()
+        .map(|(_, var)| var)
+        .chain(chain.body_vars.iter().map(|(_, var)| var))
+        .filter(names_it);
+    let first = named.next()?;
+    named.all(|other| other == first).then(|| first.clone())
+}
+
+/// The JSON schema of the first success response an operation declares, as it is written.
+fn success_schema_written<'a>(spec: &Spec<'a>, operation: &'a Value) -> Option<&'a Value> {
     let responses = operation.get("responses")?.as_object()?;
     let chosen = ["201", "200", "202", "2XX", "default"]
         .iter()
@@ -1249,7 +1290,23 @@ fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
         .or_else(|| responses.iter().find(|(code, _)| code.starts_with('2')).map(|(_, r)| r))?;
     let content = spec.deref(chosen).get("content")?.as_object()?;
     let (_, media) = content.iter().find(|(media, _)| is_json_media(media))?;
-    media.get("schema").map(|schema| spec.schema(schema, 0))
+    media.get("schema")
+}
+
+/// The JSON schema of the first success response an operation declares.
+fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
+    success_schema_written(spec, operation).map(|schema| spec.schema(schema, 0))
+}
+
+/// The named schema the first success response of an operation refers to
+/// (`#/components/schemas/Thing`), when its schema is such a reference and nothing else.
+/// Two operations that refer to one named schema are described as answering with the same
+/// kind of resource; two that happen to spell out the same members are not.
+fn success_component(spec: &Spec<'_>, operation: &Value) -> Option<String> {
+    success_schema_written(spec, operation)?
+        .get("$ref")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// What the description says the operation answers: every response it declares, with
@@ -1352,6 +1409,7 @@ fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
     Promise {
         origin: if answers.is_empty() { Origin::Nothing } else { Origin::Description },
         answers,
+        resource: None,
     }
 }
 
@@ -1814,6 +1872,7 @@ pub fn generate(
                     candidates,
                     response: success_schema(&spec, operation),
                     promise: promise(&spec, operation),
+                    component: success_component(&spec, operation),
                     unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
                     secured: requires_credentials(operation.get("security"))
                         .or_else(|| requires_credentials(root.get("security")))

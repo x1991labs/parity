@@ -114,6 +114,11 @@ impl Promised {
 pub struct Promise {
     pub origin: Origin,
     pub answers: Vec<Promised>,
+    /// The variable that holds the identifier of the resource the answer is, where a
+    /// description says so: the operation is described as answering with the same named
+    /// schema as the item that variable addresses (`POST /things/{id}/publish` answering a
+    /// `Thing`, as `GET /things/{id}` does). `None` where nothing says it.
+    pub resource: Option<String>,
 }
 
 impl Promise {
@@ -140,6 +145,7 @@ impl Promise {
         Promise {
             origin: if answers.is_empty() { Origin::Nothing } else { Origin::Recording },
             answers,
+            resource: None,
         }
     }
 
@@ -588,6 +594,7 @@ mod tests {
         Promise {
             origin: Origin::Description,
             answers,
+            resource: None,
         }
     }
 

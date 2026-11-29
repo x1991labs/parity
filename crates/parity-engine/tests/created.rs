@@ -45,18 +45,25 @@ struct Shape {
     /// Identifiers are short words made from a row's number (`k5`), the same word for the
     /// same number whatever kind of resource the row is.
     words: bool,
+    /// Identifiers are a row's number written as a text of eight characters (`row_0005`), the
+    /// same text for the same number whatever kind of resource the row is.
+    padded: bool,
+    /// A thing also carries a code with its identifier inside a longer word (`T<id>`).
+    stamp: bool,
     /// A regression this environment carries.
     bug: Bug,
 }
 
 /// The form of the identifiers a random generator issues: a prefix, and then `length`
-/// characters. `letters` is what this environment's draws happen to hold, which is any part
+/// characters, or up to `spread` fewer (a random number written in base 36 is not always
+/// as long). `letters` is what this environment's draws happen to hold, which is any part
 /// of the generator's alphabet: a draw of letters and digits may hold no digit at all.
 #[derive(Clone, Copy)]
 struct Drawn {
     prefix: &'static str,
     letters: &'static str,
     length: usize,
+    spread: usize,
 }
 
 impl Drawn {
@@ -70,7 +77,8 @@ impl Drawn {
         }
         let letters = self.letters.as_bytes();
         let mut out = String::from(self.prefix);
-        for _ in 0..self.length {
+        let shorter = (state >> 40) as usize % (self.spread + 1);
+        for _ in 0..self.length - shorter {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
@@ -117,6 +125,8 @@ const SAME: Shape = Shape {
     separator: None,
     drawn: None,
     words: false,
+    padded: false,
+    stamp: false,
     bug: Bug::None,
 };
 
@@ -157,6 +167,12 @@ impl Shape {
     fn words(self) -> Self {
         Shape { words: true, ..self }
     }
+    fn padded(self) -> Self {
+        Shape { padded: true, ..self }
+    }
+    fn stamp(self) -> Self {
+        Shape { stamp: true, ..self }
+    }
     fn bug(self, bug: Bug) -> Self {
         Shape { bug, ..self }
     }
@@ -188,6 +204,10 @@ struct App {
 fn another_row(shape: Shape) -> Value {
     if let Some(drawn) = shape.drawn {
         json!(drawn.text(Side::Candidate, "elsewhere", 1))
+    } else if shape.words {
+        json!("k1")
+    } else if shape.padded {
+        json!("row_0001")
     } else if shape.random {
         json!("0ca4d1d0-0000-4000-8000-00000000beef")
     } else if shape.text {
@@ -253,6 +273,8 @@ impl App {
                 json!(drawn.text(side, kind, n))
             } else if shape.words {
                 json!(format!("k{n}"))
+            } else if shape.padded {
+                json!(format!("row_{n:04}"))
             } else if shape.random {
                 // A UUID in form: its first group is the environment's own, the second the
                 // kind of resource, the last a counter.
@@ -284,6 +306,9 @@ impl App {
                 });
                 if shape.note {
                     stored["note"] = json!(format!("thing {} was stored", text_of(&id)));
+                }
+                if shape.stamp {
+                    stored["code"] = json!(format!("T{}", text_of(&id)));
                 }
                 if let Some(part) = shape.part {
                     stored["parts"] = json!([{"id": part, "label": "bolt"}, {"id": 9, "label": "nut"}]);
@@ -1419,11 +1444,11 @@ async fn a_created_pair_does_not_equalise_another_member() {
 }
 
 /// F01 — the identifier inside the address of the created resource is the same address,
-/// whatever the identifier is. Inside any other text, what it is decides: a text long enough
-/// to name one thing wherever it stands (`thing_00000100`) is the created thing quoted, each
-/// environment quoting its own; a number (`100`) or a short word (`k100`) may be the sentence
-/// quoting what was created or a coincidence, which is neither a match nor a change. Another
-/// sentence is a change either way.
+/// whatever the identifier is. Inside any other text, its JSON type decides: a text
+/// (`thing_00000100`, or the short word `k100`) that stands as a word of its own is the
+/// created thing quoted, each environment quoting its own; a number (`100`) may be the
+/// sentence quoting what was created or a count that happens to match, which is neither a
+/// match nor a change. Another sentence is a change either way.
 #[tokio::test]
 async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_text() {
     for form in ["number", "text", "word"] {
@@ -1447,13 +1472,13 @@ async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_te
         let report = execute(&scenarios, &app).await;
         let valid = named(&report, "POST /things · valid request");
         match form {
-            // `thing thing_00000100 was stored` against `thing thing_00000500 was stored`.
-            "text" => {
-                assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
-                assert_eq!(valid["equivalence"], "verified");
+            // `thing thing_00000100 was stored` against `thing thing_00000500 was stored`,
+            // and `thing k100 was stored` against `thing k500 was stored`.
+            "text" | "word" => {
+                assert_eq!(outcome(valid), "unchanged", "{form}: {}", summary(&[valid]));
+                assert_eq!(valid["equivalence"], "verified", "{form}");
             }
-            // `thing 100 was stored` against `thing 500 was stored`, and `thing k100 was
-            // stored` against `thing k500 was stored`.
+            // `thing 100 was stored` against `thing 500 was stored`.
             _ => {
                 assert_eq!(
                     differences(valid),
@@ -2203,67 +2228,54 @@ async fn a_lone_create_is_not_judged_by_another_resources_number() {
 }
 
 /// F71 — the reading of a lone `201 Created` is that each environment issued an identifier of
-/// its own. An environment that answers with the identifier its request was addressed with
-/// issued nothing: an action on a thing the scenario created, answered 201 by both, where the
-/// candidate answers with another row's identifier.
-///
-/// * Where the identifier is a text long enough to name one thing, no new row gets it by
-///   chance: the baseline answered with the thing it was addressed to and the candidate with
-///   another, which is a change.
-/// * Where it is a number, that is the thing the request was addressed to, or a new row
-///   whose number happens to be that of the row it was created below (see
-///   `a_new_row_numbered_like_what_its_address_names_is_not_a_change`). It is neither called
-///   a create that each numbered for itself, nor a change, and the scenario says which of
-///   the two cannot be told.
+/// its own. It does not hold for an action on a thing the scenario created, answered 201 by
+/// both, where the candidate answers with another row's identifier. The description says
+/// what the action answers with: the same named schema as the read of one thing, so a thing.
+/// Of one kind of resource no new row has the identifier of a row that exists, so the
+/// baseline answered with the thing it was addressed to and the candidate with another: a
+/// change, whatever the identifiers are (numbers, texts, random texts), and whether the two
+/// environments number alike or not.
 #[tokio::test]
 async fn an_action_answered_201_under_another_rows_identifier_is_a_change() {
     let name = "POST /things/{id}/publish · valid request";
     for (b, c) in [
+        (SAME, SAME),
+        (SAME, SAME.first(500)),
         (SAME.text(), SAME.text()),
         (SAME.text(), SAME.first(500).text()),
+        (SAME.words(), SAME.first(500).words()),
+        (SAME.padded(), SAME.first(500).padded()),
         (SAME.random(), SAME.random()),
     ] {
         let app = App::new(b, c.bug(Bug::PublishAnswersAnotherRow));
         let report = execute(&generated(ACTIONS), &app).await;
         let publish = named(&report, name);
-        assert_eq!(
-            outcome(publish),
-            "changed",
-            "random {}, candidate numbering from {}: {}",
-            b.random,
-            c.first,
-            summary(&[publish])
+        let form = format!(
+            "text {}, words {}, padded {}, random {}, candidate numbering from {}",
+            b.text, b.words, b.padded, b.random, c.first
         );
-        assert_eq!(differences(publish), ["request value_changed $.id"]);
-        assert_eq!(verdict(&made(&report, "POST /things/*/publish")), "detected");
-    }
-    for candidate in [SAME, SAME.first(500)] {
-        let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
-        let report = execute(&generated(ACTIONS), &app).await;
-        let publish = named(&report, name);
-        assert_eq!(
-            outcome(publish),
-            "inconclusive:identity_unresolved",
-            "candidate numbering from {}: {}",
-            candidate.first,
-            summary(&[publish])
-        );
-        assert_eq!(differences(publish), ["request value_changed $.id (unsettled)"]);
-        let reason = publish["reason"].as_str().unwrap();
-        assert!(reason.contains("its own request carried"), "{reason}");
-        assert!(!reason.contains("issued its own identifier"), "{reason}");
-        assert_eq!(verdict(&made(&report, "POST /things/*/publish")), "inconclusive");
+        assert_eq!(outcome(publish), "changed", "{form}: {}", summary(&[publish]));
+        assert_eq!(differences(publish), ["request value_changed $.id"], "{form}");
+        let step = publish["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+        let message = step["differences"][0]["message"].as_str().unwrap();
+        assert!(message.contains("the candidate was asked"), "{form}: {message}");
+        assert_eq!(verdict(&made(&report, "POST /things/*/publish")), "detected", "{form}");
     }
     // Without the regression, identical copies are unchanged; and where the two number
-    // independently the action's answer is not called a change.
+    // independently each answers with the thing it was addressed to, which is the thing this
+    // scenario created.
     for (b, c) in [(SAME, SAME), (SAME.text(), SAME.text()), (SAME.random(), SAME.random())] {
         let app = App::new(b, c);
         let report = execute(&generated(ACTIONS), &app).await;
         assert_eq!(outcome(named(&report, name)), "unchanged", "random {}, text {}", b.random, b.text);
     }
-    let app = App::new(SAME, SAME.first(500));
-    let report = execute(&generated(ACTIONS), &app).await;
-    assert_ne!(named(&report, name)["outcome"], "changed", "{}", summary(&[named(&report, name)]));
+    for (b, c) in [(SAME, SAME.first(500)), (SAME.words(), SAME.first(500).words())] {
+        let app = App::new(b, c);
+        let report = execute(&generated(ACTIONS), &app).await;
+        let publish = named(&report, name);
+        assert_eq!(outcome(publish), "unchanged", "words {}: {}", b.words, summary(&[publish]));
+        assert_eq!(publish["equivalence"], "verified", "words {}", b.words);
+    }
 }
 
 /// F01 — a key the caller chose is the caller's however each environment writes it. Both
@@ -2301,11 +2313,11 @@ async fn a_key_both_environments_derive_from_what_was_sent_is_compared_not_paire
     assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
     assert_eq!(valid["equivalence"], "verified");
     // That the scenario sent an `id` of its own says nothing about an `id` that comes back
-    // as neither environment was sent it: the action's answer holds the two created
-    // identifiers, and is not called a change.
+    // as neither environment was sent it: the action's answer is the thing it was addressed
+    // to, by the description, and holds the two created identifiers.
     let publish = named(&report, "POST /things/{id}/publish · valid request");
-    assert_eq!(outcome(publish), "inconclusive:identity_unresolved", "{}", summary(&[publish]));
-    assert_eq!(differences(publish), ["request value_changed $.id (unsettled)"]);
+    assert_eq!(outcome(publish), "unchanged", "{}", summary(&[publish]));
+    assert_eq!(publish["equivalence"], "verified");
 }
 
 // ───────────────────────────── F01: what a name alone does not say ─────────────────────────────
@@ -2518,69 +2530,91 @@ async fn an_identifier_that_names_one_thing_is_recognised_inside_a_text() {
 ///
 /// * both answer with the one they were sent: nothing was issued, and the answer is compared
 ///   as it is;
-/// * one does and the other does not, and the identifier is a word: a new row does not get
-///   by chance the word its request carried, so the other answers with another resource,
-///   which is a change;
-/// * one does and the other does not, and the identifier is a number: that is the resource
-///   the request named, or a new row whose number happens to match. It is neither called a
-///   create that each numbered for itself, nor a change.
+/// * one does and the other does not, and the description says the answer is the kind of
+///   resource the request named (the same named schema as the read of one): no new row of
+///   that kind has that identifier, so the other answers with another resource, which is a
+///   change;
+/// * one does and the other does not, and nothing says what the answer is: that is the
+///   resource the request named, or a new row whose identifier happens to match. It is
+///   neither called a create that each numbered for itself, nor a change.
+///
+/// What the identifier is (a number, a text, a random text) decides none of this.
 #[tokio::test]
 async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_create() {
     let name = "POST /publish · valid request";
-    // Identifiers that are words, random or not: a new row does not get the word its request
-    // carried by chance, so the baseline answers with the thing it was sent, and the
-    // candidate with another thing's. A change.
+    // The description says the action answers a thing, as the read of a thing does: the
+    // baseline answers with the thing it was sent, and the candidate with another thing's.
     for (b, c) in [
         (SAME.random(), SAME.random()),
         (SAME.text(), SAME.text()),
         (SAME.text(), SAME.first(500).text()),
+        (SAME.words(), SAME.first(500).words()),
+        (SAME, SAME),
+        (SAME, SAME.first(500)),
     ] {
         let app = App::new(b, c.bug(Bug::PublishAnswersAnotherRow));
         let report = execute(&generated(NAMED_ACTIONS), &app).await;
         let action = named(&report, name);
-        assert_eq!(outcome(action), "changed", "random {}: {}", b.random, summary(&[action]));
-        assert_eq!(differences(action), ["request value_changed $.id"]);
-        assert_eq!(verdict(&made(&report, "POST /publish")), "detected");
+        let form = format!("random {}, text {}, words {}, from {}", b.random, b.text, b.words, c.first);
+        assert_eq!(outcome(action), "changed", "{form}: {}", summary(&[action]));
+        assert_eq!(differences(action), ["request value_changed $.id"], "{form}");
+        assert_eq!(verdict(&made(&report, "POST /publish")), "detected", "{form}");
     }
     // Without the regression each answers with its own thing, which is the thing created.
-    let app = App::new(SAME.random(), SAME.random());
-    let report = execute(&generated(NAMED_ACTIONS), &app).await;
-    let action = named(&report, name);
-    assert_eq!(outcome(action), "unchanged", "{}", summary(&[action]));
-    assert_eq!(action["equivalence"], "verified");
-
-    // Numbers: the baseline answers with the number it was sent, the candidate with 1.
-    for candidate in [SAME, SAME.first(500)] {
-        let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
+    for (b, c) in [(SAME.random(), SAME.random()), (SAME, SAME.first(500))] {
+        let app = App::new(b, c);
         let report = execute(&generated(NAMED_ACTIONS), &app).await;
         let action = named(&report, name);
+        assert_eq!(outcome(action), "unchanged", "random {}: {}", b.random, summary(&[action]));
+        assert_eq!(action["equivalence"], "verified", "random {}", b.random);
+    }
+    let app = App::new(SAME, SAME);
+    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    assert_eq!(outcome(named(&report, name)), "unchanged");
+
+    // The same action where the description spells the answer's members out and names no
+    // schema: nothing says the answer is a thing. The baseline answers with the identifier
+    // it was sent and the candidate with another, and that is in doubt in every form.
+    let unnamed = NAMED_ACTIONS.replace(
+        r##"responses: { "201": { description: published, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }"##,
+        r##"responses: { "201": { description: published, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, name: { type: string }, state: { type: string } } } } } } }"##,
+    );
+    assert_ne!(unnamed, NAMED_ACTIONS);
+    for (b, c) in [
+        (SAME, SAME),
+        (SAME, SAME.first(500)),
+        (SAME.words(), SAME.first(500).words()),
+        (SAME.text(), SAME.first(500).text()),
+        (SAME.random(), SAME.random()),
+    ] {
+        let app = App::new(b, c.bug(Bug::PublishAnswersAnotherRow));
+        let report = execute(&generated(&unnamed), &app).await;
+        let action = named(&report, name);
+        let form = format!("random {}, text {}, words {}, from {}", b.random, b.text, b.words, c.first);
         assert_eq!(
             outcome(action),
             "inconclusive:identity_unresolved",
-            "candidate numbering from {}: {}",
-            candidate.first,
+            "{form}: {}",
             summary(&[action])
         );
-        assert_eq!(differences(action), ["request value_changed $.id (unsettled)"]);
+        assert_eq!(differences(action), ["request value_changed $.id (unsettled)"], "{form}");
         let reason = action["reason"].as_str().unwrap();
-        assert!(reason.contains("its own request carried"), "{reason}");
-        assert!(!reason.contains("issued its own identifier"), "{reason}");
+        assert!(reason.contains("its own request carried"), "{form}: {reason}");
+        assert!(!reason.contains("issued its own identifier"), "{form}: {reason}");
         let step = action["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
         let message = step["differences"][0]["message"].as_str().unwrap();
         assert!(
             message.contains("The baseline's is an identifier the request it comes from carried itself")
                 && message.contains("the candidate answers with another"),
-            "{message}"
+            "{form}: {message}"
         );
-        assert_eq!(verdict(&made(&report, "POST /publish")), "inconclusive");
+        assert_eq!(verdict(&made(&report, "POST /publish")), "inconclusive", "{form}");
     }
-    // Without the regression, identical copies are unchanged; and where the two number
-    // independently each answers with the number it was sent: not a create, not a change.
-    let app = App::new(SAME, SAME);
-    let report = execute(&generated(NAMED_ACTIONS), &app).await;
-    assert_eq!(outcome(named(&report, name)), "unchanged");
+    // Without the regression, where the two number independently each answers with the
+    // number it was sent, under a member nothing ties to the thing: not a create, not a
+    // change. Where they are texts, they are the thing.
     let app = App::new(SAME, SAME.first(500));
-    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    let report = execute(&generated(&unnamed), &app).await;
     let action = named(&report, name);
     assert_eq!(outcome(action), "inconclusive:identity_unresolved", "{}", summary(&[action]));
     assert_eq!(differences(action), ["request value_changed $.id (unsettled)"]);
@@ -2589,9 +2623,15 @@ async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_creat
         reason.contains("nothing ties") && !reason.contains("issued its own identifier"),
         "{reason}"
     );
+    let app = App::new(SAME.words(), SAME.first(500).words());
+    let report = execute(&generated(&unnamed), &app).await;
+    let action = named(&report, name);
+    assert_eq!(outcome(action), "unchanged", "{}", summary(&[action]));
+    assert_eq!(action["equivalence"], "verified");
 
-    // From a workflow: the thing is named in the query, and in a member of the body that is
-    // not called an identifier. What counts is that the scenario put its variable there.
+    // From a workflow, which has no description: the thing is named in the query, and in a
+    // member of the body that is not called an identifier. What counts is that the scenario
+    // put its variable there.
     for (step, same) in [
         (
             "request: { method: POST, path: /release, query: { thing_id: \"{{thing_id}}\" } }",
@@ -2610,29 +2650,24 @@ async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_creat
             "w.yaml",
         )
         .unwrap();
-        for candidate in [SAME, SAME.first(500)] {
-            let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
+        for (b, c) in [
+            (SAME, SAME),
+            (SAME, SAME.first(500)),
+            (SAME.words(), SAME.first(500).words()),
+            (SAME.random(), SAME.random()),
+        ] {
+            let form = format!("{same}, random {}, words {}, from {}", b.random, b.words, c.first);
+            let app = App::new(b, c.bug(Bug::PublishAnswersAnotherRow));
             let report = execute(&flow, &app).await;
             let only = &scenarios(&report)[0];
-            assert_eq!(
-                outcome(only),
-                "inconclusive:identity_unresolved",
-                "{same}, from {}: {}",
-                candidate.first,
-                summary(&[only])
-            );
-            assert_eq!(differences(only), ["act value_changed $.id (unsettled)"], "{same}");
-            assert!(only["reason"].as_str().unwrap().contains("its own request carried"), "{same}");
-            let app = App::new(SAME, candidate);
+            assert_eq!(outcome(only), "inconclusive:identity_unresolved", "{form}: {}", summary(&[only]));
+            assert_eq!(differences(only), ["act value_changed $.id (unsettled)"], "{form}");
+            assert!(only["reason"].as_str().unwrap().contains("its own request carried"), "{form}");
+            let app = App::new(b, c);
             let report = execute(&flow, &app).await;
             let only = &scenarios(&report)[0];
-            assert_eq!(outcome(only), "unchanged", "{same}, from {}: {}", candidate.first, summary(&[only]));
+            assert_eq!(outcome(only), "unchanged", "{form}: {}", summary(&[only]));
         }
-        let app = App::new(SAME.random(), SAME.random().bug(Bug::PublishAnswersAnotherRow));
-        let report = execute(&flow, &app).await;
-        let only = &scenarios(&report)[0];
-        assert_eq!(outcome(only), "changed", "{same}: {}", summary(&[only]));
-        assert_eq!(differences(only), ["act value_changed $.id"], "{same}");
     }
 }
 
@@ -2787,7 +2822,14 @@ async fn what_a_random_identifier_happens_to_hold_decides_nothing() {
         let mut first: Option<(Vec<String>, String)> = None;
         for baseline in draws {
             for candidate in draws {
-                let shape = |letters: &'static str| SAME.note().drawn(Drawn { prefix, letters, length });
+                let shape = |letters: &'static str| {
+                    SAME.note().drawn(Drawn {
+                        prefix,
+                        letters,
+                        length,
+                        spread: 0,
+                    })
+                };
                 let drawn = format!("`{prefix}` and {length} of `{baseline}` against `{candidate}`");
                 let app = App::new(shape(baseline), shape(candidate));
                 let mut lines = Vec::new();
@@ -2834,7 +2876,14 @@ async fn a_wrong_identifier_is_found_whatever_the_identifiers_happen_to_hold() {
     for (prefix, length, draws) in [("usr_", 14, [MIXED, SMALL, DIGITS]), ("", 8, [HEX, DIGITS, "abcdef"])] {
         for baseline in draws {
             for candidate in draws {
-                let shape = |letters: &'static str| SAME.note().drawn(Drawn { prefix, letters, length });
+                let shape = |letters: &'static str| {
+                    SAME.note().drawn(Drawn {
+                        prefix,
+                        letters,
+                        length,
+                        spread: 0,
+                    })
+                };
                 let drawn = format!("`{prefix}` and {length} of `{baseline}` against `{candidate}`");
                 // A comment by the user created before the one the request named.
                 let app = App::new(shape(baseline), shape(candidate).bug(Bug::CommentByAnotherUser));
@@ -2872,10 +2921,10 @@ async fn a_wrong_identifier_is_found_whatever_the_identifiers_happen_to_hold() {
     }
 }
 
-/// F01 — a short word made from a row's number (`k101`) names a resource only relative to a
-/// kind, as the number does: row 101 of users and row 101 of comments are the same word.
-/// Under a member nothing ties to the kind it is a reference or a coincidence, never a change
-/// and never the same thing; where the place is known it is the created resource.
+/// F01 — a short word made from a row's number (`k101`) is judged as a longer text is: under
+/// a member nothing ties to the kind it is the created resource, as each environment answers
+/// with the word it issued. Whether a text is short or long is nothing one draw of a
+/// generator has and the next has too, and decides nothing.
 ///
 /// And the same code is not a change where a new row's word happens to be a word its request
 /// carried, in one environment only. The comment counter stands one further in the candidate,
@@ -2883,7 +2932,7 @@ async fn a_wrong_identifier_is_found_whatever_the_identifiers_happen_to_hold() {
 /// baseline's is `k100`. Each environment issued its own, each is read back under its own, and
 /// the comment is by the same user in both.
 #[tokio::test]
-async fn a_short_word_is_relative_to_a_kind_as_a_number_is() {
+async fn a_short_word_is_judged_as_a_longer_text_is() {
     let app = App::new(SAME.words(), SAME.first(500).words());
     let report = execute(&generated(BLOG), &app).await;
     for scenario in scenarios(&report) {
@@ -2892,11 +2941,30 @@ async fn a_short_word_is_relative_to_a_kind_as_a_number_is() {
     for name in [
         "GET /users/{userId}/card · valid request",
         "GET /users/{userId}/badge · valid request",
+        "POST /comments · valid request",
+        "GET /comments/{commentId} · valid request",
     ] {
         let scenario = named(&report, name);
-        assert_eq!(outcome(scenario), "inconclusive:identity_unresolved", "{}", summary(&[scenario]));
-        assert!(scenario["reason"].as_str().unwrap().contains("nothing ties"), "{name}");
+        assert_eq!(outcome(scenario), "unchanged", "{}", summary(&[scenario]));
+        assert_eq!(scenario["equivalence"], "verified", "{name}");
     }
+    // A comment by another user than the one its request named is still found.
+    let app = App::new(SAME.words(), SAME.first(500).words().bug(Bug::CommentByAnotherUser));
+    for side in [Side::Baseline, Side::Candidate] {
+        app.answer(side, "POST", "/users", Some(&json!({"name": "earlier"})));
+    }
+    let report = execute(&generated(BLOG), &app).await;
+    for name in ["POST /comments · valid request", "GET /comments/{commentId} · valid request"] {
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "changed", "{}", summary(&[scenario]));
+        assert!(
+            differences(scenario).iter().any(|d| d.ends_with("value_changed $.written_by")),
+            "{:?}",
+            differences(scenario)
+        );
+    }
+    let app = App::new(SAME.words(), SAME.first(500).words());
+    let report = execute(&generated(BLOG), &app).await;
     let read = named(&report, "GET /users/{userId} · valid request");
     assert_eq!(outcome(read), "unchanged", "{}", summary(&[read]));
     assert_eq!(read["equivalence"], "verified");
@@ -3039,4 +3107,259 @@ async fn a_stated_pair_is_contradicted_from_the_baselines_side_as_well() {
     let report = execute_with(&stated, &calls, &app).await;
     let only = &scenarios(&report)[0];
     assert_eq!(outcome(only), "inconclusive:identity_unresolved", "{}", summary(&[only]));
+}
+
+// ───────────────────────────── what no draw decides ─────────────────────────────
+
+/// F01 — the same scenario, the same code and the same state give one outcome, however long
+/// the identifiers that were drawn happen to be. One generator issues texts of several
+/// lengths: a random number written in base 36 is five characters in one draw and six in the
+/// next, a counter written as text grows. Each environment draws its own, and each run draws
+/// again. Every scenario ends the same in every run, none is a change, and a reference under
+/// any member, a link and a sentence that quote the identifier are the created resource for a
+/// short draw as for a long one.
+#[tokio::test]
+async fn the_length_of_a_draw_decides_nothing() {
+    for (prefix, length, spread, letters) in [
+        ("", 7, 2, MIXED),
+        ("", 6, 1, "0123456789abcdefghijklmnopqrstuvwxyz"),
+        ("", 6, 3, DIGITS),
+        ("", 9, 6, MIXED),
+        ("u_", 6, 4, SMALL),
+    ] {
+        let mut first: Option<(Vec<String>, i64)> = None;
+        let mut lengths = std::collections::BTreeSet::new();
+        for run in 0..16 {
+            // Another run draws other identifiers.
+            let rows = 100 + run * 37;
+            let shape = SAME.note().first(rows).drawn(Drawn {
+                prefix,
+                letters,
+                length,
+                spread,
+            });
+            let drawn = format!("`{prefix}` and {} to {length} of `{letters}`, rows from {rows}", length - spread);
+            let app = App::new(shape, shape);
+            let mut lines = Vec::new();
+            for document in [BLOG, DESCRIPTION, NAMED_ACTIONS] {
+                let report = execute(&generated(document), &app).await;
+                for scenario in scenarios(&report) {
+                    assert_ne!(scenario["outcome"], "changed", "{drawn}: {}", summary(&[scenario]));
+                    lines.push(format!(
+                        "{} = {} {:?}",
+                        scenario["id"].as_str().unwrap(),
+                        outcome(scenario),
+                        differences(scenario)
+                    ));
+                    for step in scenario["steps"].as_array().unwrap() {
+                        for side in ["baseline", "candidate"] {
+                            if let Some(id) = step["extracted"][side].as_object().and_then(|taken| taken.values().next()) {
+                                lengths.insert(text_of(id).len());
+                            }
+                        }
+                    }
+                }
+                for name in [
+                    "POST /comments · valid request",
+                    "GET /comments/{commentId} · valid request",
+                    "GET /users/{userId}/card · valid request",
+                    "GET /users/{userId}/badge · valid request",
+                    "POST /things · valid request",
+                    "POST /publish · valid request",
+                ] {
+                    let Some(scenario) = scenarios(&report).iter().find(|s| s["name"] == name) else {
+                        continue;
+                    };
+                    assert_eq!(outcome(scenario), "unchanged", "{drawn}: {}", summary(&[scenario]));
+                    assert_eq!(scenario["equivalence"], "verified", "{drawn}: {name}");
+                }
+            }
+            match &first {
+                Some((expected, with)) => assert_eq!(expected, &lines, "{drawn}, and rows from {with}"),
+                None => first = Some((lines, rows)),
+            }
+        }
+        assert!(lengths.len() > 1, "the draws were of several lengths: {lengths:?}");
+    }
+}
+
+/// F71 — the same code is not a change where a new row's identifier happens to be one its
+/// request carried, in one environment only, whatever form the identifiers have: a number, a
+/// short word made from the row's number, the number written as a text of eight characters.
+/// Each table numbers its own rows, so row 101 of one kind and row 101 of another have the
+/// same identifier. A vote names a thing in its body, a post is created below a user in its
+/// address; neither can be read back. The candidate has issued one row more, so its new row
+/// is numbered like what its request named, and the baseline's is not.
+#[tokio::test]
+async fn a_new_row_named_like_what_its_request_carried_is_not_a_change_in_any_form() {
+    let id = |shape: Shape, n: i64| -> Value {
+        if shape.words {
+            json!(format!("k{n}"))
+        } else if shape.padded {
+            json!(format!("row_{n:04}"))
+        } else {
+            json!(n)
+        }
+    };
+    for (form, shape) in [("numbers", SAME), ("words", SAME.words()), ("padded", SAME.padded())] {
+        // In the body.
+        let only: Vec<Scenario> = generated(NAMED_ACTIONS)
+            .into_iter()
+            .filter(|s| s.name == "POST /votes · valid request")
+            .collect();
+        assert_eq!(only.len(), 1);
+        let app = App::new(shape, shape);
+        for side in [Side::Baseline, Side::Candidate] {
+            app.answer(side, "POST", "/things", Some(&json!({"name": "earlier"})));
+        }
+        app.answer(Side::Candidate, "POST", "/votes", Some(&json!({"thing_id": id(shape, 100)})));
+        let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+        let vote = named(&report, "POST /votes · valid request");
+        let step = vote["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+        assert_eq!(step["candidate"]["request"]["body"]["thing_id"], id(shape, 101), "{form}: {step}");
+        assert_eq!(step["baseline"]["response"]["body"]["id"], id(shape, 100), "{form}");
+        assert_eq!(step["candidate"]["response"]["body"]["id"], id(shape, 101), "{form}");
+        assert_eq!(outcome(vote), "inconclusive:identity_unresolved", "{form}: {}", summary(&[vote]));
+        assert_eq!(differences(vote), ["request value_changed $.id (unsettled)"], "{form}");
+        let reason = vote["reason"].as_str().unwrap();
+        assert!(reason.contains("happens to be the one that was sent"), "{form}: {reason}");
+
+        // In the address.
+        let only: Vec<Scenario> = generated(BLOG)
+            .into_iter()
+            .filter(|s| s.name == "POST /users/{userId}/posts · valid request")
+            .collect();
+        assert_eq!(only.len(), 1);
+        let app = App::new(shape, shape);
+        for side in [Side::Baseline, Side::Candidate] {
+            app.answer(side, "POST", "/users", Some(&json!({"name": "earlier"})));
+        }
+        let earlier = format!("/users/{}/posts", text_of(&id(shape, 100)));
+        app.answer(Side::Candidate, "POST", &earlier, Some(&json!({"title": "earlier"})));
+        let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+        let post = named(&report, "POST /users/{userId}/posts · valid request");
+        let step = post["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+        assert_eq!(step["baseline"]["response"]["body"]["id"], id(shape, 100), "{form}: {step}");
+        assert_eq!(step["candidate"]["response"]["body"]["id"], id(shape, 101), "{form}");
+        assert_eq!(outcome(post), "inconclusive:identity_unresolved", "{form}: {}", summary(&[post]));
+        assert_eq!(differences(post), ["request value_changed $.id (unsettled)"], "{form}");
+        let reason = post["reason"].as_str().unwrap();
+        assert!(reason.contains("happens to be the one that was sent"), "{form}: {reason}");
+
+        // The other way round: it is the baseline's new row that is numbered like what its
+        // request named.
+        let app = App::new(shape, shape);
+        for side in [Side::Baseline, Side::Candidate] {
+            app.answer(side, "POST", "/users", Some(&json!({"name": "earlier"})));
+        }
+        app.answer(Side::Baseline, "POST", &earlier, Some(&json!({"title": "earlier"})));
+        let report = execute(&only, &app).await;
+        let post = named(&report, "POST /users/{userId}/posts · valid request");
+        assert_eq!(outcome(post), "inconclusive:identity_unresolved", "{form}: {}", summary(&[post]));
+    }
+}
+
+fn another_code(answer: &mut Value) {
+    answer["code"] = json!("T0ca4d1d0-0000-4000-8000-00000000beef");
+}
+
+/// F01 — the same code on both sides, each environment with identifiers of its own. A thing
+/// carries a code that holds its identifier inside a longer word, with nothing between
+/// (`T<id>`). The two codes are one code but for the two identifiers: the created thing's
+/// identifier as a part of the code, or two codes that happen to differ by exactly that.
+/// That is neither a change nor the same thing, for a text identifier of any length, and
+/// another code is still a change.
+#[tokio::test]
+async fn an_identifier_inside_a_longer_word_is_not_a_change() {
+    let only: Vec<Scenario> = generated(DESCRIPTION)
+        .into_iter()
+        .filter(|s| s.name == "POST /things · valid request")
+        .collect();
+    let drawn = SAME.drawn(Drawn {
+        prefix: "",
+        letters: MIXED,
+        length: 7,
+        spread: 3,
+    });
+    for (form, b, c) in [
+        ("random", SAME.random(), SAME.random()),
+        ("text", SAME.text(), SAME.first(500).text()),
+        ("words", SAME.words(), SAME.first(500).words()),
+        ("padded", SAME.padded(), SAME.first(500).padded()),
+        ("drawn", drawn, drawn.first(137)),
+    ] {
+        let app = App::new(b.stamp(), c.stamp());
+        let report = execute(&only, &app).await;
+        let valid = named(&report, "POST /things · valid request");
+        assert_eq!(outcome(valid), "inconclusive:identity_unresolved", "{form}: {}", summary(&[valid]));
+        assert_eq!(
+            differences(valid),
+            [
+                "request value_changed $.code (unsettled)",
+                "read-back value_changed $.code (unsettled)"
+            ],
+            "{form}"
+        );
+        let reason = valid["reason"].as_str().unwrap();
+        assert!(reason.contains("$.code") && reason.contains("nothing ties"), "{form}: {reason}");
+
+        let app = App::faulted(b.stamp(), c.stamp(), ("POST /things", another_code));
+        let report = execute(&only, &app).await;
+        let valid = named(&report, "POST /things · valid request");
+        assert_eq!(outcome(valid), "changed", "{form}: {}", summary(&[valid]));
+        assert!(
+            differences(valid).contains(&"request value_changed $.code".to_string()),
+            "{form}: {:?}",
+            differences(valid)
+        );
+    }
+}
+
+fn customer_as_the_order(answer: &mut Value) {
+    answer["customer_id"] = answer["id"].clone();
+}
+
+/// F01 — an order answers with its customer under the member the request sent it in, and
+/// each environment is held to the customer it was sent, whatever else the value it answers
+/// with happens to be. Each table numbers its own rows, so in the baseline the order and its
+/// customer have the same identifier; the candidate answers with the order's own identifier
+/// where the customer belongs. The two values are then exactly the order's two identifiers,
+/// and it is still not the customer the candidate was sent: a change, for identifiers of
+/// every form.
+#[tokio::test]
+async fn an_answer_with_another_created_identifier_where_one_was_sent_is_a_change() {
+    for (form, b, c) in [
+        ("numbers", SAME, SAME.first(500).customers(700)),
+        ("words", SAME.words(), SAME.first(500).customers(700).words()),
+        ("padded", SAME.padded(), SAME.first(500).customers(700).padded()),
+    ] {
+        let name = "POST /orders · valid request";
+        let only: Vec<Scenario> = generated(ORDERS).into_iter().filter(|s| s.name == name).collect();
+        assert_eq!(only.len(), 1);
+        // Without the regression: each answers with the customer it was sent.
+        let app = App::new(b, c);
+        let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+        let scenario = named(&report, name);
+        let step = scenario["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+        assert_eq!(
+            step["baseline"]["response"]["body"]["id"], step["baseline"]["response"]["body"]["customer_id"],
+            "{form}: {step}"
+        );
+        assert_ne!(
+            step["candidate"]["response"]["body"]["id"],
+            step["candidate"]["response"]["body"]["customer_id"]
+        );
+        assert_eq!(outcome(scenario), "unchanged", "{form}: {}", summary(&[scenario]));
+        assert_eq!(scenario["equivalence"], "verified", "{form}");
+
+        let app = App::faulted(b, c, ("POST /orders", customer_as_the_order));
+        let report = execute(&only, &app).await;
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "changed", "{form}: {}", summary(&[scenario]));
+        assert!(
+            differences(scenario).contains(&"request value_changed $.customer_id".to_string()),
+            "{form}: {:?}",
+            differences(scenario)
+        );
+    }
 }
