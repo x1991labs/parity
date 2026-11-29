@@ -761,6 +761,8 @@ struct OperationPlan {
     candidates: Vec<Candidate>,
     /// The JSON schema of the operation's success response, when it declares one.
     response: Option<Value>,
+    /// Every response the operation declares, as the kind of answer to expect.
+    promise: crate::answer::Promise,
     /// `x-parity-chain: false` on the operation: send it exactly as described.
     unchained: bool,
     /// The operation's own `security`, or the document's, asks for credentials.
@@ -784,7 +786,7 @@ fn build_scenario(
     candidate: &Candidate,
     chain: Option<&Chain>,
     existing: Option<&str>,
-    promises_json: bool,
+    promise: &crate::answer::Promise,
 ) -> Scenario {
     // A request that deliberately breaks the very value a chain would supply keeps its own value.
     let varies = |what: &str| candidate.category != Variation::Valid && candidate.label.contains(what);
@@ -924,7 +926,7 @@ fn build_scenario(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json,
+        promise: promise.clone(),
     }];
     steps.extend(after);
     Scenario {
@@ -1034,7 +1036,7 @@ fn plain_step(id: &str, method: &str, path: &str) -> Step {
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json: false,
+        promise: crate::answer::Promise::default(),
     }
 }
 
@@ -1166,7 +1168,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json: false,
+        promise: crate::answer::Promise::default(),
     });
     if plan_at(plans, "DELETE", &format!("{collection}/{{{param}}}")).is_some() {
         out.teardown.insert(
@@ -1247,6 +1249,76 @@ fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
     let content = spec.deref(chosen).get("content")?.as_object()?;
     let (_, media) = content.iter().find(|(media, _)| is_json_media(media))?;
     media.get("schema").map(|schema| spec.schema(schema, 0))
+}
+
+/// What the description says the operation answers: every response it declares, with
+/// references followed, each as a kind of answer. A JSON media type is a promise of JSON
+/// with or without a schema or an example. A media range (`*/*`, `application/*`) is one only
+/// when its schema is that of an object or a list, which nothing but a document can be;
+/// otherwise it admits anything. A stream of documents (`application/x-ndjson`) is not one
+/// document. `x-parity-content-optional` marks a response converted from Swagger 2 that
+/// names no schema: its content, if it has any, is of the types `produces` lists.
+fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
+    use crate::answer::{essence, is_json_document, Origin, Promise, Promised, Statuses};
+    let mut answers = Vec::new();
+    for (code, response) in operation.get("responses").and_then(Value::as_object).into_iter().flatten() {
+        let statuses = match code.as_str() {
+            "default" => Statuses::Default,
+            class if class.len() == 3 && class[1..].eq_ignore_ascii_case("xx") => match class[..1].parse::<u16>() {
+                Ok(digit) => Statuses::Class(digit),
+                Err(_) => continue,
+            },
+            exact => match exact.parse::<u16>() {
+                Ok(status) => Statuses::Code(status),
+                Err(_) => continue,
+            },
+        };
+        let response = spec.deref(response);
+        let mut promised = Promised::new(statuses);
+        promised.may_be_empty = response.get("x-parity-content-optional").and_then(Value::as_bool) == Some(true);
+        for (media, body) in response.get("content").and_then(Value::as_object).into_iter().flatten() {
+            let kind = essence(media);
+            let schema = body.get("schema").map(|schema| spec.schema(schema, 0));
+            let structured = schema.as_ref().is_some_and(|schema| {
+                matches!(schema.get("type").and_then(Value::as_str), Some("object" | "array"))
+                    || schema.get("properties").is_some()
+                    || schema.get("items").is_some()
+            });
+            let range = kind == "*/*" || kind == "application/*";
+            if !(is_json_document(&kind) || (range && structured)) {
+                if !promised.other.contains(&kind) {
+                    promised.other.push(kind);
+                }
+                continue;
+            }
+            promised.json = true;
+            // The members one object must have. Alternatives (`oneOf`, `anyOf`) require
+            // nothing that every answer has.
+            let alternatives = body
+                .get("schema")
+                .map(|schema| spec.deref(schema))
+                .is_some_and(|schema| schema.get("oneOf").is_some() || schema.get("anyOf").is_some());
+            let object = schema.as_ref().filter(|schema| {
+                !alternatives && (schema.get("type").and_then(Value::as_str) == Some("object") || schema.get("properties").is_some())
+            });
+            for member in object
+                .and_then(|schema| schema.get("required"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !promised.required.iter().any(|known| known == member) {
+                    promised.required.push(member.to_string());
+                }
+            }
+        }
+        answers.push(promised);
+    }
+    Promise {
+        origin: if answers.is_empty() { Origin::Nothing } else { Origin::Description },
+        answers,
+    }
 }
 
 /// Whether a generated request is meant to work. Only what the description itself
@@ -1702,6 +1774,7 @@ pub fn generate(
                     tags,
                     candidates,
                     response: success_schema(&spec, operation),
+                    promise: promise(&spec, operation),
                     unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
                     secured: {
                         let asks = |v: Option<&Value>| {
@@ -1761,7 +1834,7 @@ pub fn generate(
                 candidate,
                 chain.as_ref(),
                 existing.as_deref(),
-                plan.response.is_some(),
+                &plan.promise,
             ));
             if let Some(last) = scenarios.last_mut() {
                 last.secured = plan.secured;

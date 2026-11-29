@@ -376,21 +376,28 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         style.line("");
     }
 
-    let unexercised: Vec<_> = report
-        .scenarios
-        .iter()
-        .filter(|s| s.matched == Some(parity_engine::report::Matched::UnexpectedError))
-        .collect();
+    let unexercised: Vec<_> = report.scenarios.iter().filter(|s| render::not_exercised(s)).collect();
     if !unexercised.is_empty() {
+        let redirects = unexercised
+            .iter()
+            .any(|s| s.matched == Some(parity_engine::report::Matched::Redirect));
+        let errors = unexercised
+            .iter()
+            .any(|s| s.matched == Some(parity_engine::report::Matched::UnexpectedError));
         style.line(&format!(
             "  {} {}",
             style.amber("!"),
             style.bold(&format!(
-                "{} matched only on an error response — not exercised",
+                "{} matched only on {} — not exercised",
                 if unexercised.len() == 1 {
                     "1 scenario".to_string()
                 } else {
                     format!("{} scenarios", unexercised.len())
+                },
+                match (errors, redirects) {
+                    (true, true) => "an error response or a redirect",
+                    (false, true) => "a redirect",
+                    _ => "an error response",
                 }
             ))
         ));

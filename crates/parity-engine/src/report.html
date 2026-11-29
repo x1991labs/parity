@@ -79,7 +79,7 @@ var meta=document.getElementById("meta");
 function rev(e){return e.url+(e.revision?" @ "+String(e.revision).slice(0,12):"")}
 var M=S.matched||{success:S.unchanged||0,expected_error:0,unexpected_error:0};
 var extra=[];
-if(M.expected_error||M.unexpected_error)extra.push(["unchanged",M.success+" on success, "+M.expected_error+" on expected errors, "+M.unexpected_error+" on unexpected errors (not exercised)"]);
+if(M.expected_error||M.unexpected_error||M.redirect||M.status_only)extra.push(["unchanged",M.success+" on success, "+M.expected_error+" on expected errors, "+M.unexpected_error+" on unexpected errors (not exercised)"+(M.redirect?", "+M.redirect+" on a redirect nothing declares (not exercised)":"")+(M.status_only?", "+M.status_only+" on a status alone":"")]);
 if(R.state&&R.state.status!=="not_needed")extra.push(["starting state",String(R.state.status).replace(/_/g," ")+(R.state.message?" — "+R.state.message:"")]);
 var N=S.normalized||{},eq=[];
 if(N.address)eq.push(N.address+" own addresses");if(N.created)eq.push(N.created+" identifiers created in the scenario");if(N.identity)eq.push(N.identity+" identifiers by stated mapping or declared key");
@@ -93,7 +93,7 @@ var filters=document.getElementById("filters");
 var list=document.getElementById("list"),main=document.getElementById("main"),wrap=document.getElementById("wrap");
 function visible(){var q=state.q.toLowerCase();return scenarios.filter(function(x){var s=x.s;if(state.f!=="all"&&s.outcome!==state.f)return false;if(!q)return true;return(s.name+" "+s.id+" "+(s.tags||[]).join(" ")).toLowerCase().indexOf(q)>=0})}
 function renderList(){list.textContent="";var v=visible();if(!v.length){list.appendChild(el("div","empty","No scenarios match."));return}
-  v.slice(0,2000).forEach(function(x){var s=x.s,b=el("button","row "+s.outcome);b.appendChild(el("span","dot"));b.appendChild(el("span","name",s.name));var n=count(s);b.appendChild(el("span","n",n?n:(s.outcome==="unchanged"?(s.matched==="unexpected_error"?"not exercised":s.matched==="expected_error"?"expected error":""):s.outcome)));b.title=s.name;if(state.sel===x.i)b.setAttribute("aria-current","true");b.onclick=function(){state.sel=x.i;renderList();renderDetail(s)};list.appendChild(b)});
+  v.slice(0,2000).forEach(function(x){var s=x.s,b=el("button","row "+s.outcome);b.appendChild(el("span","dot"));b.appendChild(el("span","name",s.name));var n=count(s);b.appendChild(el("span","n",n?n:(s.outcome==="unchanged"?(s.matched==="unexpected_error"||s.matched==="redirect"?"not exercised":s.matched==="status_only"?"status only":s.matched==="expected_error"?"expected error":""):s.outcome)));b.title=s.name;if(state.sel===x.i)b.setAttribute("aria-current","true");b.onclick=function(){state.sel=x.i;renderList();renderDetail(s)};list.appendChild(b)});
   if(v.length>2000)list.appendChild(el("div","empty","Showing the first 2000 of "+v.length+". Narrow the filter."))}
 function pathKey(parent,key,isIndex){if(isIndex)return parent+"["+key+"]";return/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)?parent+"."+key:parent+"['"+String(key).replace(/\\/g,"\\\\").replace(/'/g,"\\'")+"']"}
 function jsonLines(value,marks,pre){
@@ -121,6 +121,8 @@ function renderDetail(s){wrap.classList.add("detail-open");main.textContent="";
   var sub=el("div","sub");sub.appendChild(el("span","dot "+s.outcome));sub.appendChild(document.createTextNode(" "+s.outcome+" · "+s.source.kind+(s.source.file?" · "+s.source.file:"")+" · "+s.duration_ms+"ms"));
   if(s.mutating)sub.appendChild(el("span","tag","mutating"));if(s.state_verified===false)sub.appendChild(el("span","tag","state not read back"));(s.tags||[]).forEach(function(t){sub.appendChild(el("span","tag",t))});main.appendChild(sub);
   if(s.matched==="unexpected_error")main.appendChild(el("div","note","Both environments returned the same error, and nothing declared an error as expected. The responses match, but the behaviour behind the error was not exercised."));
+  if(s.matched==="redirect")main.appendChild(el("div","note","Both environments redirected to the same place, and nothing names a redirect as this operation's answer. Redirects are not followed, so the operation behind it was not exercised."));
+  if(s.matched==="status_only")main.appendChild(el("div","note","Both environments answered with the same status and there was nothing else to compare. This is not counted as a successful match."));
   if(s.noise_check==="not_run_mutating")main.appendChild(el("div","note","Not checked for nondeterminism: this scenario makes mutating requests."));
   if(s.noise_check==="failed")main.appendChild(el("div","note","The nondeterminism check could not be completed."));
   if(s.reason)main.appendChild(el("div","note",s.reason));

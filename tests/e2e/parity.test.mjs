@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, cpSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -232,11 +232,16 @@ test('an unreachable environment is an environment error, not a behavioural chan
   }
   assert.match(run.stdout, /infrastructure failure, not a\s+behavioural result/);
 
-  // Policy decides whether that fails the build — but a run that compared nothing never passes silently.
+  // Policy decides whether that fails the build — but a run that compared nothing never passes,
+  // whatever the policies are set to (F87): `inconclusive=ignore` is about scenarios, not about a
+  // run with nothing in it.
   const warned = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=warn'], { cwd: dir });
   assert.equal(warned.code, 4);
   const ignored = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=ignore', '--policy', 'inconclusive=ignore'], { cwd: dir });
-  assert.equal(ignored.code, 0);
+  assert.equal(ignored.code, 4);
+  assert.equal(readReport(dir).policy.verdict, 'fail');
+  assert.match(ignored.stdout, /✗ \d+ scenarios could not be executed/);
+  assert.match(ignored.stdout, /no scenario produced a comparison/);
 });
 
 test('timeouts are environment errors', async () => {
@@ -385,9 +390,20 @@ test('CI failure policies map to exit codes', async () => {
   assert.equal((await parity([...args, '--policy', 'unexpected_changes=warn'], { cwd: dir })).code, 0);
   assert.equal(readReport(dir).policy.verdict, 'pass');
   assert.ok(readReport(dir).policy.warnings.length > 0);
-  // Only the nondeterministic endpoint: inconclusive warns by default, fails on request.
+  // The nondeterministic endpoint beside a read that matches: inconclusive warns by default, is
+  // ignored on request, fails on request.
+  const mixed = [...args, '--filter', 'openapi:GET /health#valid', '--filter', 'request:admin-statistics'];
+  assert.equal((await parity([...mixed, '--policy', 'inconclusive=ignore'], { cwd: dir })).code, 0);
+  assert.deepEqual(readReport(dir).policy.warnings.filter((w) => /inconclusive/.test(w)), []);
+  assert.equal((await parity(mixed, { cwd: dir })).code, 0);
+  assert.ok(readReport(dir).policy.warnings.some((w) => /1 scenario was inconclusive/.test(w)));
+  assert.equal((await parity([...mixed, '--policy', 'inconclusive=fail'], { cwd: dir })).code, 4);
+  // The nondeterministic endpoint alone is a run that compared nothing. No policy makes that a
+  // pass (F87): it exited 0 under `inconclusive=ignore`, with a pass mark beside "Nothing was compared".
   const only = [...args, '--filter', 'openapi:GET /health#valid'];
-  assert.equal((await parity([...only, '--policy', 'inconclusive=ignore'], { cwd: dir })).code, 0);
+  const empty = await parity([...only, '--policy', 'inconclusive=ignore'], { cwd: dir });
+  assert.equal(empty.code, 4);
+  assert.match(empty.stdout, /✗ Nothing was compared/);
   assert.equal((await parity([...only, '--policy', 'inconclusive=fail'], { cwd: dir })).code, 4);
   assert.equal((await parity([...args, '--policy', 'nonsense=fail'], { cwd: dir })).code, 3);
 });
@@ -1066,4 +1082,155 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.equal((report.suggestions ?? []).length, 0, 'a refused proposal is not made again');
   assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
   assert.match((await run(['rules'])).stdout, /Refused \(1\)/);
+});
+
+// ───────────────────────────── what a run may call a pass ─────────────────────────────
+// Review findings F14, F16, F61, F78, F87, F89: the exit code and the headline of runs in which
+// nothing of substance was compared. Each server here answers on loopback only.
+
+/** A server that answers every request through `answer(req) -> [status, headers, body]`. */
+function answering(answer) {
+  return createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const [status, headers, body] = answer(req);
+      res.writeHead(status, headers);
+      res.end(body);
+    });
+  });
+}
+const SIGN_IN = '<!doctype html><title>Sign in</title><form method="post" action="/login"></form>';
+const things = (req) => {
+  const known = { '/things': [{ id: 1 }], '/things/1': { id: 1 }, '/health': { status: 'ok' } }[req.url];
+  return known ? [200, { 'content-type': 'application/json' }, JSON.stringify(known)] : [404, { 'content-type': 'application/json' }, '{"error":"no such route"}'];
+};
+const THINGS = 'requests:\n  - { name: things, path: /things }\n  - { name: one thing, path: /things/1 }\n  - { name: health, path: /health }\n';
+const project = (b, c, sources, files) => scratch({ ...files, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n${sources}` });
+const lastMarked = (stdout) => stdout.split('\n').filter((line) => /^\s*[✓✗] /.test(line)).pop()?.trim();
+
+// F14, F16
+test('a redirect or a sign-in page from both environments is not a pass, whatever the scenarios came from', async () => {
+  const wall = await serve(answering(() => [302, { location: '/login' }, '']));
+  const wall2 = await serve(answering(() => [302, { location: '/login' }, '']));
+  let dir = project(wall, wall2, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was verified: 3 scenarios matched only on a redirect');
+  assert.match(run.stdout, /3 scenarios matched only on a redirect — not exercised/);
+  assert.match(run.stdout, /unchanged: 0 on a successful response · 3 on a redirect nothing declares \(not exercised\)/);
+  let report = readReport(dir);
+  assert.deepEqual(report.summary.matched, { success: 0, expected_error: 0, unsettled_error: 0, unexpected_error: 0, redirect: 3 });
+  assert.ok(report.scenarios.every((s) => s.outcome === 'unchanged' && s.matched === 'redirect'));
+
+  // The same wall as a page with status 200, for a recording, cURL commands and a workflow.
+  const page = await serve(answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]));
+  const page2 = await serve(answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]));
+  const har = JSON.stringify({ log: { version: '1.2', entries: ['/things', '/things/1'].map((p) => ({ request: { method: 'GET', url: `http://api.example.test${p}`, headers: [] }, response: { status: 200, content: { mimeType: 'application/json', text: '{"ok":true}' } } })) } });
+  const sources = {
+    har: [{ 'session.har': har }, '  - har: ./session.har\n', /where the recording this request was imported from saw JSON/],
+    curl: [{ 'calls.sh': 'curl http://api.example.test/things\ncurl http://api.example.test/things/1\n' }, '  - curl: ./calls.sh\n', /it was sent asking for JSON/],
+    workflows: [{ 'flows/read.yaml': 'name: read\nsteps:\n  - request: GET /things\n  - request: GET /things/1\n' }, '  - workflows: ./flows\n', /it was sent asking for JSON/],
+  };
+  for (const [name, [files, source, said]] of Object.entries(sources)) {
+    dir = project(page, page2, source, {});
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    }
+    run = await parity(['compare'], { cwd: dir });
+    assert.equal(run.code, 4, `${name}: ${run.stdout}`);
+    assert.equal(lastMarked(run.stdout), '✗ Nothing was compared', name);
+    report = readReport(dir);
+    assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'not_the_operation'), name);
+    assert.match(report.scenarios[0].reason, said, name);
+    assert.ok(report.policy.warnings.some((w) => /web page/.test(w)), name);
+  }
+
+  // `parity import` writes what the recording saw as the kind of answer to expect, and nothing else of it.
+  dir = scratch({ 'session.har': har });
+  const imported = await parity(['import', 'session.har', '--stdout'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.stdout + imported.stderr);
+  assert.match(imported.stdout, /recorded:\n\s+status: 200\n\s+type: application\/json/);
+  assert.doesNotMatch(imported.stdout, /expect:/);
+});
+
+// F61, F87
+test('a run in which nothing matched on a successful response is not a pass under any policy', async () => {
+  const dead = () => answering(() => [404, { 'content-type': 'text/html' }, '<html><body><h1>404 Not Found</h1><hr>nginx</body></html>']);
+  const [b, c] = [await serve(dead()), await serve(dead())];
+  const spec = JSON.stringify({
+    openapi: '3.0.3',
+    info: { title: 't', version: '1' },
+    paths: { '/users': { get: { parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } }], responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', items: { type: 'object' } } } } } } } } },
+  });
+  const dir = project(b, c, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+  // Only requests built to be rejected: equal 404s are "the expected error" for each of them.
+  let run = await parity(['compare', '--tag', 'invalid_type'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.match(lastMarked(run.stdout), /^✗ Nothing was verified: \d+ scenarios? matched only on the errors they were built to provoke$/);
+  let report = readReport(dir);
+  assert.equal(report.summary.matched.success, 0);
+  assert.equal(report.summary.matched.expected_error, report.summary.total);
+  assert.ok(report.policy.violations.some((v) => /no scenario matched on a successful response/.test(v)));
+
+  // `inconclusive=ignore` does not make it a pass, with every scenario or with none.
+  for (const extra of [[], ['--tag', 'invalid_type'], ['--filter', 'nothing-is-called-this']]) {
+    run = await parity(['compare', ...extra, '--policy', 'inconclusive=ignore', '--policy', 'environment_errors=ignore'], { cwd: dir });
+    assert.equal(run.code, 4, `${extra.join(' ')}: ${run.stdout}`);
+    assert.equal(readReport(dir).policy.verdict, 'fail');
+    assert.doesNotMatch(run.stdout, /✓/, 'no pass mark on a run that verified nothing');
+  }
+
+  // What its author declared as the behaviour under test is what lets such a run pass, and the report records it.
+  const declared = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': 'requests:\n  - { name: gone, path: /users, expect: { status: 404 } }\n' });
+  run = await parity(['compare'], { cwd: declared });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(declared);
+  assert.equal(report.summary.declared, 1);
+  assert.deepEqual(report.scenarios[0].steps[0].expected_status, [404]);
+});
+
+// F78
+test('an environment that answers every request with the same "not found" is reported as misaddressed, not as changed behaviour', async () => {
+  const [b, c] = [await serve(answering(things)), await serve(answering(things))];
+  const dir = project(b, `${c}/v2`, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.doesNotMatch(run.stdout, /Behaviour changed/);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
+  assert.match(run.stdout, /the candidate environment answered all 3 requests, to 3 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong/);
+  const report = readReport(dir);
+  assert.equal(report.summary.changed, 0);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_answer_to_everything'));
+  assert.match(report.scenarios[0].reason, /Check `environments\.candidate\.url`/);
+  assert.equal(report.policy.verdict, 'fail');
+
+  // The right address again: a clean pass.
+  const right = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  const clean = await parity(['compare'], { cwd: right });
+  assert.equal(clean.code, 0, clean.stdout);
+  assert.equal(lastMarked(clean.stdout), '✓ No behavioural changes across 3 scenarios');
+});
+
+// F89
+test('baseline and candidate at one address are never a pass, and the report says why', async () => {
+  const one = await serve(answering(things));
+  const dir = project(one, one, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.match(run.stderr, /baseline and candidate are the same environment/);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
+  const report = readReport(dir);
+  assert.equal(report.policy.verdict, 'fail');
+  assert.match(report.policy.violations[0], /baseline and candidate are one environment: the same address/);
+  assert.equal(report.summary.unchanged, 0);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_environment'));
+  const markdown = (await parity(['report', '--format', 'markdown'], { cwd: dir })).stdout;
+  assert.match(markdown, /the same address/);
+
+  // One address reached as two environments (a header selects the version) is compared as two.
+  const two = scratch({ 'calls.yaml': THINGS, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${one}" }\n  candidate: { url: "${one}", headers: { X-Version: next } }\nsources:\n  - requests: ./calls.yaml\n` });
+  const compared = await parity(['compare'], { cwd: two });
+  assert.equal(compared.code, 0, compared.stdout + compared.stderr);
+  assert.doesNotMatch(compared.stderr, /same environment/);
 });

@@ -160,7 +160,7 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
             comparison: None,
             expect_status: None,
             assertions: Vec::new(),
-            promises_json: false,
+            promise: crate::answer::Promise::default(),
         }],
         teardown: Vec::new(),
         comparison: None,

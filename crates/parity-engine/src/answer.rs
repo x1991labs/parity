@@ -1,0 +1,697 @@
+//! What an answer is, measured against what its operation promises.
+//!
+//! One classification, applied to each environment's answer on its own. Everything that
+//! decides whether two equal answers are a success goes through it, whatever the scenario
+//! came from: a description, a recording, cURL commands, a collection, a file written by
+//! hand.
+//!
+//! Invariants:
+//!
+//! * An answer is a success only if it has the substance the operation promises. A status
+//!   below 400 is not that: a redirect, an empty body where content is promised, a web page
+//!   where an API answer is expected and an error document sent with status 200 are not
+//!   successes.
+//! * Only what a source knows is used: the responses a description declares, the kind of
+//!   answer a recording saw, the `Accept` header a request gives itself. No word in a body
+//!   and no name in an address is looked at.
+//! * The classification never decides whether two answers are equal. It is applied to
+//!   answers that already compared equal, and says what that equality is worth.
+
+use crate::diff::{Observed, ObservedBody};
+use serde_json::Value;
+
+/// Where what is known about an operation's answers comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    /// Nothing is known: a request written by hand, a cURL command, a collection.
+    #[default]
+    Nothing,
+    /// An API description declares the operation's responses.
+    Description,
+    /// A recording saw one answer to this request.
+    Recording,
+}
+
+/// The statuses one known answer covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Statuses {
+    /// One status code.
+    Code(u16),
+    /// A class of statuses, as `2XX` in a description: the hundreds digit.
+    Class(u16),
+    /// A description's `default`: whatever is not declared otherwise.
+    Default,
+}
+
+/// One answer a source knows the operation gives. Its kind, never its values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promised {
+    pub statuses: Statuses,
+    /// The answer is one JSON document.
+    pub json: bool,
+    /// The answer may also come without content, although JSON is named for it (a Swagger 2
+    /// response without a schema, under `produces`).
+    pub may_be_empty: bool,
+    /// Media types named for the answer that are not one JSON document, lower-cased and
+    /// without parameters. A range (`*/*`, `text/*`) is kept as written.
+    pub other: Vec<String>,
+    /// For a JSON object: the members its schema requires. Empty when it requires none, or
+    /// when the schema is not that of one object.
+    pub required: Vec<String>,
+}
+
+impl Promised {
+    pub fn new(statuses: Statuses) -> Promised {
+        Promised {
+            statuses,
+            json: false,
+            may_be_empty: false,
+            other: Vec::new(),
+            required: Vec::new(),
+        }
+    }
+
+    /// Nothing is named for the answer's content: it is an answer without content.
+    fn without_content(&self) -> bool {
+        !self.json && self.other.is_empty()
+    }
+
+    /// A media type that is not one JSON document is named for the answer, and `kind` is it.
+    fn names(&self, kind: &str) -> bool {
+        self.other.iter().any(|named| {
+            named == kind
+                || named == "*/*"
+                || named
+                    .strip_suffix("/*")
+                    .is_some_and(|family| kind.split('/').next() == Some(family))
+        })
+    }
+
+    /// A web page is among what is named for the answer.
+    fn names_a_page(&self) -> bool {
+        self.other.iter().any(|named| is_html(named) || named == "*/*" || named == "text/*")
+    }
+}
+
+/// What the source of a step knows about the answers its operation gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Promise {
+    pub origin: Origin,
+    pub answers: Vec<Promised>,
+}
+
+impl Promise {
+    /// What a recording saw: the status and the media type of the one answer it holds. Kept as
+    /// the kind of answer to expect, never as a value to compare.
+    pub fn recorded(status: Option<u16>, content_type: Option<&str>) -> Promise {
+        let mut answers = Vec::new();
+        let kind = content_type.map(essence).filter(|kind| !kind.is_empty());
+        match (status, kind) {
+            // A recorded redirect: the same redirect is the answer to expect.
+            (Some(status), _) if is_redirect(status) => answers.push(Promised::new(Statuses::Code(status))),
+            (Some(200..=299) | None, Some(kind)) => {
+                let mut promised = Promised::new(Statuses::Class(2));
+                if is_json_document(&kind) {
+                    promised.json = true;
+                } else {
+                    promised.other.push(kind);
+                }
+                answers.push(promised);
+            }
+            _ => {}
+        }
+        Promise {
+            origin: if answers.is_empty() { Origin::Nothing } else { Origin::Recording },
+            answers,
+        }
+    }
+
+    /// What is known for an answer with this status: the entry for the code itself, then for
+    /// its class, then `default`. A `default` beside declared successes describes the
+    /// failures, so it says nothing about a success that is not declared.
+    pub fn for_status(&self, status: u16) -> Option<&Promised> {
+        let find = |wanted: Statuses| self.answers.iter().find(|answer| answer.statuses == wanted);
+        find(Statuses::Code(status))
+            .or_else(|| find(Statuses::Class(status / 100)))
+            .or_else(|| {
+                if (200..300).contains(&status) && self.declares_a_success() {
+                    None
+                } else {
+                    find(Statuses::Default)
+                }
+            })
+    }
+
+    fn declares_a_success(&self) -> bool {
+        self.answers.iter().any(|answer| match answer.statuses {
+            Statuses::Code(code) => (200..300).contains(&code),
+            Statuses::Class(class) => class == 2,
+            Statuses::Default => false,
+        })
+    }
+
+    /// The status is named: by its code or by its class. `default` names nothing.
+    pub fn names(&self, status: u16) -> bool {
+        self.answers
+            .iter()
+            .any(|answer| answer.statuses == Statuses::Code(status) || answer.statuses == Statuses::Class(status / 100))
+    }
+
+    /// The answers the source gives for failures: a client or server error status, or
+    /// `default` beside a declared success.
+    fn failures(&self) -> impl Iterator<Item = &Promised> {
+        let beside_success = self.declares_a_success();
+        self.answers.iter().filter(move |answer| match answer.statuses {
+            Statuses::Code(code) => code >= 400,
+            Statuses::Class(class) => class >= 4,
+            Statuses::Default => beside_success,
+        })
+    }
+}
+
+/// What a request asked for, and what is known about the answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Asked<'a> {
+    pub method: &'a str,
+    /// The `Accept` header the scenario itself gives the request. `None` when it gives none
+    /// and the request went out with the `Accept: application/json` every request gets.
+    pub accept: Option<&'a str>,
+    pub promise: &'a Promise,
+    /// A header of the answer is compared (`comparison.headers`).
+    pub headers_compared: bool,
+}
+
+/// What one answer is. The order is from the most to the least of a success, and
+/// [`worse`] relies on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Answer {
+    /// The substance the operation promises; or, where nothing is known, content that is not
+    /// a web page sent in place of an API answer.
+    Substantive,
+    /// No content, where none is promised: 204 or 205 to a write or where the status is
+    /// named, a status the description names without content, a write answered without one.
+    NoContent,
+    /// Nothing but a status to compare: a `HEAD` request with no header compared, a read
+    /// answered without content where nothing says it has none, a write acknowledged without
+    /// the document promised for it, 304.
+    StatusOnly,
+    /// A redirect nothing names as the operation's answer.
+    Redirect,
+    /// A success status and no content, where content is promised.
+    Hollow,
+    /// A success status and content that is not the JSON document promised.
+    NotJson,
+    /// A success status and a web page, where an API answer is expected.
+    Page,
+    /// A success status and a document of the shape the description gives for failures, and
+    /// not of the shape it gives for this status.
+    ErrorDocument,
+    /// 401 or 403.
+    Refusal,
+    /// Another client error.
+    ClientError,
+    /// A server error.
+    ServerError,
+}
+
+impl Answer {
+    /// A success status whose content is not what the operation gives: the request did not
+    /// reach the operation.
+    pub fn not_the_operation(self) -> bool {
+        matches!(self, Answer::Hollow | Answer::NotJson | Answer::Page)
+    }
+}
+
+/// The lesser success of two answers.
+pub fn worse(one: Answer, other: Answer) -> Answer {
+    one.max(other)
+}
+
+/// On what an answer was measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// The description names JSON for the status that was answered.
+    Description,
+    /// The recording the request was imported from saw JSON.
+    Recording,
+    /// A description names the operation's answers, and none of them is this: the status is
+    /// not named, or is named without JSON.
+    Undescribed,
+    /// Nothing is known about the answer but the `Accept` header the request gives itself.
+    Accept,
+    /// Nothing is known. The request went out asking for JSON, as every request does that
+    /// names nothing else.
+    Nothing,
+}
+
+impl Basis {
+    /// JSON is promised by a source that knows the operation, not merely asked for.
+    pub fn promised(self) -> bool {
+        matches!(self, Basis::Description | Basis::Recording)
+    }
+}
+
+/// What an answer with this status is measured against.
+pub fn basis(asked: &Asked<'_>, status: u16) -> Basis {
+    match asked.promise.for_status(status) {
+        Some(promised) if promised.json => match asked.promise.origin {
+            Origin::Recording => Basis::Recording,
+            _ => Basis::Description,
+        },
+        _ if asked.promise.origin == Origin::Description => Basis::Undescribed,
+        _ if asked.accept.is_some() => Basis::Accept,
+        _ => Basis::Nothing,
+    }
+}
+
+fn is_redirect(status: u16) -> bool {
+    (300..400).contains(&status) && status != 304
+}
+
+/// A media type without its parameters, lower-cased.
+pub fn essence(media: &str) -> String {
+    media.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
+}
+
+/// One JSON document. A stream of documents (`application/x-ndjson`, `application/json-seq`)
+/// is not one.
+pub fn is_json_document(media: &str) -> bool {
+    let kind = essence(media);
+    kind.contains("json")
+        && !["ndjson", "jsonl", "json-seq", "jsonlines", "stream+json", "json-stream"]
+            .iter()
+            .any(|stream| kind.contains(stream))
+}
+
+fn is_html(media: &str) -> bool {
+    let kind = essence(media);
+    kind == "text/html" || kind == "application/xhtml+xml"
+}
+
+/// Whether an `Accept` header admits a web page.
+fn accepts_a_page(accept: &str) -> bool {
+    accept.split(',').any(|range| {
+        let refused = range.split(';').skip(1).any(|parameter| {
+            let parameter: String = parameter.chars().filter(|c| !c.is_whitespace()).collect();
+            matches!(parameter.to_ascii_lowercase().as_str(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000")
+        });
+        let kind = essence(range);
+        !refused && (is_html(&kind) || kind == "*/*" || kind == "text/*")
+    })
+}
+
+/// A web page: text sent as HTML, or text sent with no type or as plain text that opens as
+/// an HTML document does. JSON sent under an HTML type is JSON, not a page.
+pub fn is_page(observed: &Observed) -> bool {
+    let ObservedBody::Text(text) = &observed.body else {
+        return false;
+    };
+    let kind = observed.header("content-type").map(essence).unwrap_or_default();
+    if kind.contains("html") {
+        return true;
+    }
+    if !kind.is_empty() && kind != "text/plain" {
+        return false;
+    }
+    let opening: String = text
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .chars()
+        .take(14)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    opening.starts_with("<!doctype html") || opening.starts_with("<html")
+}
+
+/// Text that is one JSON document, whatever it was sent as. A guard some servers put before
+/// JSON so that it cannot be run as a script is not part of the document.
+fn parses_as_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    let document = [")]}',", ")]}'", "while(1);", "for(;;);"]
+        .iter()
+        .find_map(|guard| trimmed.strip_prefix(guard))
+        .unwrap_or(trimmed);
+    serde_json::from_str::<Value>(document).is_ok()
+}
+
+/// Structural evidence that a document is the description's failure and not its success:
+/// it has none of the members the answer for this status requires, and every member that an
+/// answer the description gives for failures requires. Nothing is concluded where either
+/// schema requires nothing.
+fn is_error_document(promise: &Promise, declared: &Promised, document: &Value) -> bool {
+    let Some(members) = document.as_object() else {
+        return false;
+    };
+    if declared.required.is_empty() || declared.required.iter().any(|member| members.contains_key(member)) {
+        return false;
+    }
+    promise
+        .failures()
+        .any(|failure| !failure.required.is_empty() && failure.required.iter().all(|member| members.contains_key(member)))
+}
+
+/// Classifies one answer.
+pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
+    let status = observed.status;
+    match status {
+        200..=299 => {}
+        // Not modified: the answer says the representation was not sent.
+        304 => return Answer::StatusOnly,
+        300..=399 => {
+            return if asked.promise.names(status) {
+                Answer::Substantive
+            } else {
+                Answer::Redirect
+            }
+        }
+        401 | 403 => return Answer::Refusal,
+        400..=499 => return Answer::ClientError,
+        500..=599 => return Answer::ServerError,
+        _ => return Answer::StatusOnly,
+    }
+    // A `HEAD` answer never has content, whatever is declared for it: what it promises is
+    // its headers.
+    if asked.method.eq_ignore_ascii_case("HEAD") {
+        return if asked.headers_compared {
+            Answer::NoContent
+        } else {
+            Answer::StatusOnly
+        };
+    }
+    let declared = asked.promise.for_status(status);
+    let write = !crate::scenario::is_safe_method(asked.method);
+    if matches!(observed.body, ObservedBody::Empty) {
+        if status == 204 || status == 205 {
+            // The status itself says there is no content. A read answered that way, where the
+            // source does not name the status, is not counted as a read of anything.
+            return if asked.promise.names(status) || write {
+                Answer::NoContent
+            } else {
+                Answer::StatusOnly
+            };
+        }
+        return match declared {
+            // A read is nothing but the document it returns: without it, nothing was read. A
+            // write was acknowledged by its status, and what is missing is its answer.
+            Some(promised) if promised.json && !promised.may_be_empty => {
+                if write {
+                    Answer::StatusOnly
+                } else {
+                    Answer::Hollow
+                }
+            }
+            Some(promised) if promised.json || promised.without_content() => Answer::NoContent,
+            _ if write => Answer::NoContent,
+            _ => Answer::StatusOnly,
+        };
+    }
+    if is_page(observed) {
+        let by_request = asked.accept.is_some_and(accepts_a_page);
+        let by_promise = declared.is_some_and(|promised| !promised.json && promised.names_a_page());
+        return if by_request || by_promise {
+            Answer::Substantive
+        } else {
+            Answer::Page
+        };
+    }
+    let Some(promised) = declared.filter(|promised| promised.json) else {
+        return Answer::Substantive;
+    };
+    let sent_as = observed.header("content-type").map(essence).unwrap_or_default();
+    match &observed.body {
+        ObservedBody::Json(document) if is_error_document(asked.promise, promised, document) => Answer::ErrorDocument,
+        ObservedBody::Json(_) => Answer::Substantive,
+        ObservedBody::Text(text) if parses_as_json(text) => Answer::Substantive,
+        // The description names another media type as well, and that is what was sent.
+        _ if promised.names(&sent_as) => Answer::Substantive,
+        _ => Answer::NotJson,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed(status: u16, content_type: Option<&str>, body: &[u8]) -> Observed {
+        let headers: Vec<(String, String)> = content_type
+            .into_iter()
+            .map(|kind| ("content-type".to_string(), kind.to_string()))
+            .collect();
+        let kind = content_type.unwrap_or_default().to_ascii_lowercase();
+        let body = if body.is_empty() {
+            ObservedBody::Empty
+        } else {
+            match std::str::from_utf8(body) {
+                Ok(text) => {
+                    let looks = kind.contains("json") || matches!(text.trim_start().as_bytes().first(), Some(b'{') | Some(b'['));
+                    match looks.then(|| serde_json::from_str::<Value>(text).ok()).flatten() {
+                        Some(document) => ObservedBody::Json(document),
+                        None => ObservedBody::Text(text.to_string()),
+                    }
+                }
+                Err(_) => ObservedBody::Binary(body.len(), "hash".to_string()),
+            }
+        };
+        Observed { status, headers, body }
+    }
+
+    fn json_at(statuses: Statuses) -> Promised {
+        Promised {
+            json: true,
+            ..Promised::new(statuses)
+        }
+    }
+
+    fn described(answers: Vec<Promised>) -> Promise {
+        Promise {
+            origin: Origin::Description,
+            answers,
+        }
+    }
+
+    const PAGE: &[u8] = b"<!doctype html><title>App</title><div id=app></div>";
+
+    /// The whole classification, one line per kind of answer: what was asked, what is known,
+    /// what came back, what it is.
+    #[test]
+    fn every_kind_of_answer_has_one_class() {
+        let nothing = Promise::default();
+        let json_200 = described(vec![json_at(Statuses::Code(200))]);
+        let json_2xx = described(vec![json_at(Statuses::Class(2))]);
+        let json_default_only = described(vec![json_at(Statuses::Default)]);
+        let no_content_204_beside_default = described(vec![Promised::new(Statuses::Code(204)), json_at(Statuses::Default)]);
+        let bodiless_200 = described(vec![Promised::new(Statuses::Code(200))]);
+        let bodiless_201_beside_json_200 = described(vec![Promised::new(Statuses::Code(201)), json_at(Statuses::Code(200))]);
+        let html_200 = described(vec![Promised {
+            other: vec!["text/html".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let json_and_html_200 = described(vec![Promised {
+            json: true,
+            other: vec!["text/html".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let json_and_csv_200 = described(vec![Promised {
+            json: true,
+            other: vec!["text/csv".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let anything_200 = described(vec![Promised {
+            other: vec!["*/*".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let stream_200 = described(vec![Promised {
+            other: vec!["application/x-ndjson".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let json_if_any_200 = described(vec![Promised {
+            json: true,
+            may_be_empty: true,
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let redirect_302 = described(vec![Promised::new(Statuses::Code(302))]);
+        let redirect_3xx = described(vec![Promised::new(Statuses::Class(3))]);
+        let shaped = described(vec![
+            Promised {
+                json: true,
+                required: vec!["id".to_string(), "name".to_string()],
+                ..Promised::new(Statuses::Code(200))
+            },
+            Promised {
+                json: true,
+                required: vec!["code".to_string(), "message".to_string()],
+                ..Promised::new(Statuses::Default)
+            },
+        ]);
+        let recorded_json = Promise::recorded(Some(200), Some("application/json; charset=utf-8"));
+        let recorded_page = Promise::recorded(Some(200), Some("text/html"));
+        let recorded_redirect = Promise::recorded(Some(302), None);
+
+        // (what the case is, method, own Accept, headers compared, what is known, status, content type, body, the class)
+        // One row a line: it is read as a table.
+        #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
+        let table: Vec<(&str, &str, Option<&str>, bool, &Promise, u16, Option<&str>, &[u8], Answer)> = vec![
+            // ── a substantive answer, as promised ──
+            ("a document where JSON is described", "GET", None, false, &json_200, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
+            ("an empty object is a document", "GET", None, false, &json_200, 200, Some("application/json"), b"{}", Answer::Substantive),
+            ("an empty list is a document", "GET", None, false, &json_200, 200, Some("application/json"), b"[]", Answer::Substantive),
+            ("null is a document", "GET", None, false, &json_200, 200, Some("application/json"), b"null", Answer::Substantive),
+            ("a number sent as plain text is a document", "GET", None, false, &json_200, 200, Some("text/plain"), b"42", Answer::Substantive),
+            ("a document behind a script guard", "GET", None, false, &json_200, 200, Some("application/json"), b")]}',\n{\"id\":1}", Answer::Substantive),
+            ("JSON sent under an HTML type is JSON", "GET", None, false, &json_200, 200, Some("text/html"), br#"{"id":1}"#, Answer::Substantive),
+            ("a document under a class of statuses", "POST", None, false, &json_2xx, 201, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
+            ("a document under `default`, nothing else declared", "GET", None, false, &json_default_only, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
+            ("CSV, where the description names CSV beside JSON", "GET", None, false, &json_and_csv_200, 200, Some("text/csv"), b"id\n1\n", Answer::Substantive),
+            ("a stream of documents is not held to be one", "GET", None, false, &stream_200, 200, Some("application/x-ndjson"), b"{\"id\":1}\n{\"id\":2}\n", Answer::Substantive),
+            ("a page, where the description names a page", "GET", None, false, &html_200, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the recording saw a page", "GET", None, false, &recorded_page, 200, Some("text/html; charset=utf-8"), PAGE, Answer::Substantive),
+            ("a page, where the request itself asks for one", "GET", Some("text/html"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the request itself asks for anything", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("text, where nothing is known", "GET", None, false, &nothing, 200, Some("text/plain"), b"pong", Answer::Substantive),
+            ("a document, where nothing is known", "GET", None, false, &nothing, 200, Some("application/json"), br#"{"ok":true}"#, Answer::Substantive),
+            ("bytes, where nothing is known", "GET", None, false, &nothing, 200, Some("application/pdf"), &[0xff, 0xfe, 0x00, 0x01], Answer::Substantive),
+            ("a redirect the description names", "GET", None, false, &redirect_302, 302, None, b"", Answer::Substantive),
+            ("a redirect in a class the description names", "GET", None, false, &redirect_3xx, 307, None, b"", Answer::Substantive),
+            ("a redirect the recording saw", "POST", None, false, &recorded_redirect, 302, None, b"", Answer::Substantive),
+            // ── no content, where none is promised ──
+            ("204 to a write", "DELETE", None, false, &json_200, 204, None, b"", Answer::NoContent),
+            ("204 where the description names it", "GET", None, false, &no_content_204_beside_default, 204, None, b"", Answer::NoContent),
+            ("205 to a write", "PUT", None, false, &nothing, 205, None, b"", Answer::NoContent),
+            ("an empty 200 the description names without content", "GET", None, false, &bodiless_200, 200, None, b"", Answer::NoContent),
+            ("an empty 201 to a write, nothing known", "POST", None, false, &nothing, 201, None, b"", Answer::NoContent),
+            ("an empty 201 the description names without content", "POST", None, false, &bodiless_201_beside_json_200, 201, None, b"", Answer::NoContent),
+            ("an empty answer where JSON is named and may be absent", "POST", None, false, &json_if_any_200, 200, Some("application/json"), b"", Answer::NoContent),
+            ("HEAD, with a header compared", "HEAD", None, true, &nothing, 200, Some("application/pdf"), b"", Answer::NoContent),
+            // ── nothing but a status to compare ──
+            ("HEAD, no header compared", "HEAD", None, false, &nothing, 200, Some("application/pdf"), b"", Answer::StatusOnly),
+            ("HEAD, though the description names the status without content", "HEAD", None, false, &bodiless_200, 200, None, b"", Answer::StatusOnly),
+            ("204 to a read, not named", "GET", None, false, &json_200, 204, None, b"", Answer::StatusOnly),
+            ("204 to a read, nothing known", "GET", None, false, &nothing, 204, None, b"", Answer::StatusOnly),
+            ("an empty 200 to a read, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), b"", Answer::StatusOnly),
+            ("an empty 200 to a read, a status the description does not name", "GET", None, false, &no_content_204_beside_default, 200, None, b"", Answer::StatusOnly),
+            ("an empty 201 to a write, where JSON is described for it", "POST", None, false, &json_2xx, 201, None, b"", Answer::StatusOnly),
+            ("304", "GET", None, false, &json_200, 304, None, b"", Answer::StatusOnly),
+            // ── a redirect nothing names ──
+            ("302 where 200 is described", "GET", None, false, &json_200, 302, None, b"", Answer::Redirect),
+            ("301 where nothing is known", "GET", None, false, &nothing, 301, Some("text/html"), b"<a href=\"/x/\">Moved</a>", Answer::Redirect),
+            ("302 under `default` alone is not named", "GET", None, false, &json_default_only, 302, None, b"", Answer::Redirect),
+            ("307 where the recording saw 200", "GET", None, false, &recorded_json, 307, None, b"", Answer::Redirect),
+            // ── a success status without the content promised ──
+            ("zero bytes sent as JSON, JSON described", "GET", None, false, &json_200, 200, Some("application/json"), b"", Answer::Hollow),
+            ("zero bytes sent as HTML, JSON described", "GET", None, false, &json_200, 200, Some("text/html; charset=UTF-8"), b"", Answer::Hollow),
+            ("zero bytes with no type, JSON described", "GET", None, false, &json_200, 200, None, b"", Answer::Hollow),
+            ("zero bytes, JSON described under a class of statuses", "GET", None, false, &json_2xx, 200, None, b"", Answer::Hollow),
+            ("zero bytes, JSON recorded", "GET", None, false, &recorded_json, 200, Some("application/json"), b"", Answer::Hollow),
+            ("a document cut off", "GET", None, false, &json_200, 200, Some("application/json"), br#"{"id":1,"na"#, Answer::NotJson),
+            ("words sent as JSON", "GET", None, false, &json_200, 200, Some("application/json"), b"Internal error", Answer::NotJson),
+            ("plain text, JSON described", "GET", None, false, &json_200, 200, Some("text/plain"), b"maintenance", Answer::NotJson),
+            ("bytes, JSON described", "GET", None, false, &json_200, 200, Some("application/octet-stream"), &[0xff, 0xfe, 0x00, 0x01], Answer::NotJson),
+            ("plain text, JSON recorded", "GET", None, false, &recorded_json, 200, Some("text/plain"), b"maintenance", Answer::NotJson),
+            ("text where JSON is named and may be absent", "GET", None, false, &json_if_any_200, 200, Some("text/plain"), b"maintenance", Answer::NotJson),
+            // ── a web page where an API answer is expected ──
+            ("a page, JSON described", "GET", None, false, &json_200, 200, Some("text/html; charset=utf-8"), PAGE, Answer::Page),
+            ("a page, JSON described beside a page", "GET", None, false, &json_and_html_200, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, JSON described under another success", "GET", None, false, &bodiless_201_beside_json_200, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the description names no content", "GET", None, false, &bodiless_200, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, a status the description does not name", "GET", None, false, &no_content_204_beside_default, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, JSON recorded", "GET", None, false, &recorded_json, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request itself asks for JSON", "GET", Some("application/json"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request refuses pages", "GET", Some("application/json, text/html;q=0"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page sent as XHTML", "GET", None, false, &nothing, 200, Some("application/xhtml+xml"), b"<html xmlns=\"http://www.w3.org/1999/xhtml\"></html>", Answer::Page),
+            ("a page sent with no type", "GET", None, false, &nothing, 200, None, PAGE, Answer::Page),
+            ("a page sent as plain text", "GET", None, false, &nothing, 200, Some("text/plain"), b"\n  <HTML><body>Sign in</body></HTML>", Answer::Page),
+            ("a page to a write", "POST", None, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            // ── the description's failure, sent with a success status ──
+            ("the failure's members and none of the success's", "GET", None, false, &shaped, 200, Some("application/json"), br#"{"code":404,"message":"no such user"}"#, Answer::ErrorDocument),
+            ("one member of the success is enough to leave it", "GET", None, false, &shaped, 200, Some("application/json"), br#"{"id":1,"code":0,"message":"ok"}"#, Answer::Substantive),
+            ("not every member of the failure", "GET", None, false, &shaped, 200, Some("application/json"), br#"{"message":"hello"}"#, Answer::Substantive),
+            ("a list is not judged by an object's members", "GET", None, false, &shaped, 200, Some("application/json"), b"[]", Answer::Substantive),
+            ("no schema requires anything: nothing is concluded", "GET", None, false, &json_200, 200, Some("application/json"), br#"{"error":"not found"}"#, Answer::Substantive),
+            // ── failures ──
+            ("401", "GET", None, false, &json_200, 401, Some("application/json"), br#"{"error":"who"}"#, Answer::Refusal),
+            ("403", "GET", None, false, &nothing, 403, None, b"", Answer::Refusal),
+            ("404", "GET", None, false, &json_200, 404, Some("text/html"), b"<html>Not Found</html>", Answer::ClientError),
+            ("422", "POST", None, false, &json_2xx, 422, Some("application/json"), br#"{"error":"invalid"}"#, Answer::ClientError),
+            ("500", "GET", None, false, &json_200, 500, Some("text/plain"), b"boom", Answer::ServerError),
+        ];
+        let mut wrong = Vec::new();
+        for (case, method, accept, headers_compared, promise, status, content_type, body, expected) in &table {
+            let asked = Asked {
+                method,
+                accept: *accept,
+                promise,
+                headers_compared: *headers_compared,
+            };
+            let got = classify(&asked, &observed(*status, *content_type, body));
+            if got != *expected {
+                wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // Every class is in the table.
+        for class in [
+            Answer::Substantive,
+            Answer::NoContent,
+            Answer::StatusOnly,
+            Answer::Redirect,
+            Answer::Hollow,
+            Answer::NotJson,
+            Answer::Page,
+            Answer::ErrorDocument,
+            Answer::Refusal,
+            Answer::ClientError,
+            Answer::ServerError,
+        ] {
+            assert!(table.iter().any(|row| row.8 == class), "{class:?} has no case");
+        }
+    }
+
+    #[test]
+    fn what_an_answer_is_measured_against_is_said() {
+        let nothing = Promise::default();
+        let described = described(vec![json_at(Statuses::Code(200)), Promised::new(Statuses::Code(201))]);
+        let recorded = Promise::recorded(Some(200), Some("application/json"));
+        let asked = |promise, accept| Asked {
+            method: "GET",
+            accept,
+            promise,
+            headers_compared: false,
+        };
+        assert_eq!(basis(&asked(&described, None), 200), Basis::Description);
+        // A status the description names without JSON promises none.
+        assert_eq!(basis(&asked(&described, None), 201), Basis::Undescribed);
+        assert_eq!(basis(&asked(&described, None), 202), Basis::Undescribed);
+        assert_eq!(basis(&asked(&recorded, None), 200), Basis::Recording);
+        assert_eq!(basis(&asked(&nothing, Some("application/json")), 200), Basis::Accept);
+        assert_eq!(basis(&asked(&nothing, None), 200), Basis::Nothing);
+        assert!(Basis::Description.promised() && Basis::Recording.promised());
+        assert!(!Basis::Accept.promised() && !Basis::Nothing.promised() && !Basis::Undescribed.promised());
+    }
+
+    #[test]
+    fn a_recording_is_kept_as_a_kind_of_answer() {
+        assert_eq!(Promise::recorded(None, None), Promise::default());
+        // A recorded failure is not an answer to expect.
+        assert_eq!(Promise::recorded(Some(404), Some("application/json")), Promise::default());
+        let json = Promise::recorded(Some(201), Some("Application/JSON; charset=utf-8"));
+        assert_eq!(json.origin, Origin::Recording);
+        assert!(
+            json.for_status(200).is_some_and(|answer| answer.json),
+            "a recorded success stands for its class"
+        );
+        assert!(json.for_status(404).is_none());
+        let stream = Promise::recorded(Some(200), Some("application/x-ndjson"));
+        assert!(stream.for_status(200).is_some_and(|answer| !answer.json));
+    }
+
+    #[test]
+    fn the_worse_of_two_answers_decides() {
+        assert_eq!(worse(Answer::Substantive, Answer::NoContent), Answer::NoContent);
+        assert_eq!(worse(Answer::Redirect, Answer::Substantive), Answer::Redirect);
+        assert_eq!(worse(Answer::Page, Answer::StatusOnly), Answer::Page);
+        assert!(Answer::Page.not_the_operation() && Answer::Hollow.not_the_operation() && Answer::NotJson.not_the_operation());
+        assert!(!Answer::Redirect.not_the_operation() && !Answer::ErrorDocument.not_the_operation());
+    }
+}
