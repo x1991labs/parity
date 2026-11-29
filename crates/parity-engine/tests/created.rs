@@ -1667,6 +1667,59 @@ async fn another_resources_identifier_inside_the_answer_is_not_the_created_one()
     assert!(reason.contains("nothing ties"), "{reason}");
 }
 
+fn the_baselines_number(answer: &mut Value) {
+    answer["id"] = json!(3);
+}
+
+/// F01 — an environment is held to the identifier it issued also where the wrong identifier
+/// it answers with happens to be the other environment's. Things are numbered from 3 and
+/// from 4; the candidate is asked for the thing it created, 4, and answers it under 3. The
+/// two answers then hold the same number, and that is not agreement: the baseline answered
+/// with the identifier it was asked for and the candidate did not.
+#[tokio::test]
+async fn two_answers_that_agree_where_each_was_to_give_its_own_identifier_are_a_change() {
+    let only: Vec<Scenario> = generated(DESCRIPTION)
+        .into_iter()
+        .filter(|s| s.name == "POST /things · valid request")
+        .collect();
+    let app = App::faulted(SAME.first(3), SAME.first(4), ("GET /things/4", the_baselines_number));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_thing_id"], 3);
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["created_thing_id"], 4);
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+    assert_eq!(differences(valid), ["read-back value_changed $.id"]);
+    let message = valid["steps"][1]["differences"][0]["message"].as_str().unwrap();
+    assert!(message.contains("the candidate was asked"), "{message}");
+
+    // The same where the identifier comes back under the member the scenario sent it in:
+    // customers are numbered from 4 and from 5, one exists already in each, and the candidate
+    // attaches the order to that earlier customer, whose number is the one the baseline was
+    // sent. Both answers say `customer_id: 5`; only the baseline was sent 5.
+    let app = App::new(SAME.customers(4), SAME.customers(5).bug(Bug::OrderOfAnotherCustomer));
+    for side in [Side::Baseline, Side::Candidate] {
+        app.answer(side, "POST", "/customers", Some(&json!({"name": "earlier"})));
+    }
+    let scenarios: Vec<Scenario> = generated(ORDERS)
+        .into_iter()
+        .filter(|s| s.name == "POST /orders · valid request")
+        .collect();
+    let report = execute(&scenarios, &app).await;
+    let valid = named(&report, "POST /orders · valid request");
+    assert_eq!(
+        valid["steps"][0]["extracted"]["baseline"]["customer_id"], 5,
+        "{}",
+        valid["steps"][0]
+    );
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["customer_id"], 6);
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+    assert!(
+        differences(valid).contains(&"request value_changed $.customer_id".to_string()),
+        "{:?}",
+        differences(valid)
+    );
+}
+
 /// F71 — identity the user stated is decision D1's third class, and an automatic reading of a
 /// lone `201 Created` does not come before it. A single request creates a receipt; the user
 /// has stated which two identifiers are the same receipt. The stated pair settles it, and a
