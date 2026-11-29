@@ -998,7 +998,7 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.match(shown.stdout, /compares\s+Both sides must have an RFC 3339 timestamp \(`2026-11-28T23:22:26Z`\) here, written the same way on both sides/);
   // F23: the evidence is what was observed. This time was recorded before the run, and the
   // baseline, asked again at once and more than a second later, gave the same value.
-  assert.match(shown.stdout, /evidence\s+One pair of times written the same way at this location in this run, no more than a minute apart\. For the pair, neither value was taken during this run/);
+  assert.match(shown.stdout, /evidence\s+One pair of times written the same way at this location in this run, no more than a minute apart\. For the pair, at least one value lies outside this run on the clock of the server that gave it/);
   assert.match(shown.stdout, /Asked again, at once and more than a second later, the baseline gave the same value for the pair/);
   assert.doesNotMatch(shown.stdout, /every time it is asked|not the time of the request/);
   assert.match(shown.stdout, /could hide\s+A time that is wrong by less than the allowance/);
@@ -1071,4 +1071,90 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.equal((report.suggestions ?? []).length, 0, 'a refused proposal is not made again');
   assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
   assert.match((await run(['rules'])).stdout, /Refused \(1\)/);
+});
+
+// ───────────────────────────── the review of 29 November: times, and asking again ─────────────────────────────
+
+/** Scenarios whose outcome is not the same in every run, as the evaluation counts them (H4). */
+function unstable(runs) {
+  const variants = {};
+  for (const run of runs) for (const s of run.scenarios) (variants[s.id] ??= new Set()).add(`${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`);
+  return Object.entries(variants)
+    .filter(([, set]) => [...set].filter((o) => o !== 'inconclusive:nondeterministic').length > 1)
+    .map(([id, set]) => `${id}: ${[...set].join(' | ')}`);
+}
+
+// F02: the example, configured by `parity init` (so without the hand-written ignores of its own
+// parity.yaml), stamps `created_at` from its clock on every write. Whether the two copies stamp
+// the same millisecond used to decide the outcome, and which rules were proposed, run by run.
+test('F02: identical runs of the example as init configures it have the same outcomes and the same proposals', async () => {
+  const dir = scratch({ 'openapi.yaml': readFileSync(path.join(EXAMPLE, 'openapi.yaml'), 'utf8') });
+  const env = { SHOP_ADMIN_TOKEN: 'demo-admin-token' };
+  const once = async () => {
+    // Fresh copies of the same version each time: nothing is left over from the run before.
+    const [b, c] = [await shop({ variant: 'baseline' }), await shop({ variant: 'baseline' })];
+    const run = await parity(['compare', '--quiet', '--baseline', b.url, '--candidate', c.url], { cwd: dir, env });
+    assert.ok([0, 4].includes(run.code), run.stdout + run.stderr);
+    return readReport(dir);
+  };
+  const first = await shop({ variant: 'baseline' });
+  const init = await parity(['init', '--baseline', first.url, '--candidate', first.url, '--bearer-env', 'SHOP_ADMIN_TOKEN'], { cwd: dir, env });
+  assert.equal(init.code, 0, init.stdout + init.stderr);
+
+  const before = [];
+  for (let i = 0; i < 5; i++) before.push(await once());
+  assert.deepEqual(unstable(before), []);
+  const proposed = before.map((r) => r.suggestions.map((s) => `${s.rule.kind} ${s.rule.operation} ${s.rule.path}`));
+  for (const each of proposed) assert.deepEqual(each, proposed[0]);
+  assert.ok(proposed[0].length >= 4 && proposed[0].every((p) => p.startsWith('clock ') && p.endsWith('$.created_at')), JSON.stringify(proposed[0]));
+  // Every step that shows the time gets its own rule in the same run, so one pass accepts them all.
+  const accept = await parity(['rules', 'accept', ...before[0].suggestions.map((s) => s.rule.id)], { cwd: dir, env });
+  assert.equal(accept.code, 0, accept.stdout + accept.stderr);
+
+  const after = [];
+  for (let i = 0; i < 4; i++) after.push(await once());
+  assert.deepEqual(unstable(after), []);
+  for (const report of after) {
+    assert.deepEqual(report.suggestions ?? [], [], 'nothing is left to propose');
+    assert.ok(report.rules.every((r) => r.applied >= 1), JSON.stringify(report.rules));
+    assert.equal(report.summary.changed, 0);
+  }
+});
+
+// F17: with a key declared, a list of paired resources used to be "inconclusive: the baseline
+// varies" whatever it held, so a regression in it beside a matching scenario exited 0.
+test('F17: a regression in a list of paired resources is a change, and the run exits 1', async () => {
+  const users = (candidate, role) => [
+    { id: candidate ? '9f8e7d6c-2222-4a6b-9c1d-0000000000a1' : '0b0e7c1f-1111-4a6b-9c1d-000000000001', email: 'ada@example.test', role: 'admin' },
+    { id: candidate ? '9f8e7d6c-2222-4a6b-9c1d-0000000000a2' : '0b0e7c1f-1111-4a6b-9c1d-000000000002', email: 'bob@example.test', role },
+    { id: candidate ? '9f8e7d6c-2222-4a6b-9c1d-0000000000a3' : '0b0e7c1f-1111-4a6b-9c1d-000000000003', email: 'cy@example.test', role: 'viewer' },
+  ];
+  const bodies = [];
+  const api = (candidate, role) => createServer((req, res) => {
+    const body = JSON.stringify(req.url === '/users' ? users(candidate, role) : { status: 'ok' });
+    if (!candidate && req.url === '/users') bodies.push(body);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(body);
+  });
+  const b = await serve(api(false, 'editor'));
+  const same = await serve(api(true, 'editor'));
+  const regressed = await serve(api(true, 'viewer'));
+  const dir = scratch({ 'calls.sh': `curl ${b}/users\ncurl ${b}/health\n` });
+  const config = (candidate) => `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${candidate}" }\nsources:\n  - curl: ./calls.sh\nidentity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n`;
+
+  writeFileSync(path.join(dir, 'parity.yaml'), config(same));
+  const equal = await parity(['compare'], { cwd: dir });
+  assert.equal(equal.code, 0, equal.stdout + equal.stderr);
+  let report = readReport(dir);
+  assert.deepEqual(report.scenarios.map((s) => [s.outcome, s.equivalence]).sort(), [['unchanged', 'observed'], ['unchanged', 'verified']]);
+
+  writeFileSync(path.join(dir, 'parity.yaml'), config(regressed));
+  const bad = await parity(['compare'], { cwd: dir });
+  assert.equal(bad.code, 1, bad.stdout + bad.stderr);
+  report = readReport(dir);
+  const list = report.scenarios.find((s) => s.steps.some((step) => step.differences.length > 0));
+  assert.equal(list.outcome, 'changed');
+  assert.deepEqual(diffs(list).map((d) => [d.path, d.baseline, d.candidate, Boolean(d.nondeterministic)]), [['$[1].role', 'editor', 'viewer', false]]);
+  assert.doesNotMatch(JSON.stringify(report), /varies between two baseline runs|differently from one moment to the next/);
+  assert.equal(new Set(bodies).size, 1, 'the baseline served one body throughout');
 });

@@ -659,6 +659,7 @@ fn nested(record: Value) -> Value {
 /// to be hidden is a number that is a time, moved by one.
 #[tokio::test]
 async fn f03_no_fault_at_or_beside_a_time_is_hidden_by_what_is_proposed() {
+    let tasks = tokio::task::LocalSet::new();
     let mut cases = Vec::new();
     for form in TEXT_FORMS.into_iter().chain(NUMBER_FORMS) {
         for (container, wrap, prefix) in [
@@ -666,14 +667,20 @@ async fn f03_no_fault_at_or_beside_a_time_is_hidden_by_what_is_proposed() {
             ("list", listed, "$.items[*]"),
             ("nested list", nested, "$.groups[*].items[*]"),
         ] {
-            cases.push(no_fault_is_hidden(form, container, wrap, prefix));
+            cases.push(tasks.spawn_local(no_fault_is_hidden(form, container, wrap, prefix)));
         }
     }
-    // Side by side: each waits on its own to look a second time.
-    futures::future::join_all(cases).await;
+    // Side by side, each as a task of its own: each waits on its own to look a second time.
+    tasks
+        .run_until(async {
+            for case in cases {
+                case.await.unwrap();
+            }
+        })
+        .await;
 }
 
-async fn no_fault_is_hidden(form: Form, container: &str, wrap: fn(Value) -> Value, prefix: &str) {
+async fn no_fault_is_hidden(form: Form, container: &'static str, wrap: fn(Value) -> Value, prefix: &'static str) {
     {
         {
             let first = compare(&config(""), &read("/thing"), &copies(form, wrap, None)).await;
@@ -723,19 +730,22 @@ async fn no_fault_is_hidden(form: Form, container: &str, wrap: fn(Value) -> Valu
             } else {
                 assert_eq!(verdicts(&settled), ["unchanged"], "{form:?} {container}");
             }
-            for member in ["count", "created_at", "flag", "name", "updated_at"] {
-                for kind in ["value_change", "null_field", "type_change", "drop_field"] {
-                    let api = copies(form, wrap, Some((member, kind)));
-                    let report = compare(&cfg, &read("/thing"), &api).await;
-                    let outcome = report.scenarios[0].outcome;
-                    assert_ne!(outcome, Outcome::Unchanged, "{form:?} {container}: {kind} at {member} is hidden");
-                    // Everything but a number that is a time moved by one is a plain change.
-                    let moved_time = form.is_number() && kind == "value_change" && member.ends_with("_at");
-                    if !moved_time {
-                        assert_eq!(outcome, Outcome::Changed, "{form:?} {container}: {kind} at {member}");
-                    }
+            let cfg = &cfg;
+            let faults = ["count", "created_at", "flag", "name", "updated_at"]
+                .into_iter()
+                .flat_map(|member| ["value_change", "null_field", "type_change", "drop_field"].map(|kind| (member, kind)));
+            futures::future::join_all(faults.map(|(member, kind)| async move {
+                let api = copies(form, wrap, Some((member, kind)));
+                let report = compare(cfg, &read("/thing"), &api).await;
+                let outcome = report.scenarios[0].outcome;
+                assert_ne!(outcome, Outcome::Unchanged, "{form:?} {container}: {kind} at {member} is hidden");
+                // Everything but a number that is a time moved by one is a plain change.
+                let moved_time = form.is_number() && kind == "value_change" && member.ends_with("_at");
+                if !moved_time {
+                    assert_eq!(outcome, Outcome::Changed, "{form:?} {container}: {kind} at {member}");
                 }
-            }
+            }))
+            .await;
         }
     }
 }
@@ -877,7 +887,8 @@ async fn written_another_way(baseline: &'static str, later: &'static str, respel
             ["unchanged"],
             "{baseline}"
         );
-        for other in respelt {
+        let (cfg, serve) = (&cfg, &serve);
+        futures::future::join_all(respelt.into_iter().map(|other| async move {
             let default = compare(&config(""), &read("/thing"), &serve(other)).await;
             assert_eq!(verdicts(&default), ["changed"], "{baseline:?} → {other:?} by default");
             assert!(
@@ -885,7 +896,7 @@ async fn written_another_way(baseline: &'static str, later: &'static str, respel
                 "{baseline:?} → {other:?}: {:?}",
                 proposals(&default)
             );
-            let ruled = compare(&cfg, &read("/thing"), &serve(other)).await;
+            let ruled = compare(cfg, &read("/thing"), &serve(other)).await;
             assert_eq!(verdicts(&ruled), ["changed"], "{baseline:?} → {other:?} under the rule");
             // `normalize: [clock]` is held to the same.
             let normalised = compare(
@@ -899,7 +910,8 @@ async fn written_another_way(baseline: &'static str, later: &'static str, respel
                 ["changed"],
                 "{baseline:?} → {other:?} under normalize: [clock]"
             );
-        }
+        }))
+        .await;
     }
 }
 
@@ -1083,7 +1095,10 @@ async fn f23_a_read_that_was_not_asked_again_says_why() {
         "{text}"
     );
     assert!(!text.contains("gave the same value"), "{text}");
-    assert!(text.contains("neither value was taken during this run"), "{text}");
+    assert!(
+        text.contains("at least one value lies outside this run on the clock of the server that gave it"),
+        "{text}"
+    );
 
     // The baseline answers once and then refuses.
     let failing = Arc::new(Failing { inner: stored() });
@@ -1205,7 +1220,10 @@ async fn f23_evidence_covers_every_difference_under_the_rule_in_any_order() {
         text.contains("For 1 of 2 pairs, each value lies between the start of this run and its own answer"),
         "{text}"
     );
-    assert!(text.contains("For 1 of 2 pairs, neither value was taken during this run"), "{text}");
+    assert!(
+        text.contains("For 1 of 2 pairs, at least one value lies outside this run"),
+        "{text}"
+    );
     assert!(text.contains("the baseline gave another value for 1 of 2 pairs"), "{text}");
     assert!(text.contains("the baseline gave the same value for 1 of 2 pairs"), "{text}");
 }

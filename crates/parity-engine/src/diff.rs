@@ -869,7 +869,7 @@ impl Walker<'_> {
                         )
                     } else {
                         format!(
-                            "`{}` holds two timestamps {} apart ({} / {}), neither taken during this run. Two environments that each recorded the same event with their own clocks look like this, and so does a timestamp that is slightly wrong.",
+                            "`{}` holds two timestamps {} apart ({} / {}). Two environments that each recorded the same event with their own clocks look like this, and so does a timestamp that is slightly wrong.",
                             render(path),
                             gap_text(seconds),
                             quote(x),
@@ -987,7 +987,7 @@ impl Walker<'_> {
                 )
             } else {
                 format!(
-                    "`{}` holds two times {} apart ({x} / {y}, counted since 1970), neither taken during this run. Two environments that each recorded the same event with their own clocks look like this, and so does a time that is slightly wrong.{}",
+                    "`{}` holds two times {} apart ({x} / {y}, counted since 1970). Two environments that each recorded the same event with their own clocks look like this, and so does a time that is slightly wrong.{}",
                     render(path),
                     gap_text(seconds),
                     self.by_hand(path, b)
@@ -2171,7 +2171,7 @@ fn gap_text(seconds: f64) -> String {
 ///
 /// What the header cannot say is a fraction of a second, so a time recorded up to about one
 /// second (and the grain of the time itself) before the run began cannot be told from one
-/// taken just after, and counts as inside.
+/// taken just after, and counts as inside. So does a time up to two seconds after the header's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunSpan {
     /// The earliest the run can have begun, on this server's clock.
@@ -2204,11 +2204,13 @@ impl RunSpan {
                 engine: None,
             };
         };
-        // The header was written while the request was out: the server's clock then showed
-        // `date` to `date + 1 s`. So at the start of the run it showed no less than
-        // `date - received`, and when the answer arrived no more than `date + 1 s + (received - sent)`.
+        // The header was written while the request was out, and says what the server's clock
+        // showed then, to the second. Servers commonly keep the text of the header and renew
+        // it once a second, so it can also be up to a second old. The clock then showed
+        // `date` to `date + 2 s`: at the start of the run no less than `date - received`, and
+        // when the answer arrived no more than `date + 2 s + (received - sent)`.
         let from = date - received;
-        let until = date + time::Duration::SECOND + (received - sent);
+        let until = date + 2 * time::Duration::SECOND + (received - sent);
         let astray = (date - (began + received)).abs() > Self::IMPLAUSIBLE;
         RunSpan {
             from,
@@ -2769,5 +2771,129 @@ mod tests {
         for _ in 0..20 {
             assert_eq!(diff(b.clone(), c.clone()), first);
         }
+    }
+
+    fn at(text: &str) -> time::OffsetDateTime {
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
+    }
+
+    /// F02 — the span of a run on a server's clock, from one answer. The run began at
+    /// 10:00:00.700 on the engine's clock; the request left 0.2 s later and its answer had
+    /// arrived 0.3 s after the run began.
+    #[test]
+    fn the_span_of_a_run_is_anchored_to_the_run_and_the_answer() {
+        use std::time::Duration;
+        let began = at("2026-11-29T10:00:00.700Z");
+        let (sent, received) = (Duration::from_millis(200), Duration::from_millis(300));
+        let read = |text: &str| read_text(text, true).unwrap();
+        let inside = |span: &RunSpan, text: &str| span.holds(&read(text));
+
+        // The server's clock is the engine's: its header says 10:00:00 (or :01, a moment later).
+        for header in ["Sun, 29 Nov 2026 10:00:00 GMT", "Sun, 29 Nov 2026 10:00:01 GMT"] {
+            let span = RunSpan::of(Some(header), began, sent, received);
+            // Stamped while answering, to the millisecond and to the second.
+            for stamp in [
+                "2026-11-29T10:00:00.950Z",
+                "2026-11-29T10:00:01.000Z",
+                "2026-11-29T10:00:00Z",
+                "2026-11-29T10:00:01Z",
+            ] {
+                assert!(inside(&span, stamp), "{header}: {stamp}");
+            }
+            // Recorded before the run, however recently in terms of "seconds ago".
+            for stamp in ["2026-11-29T09:59:57.000Z", "2026-11-29T09:59:57Z", "2026-11-28T10:00:00Z"] {
+                assert!(!inside(&span, stamp), "{header}: {stamp}");
+            }
+            // Still to come.
+            for stamp in ["2026-11-29T10:00:05Z", "2026-11-29T11:00:00Z"] {
+                assert!(!inside(&span, stamp), "{header}: {stamp}");
+            }
+        }
+        // A server whose clock is five hours behind: the span is on its clock.
+        let behind = RunSpan::of(Some("Sun, 29 Nov 2026 05:00:01 GMT"), began, sent, received);
+        assert!(inside(&behind, "2026-11-29T05:00:01.020Z"));
+        // Its header is implausible for the engine, so a body that follows the engine's clock
+        // is taken as a reading too. A header close to the engine's clock is trusted alone.
+        assert!(inside(&behind, "2026-11-29T10:00:00.950Z"));
+        assert!(!inside(&behind, "2026-11-29T07:30:00Z"));
+        let near = RunSpan::of(Some("Sun, 29 Nov 2026 10:00:31 GMT"), began, sent, received);
+        assert!(inside(&near, "2026-11-29T10:00:31.100Z") && !inside(&near, "2026-11-29T10:00:00.950Z"));
+        // No header, or one that is not a date: the engine's clock, a second either way.
+        for header in [None, Some("yesterday")] {
+            let span = RunSpan::of(header, began, sent, received);
+            assert!(inside(&span, "2026-11-29T10:00:00.950Z") && inside(&span, "2026-11-29T10:00:00Z"));
+            assert!(!inside(&span, "2026-11-29T09:59:58Z") && !inside(&span, "2026-11-29T10:00:03Z"));
+        }
+        // The same answers give the same span: nothing here reads a clock.
+        assert_eq!(
+            RunSpan::of(Some("Sun, 29 Nov 2026 10:00:00 GMT"), began, sent, received),
+            RunSpan::of(Some("Sun, 29 Nov 2026 10:00:00 GMT"), began, sent, received)
+        );
+    }
+
+    /// F20 — what is part of how a time is written, and what is not.
+    #[test]
+    fn two_times_are_written_the_same_way_only_when_their_spelling_is_the_same() {
+        let gap = |x: &str, y: &str| apart(&json!(x), &json!(y), Some("updated_at"));
+        // The same spelling: how far apart.
+        assert_eq!(gap("2026-01-28T23:22:26Z", "2026-01-28T23:22:29Z"), Some(3.0));
+        assert_eq!(gap("2026-01-28T23:22:26+02:00", "2026-01-28T23:22:29+02:00"), Some(3.0));
+        assert_eq!(gap("2026-01-28 23:22:26", "2026-01-28 23:22:29"), Some(3.0));
+        assert_eq!(gap("1795951736", "1795951739"), Some(3.0));
+        // The number of fraction digits is not part of the spelling.
+        assert_eq!(gap("2026-01-28T23:22:26.120Z", "2026-01-28T23:22:26.12Z"), Some(0.0));
+        assert_eq!(gap("2026-01-28T23:22:26.5Z", "2026-01-28T23:22:26Z"), Some(0.5));
+        // Another separator, zone designator, padding, format or JSON type: not a pair.
+        for (x, y) in [
+            ("2026-01-28T23:22:26Z", "2026-01-28T23:22:26+00:00"),
+            ("2026-01-28T23:22:26Z", "2026-01-28T23:22:26-00:00"),
+            ("2026-01-28T23:22:26Z", "2026-01-28 23:22:26Z"),
+            ("2026-01-28T23:22:26Z", "2026-01-28t23:22:26z"),
+            ("2026-01-28T23:22:26Z", "2026-01-29T01:22:26+02:00"),
+            ("2026-01-28T23:22:26Z", " 2026-01-28T23:22:26Z"),
+            ("2026-01-28 23:22:26", "2026-01-28T23:22:26"),
+            ("2026-01-28 23:22:26", "2026-01-28 23:22:26 UTC"),
+            ("2026-01-28 23:22:26 UTC", "2026-01-28 23:22:26 GMT"),
+            ("Wed, 28 Jan 2026 23:22:26 +0000", "28 Jan 2026 23:22:26 +0000"),
+            ("Wed, 28 Jan 2026 23:22:26 +0000", "Wed, 28 Jan 2026 23:22:26 GMT"),
+            ("1795951736", "01795951736"),
+            ("1795951736", "1795951736 "),
+            ("1795951736", "1795951736000"),
+        ] {
+            assert_eq!(gap(x, y), None, "{x:?} / {y:?}");
+        }
+        assert_eq!(apart(&json!(1795951736), &json!("1795951736"), Some("updated_at")), None);
+    }
+
+    /// F83 — which numbers are kept as written, and when two of them are the same number.
+    #[test]
+    fn numbers_beyond_a_float_are_kept_as_written() {
+        let kept = |json: &str| ExactNumbers::of(json).0.into_iter().map(|(_, exact)| exact).collect::<Vec<_>>();
+        assert_eq!(
+            kept(r#"{"a": 12345678901234567890123, "b": "x", "c": [1000000000000000.12, -0.5, 17]}"#),
+            ["100000000000000012e-2", "12345678901234567890123e0"]
+        );
+        // Digits inside a string are text; a whole number that fits in 64 bits is exact already.
+        assert!(kept(r#"{"a": "12345678901234567890123", "b": 18446744073709551615, "c": "\"1234567890123456789012"}"#).is_empty());
+        // The same number however it is written.
+        assert_eq!(kept("[1.2345678901234567890123e22]"), kept("[12345678901234567890123]"));
+        assert_eq!(kept("[123456789012345678901230E-1]"), kept("[12345678901234567890123.000]"));
+        let (b, c) = (
+            ExactNumbers::of("[12345678901234567890123]"),
+            ExactNumbers::of("[12345678901234567890124]"),
+        );
+        let float: f64 = "12345678901234567890123".parse().unwrap();
+        assert_eq!(
+            ExactNumbers::differ(&b, &c, float),
+            Some((
+                Some("12345678901234567890123".to_string()),
+                Some("12345678901234567890124".to_string())
+            ))
+        );
+        assert_eq!(ExactNumbers::differ(&b, &b, float), None);
+        assert_eq!(
+            ExactNumbers::differ(&ExactNumbers::default(), &ExactNumbers::default(), float),
+            None
+        );
     }
 }

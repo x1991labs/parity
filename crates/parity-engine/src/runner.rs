@@ -988,7 +988,7 @@ impl ClockEvidence {
         }
         if seen > self.in_run {
             text.push_str(&format!(
-                " For {}, neither value was taken during this run: each environment recorded it before.",
+                " For {}, at least one value lies outside this run on the clock of the server that gave it: it was recorded before the run, or does not follow that clock.",
                 of(seen - self.in_run)
             ));
         }
@@ -1440,6 +1440,10 @@ async fn run_scenario<T: Transport>(
             NoiseCheck::Failed
         });
     }
+    // A run cancelled while a scenario that only reads was still being looked at again: what
+    // it would have been called is not known, and it is reported as cut short, not as changed.
+    let cancelled_midway =
+        cancelled_midway || (noise_check == Some(NoiseCheck::Failed) && !scenario.is_mutating() && ctx.cancel.is_cancelled());
     // A match on a response that varies is not evidence that the behaviour is the same: the two
     // answers agreed this once. So a read-only scenario that matched is asked again too.
     let mut unstable_match: Vec<String> = Vec::new();
@@ -3153,8 +3157,9 @@ async fn mark_nondeterministic<'a, T: Transport>(
         let wait_for_clocks = if looks == 0 && (open.changes || open.clocks || open.other) {
             false
         } else if (open.changes || open.wavering) && looks < LOOKS {
-            // The last look waits for the clocks to move on where a clock could be behind it.
-            looks + 1 == LOOKS && open.digits
+            // The last look waits for the clocks to move on where a clock could be behind a
+            // difference, or a time beside it has yet to be seen to move or to stay.
+            looks + 1 == LOOKS && (open.digits || open.clocks)
         } else if open.clocks && !late {
             true
         } else if open.other && looks < 2 {
