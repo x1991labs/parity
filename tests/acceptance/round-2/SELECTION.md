@@ -451,3 +451,104 @@ Recorded here because it changes what an operator may do during the round
 - What a failed or replaced application had recorded before it failed is printed and saved
   beside the criteria. The criteria themselves are computed as in round 1, over the
   applications that completed.
+
+## After the second verification of the rig (29 November 2026, morning)
+
+Nothing above this line was changed. A second, independent verification of the rig found
+what is listed here; each was reproduced before it was touched, and each has a test in
+`tests/acceptance/rig/`. No application of this file was started for it and Parity was not
+run: the tests use the stand-in engine and servers of their own. No criterion, threshold,
+fault kind or denominator was changed; `scripts/eval/scoring.mjs` is as it was.
+
+### Equivalent state before each identical run (ENGINE_QUALITY.md section 10)
+
+The owner's amendment of 04:48 UTC is recorded on `main` as ENGINE_QUALITY.md section 10; the
+rig had none of it. It now has the part that is the rig's own:
+
+- A target may declare `stateReset`: the `state:` section of `parity.yaml` its application
+  needs, as a user would write it, with any script a `command` step runs. The acceptance
+  program writes it into the project after onboarding, Parity carries it out before every
+  comparison, and the rig restores nothing itself. **Every line of it is counted as written
+  by hand (S5)**, the lines of a script included, and reported apart as well.
+- **The state-drift experiment** is run for every application after everything a criterion
+  reads: the identical runs once more, the first from the restored state and the others with
+  the reset configuration taken out of the project and nothing restored. A scenario whose
+  outcome differs between those runs and is steady in the runs H4 counts is reported as
+  drifted, with its outcomes run after run and where differences were reported; one that
+  differs in both is named as what H4 counts already. It is reported beside H4 and read by
+  no criterion. Its first and last reports are kept with the others
+  (`reports/<name>-drift-first.json.gz`, `-drift-last.json.gz`).
+- **The round refuses to start** while an application compared with writes has no
+  `stateReset` (`scripts/eval/acceptance.mjs`, before anything is touched).
+
+**Not done, and the round cannot be run before it is: none of the ten targets declares a
+`stateReset`.** Weaviate is the one compared with writes; `scripts/eval-acceptance-2.mjs`
+therefore refuses to run as things stand. Its reset has to be written and then verified on
+the application itself, without Parity (`verify-targets.mjs`), and what it costs recorded
+here. What has to be settled with it, because the amendment does not:
+
+1. How Weaviate is returned to its seeded state. Removing its classes and seeding again
+   gives every object a new UUID, so the pairs the rig reads for H3 after the faults would
+   no longer be the pairs of the first report; restoring a copy of its data keeps them, and
+   means stopping and starting the application between runs behind the rig's proxy.
+2. Whether a fault may land on an answer to the reset itself. Faults are drawn from every
+   route the candidate answered with JSON in the default block. A reset made of requests
+   goes through the rig's proxy like any request of Parity's, its routes join that list, and
+   a fault applied there has no scenario that could report it: by round 1's tally it is
+   counted as concealed (H1). The end-to-end test shows exactly this on its own application,
+   and the report names it ("no scenario that made the faulted request"). A reset made by a
+   `command` that reaches the application directly does not pass the proxy.
+3. Whether the nine read-only applications need a reset at all. The rig takes what the
+   targets declare; an application with none has its drift experiment run all the same, as
+   the identical runs once more.
+
+### What is printed as not measured
+
+`scoring.mjs` is round 1's and reads a criterion that found nothing as met, also when there
+was nothing to look at. It is not changed. Beside it the rig now says what was not measured
+(`not_measured` in the results, "NOT MEASURED" in the table and below it), and the table
+never prints such a criterion as "yes":
+
+- H2 on an application where the engine wrote no report in a comparison against a stand-in
+  candidate (it crashed, or stopped). The figures stay "0 of 0"; everything else the
+  application measured is counted as before.
+- H4 on an application compared with writes that has no reset (this can only be seen in a
+  rehearsal: the round refuses it), or whose reports do not all say the state was prepared.
+- H2 to H6 when the whole round gave them nothing to count: no application with a complete
+  result, no scenario run against a stand-in, no pair the rig knows, no credential searched
+  for, no run with rejected credentials.
+
+### What else changed for whoever runs the round
+
+- **A failure to start the engine is the rig's, also behind `time`.** On the evaluation
+  machine the rig starts `/usr/bin/time` and `time` starts the engine. When that second
+  start failed, the rig took `time`'s status 127 for a run of the engine that wrote no
+  report: the application failed as the engine's own and could not be replaced without a
+  deviation. It is now read for what it is, tried again when the machine's refusal is one
+  that passes, and otherwise recorded as the rig's failure.
+- **`--reserve name=reserve` naming another reserve than the list gives** is printed and
+  recorded as a PROTOCOL DEVIATION (reserve rule). Naming the one the list gives is not.
+- **A continuation on another revision of the rig is refused.** The rows carried over would
+  be scored by a rig that did not measure them. Committing the results of the first pass
+  does not count as a change; a change under `scripts/eval/` or to the runner does.
+  `--although-the-rig-changed` runs it all the same, and the results and the report name the
+  two revisions and the files that differ.
+- **The rig's own requests.** A POST or PATCH of the rig answered 502 or 504 is no longer
+  sent again (the application behind a front may have carried it out, and one copy would
+  then be seeded twice); the step it belongs to starts over instead. Every request of the
+  rig that is sent again is recorded with the application (`rig_requests_sent_again`) and
+  printed.
+- A row now says that the engine ran from the moment its first run begins, not from the end
+  of it: a rig stopped during `parity init` no longer leaves a row that reads "before the
+  engine was run on it".
+- The names of uncommitted files in a refusal are whole (the first one had lost its first
+  letter).
+
+**The ten targets were not verified again after these changes.** The 264 checks of
+`verify-targets-2026-11-29-3.txt` stand as they were recorded, on the rig as it then was. One
+thing in how an application is seeded did change, as said above: a POST or PATCH of the rig
+answered 502 or 504 is not sent again. Whether any of the ten ever answered a seeding request
+that way is not known (such retries were not recorded until now); if one does, its `start()`
+now fails and is tried once more from nothing, where before the request was repeated. The
+verification has to be run again before the round in any case, for Weaviate's reset, and it
+will show this too: every request it sends again is now on its record.
