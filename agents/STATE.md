@@ -7,6 +7,28 @@ finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md
 amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
 `REMEDIATION.md` (the programme up to the first freeze).
 
+## Recovery: 29 November 2026, afternoon (UTC)
+
+- The differential harness was recovered from `e3507dc` onto a branch based on `main`.
+  Its code and tests can be integrated independently of `integration/wave-1`. See
+  `RESEARCH_LEDGER.md`, E-033.
+- The main checkout's six documentation edits and the round-two rig's three dirty files
+  were preserved. The remote build host did not answer SSH and Colima was stopped. Native
+  builds used separate target directories outside the synced checkout.
+
+- `fix/created-composite-ids` at `0cb9413` fixes the recovered mixed-identifier
+  reproduction. The two fixture settings both report an unresolved reference. 461 Rust
+  engine and CLI tests passed, one skipped. Remaining identity and created-ID findings
+  keep the package outside main.
+- `fix/success-2` at `16c7c02` has an independent verification at that exact head.
+  The generated comparison with `d627790` is in progress.
+- The time rework `0ec4061` and identity repair `49f661c` still lack successful
+  independent verification. EX-1 fixtures were remeasured. Its provenance experiment
+  `510c693` and the temporal reference experiment `7270e09` are recorded in the ledger.
+- The reset and drift candidate at `6f75a44` incorporates the exact interrupted patch.
+  The sequential synthetic rig passed 169 tests. Application reset qualification is
+  still open. The managed admission repair has local evidence and remains separate.
+
 ## Now: 29 November 2026, late morning (UTC)
 
 - **`main`** holds the records, the owner's protocol amendment and, since 09:30, the verified

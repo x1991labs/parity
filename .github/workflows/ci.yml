@@ -50,6 +50,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: cargo build
       - run: node --test tests/e2e/*.test.mjs
+      - run: node --test --test-concurrency=1 tests/differential/test/*.test.mjs
 
   web:
     name: Web (tests, typecheck, build)

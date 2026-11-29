@@ -1016,6 +1016,75 @@ before the freeze. A rerun on an exposed application is a regression check, neve
   inputs with evidence (exploration).
 - **Evidence.** `tests/acceptance/regression-round-1-apps/` on branch `work/measure`.
 
+29 November recovery addendum: the six-package run contains a substituted CTFd control
+and omitted or disturbed Planka observations. Its untouched counts were 80/98 default
+detections, 90/110 after accepting rules and 2/110 concealed after rules. The substituted
+89/116 and 93/116 were diagnostic recomputations. They do not establish acceptance or form
+an independent comparison. The five-application baseline on main remains 89/116 default
+and 93/116 after approved rules, with 10/819 false-positive scenarios, 0/116 concealed
+after rules, 9/9 invalid-credential runs stopped and unchanged onboarding.
+
+### E-033 Differential harness recovery and evidence gates (IN PROGRESS)
+
+- **When, revision.** 29 November 2026. The recovered harness is `e3507dc`, based on
+  `integration/wave-1` at `d627790`. It is assessed independently of those engine changes.
+- **Failure mechanism.** A run can lose observations to the machine and still return the
+  successful differential exit code. A saved result identifies binaries by path, version
+  and modification time, which do not identify the bytes that were compared.
+- **Hypothesis.** Exiting with an infrastructure error when observations are lost, and
+  recording a content digest for each binary, makes the result suitable as a repeatable
+  pre-verification check on the selected synthetic cases.
+- **Checks.** The recovered harness and the amendment run the same instrument tests. Add a
+  stub that repeatedly reports loopback exhaustion and require a non-verdict with the
+  original run counts visible. Record the binary SHA-256 and compare independently built
+  candidates using the same seed and case selection. Run a same-binary control using two
+  paths. Record load and contamination. Keep all absolute violations visible.
+- **Early evidence.** The host-loss stub, the no-setup stub and the missing-exchange stub
+  reproduce false successes in the recovered version. They now return exit 2. Independent
+  review found that a changed auxiliary request could be credited as detection, and that an
+  earlier baseline probe could cancel a fault. The fixture now links the compared candidate
+  and baseline exchanges by receipts. A same-binary control at `b0c329e`, seed 20261129,
+  48 cases, five runs per binary plus confirmation, completed 856 comparisons. Neither side
+  was confirmed worse, and no observation was discarded. The ten-core host's load average
+  was 4.70/6.48/5.63 at the start and 4.88/6.27/5.60 at the end.
+- **Evidence and decision.** Candidate engine comparisons and final full instrument suite
+  are recorded in the next checkpoint.
+
+### E-034 Exploration and provenance (REMEASURED ON FIXTURES)
+
+- **When, revisions.** 29 November 2026, `bd86b78` with the same release binary of
+  `781b38c`; allocation experiment `510c693` on `research/ex1-provenance-recovery`.
+- **Verification of EX-1.** Loopback remeasurement again found 16 to 34 of 39 original
+  synthetic reads, 29 to 53 of 62 with the collision fixture, and 34 to 38 of 54 internal
+  fixture reads. The probe credited 0 of 60 stand-in runs. The original 90% threshold was
+  missed. The published branch test suite passed 110 tests; the new research test raised
+  this to 111.
+- **Failure mechanism.** An item response can corroborate its list's public keys even when
+  neither refers to the same stored revision. Two paired-world experiments produced
+  identical transcripts, ten exchanges per world. In each archived world EX-1 credited
+  one wrong binding and one ineligible read. The false certifications used both the
+  same-path and related-name routes.
+- **Decision.** Keep the results as evidence of endpoint reach. Require verifiable
+  relationship provenance before treating those inputs as a resource correspondence.
+  Real-application measurement remains open.
+- **Evidence.** `research/explore/PROVENANCE.md` on the experiment branch. Remeasurement
+  logs are in `/private/tmp/parity-ex1-recovery.QRC8zp/results`.
+
+### E-035 Expiry compared relative to its issuance (SYNTHETIC EXPERIMENT)
+
+- **When, revision.** 29 November 2026, `7270e09` on `research/time-reference`.
+- **Failure mechanism and hypothesis.** A one-second clock offset can produce the same
+  expiry drift as a real one-second lifetime change. The issue time from the same
+  issuance and clock can expose the changed lifetime.
+- **Method and result.** Compare each candidate with a control at six fixed instants in
+  one hour. The two candidate expiry traces were identical in 6/6 observations. The
+  elapsed lifetime was 60 seconds throughout the control and clock-offset cases and
+  61 seconds throughout the changed-lifetime case. Both tests passed.
+- **Decision.** Keep the result as a limit of what expiry observations alone can establish.
+  Test a same-issuance relationship before making any engine rule normalize these values.
+  This is a ground-truth experiment separate from the candidate engine benchmark.
+- **Evidence.** `node --test research/time/reference.test.mjs` on the experiment branch.
+
 ## Standing lessons
 
 Each is backed by the entries named. They are what the entries show. Where the owner has made
