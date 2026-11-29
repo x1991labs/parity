@@ -65,6 +65,10 @@ enum Bug {
     PublishAnswersAnotherRow,
     /// A comment is attributed to a user other than the one asked for.
     CommentByAnotherUser,
+    /// A level is stored one higher than it was asked for.
+    LevelOffByOne,
+    /// A seat is given to a user other than the one asked for.
+    SeatOfAnotherUser,
 }
 
 const SAME: Shape = Shape {
@@ -133,6 +137,17 @@ struct App {
     log: Mutex<Vec<(Side, String)>>,
 }
 
+/// The identifier of some other row, in the form this environment writes identifiers.
+fn another_row(shape: Shape) -> Value {
+    if shape.random {
+        json!("0ca4d1d0-0000-4000-8000-00000000beef")
+    } else if shape.text {
+        json!("thing_00000001")
+    } else {
+        json!(1)
+    }
+}
+
 fn text_of(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -170,6 +185,10 @@ impl App {
     }
 
     fn answer(&self, side: Side, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+        self.answer_to(side, method, path, &[], body)
+    }
+
+    fn answer_to(&self, side: Side, method: &str, path: &str, query: &[(String, String)], body: Option<&Value>) -> (u16, Value) {
         let shape = self.shapes[if side == Side::Baseline { 0 } else { 1 }];
         let mut state = self.states[if side == Side::Baseline { 0 } else { 1 }].lock().unwrap();
         let issue = |state: &mut State, kind: &str| -> Value {
@@ -257,7 +276,7 @@ impl App {
                 };
                 thing["state"] = json!("published");
                 if shape.bug == Bug::PublishAnswersAnotherRow {
-                    thing["id"] = json!(1);
+                    thing["id"] = another_row(shape);
                 }
                 (201, thing)
             }
@@ -361,6 +380,133 @@ impl App {
                 Some(list) => (200, json!({"todoListId": list["id"], "open": 0, "done": 0})),
                 None => none,
             },
+            // A level: a row with a number of its own, and a property called like the row.
+            ("POST", ["levels"]) => {
+                let Some(name) = text("name") else { return missing("name") };
+                let asked = body.and_then(|b| b.get("level")).and_then(Value::as_i64).unwrap_or(1);
+                let id = issue(&mut state, "level");
+                let level = json!({
+                    "id": id,
+                    "name": name,
+                    "level": if shape.bug == Bug::LevelOffByOne { asked + 1 } else { asked },
+                });
+                state.rows.insert(("level".into(), text_of(&id)), level.clone());
+                (201, level)
+            }
+            (_, ["levels", id]) => {
+                let key = ("level".to_string(), id.to_string());
+                let Some(level) = state.rows.get(&key).cloned() else { return none };
+                match method {
+                    "GET" => (200, level),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            // A seat is kept under a key the caller chooses, for a user.
+            ("POST", ["seats"]) => {
+                let Some(key) = text("key") else { return missing("key") };
+                let Some(asked) = body.and_then(|b| b.get("user_id")).filter(|v| v.is_string() || v.is_number()) else {
+                    return missing("user_id");
+                };
+                if !state.rows.contains_key(&("user".to_string(), text_of(asked))) {
+                    return (422, json!({"error": "no such user"}));
+                }
+                let mut user = asked.clone();
+                if shape.bug == Bug::SeatOfAnotherUser {
+                    // The user created just before the one asked for.
+                    let other = state
+                        .rows
+                        .iter()
+                        .rev()
+                        .find(|((kind, id), _)| kind == "user" && *id != text_of(asked))
+                        .map(|(_, user)| user["id"].clone());
+                    if let Some(other) = other {
+                        user = other;
+                    }
+                }
+                let seat = json!({"key": key, "user_id": user, "row": 12});
+                state.rows.insert(("seat".into(), key.to_string()), seat.clone());
+                (201, seat)
+            }
+            (_, ["seats", key]) => {
+                let key = ("seat".to_string(), key.to_string());
+                let Some(seat) = state.rows.get(&key).cloned() else { return none };
+                match method {
+                    "GET" => (200, seat),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            // An article is kept under a slug the application makes from its title: lower
+            // case, with the environment's own separator where the caller wrote a space.
+            ("POST", ["articles"]) => {
+                let Some(title) = text("title") else { return missing("title") };
+                let slug = title.to_lowercase().replace(' ', &shape.separator.unwrap_or('-').to_string());
+                let article = json!({"slug": slug, "title": title});
+                state.rows.insert(("article".into(), slug), article.clone());
+                (201, article)
+            }
+            (_, ["articles", slug]) => {
+                let key = ("article".to_string(), slug.to_string());
+                let Some(article) = state.rows.get(&key).cloned() else {
+                    return none;
+                };
+                match method {
+                    "GET" => (200, article),
+                    "DELETE" => {
+                        state.rows.remove(&key);
+                        (204, Value::Null)
+                    }
+                    _ => none,
+                }
+            }
+            // An action that names its thing in the body (as `thing_id`, or as `thing`),
+            // answered `201 Created` with the thing.
+            ("POST", ["publish"]) => {
+                let Some(asked) = body
+                    .and_then(|b| b.get("thing_id").or_else(|| b.get("thing")))
+                    .filter(|v| v.is_string() || v.is_number())
+                else {
+                    return missing("thing_id");
+                };
+                let Some(mut thing) = state.things.get(&text_of(asked)).cloned() else {
+                    return (422, json!({"error": "no such thing"}));
+                };
+                thing["state"] = json!("published");
+                if shape.bug == Bug::PublishAnswersAnotherRow {
+                    thing["id"] = another_row(shape);
+                }
+                (201, thing)
+            }
+            // A vote for a thing: a new row with a number of its own, and nowhere to read it.
+            ("POST", ["votes"]) => {
+                let Some(asked) = body.and_then(|b| b.get("thing_id")).filter(|v| v.is_string() || v.is_number()) else {
+                    return missing("thing_id");
+                };
+                if !state.things.contains_key(&text_of(asked)) {
+                    return (422, json!({"error": "no such thing"}));
+                }
+                let id = issue(&mut state, "vote");
+                (201, json!({"id": id, "stars": 1}))
+            }
+            // The same, naming the thing in the query.
+            ("POST", ["release"]) => {
+                let asked = query.iter().find(|(name, _)| name == "thing_id").map(|(_, id)| id.as_str());
+                let Some(mut thing) = asked.and_then(|id| state.things.get(id)).cloned() else {
+                    return (422, json!({"error": "no such thing"}));
+                };
+                thing["state"] = json!("released");
+                if shape.bug == Bug::PublishAnswersAnotherRow {
+                    thing["id"] = another_row(shape);
+                }
+                (201, thing)
+            }
             // A label is kept under a key made from the one the caller chose: lower case, with
             // the environment's own separator where the caller wrote a space.
             ("POST", ["labels"]) => {
@@ -491,7 +637,11 @@ impl Transport for App {
         let path = url.path().to_string();
         self.log.lock().unwrap().push((side, format!("{} {path}", request.method)));
         let body: Option<Value> = request.body.as_ref().and_then(|bytes| serde_json::from_slice(bytes).ok());
-        let (status, mut answer) = self.answer(side, &request.method, &path, body.as_ref());
+        let query: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        let (status, mut answer) = self.answer_to(side, &request.method, &path, &query, body.as_ref());
         if let (Side::Candidate, Some((route, plant))) = (side, self.fault) {
             let (method, pattern) = route.split_once(' ').expect("a route");
             if request.method == method && path == pattern && (200..300).contains(&status) && answer.is_object() {
@@ -729,6 +879,110 @@ paths:
 components:
   schemas:
     Thing: { type: object, required: [id, name], properties: { id: { type: integer, example: 1 }, name: { type: string, example: widget } } }
+"##;
+
+/// Levels: rows that carry a number called like the row, `level`, which the caller sets.
+const LEVELS: &str = r##"
+openapi: 3.0.3
+info: { title: Levels, version: "1" }
+paths:
+  /levels:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: gold }, level: { type: integer, example: 3 } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Level" } } } } }
+  /levels/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Level" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    Level: { type: object, properties: { id: { type: integer }, name: { type: string }, level: { type: integer } } }
+"##;
+
+/// Users, and seats kept under a key the caller chooses, each for a user.
+const SEATS: &str = r##"
+openapi: 3.0.3
+info: { title: Seats, version: "1" }
+paths:
+  /users:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: ada } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { type: object, properties: { id: { type: string }, name: { type: string } } } } } } }
+  /users/{userId}:
+    parameters: [ { name: userId, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { id: { type: string }, name: { type: string } } } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+  /seats:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [key, user_id], properties: { key: { type: string, example: front-left }, user_id: { type: string } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Seat" } } } } }
+  /seats/{key}:
+    parameters: [ { name: key, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Seat" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    Seat: { type: object, properties: { key: { type: string }, user_id: { type: string }, row: { type: integer } } }
+"##;
+
+/// Articles, kept under a slug the application makes from the title the caller sent.
+const ARTICLES: &str = r##"
+openapi: 3.0.3
+info: { title: Articles, version: "1" }
+paths:
+  /articles:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [title], properties: { title: { type: string, example: New Checkout } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Article" } } } } }
+  /articles/{slug}:
+    parameters: [ { name: slug, in: path, required: true, schema: { type: string } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Article" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+components:
+  schemas:
+    Article: { type: object, properties: { slug: { type: string }, title: { type: string } } }
+"##;
+
+/// Things, two actions that name their thing outside the address, in the body and in the
+/// query, and answer `201 Created` with the thing, and a vote for a thing, which is a new row
+/// with no address of its own.
+const NAMED_ACTIONS: &str = r##"
+openapi: 3.0.3
+info: { title: Named actions, version: "1" }
+paths:
+  /things:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, example: widget } } } } } }
+      responses: { "201": { description: created, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+  /things/{id}:
+    parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+    get:
+      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+    delete:
+      responses: { "204": { description: gone } }
+  /publish:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [thing_id], properties: { thing_id: { type: integer } } } } } }
+      responses: { "201": { description: published, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+  /release:
+    post:
+      parameters: [ { name: thing_id, in: query, required: true, schema: { type: integer } } ]
+      responses: { "201": { description: released, content: { application/json: { schema: { $ref: "#/components/schemas/Thing" } } } } }
+  /votes:
+    post:
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [thing_id], properties: { thing_id: { type: integer } } } } } }
+      responses: { "201": { description: counted, content: { application/json: { schema: { type: object, properties: { id: { type: integer }, stars: { type: integer } } } } } } }
+components:
+  schemas:
+    Thing: { type: object, properties: { id: { type: integer }, name: { type: string }, state: { type: string } } }
 "##;
 
 // ───────────────────────────── running ─────────────────────────────
@@ -1068,8 +1322,12 @@ async fn a_created_pair_does_not_equalise_another_member() {
     );
 }
 
-/// F01 — the identifier inside the address of the created resource is the same address; the
-/// same identifier inside any other text is text, and is compared as text.
+/// F01 — the identifier inside the address of the created resource is the same address. The
+/// same identifier inside any other text is not honoured: digits in a sentence are text, and
+/// a change; a word that is exactly the identifier each environment issued may be the
+/// sentence quoting what was created or a coincidence, which is neither a match nor a change
+/// (found by the verification of the second repair: between identical copies it was reported
+/// as a change). Another sentence is a change either way.
 #[tokio::test]
 async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_text() {
     for text in [false, true] {
@@ -1092,13 +1350,45 @@ async fn a_created_identifier_is_honoured_in_its_own_address_and_not_in_other_te
         let app = App::new(b.note(), c.note());
         let report = execute(&scenarios, &app).await;
         let valid = named(&report, "POST /things · valid request");
-        assert_eq!(
-            differences(valid),
-            ["request value_changed $.note", "read-back value_changed $.note"],
-            "text {text}: {}",
-            summary(&[valid])
+        if text {
+            // `thing thing_00000100 was stored` against `thing thing_00000500 was stored`.
+            assert_eq!(
+                differences(valid),
+                [
+                    "request value_changed $.note (unsettled)",
+                    "read-back value_changed $.note (unsettled)"
+                ],
+                "{}",
+                summary(&[valid])
+            );
+            assert_eq!(outcome(valid), "inconclusive:identity_unresolved");
+            assert_ne!(valid["equivalence"], "verified");
+            let reason = valid["reason"].as_str().unwrap();
+            assert!(reason.contains("$.note") && reason.contains("nothing ties"), "{reason}");
+            let message = valid["steps"][0]["differences"][0]["message"].as_str().unwrap();
+            assert!(
+                message.contains("one text in both environments but for the identifiers"),
+                "{message}"
+            );
+        } else {
+            assert_eq!(
+                differences(valid),
+                ["request value_changed $.note", "read-back value_changed $.note"],
+                "{}",
+                summary(&[valid])
+            );
+            assert_eq!(outcome(valid), "changed");
+        }
+        // A sentence that says something else is a change, whatever it quotes.
+        let app = App::faulted(b.note(), c.note(), ("POST /things", another_sentence));
+        let report = execute(&scenarios, &app).await;
+        let valid = named(&report, "POST /things · valid request");
+        assert_eq!(outcome(valid), "changed", "text {text}: {}", summary(&[valid]));
+        assert!(
+            differences(valid).contains(&"request value_changed $.note".to_string()),
+            "text {text}: {:?}",
+            differences(valid)
         );
-        assert_eq!(outcome(valid), "changed");
     }
 }
 
@@ -1888,4 +2178,386 @@ async fn a_key_both_environments_derive_from_what_was_sent_is_compared_not_paire
     let publish = named(&report, "POST /things/{id}/publish · valid request");
     assert_eq!(outcome(publish), "inconclusive:identity_unresolved", "{}", summary(&[publish]));
     assert_eq!(differences(publish), ["request value_changed $.id (unsettled)"]);
+}
+
+// ───────────────────────────── F01: what a name alone does not say ─────────────────────────────
+
+/// F01 — found by the verification of the second repair. The same code on both sides, rows
+/// numbered out of step. A level carries a number called `level`, like the row: the caller
+/// sets it, and it is the same in both environments. That it happens to be the number of the
+/// row one environment issued does not make two equal answers a change, in this run or in the
+/// next, when the rows have other numbers.
+#[tokio::test]
+async fn two_equal_values_under_a_member_called_like_the_resource_are_equal() {
+    for (first_b, first_c) in [(3, 4), (4, 3), (2, 3), (3, 3)] {
+        let app = App::new(SAME.first(first_b), SAME.first(first_c));
+        // Twice against the same two environments: the rows move on, the outcomes do not.
+        let mut seen: Option<Vec<String>> = None;
+        for run in 0..2 {
+            let report = execute(&generated(LEVELS), &app).await;
+            for scenario in scenarios(&report) {
+                assert_eq!(
+                    scenario["outcome"],
+                    "unchanged",
+                    "rows from {first_b} and {first_c}, run {run}: {}",
+                    summary(&[scenario])
+                );
+            }
+            let outcomes: Vec<String> = scenarios(&report)
+                .iter()
+                .map(|s| format!("{} = {}", s["id"].as_str().unwrap(), outcome(s)))
+                .collect();
+            match &seen {
+                Some(first) => assert_eq!(first, &outcomes),
+                None => seen = Some(outcomes),
+            }
+        }
+    }
+    // The valid create answered `level: 3` in both, where the baseline's row is 3.
+    let app = App::new(SAME.first(3), SAME.first(4));
+    let only: Vec<Scenario> = generated(LEVELS)
+        .into_iter()
+        .filter(|s| s.name == "POST /levels · valid request")
+        .collect();
+    let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+    let valid = named(&report, "POST /levels · valid request");
+    for step in [0, 1] {
+        let body = |side: &str| valid["steps"][step][side]["response"]["body"].clone();
+        assert_eq!(body("baseline"), json!({"id": 3, "name": "gold", "level": 3}), "step {step}");
+        assert_eq!(body("candidate"), json!({"id": 4, "name": "gold", "level": 3}), "step {step}");
+    }
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "verified");
+}
+
+/// F01 — the mirror image: the candidate stores a level one higher than it was asked for. The
+/// rows are 3 and 4, the level was sent as 3 and comes back as 3 and as 4. That is the
+/// scenario's own value changed by the candidate, not the pair of rows, although the member
+/// is called like the resource.
+#[tokio::test]
+async fn a_value_the_scenario_sent_is_not_the_created_pair_under_a_member_called_like_the_resource() {
+    let only: Vec<Scenario> = generated(LEVELS)
+        .into_iter()
+        .filter(|s| s.name == "POST /levels · valid request")
+        .collect();
+    let app = App::new(SAME.first(3), SAME.first(4).bug(Bug::LevelOffByOne));
+    let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+    let valid = named(&report, "POST /levels · valid request");
+    assert_eq!(valid["steps"][0]["baseline"]["request"]["body"]["level"], 3);
+    assert_eq!(
+        valid["steps"][1]["baseline"]["response"]["body"],
+        json!({"id": 3, "name": "gold", "level": 3})
+    );
+    assert_eq!(
+        valid["steps"][1]["candidate"]["response"]["body"],
+        json!({"id": 4, "name": "gold", "level": 4})
+    );
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+    assert_eq!(
+        differences(valid),
+        ["request value_changed $.level", "read-back value_changed $.level"]
+    );
+}
+
+// ───────────────────────────── F01: a resource under a key the caller chose ─────────────────────────────
+
+/// F01 — found by the verification of the second repair. A seat is created under a key the
+/// caller chose, for a user this scenario created, and is read back by its key. The key is
+/// nobody's identifier; the seat was still created from the user, and its `user_id` is that
+/// user in each environment: the same code on both sides is not a change, with random
+/// identifiers and with rows numbered out of step, and a seat given to another user is found.
+#[tokio::test]
+async fn a_resource_under_a_key_the_caller_chose_refers_to_what_it_was_created_from() {
+    let names = ["POST /seats · valid request", "GET /seats/{key} · valid request"];
+    for (b, c) in [(SAME.random(), SAME.random()), (SAME, SAME.first(500))] {
+        let app = App::new(b, c);
+        let report = execute(&generated(SEATS), &app).await;
+        for scenario in scenarios(&report) {
+            assert_ne!(scenario["outcome"], "changed", "random {}: {}", b.random, summary(&[scenario]));
+        }
+        for name in names {
+            let scenario = named(&report, name);
+            assert_eq!(outcome(scenario), "unchanged", "random {}: {}", b.random, summary(&[scenario]));
+            assert_eq!(scenario["equivalence"], "verified", "random {}: {name}", b.random);
+        }
+        // The seat that was read by its key holds each environment's own user, and that
+        // was counted as the user this scenario created.
+        let read = named(&report, "GET /seats/{key} · valid request");
+        let last = read["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["id"] == "request")
+            .unwrap();
+        assert!(
+            last["baseline"]["request"]["url"].as_str().unwrap().ends_with("/seats/front-left"),
+            "{last}"
+        );
+        assert_eq!(last["normalized"]["created"], 1, "{last}");
+
+        // A seat given to the user created before the one the request named.
+        let app = App::new(b, c.bug(Bug::SeatOfAnotherUser));
+        for side in [Side::Baseline, Side::Candidate] {
+            app.answer(side, "POST", "/users", Some(&json!({"name": "earlier"})));
+        }
+        let report = execute(&generated(SEATS), &app).await;
+        for name in names {
+            let scenario = named(&report, name);
+            assert_eq!(outcome(scenario), "changed", "random {}: {}", b.random, summary(&[scenario]));
+            assert!(
+                differences(scenario).iter().any(|d| d.ends_with("value_changed $.user_id")),
+                "{:?}",
+                differences(scenario)
+            );
+        }
+    }
+}
+
+// ───────────────────────────── F01: a key made from another member ─────────────────────────────
+
+/// F01 — a key the application makes from another member of what was sent is the caller's
+/// text as much as one it was sent under the same member. An article is kept under a slug
+/// made from its title; the baseline writes `new-checkout` and the candidate `new_checkout`.
+/// Neither issued an identifier: the two slugs are compared, not paired.
+#[tokio::test]
+async fn a_key_made_from_another_member_of_the_request_is_compared_not_paired() {
+    let app = App::new(SAME, SAME.separator('_'));
+    let report = execute(&generated(ARTICLES), &app).await;
+    let valid = named(&report, "POST /articles · valid request");
+    assert_eq!(valid["steps"][0]["baseline"]["request"]["body"]["title"], "New Checkout");
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_article_id"], "new-checkout");
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["created_article_id"], "new_checkout");
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+    assert_eq!(
+        differences(valid),
+        ["request value_changed $.slug", "read-back value_changed $.slug"]
+    );
+    assert_eq!(verdict(&made(&report, "POST /articles")), "detected");
+
+    // The same derivation in both: nothing differs, nothing is paired.
+    let app = App::new(SAME, SAME);
+    let report = execute(&generated(ARTICLES), &app).await;
+    for scenario in scenarios(&report) {
+        assert_eq!(scenario["outcome"], "unchanged", "{}", summary(&[scenario]));
+    }
+    let valid = named(&report, "POST /articles · valid request");
+    assert_eq!(valid["equivalence"], "observed");
+}
+
+// ───────────────────────────── F01: an identifier inside a text ─────────────────────────────
+
+fn another_sentence(answer: &mut Value) {
+    let note = answer["note"].as_str().unwrap().replace("was stored", "was kept");
+    answer["note"] = json!(note);
+}
+fn a_sentence_about_another_thing(answer: &mut Value) {
+    answer["note"] = json!("thing 0ca4d1d0-0000-4000-8000-00000000beef was stored");
+}
+
+/// F01 — found by the verification of the second repair. The same code on both sides, random
+/// identifiers. A thing carries a sentence that quotes its identifier, each environment its
+/// own. An identifier of that form names one thing wherever it stands, also inside a text:
+/// the two sentences are one sentence, and not a change. Another sentence, and a sentence
+/// about another thing, still are.
+#[tokio::test]
+async fn an_identifier_that_names_one_thing_is_recognised_inside_a_text() {
+    let only: Vec<Scenario> = generated(DESCRIPTION)
+        .into_iter()
+        .filter(|s| s.name == "POST /things · valid request")
+        .collect();
+    let app = App::new(SAME.random().note(), SAME.random().note());
+    let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    let note = |side: &str| valid["steps"][1][side]["response"]["body"]["note"].as_str().unwrap().to_string();
+    assert_ne!(note("baseline"), note("candidate"));
+    assert!(note("baseline").starts_with("thing 0b5e11e0-") && note("baseline").ends_with(" was stored"));
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "verified");
+
+    for plant in [another_sentence as fn(&mut Value), a_sentence_about_another_thing] {
+        let app = App::faulted(SAME.random().note(), SAME.random().note(), ("POST /things", plant));
+        let report = execute(&only, &app).await;
+        let valid = named(&report, "POST /things · valid request");
+        assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
+        assert_eq!(differences(valid), ["request value_changed $.note"]);
+    }
+}
+
+// ───────────────────────────── F71: an action that names its resource ─────────────────────────────
+
+/// F71 — the reading of a lone `201 Created` is that each environment issued an identifier of
+/// its own. Where the request named a resource by one of the scenario's variables, in its
+/// body or its query, and an environment answers with exactly that identifier, the reading
+/// does not hold as it stands:
+///
+/// * both answer with the one they were sent: nothing was issued, and the answer is compared
+///   as it is;
+/// * one does and the other does not, and the identifier is of a form that names one thing:
+///   the other answers with another resource, which is a change;
+/// * one does and the other does not, and the identifier is a number: that is the resource
+///   the request named, or a new row whose number happens to match. It is neither called a
+///   create that each numbered for itself, nor a change.
+#[tokio::test]
+async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_create() {
+    let name = "POST /publish · valid request";
+    // Identifiers that name one thing: the candidate answers with another thing's. A change.
+    let app = App::new(SAME.random(), SAME.random().bug(Bug::PublishAnswersAnotherRow));
+    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    let action = named(&report, name);
+    assert_eq!(outcome(action), "changed", "{}", summary(&[action]));
+    assert_eq!(differences(action), ["request value_changed $.id"]);
+    assert_eq!(verdict(&made(&report, "POST /publish")), "detected");
+    // Without the regression each answers with its own thing, which is the thing created.
+    let app = App::new(SAME.random(), SAME.random());
+    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    let action = named(&report, name);
+    assert_eq!(outcome(action), "unchanged", "{}", summary(&[action]));
+    assert_eq!(action["equivalence"], "verified");
+
+    // Numbers: the baseline answers with the number it was sent, the candidate with 1.
+    for candidate in [SAME, SAME.first(500)] {
+        let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
+        let report = execute(&generated(NAMED_ACTIONS), &app).await;
+        let action = named(&report, name);
+        assert_eq!(
+            outcome(action),
+            "inconclusive:identity_unresolved",
+            "candidate numbering from {}: {}",
+            candidate.first,
+            summary(&[action])
+        );
+        assert_eq!(differences(action), ["request value_changed $.id (unsettled)"]);
+        let reason = action["reason"].as_str().unwrap();
+        assert!(reason.contains("its own request carried"), "{reason}");
+        assert!(!reason.contains("issued its own identifier"), "{reason}");
+        let step = action["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+        let message = step["differences"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("The baseline's is an identifier its own request carried") && message.contains("another resource"),
+            "{message}"
+        );
+        assert_eq!(verdict(&made(&report, "POST /publish")), "inconclusive");
+    }
+    // Without the regression, identical copies are unchanged; and where the two number
+    // independently each answers with the number it was sent: not a create, not a change.
+    let app = App::new(SAME, SAME);
+    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    assert_eq!(outcome(named(&report, name)), "unchanged");
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&generated(NAMED_ACTIONS), &app).await;
+    let action = named(&report, name);
+    assert_eq!(outcome(action), "inconclusive:identity_unresolved", "{}", summary(&[action]));
+    assert_eq!(differences(action), ["request value_changed $.id (unsettled)"]);
+    let reason = action["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("nothing ties") && !reason.contains("issued its own identifier"),
+        "{reason}"
+    );
+
+    // From a workflow: the thing is named in the query, and in a member of the body that is
+    // not called an identifier. What counts is that the scenario put its variable there.
+    for (step, same) in [
+        (
+            "request: { method: POST, path: /release, query: { thing_id: \"{{thing_id}}\" } }",
+            "release",
+        ),
+        (
+            "request: { method: POST, path: /publish, body: { thing: \"{{thing_id}}\" } }",
+            "publish",
+        ),
+    ] {
+        let flow = parse_workflows(
+            &format!(
+                "name: Create a thing and {same} it\nsteps:\n  - id: create\n    request: {{ method: POST, path: /things, body: {{ name: widget }} }}\n    extract: {{ thing_id: $.id }}\n    compare: {{ ignore: [$.self] }}\n  - id: act\n    {step}\n    compare: {{ ignore: [$.self] }}\n"
+            ),
+            Path::new("w.yaml"),
+            "w.yaml",
+        )
+        .unwrap();
+        for candidate in [SAME, SAME.first(500)] {
+            let app = App::new(SAME, candidate.bug(Bug::PublishAnswersAnotherRow));
+            let report = execute(&flow, &app).await;
+            let only = &scenarios(&report)[0];
+            assert_eq!(
+                outcome(only),
+                "inconclusive:identity_unresolved",
+                "{same}, from {}: {}",
+                candidate.first,
+                summary(&[only])
+            );
+            assert_eq!(differences(only), ["act value_changed $.id (unsettled)"], "{same}");
+            assert!(only["reason"].as_str().unwrap().contains("its own request carried"), "{same}");
+            let app = App::new(SAME, candidate);
+            let report = execute(&flow, &app).await;
+            let only = &scenarios(&report)[0];
+            assert_eq!(outcome(only), "unchanged", "{same}, from {}: {}", candidate.first, summary(&[only]));
+        }
+        let app = App::new(SAME.random(), SAME.random().bug(Bug::PublishAnswersAnotherRow));
+        let report = execute(&flow, &app).await;
+        let only = &scenarios(&report)[0];
+        assert_eq!(outcome(only), "changed", "{same}: {}", summary(&[only]));
+        assert_eq!(differences(only), ["act value_changed $.id"], "{same}");
+    }
+}
+
+/// F71 — what the rule above must not do. The same code on both sides. A vote is a new row in
+/// each environment, with no address to read it back at, and its request names a thing by
+/// the scenario's variable. The candidate has counted one vote more than the baseline, so the
+/// two votes are numbered 100 and 101; and 101 happens to be the number of the thing the
+/// candidate was sent. That one number matches is no evidence that the candidate created
+/// nothing: identical copies are not a change here, whatever the counters stand at.
+#[tokio::test]
+async fn a_new_row_whose_number_matches_what_its_request_carried_is_not_a_change() {
+    let only: Vec<Scenario> = generated(NAMED_ACTIONS)
+        .into_iter()
+        .filter(|s| s.name == "POST /votes · valid request")
+        .collect();
+    assert_eq!(only.len(), 1);
+    let app = App::new(SAME, SAME);
+    for side in [Side::Baseline, Side::Candidate] {
+        app.answer(side, "POST", "/things", Some(&json!({"name": "earlier"})));
+    }
+    app.answer(Side::Candidate, "POST", "/votes", Some(&json!({"thing_id": 100})));
+    let report = execute_with(&config_with("report:\n  include_unchanged_bodies: true\n"), &only, &app).await;
+    let vote = named(&report, "POST /votes · valid request");
+    let step = vote["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
+    assert_eq!(step["baseline"]["request"]["body"]["thing_id"], 101, "{step}");
+    assert_eq!(step["candidate"]["request"]["body"]["thing_id"], 101);
+    assert_eq!(step["baseline"]["response"]["body"]["id"], 100);
+    assert_eq!(step["candidate"]["response"]["body"]["id"], 101);
+    assert_eq!(outcome(vote), "inconclusive:identity_unresolved", "{}", summary(&[vote]));
+    assert_eq!(differences(vote), ["request value_changed $.id (unsettled)"]);
+    let reason = vote["reason"].as_str().unwrap();
+    assert!(reason.contains("happens to be the one that was sent"), "{reason}");
+
+    // Where no number matches, it is the plain reading of a create nothing reads back.
+    let app = App::new(SAME, SAME);
+    for side in [Side::Baseline, Side::Candidate] {
+        for name in ["earlier", "and another"] {
+            app.answer(side, "POST", "/things", Some(&json!({"name": name})));
+        }
+    }
+    app.answer(Side::Candidate, "POST", "/votes", Some(&json!({"thing_id": 100})));
+    let report = execute(&only, &app).await;
+    let vote = named(&report, "POST /votes · valid request");
+    assert_eq!(outcome(vote), "inconclusive:identity_unresolved", "{}", summary(&[vote]));
+    let reason = vote["reason"].as_str().unwrap();
+    assert!(reason.contains("created") && reason.contains("confirm"), "{reason}");
+
+    // Numbers the scenario wrote itself are no names for anything: a request file that
+    // carries 100 under a member named as an identifier and under one that names nothing,
+    // where the baseline issues 100, is still a create nothing reads back.
+    let calls = parse_requests(
+        "requests:\n  - name: record an event\n    method: POST\n    path: /events\n    body: { kind: deploy, source_id: 100, size: 100 }\n",
+        Path::new("calls.yaml"),
+        "calls.yaml",
+    )
+    .unwrap();
+    let app = App::new(SAME, SAME.first(500));
+    let report = execute(&calls, &app).await;
+    let only = &scenarios(&report)[0];
+    assert_eq!(only["steps"][0]["differences"][0]["baseline"], 100, "{}", only["steps"][0]);
+    assert_eq!(outcome(only), "inconclusive:identity_unresolved", "{}", summary(&[only]));
+    let reason = only["reason"].as_str().unwrap();
+    assert!(reason.contains("created") && reason.contains("confirm"), "{reason}");
 }
