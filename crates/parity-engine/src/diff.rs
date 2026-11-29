@@ -473,31 +473,6 @@ fn refers_to(member: &str, kind: &str) -> bool {
         .is_some_and(|head| !head.is_empty() && squashed(head) == kind)
 }
 
-/// `text` with every whole occurrence of the address `from` replaced by `to`, or `None` when
-/// it holds none. An occurrence is whole when the identifier at its end is not the beginning
-/// of a longer one (`/orders/17` is not in `/orders/171`).
-fn readdressed(text: &str, from: &str, to: &str) -> Option<String> {
-    if from.is_empty() {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut found = false;
-    while let Some(at) = rest.find(from) {
-        let after = &rest[at + from.len()..];
-        let whole = after
-            .chars()
-            .next()
-            .map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~')));
-        out.push_str(&rest[..at]);
-        out.push_str(if whole { to } else { from });
-        found |= whole;
-        rest = after;
-    }
-    out.push_str(rest);
-    found.then_some(out)
-}
-
 /// How an occurrence of something a text is searched for has to stand in the text to be it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Whole {
@@ -518,65 +493,90 @@ struct Quoted<'a> {
     from: &'a str,
     to: &'a str,
     whole: Whole,
+    /// It names one thing wherever it stands (an address, a long text): an environment
+    /// that quotes the other's has not quoted its own, and the two texts are not one text.
+    /// Otherwise the same characters in both texts may be anything (a count of 3 beside the
+    /// identifier 3), and are the same characters.
+    strict: bool,
 }
 
-/// `text` with every whole occurrence of one of `quoted` replaced by its counterpart, the
-/// first that fits in the order given, and which of them were met; `None` when it holds none.
-/// The text is read once, so what one replacement put in is never taken for an occurrence of
-/// another: where one environment's identifier is the other's for something else (`usr_11`
-/// for `usr_12`, and `usr_12` for `usr_13`), each is replaced by its own counterpart.
-fn requoted(text: &str, quoted: &[Quoted]) -> Option<(String, Vec<usize>)> {
-    let joins = |c: char| matches!(c, '.' | ',' | ':' | '-');
-    let mut out = String::with_capacity(text.len());
-    let mut met: Vec<usize> = Vec::new();
-    let mut at = 0;
-    while let Some(next) = text[at..].chars().next() {
+impl Whole {
+    /// Whether what stands at `at` of `text`, `length` bytes long, stands there as this asks.
+    fn stands(self, text: &str, at: usize, length: usize) -> bool {
+        let joins = |c: char| matches!(c, '.' | ',' | ':' | '-');
         let mut before = text[..at].chars().rev();
         let (last, earlier) = (before.next(), before.next());
-        let whole = |one: &Quoted| {
-            let mut after = text[at + one.from.len()..].chars();
-            let (first, later) = (after.next(), after.next());
-            let word = !(last.is_some_and(char::is_alphanumeric) || first.is_some_and(char::is_alphanumeric));
-            match one.whole {
-                Whole::Address => first.map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~'))),
-                Whole::Word => word,
-                Whole::Number => {
-                    let joined_before = last.is_some_and(joins) && earlier.is_some_and(|c| c.is_ascii_digit());
-                    let joined_after = first.is_some_and(joins) && later.is_some_and(|c| c.is_ascii_digit());
-                    word && !joined_before && !joined_after
-                }
-            }
-        };
-        let hit = quoted
-            .iter()
-            .position(|one| !one.from.is_empty() && text[at..].starts_with(one.from) && whole(one));
-        match hit {
-            Some(index) => {
-                out.push_str(quoted[index].to);
-                if !met.contains(&index) {
-                    met.push(index);
-                }
-                at += quoted[index].from.len();
-            }
-            None => {
-                out.push(next);
-                at += next.len_utf8();
+        let mut after = text[at + length..].chars();
+        let (first, later) = (after.next(), after.next());
+        let word = !(last.is_some_and(char::is_alphanumeric) || first.is_some_and(char::is_alphanumeric));
+        match self {
+            Whole::Address => first.map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~'))),
+            Whole::Word => word,
+            Whole::Number => {
+                let joined_before = last.is_some_and(joins) && earlier.is_some_and(|c| c.is_ascii_digit());
+                let joined_after = first.is_some_and(joins) && later.is_some_and(|c| c.is_ascii_digit());
+                word && !joined_before && !joined_after
             }
         }
     }
-    (!met.is_empty()).then_some((out, met))
 }
 
-/// `text` with every whole occurrence of the identifier `from` replaced by `to`, or `None`
-/// when it holds none.
-#[cfg(test)]
-fn renamed(text: &str, from: &str, to: &str) -> Option<String> {
-    let word = Quoted {
-        from,
-        to,
-        whole: Whole::Word,
-    };
-    requoted(text, &[word]).map(|(text, _)| text)
+/// Whether `candidate` is `baseline` but for whole occurrences of what is `quoted`, each
+/// standing in the candidate as its counterpart: which of them were met, the first that fits
+/// in the order given, or `None` when the two texts differ by anything else, or by nothing
+/// of the kind.
+///
+/// The two texts are read side by side, once. So what one pair explains is never taken for
+/// an occurrence of another: where one environment's identifier is the other's for something
+/// else (`usr_11` for `usr_12`, and `usr_12` for `usr_13`), each stands for its own
+/// counterpart. And for a number or a short text, the same characters standing in both
+/// texts are the same characters, whatever they are: `user 3 has 3 posts` against
+/// `user 7 has 3 posts` differs by the one identifier, although the other 3 is written like
+/// it. For what names one thing wherever it stands they are not: a candidate that quotes the
+/// baseline's identifier has not quoted its own.
+fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Vec<usize>> {
+    let mut met: Vec<usize> = Vec::new();
+    let (mut b, mut c) = (0, 0);
+    loop {
+        let (ahead_b, ahead_c) = (&baseline[b..], &candidate[c..]);
+        let hit = quoted.iter().position(|one| {
+            !one.from.is_empty()
+                && one.from != one.to
+                && ahead_b.starts_with(one.from)
+                && ahead_c.starts_with(one.to)
+                && one.whole.stands(baseline, b, one.from.len())
+                && one.whole.stands(candidate, c, one.to.len())
+        });
+        if let Some(index) = hit {
+            if !met.contains(&index) {
+                met.push(index);
+            }
+            b += quoted[index].from.len();
+            c += quoted[index].to.len();
+            continue;
+        }
+        // One environment quotes what names one thing, and the other does not answer with its
+        // counterpart.
+        let unanswered = quoted.iter().any(|one| {
+            one.strict
+                && !one.from.is_empty()
+                && one.from != one.to
+                && ((ahead_b.starts_with(one.from) && one.whole.stands(baseline, b, one.from.len()))
+                    || (!one.to.is_empty() && ahead_c.starts_with(one.to) && one.whole.stands(candidate, c, one.to.len())))
+        });
+        if unanswered {
+            return None;
+        }
+        match (ahead_b.chars().next(), ahead_c.chars().next()) {
+            (None, None) => break,
+            (Some(x), Some(y)) if x == y => {
+                b += x.len_utf8();
+                c += y.len_utf8();
+            }
+            _ => return None,
+        }
+    }
+    (!met.is_empty()).then_some(met)
 }
 
 /// The member a value at `path` is under (for an element of a list, the list's member).
@@ -655,9 +655,15 @@ impl Created {
     /// environment; `moved` is the baseline's text behind the candidate's own address.
     fn readdresses(&self, baseline: &str, candidate: &str, moved: Option<&str>) -> bool {
         self.address.as_ref().is_some_and(|(from, to)| {
+            let address = Quoted {
+                from,
+                to,
+                whole: Whole::Address,
+                strict: true,
+            };
             std::iter::once(baseline)
                 .chain(moved)
-                .any(|text| readdressed(text, from, to).as_deref() == Some(candidate))
+                .any(|text| quoting(text, candidate, &[address]).is_some())
         })
     }
 
@@ -669,10 +675,11 @@ impl Created {
             from: &from,
             to: &to,
             whole,
+            strict: unmistakable(&self.baseline, &self.candidate),
         };
         std::iter::once(baseline)
             .chain(moved)
-            .any(|text| requoted(text, &[one]).is_some_and(|(text, _)| text == candidate))
+            .any(|text| quoting(text, candidate, &[one]).is_some())
     }
 
     /// The identifier as each environment writes it inside a text, and how it has to stand
@@ -988,9 +995,9 @@ impl Correlation {
     /// they differ by is known to be it. The addresses of the resources this scenario created
     /// are looked for in any answer; their identifiers, in the answers that may hold them.
     /// What is looked for is decided by the JSON type of an identifier, and what is made of
-    /// an occurrence by its length, never by the characters it holds. The text is read once
-    /// for all of them. Where it quotes several, the one returned is one that is still open
-    /// (unconfirmed, or in doubt as a whole), when there is one.
+    /// an occurrence by its length, never by the characters it holds. The two texts are read
+    /// side by side, once for all of them. Where they quote several, the one returned is one
+    /// that is still open (unconfirmed, or in doubt as a whole), when there is one.
     fn in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<(Held, bool)> {
         if baseline == candidate {
             return None;
@@ -1016,14 +1023,16 @@ impl Correlation {
         sought.sort_by_key(|(from, ..)| std::cmp::Reverse(from.len()));
         let quoted: Vec<Quoted> = sought
             .iter()
-            .map(|(from, to, whole, ..)| Quoted { from, to, whole: *whole })
+            .map(|(from, to, whole, _, certain)| Quoted {
+                from,
+                to,
+                whole: *whole,
+                strict: *certain,
+            })
             .collect();
         let moved = rules.in_candidate_terms(baseline);
         std::iter::once(baseline).chain(moved.as_deref()).find_map(|text| {
-            let (text, met) = requoted(text, &quoted)?;
-            if text != candidate {
-                return None;
-            }
+            let met = quoting(text, candidate, &quoted)?;
             let certain = met.iter().all(|index| sought[*index].4);
             let mut pairs = met.iter().map(|index| sought[*index].3);
             let open = pairs.clone().find(|pair| !pair.confirmed || pair.carried.is_some());
@@ -4292,6 +4301,8 @@ mod tests {
             ("comment 10 by 3", "comment 14 by 4"),
             ("user-3", "user-4"),
             ("3 comments", "4 comments"),
+            ("user 3 has 3 comments", "user 4 has 3 comments"),
+            ("3 of 3", "4 of 4"),
         ] {
             assert_eq!(judged(b, c), vec![Some(Unsettled::Identity)], "{b} / {c}");
         }
@@ -4395,14 +4406,35 @@ mod tests {
 
     #[test]
     fn an_identifier_is_renamed_only_as_a_whole_word() {
-        assert_eq!(renamed("urn:user:abc", "abc", "xyz").as_deref(), Some("urn:user:xyz"));
-        assert_eq!(renamed("abc and abc.", "abc", "xyz").as_deref(), Some("xyz and xyz."));
-        assert_eq!(renamed("abc", "abc", "xyz").as_deref(), Some("xyz"));
-        assert_eq!(renamed("abcd xabc", "abc", "xyz"), None);
-        assert_eq!(renamed("abcd abc", "abc", "xyz").as_deref(), Some("abcd xyz"));
-        assert_eq!(renamed("nothing here", "abc", "xyz"), None);
-        assert_eq!(renamed("anything", "", "xyz"), None);
-        assert_eq!(renamed("é-abc-é", "abc", "xyz").as_deref(), Some("é-xyz-é"));
+        let quoted = |baseline: &str, candidate: &str, from: &str, to: &str, strict: bool| {
+            let word = Quoted {
+                from,
+                to,
+                whole: Whole::Word,
+                strict,
+            };
+            quoting(baseline, candidate, &[word]).is_some()
+        };
+        let renamed = |baseline: &str, candidate: &str, from: &str, to: &str| quoted(baseline, candidate, from, to, false);
+        assert!(renamed("urn:user:abc", "urn:user:xyz", "abc", "xyz"));
+        assert!(renamed("abc and abc.", "xyz and xyz.", "abc", "xyz"));
+        assert!(renamed("abc", "xyz", "abc", "xyz"));
+        assert!(!renamed("abcd xabc", "xyzd xxyz", "abc", "xyz"));
+        assert!(renamed("abcd abc", "abcd xyz", "abc", "xyz"));
+        assert!(!renamed("nothing here", "nothing here", "abc", "xyz"));
+        assert!(!renamed("nothing here", "nothing there", "abc", "xyz"));
+        assert!(!renamed("anything", "anything", "", "xyz"));
+        assert!(renamed("é-abc-é", "é-xyz-é", "abc", "xyz"));
+        // The same characters standing in both texts are the same characters, unless they
+        // are what names one thing wherever it stands.
+        assert!(renamed("abc of abc", "xyz of abc", "abc", "xyz"));
+        assert!(renamed("abc of abc", "abc of xyz", "abc", "xyz"));
+        assert!(quoted("abc of abc", "xyz of xyz", "abc", "xyz", true));
+        assert!(!quoted("abc of abc", "xyz of abc", "abc", "xyz", true));
+        assert!(!quoted("abc of xyz", "xyz of xyz", "abc", "xyz", true));
+        // One text longer than the other, or the identifiers the other way round.
+        assert!(!renamed("by abc", "by xyz and more", "abc", "xyz"));
+        assert!(!renamed("by xyz", "by abc", "abc", "xyz"));
     }
 
     /// F71: what a lone request created settles nothing and is never confirmed. Its identifier
