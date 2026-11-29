@@ -1946,29 +1946,8 @@ fn build_request<T: Transport>(
         url.push_str(&encoded);
     }
 
-    let mut headers: Vec<(String, String)> = vec![("accept".to_string(), "application/json".to_string())];
-    let mut set = |name: &str, value: String| {
-        let lower = name.to_ascii_lowercase();
-        headers.retain(|(k, _)| *k != lower);
-        headers.push((lower, value));
-    };
-    for (name, value) in &env.headers {
-        set(name, value.clone());
-    }
-    match &env.auth {
-        Some(Auth::Bearer(token)) => set("authorization", format!("Bearer {token}")),
-        Some(Auth::Basic { username, password }) => {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-            set("authorization", format!("Basic {encoded}"));
-        }
-        Some(Auth::Header { name, value }) => set(name, value.clone()),
-        None => {
-            if let Some((username, password)) = &url_credentials {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-                set("authorization", format!("Basic {encoded}"));
-            }
-        }
-    }
+    let mut headers = environment_headers(env, &url_credentials);
+    let mut set = |name: &str, value: String| set_header(&mut headers, name, value);
     let mut record_body = None;
     let mut record_text = None;
     let body = match &request.body {
@@ -2033,8 +2012,36 @@ fn build_request<T: Transport>(
     })
 }
 
+pub(crate) fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: String) {
+    let lower = name.to_ascii_lowercase();
+    headers.retain(|(k, _)| *k != lower);
+    headers.push((lower, value));
+}
+
+pub(crate) fn environment_headers(env: &Environment, url_credentials: &Option<(String, String)>) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = vec![("accept".to_string(), "application/json".to_string())];
+    for (name, value) in &env.headers {
+        set_header(&mut headers, name, value.clone());
+    }
+    match &env.auth {
+        Some(Auth::Bearer(token)) => set_header(&mut headers, "authorization", format!("Bearer {token}")),
+        Some(Auth::Basic { username, password }) => {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+            set_header(&mut headers, "authorization", format!("Basic {encoded}"));
+        }
+        Some(Auth::Header { name, value }) => set_header(&mut headers, name, value.clone()),
+        None => {
+            if let Some((username, password)) = url_credentials {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+                set_header(&mut headers, "authorization", format!("Basic {encoded}"));
+            }
+        }
+    }
+    headers
+}
+
 /// Splits `https://user:pass@host` into the bare URL and its credentials.
-fn split_credentials(raw: &str) -> (String, Option<(String, String)>) {
+pub(crate) fn split_credentials(raw: &str) -> (String, Option<(String, String)>) {
     match url::Url::parse(raw) {
         Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
             let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned();

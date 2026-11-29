@@ -20,3 +20,5 @@ pub mod sources;
 pub mod template;
 pub mod transport;
 pub mod upload;
+
+pub mod recipe;

@@ -3,6 +3,7 @@
 mod import;
 mod init;
 mod propose;
+mod recipe;
 mod rules;
 mod ui;
 
@@ -57,6 +58,8 @@ enum Command {
     Import(import::ImportArgs),
     /// Compare the behaviour of the baseline and candidate environments
     Compare(CompareArgs),
+    /// Learn and replay a baseline-proven record transition on disposable PocketBase copies
+    Recipe(recipe::RecipeArgs),
     /// Check the configuration and scenario sources without sending requests
     Validate(ValidateArgs),
     /// Render an existing report (terminal, Markdown, JUnit, HTML or JSON)
@@ -315,6 +318,7 @@ fn main() -> ExitCode {
         Command::Propose(args) => runtime().block_on(propose::run(args, &Style::detect(color, false, cli.quiet, false))),
         Command::Rules(args) => rules::run(args, &Style::detect(color, false, cli.quiet, false)),
         Command::Validate(args) => validate(args, color, cli.quiet),
+        Command::Recipe(args) => runtime().block_on(recipe::run(args)),
         Command::Report(args) => report(args, color, cli.quiet),
         Command::Compare(args) => runtime().block_on(compare(args, color, cli.quiet)),
         Command::Upload(args) => runtime().block_on(upload_command(args, color, cli.quiet)),

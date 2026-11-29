@@ -1,5 +1,12 @@
 # State
 
+## Clean-sheet engine milestone
+
+Work started on an isolated branch from private main `0c7f6f4`. The existing
+integration candidate had uncommitted changes at `d68c23d` and remains independent.
+The first comparison uses the previously exposed native PocketBase equipment checkout
+fixture. The protocol and reproducible evaluation live under `tests/recipe-slice/`.
+
 Rewritten 29 November 2026, about 01:25 UTC (the "Now" section last updated 02:40), from a recovery pass that re-ran or re-read what is
 below (its reports are in `/tmp/parity-handover/`, not in the repository). Times are UTC. A line
 is a claim: where a check is given, run it before relying on it. Update this file when you

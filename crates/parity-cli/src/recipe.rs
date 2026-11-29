@@ -1,0 +1,122 @@
+use clap::{Args, Subcommand};
+use parity_engine::config::{Config, DEFAULT_CONFIG_FILE};
+use parity_engine::recipe::{compare, prove, Frozen};
+use parity_engine::redact::Redactor;
+use parity_engine::report::exit;
+use parity_engine::transport::{HttpOptions, HttpTransport};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Args)]
+pub struct RecipeArgs {
+    #[command(subcommand)]
+    action: Action,
+    /// Project environments, credentials and execution settings
+    #[arg(long, short, global=true, env="PARITY_CONFIG", default_value=DEFAULT_CONFIG_FILE)]
+    config: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Plan a transition from a collection export and business goal, run it on baseline, and freeze the proven recipe
+    Learn {
+        #[arg(long)]
+        schema: PathBuf,
+        #[arg(long)]
+        goal: PathBuf,
+        /// New recipe file. Learning leaves a test record on the baseline.
+        #[arg(long)]
+        recipe: PathBuf,
+    },
+    /// Verify the frozen contract independently on two restored copies and print a JSON report
+    Compare {
+        #[arg(long)]
+        recipe: PathBuf,
+    },
+}
+
+type Error = (i32, String);
+fn config_error(message: &str) -> Error {
+    (exit::CONFIG, message.to_owned())
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Error> {
+    const MAX: u64 = 4 * 1024 * 1024;
+    let f = fs::File::open(path).map_err(|_| config_error("Cannot open the specified input file."))?;
+    let mut bytes = Vec::new();
+    f.take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| config_error("Could not read the specified input file."))?;
+    if bytes.len() as u64 > MAX {
+        return Err(config_error("Input exceeds the 4 MiB recipe limit."));
+    }
+    Ok(bytes)
+}
+
+// Publish a complete file once. A concurrent learner cannot replace another verified recipe.
+fn publish(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let tmp = path.with_file_name(format!(".parity-recipe-{}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&tmp)
+        .map_err(|_| config_error("Cannot stage the recipe beside its destination."))?;
+    let result = file
+        .write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::hard_link(&tmp, path));
+    drop(file);
+    let _ = fs::remove_file(tmp);
+    result.map_err(|_| config_error("Could not publish the recipe at a new path. Restore the baseline before retrying."))
+}
+
+async fn execute(args: RecipeArgs) -> Result<i32, Error> {
+    let config = Config::load(&args.config)
+        .map_err(|_| config_error("Unable to load the project configuration. Check the file and credential environment variables."))?;
+    let redactor = Redactor::new(&config.redaction, &config.secrets).map_err(|_| config_error("Invalid project redaction settings."))?;
+    let transport = HttpTransport::new(HttpOptions {
+        timeout: Duration::from_millis(config.execution.timeout_ms),
+        baseline_timeout: config.environments.baseline.timeout_ms.map(Duration::from_millis),
+        candidate_timeout: config.environments.candidate.timeout_ms.map(Duration::from_millis),
+        max_response_bytes: config.execution.max_response_bytes,
+        connect_retries: config.execution.retries,
+    })
+    .map_err(|_| config_error("Could not initialize HTTP transport."))?;
+    match args.action {
+        Action::Learn { schema, goal, recipe } => {
+            if recipe
+                .try_exists()
+                .map_err(|_| config_error("Cannot inspect recipe destination."))?
+            {
+                return Err(config_error("Recipe already exists. Use it for comparison or select a new path."));
+            }
+            let frozen = prove(&config, &transport, &read(&schema)?, &read(&goal)?, &redactor).await?;
+            publish(&recipe, &serde_json::to_vec_pretty(&frozen).unwrap())?;
+            println!("Baseline transition verified and recipe saved. Restore the baseline before comparing.");
+            Ok(exit::PASS)
+        }
+        Action::Compare { recipe } => {
+            let frozen = Frozen::open(&read(&recipe)?, &redactor).map_err(config_error)?;
+            let report = compare(&config, &transport, &frozen).await.map_err(config_error)?;
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            Ok(report.outcome.code())
+        }
+    }
+}
+
+pub async fn run(args: RecipeArgs) -> i32 {
+    match execute(args).await {
+        Ok(code) => code,
+        Err((code, message)) => {
+            eprintln!("{message}");
+            code
+        }
+    }
+}
