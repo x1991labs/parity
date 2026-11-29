@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
-import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, report, sleep, workDir } from './harness.mjs';
+import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, removeContainers, report, sleep, workDir } from './harness.mjs';
 import { again } from './rig.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
 
@@ -75,7 +75,7 @@ export async function accept({ round, targets, names, network, substitutions = [
   const PAUSE_MS = Number(option('--pause-ms', '3000'));
   const rest = () => sleep(PAUSE_MS);
   const cleanup = () => {
-    try { docker('rm', '-f', ...names); } catch {}
+    removeContainers(names);
     try { docker('network', 'rm', network); } catch {}
   };
   process.on('exit', cleanup);

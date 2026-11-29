@@ -33,7 +33,7 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { docker } from './harness.mjs';
+import { docker, removeContainers } from './harness.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -49,7 +49,7 @@ const DRY_ONBOARD = args.includes('--dry-onboard');
 
 function cleanup() {
   if (KEEP) return;
-  try { docker('rm', '-f', ...NAMES); } catch {}
+  removeContainers(NAMES);
   set.removeAll?.();
   try { docker('network', 'rm', NETWORK); } catch {}
 }

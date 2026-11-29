@@ -45,7 +45,7 @@
 import { createHash } from 'node:crypto';
 import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { docker, sleep, waitFor, insertAfter, DNS } from './harness.mjs';
+import { docker, sleep, waitFor, insertAfter, removeContainers, DNS } from './harness.mjs';
 
 export const NAMES = [
   'acc1-mailpit-a', 'acc1-mailpit-b',
@@ -71,7 +71,7 @@ export const IMAGES = {
 
 /** Removes every container of this set, so that one application runs at a time. */
 function alone() {
-  try { docker('rm', '-f', ...NAMES); } catch {}
+  removeContainers(NAMES);
   try { docker('network', 'create', NETWORK); } catch {}
 }
 

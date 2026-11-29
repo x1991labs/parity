@@ -20,6 +20,14 @@ export const workDir = (set) => path.join(process.env.PARITY_BENCH_DIR || path.j
 export const DNS = process.env.PARITY_TEST_DOCKER_DNS ? ['--dns', process.env.PARITY_TEST_DOCKER_DNS] : [];
 
 export const docker = (...argv) => execFileSync('docker', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+/**
+ * Removes containers the rig created. Until round 2 this was `docker rm -f`, which leaves the
+ * anonymous volumes of a container behind; every evaluation leaked a dozen.
+ */
+export function removeContainers(names) {
+  if (names.length === 0) return;
+  try { docker('rm', '-f', '-v', ...names); } catch {}
+}
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function waitFor(url, headers = {}) {
   for (let i = 0; i < 120; i++) {
@@ -308,7 +316,7 @@ export const operationsIn = (text) => {
 export async function evaluate({ set, targets, names, network }) {
   const WORK = workDir(set);
   function cleanup() {
-    try { docker('rm', '-f', ...names); } catch {}
+    removeContainers(names);
     try { docker('network', 'rm', network); } catch {}
   }
   process.on('exit', cleanup);

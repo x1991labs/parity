@@ -54,7 +54,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { docker, sleep, insertAfter, DNS } from './harness.mjs';
+import { docker, sleep, insertAfter, removeContainers, DNS } from './harness.mjs';
 import { basic, describeByHand, must, once, pairBy, pick, post, request, sha, storedZip, text, until, writeCalls } from './rig.mjs';
 
 export const PREFIX = 'acc2-';
@@ -88,11 +88,11 @@ export const IMAGES = {
 
 // ───────────────────────────── shared ─────────────────────────────
 
-/** Removes every `acc2-` container, whatever started it, so that one application runs at a time. */
+/** Removes every `acc2-` container with its volumes, whatever started it, so that one application runs at a time. */
 export function removeAll() {
   let names = [];
   try { names = docker('ps', '-a', '--format', '{{.Names}}').split('\n').filter((name) => name.startsWith(PREFIX)); } catch {}
-  if (names.length > 0) try { docker('rm', '-f', ...names); } catch {}
+  removeContainers(names);
 }
 function alone() {
   removeAll();
