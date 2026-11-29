@@ -23,8 +23,9 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
   a shared text identifier. The package stays outside main.
 - `fix/success-2` at `16c7c02` has an independent verification at that exact head.
   The generated comparison with `d627790` found six improvements and zero confirmed
-  regressions across 96 cases. Both engines passed one hollow case. A narrow follow-up
-  is in `fix/undeclared-empty-write`.
+  regressions across 96 cases. Both engines passed one hollow case. The subsequent
+  `cd10ed6` repair removed it, with no confirmed regressions in the same case set.
+  Both success changes are staged on `integration/wave-1-success`.
 - The generated time comparison confirmed three worse cases in 24. Independent replay at
   `49f661c` confirmed one concealed identity difference on an own request. EX-1 fixtures
   were remeasured. Its provenance experiment `510c693` and the temporal reference
@@ -37,6 +38,11 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
 - Managed admission was checkpointed at `a8c2d86`. The same-plan RSS comparison
   showed an 18.1 MiB reduction when the bounded parser deferred the plan. Worker isolate
   and executor expansion memory remain open.
+
+- The AI-native research pilot is on `research/ai-adaptive-exploration` at `eb4c41f`.
+  Static planning completed 4/6 workflows. Adaptive and structural feedback each completed
+  6/6 and selected identical recipes. The existing deterministic engine remains the
+  production baseline. See E-039.
 
 ## Now: 29 November 2026, late morning (UTC)
 

@@ -1074,6 +1074,13 @@ after rules, 9/9 invalid-credential runs stopped and unchanged onboarding.
 - **Artifacts.** Full JSON and text in the recovery evidence bundle. The instrument
   revision used in the table is `aae3ebd`.
 
+29 November follow-up: `cd10ed6` against `16c7c02` completed 1,707 comparisons over the
+same 96 cases with zero discarded runs, no confirmed regressions and two confirmed improved
+cases. The single absolute hollow pass disappeared in the sampled cases. Independent CLI
+checks covered three empty undeclared success responses and seven controls. The patch is
+staged on `integration/wave-1-success` with the earlier success repair. The initial recovery
+harness and CI check are on main. The engine remains at its previous revision on main.
+
 ### E-034 Exploration and provenance (REMEASURED ON FIXTURES)
 
 - **When, revisions.** 29 November 2026, `bd86b78` with the same release binary of
@@ -1159,6 +1166,36 @@ after rules, 9/9 invalid-credential runs stopped and unchanged onboarding.
 - **Decision.** Keep the admission candidate separate from managed-execution integration.
   The test measures process RSS and leaves Worker isolate use and executor alias expansion
   unmeasured. The YAML Composer diagnostic hook is dependency-specific and guarded.
+
+### E-039 Model-assisted workflow planning with verified execution (INITIAL PILOT)
+
+- **When, revisions.** 29 November 2026, experiment `48819e2` and frozen engine source
+  `b0c329e`. Results and captured hypotheses are at `eb4c41f` on
+  `research/ai-adaptive-exploration`.
+- **Hypothesis.** A semantic planner that receives execution evidence can repair incomplete
+  workflows. Comparing it with structural planning under the same feedback tests whether
+  the model is responsible for any gains.
+- **Method.** Six isolated synthetic cases across three business families. Fixed
+  denominators of 24 operations and six planted regressions. An unchanged Rust engine
+  runs approved scenarios using an in-process transport. The compiler validates dependencies
+  on two clean copies, checks subject and side-local provenance, and hashes the recipe.
+  Model proposals carry no comparison authority. Synthetic credential and instruction
+  values were excluded from the model input.
+- **Result.** Existing deterministic exploration, static model, adaptive model and
+  structural feedback reached 6, 20, 24 and 24 of 24 operations. The same arms produced
+  0, 4, 6 and 6 complete workflows, and detected 0, 4, 6 and 6 of six faults. The two
+  feedback arms selected the same six recipe hashes. The static and adaptive arms each
+  made 12 calls. Static used 152,251 input and 1,540 output tokens in 70.6 seconds.
+  Adaptive used 152,713 input and 1,550 output tokens in 68.7 seconds. The structural
+  feedback arm took 0.198 seconds. No mode required manual edits during the pilot.
+- **Independent checks.** All 24 case/arm records reproduced offline. A wrong-project
+  response with successful statuses failed proof. An approved billing workflow caught
+  the business change. Unauthorized writes and modified recipes were rejected.
+- **Decision.** Retain the isolated hybrid architecture and record the feedback gain.
+  The current fixtures share a four-step structure and expose compatible field descriptions.
+  Evidence of model advantage, stronger structural baselines and trials on unfamiliar
+  applications remain open.
+- **Evidence.** [Pilot results and captured hypotheses](https://github.com/x1991labs/parity/blob/eb4c41f/research/adaptive/RESULTS.md).
 
 ## Standing lessons
 
