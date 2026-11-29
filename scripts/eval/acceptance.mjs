@@ -17,23 +17,22 @@
 // references and times, in round 1's seeded sequence and at most four times `--faults` draws;
 // the rig pauses between blocks and runs its own steps again when they fail; an application
 // taken from the reserve list is recorded. The criteria, their thresholds and denominators
-// and the kinds of fault are round 1's: they are computed by ./scoring.mjs, which
-// tests/acceptance/rig/ holds to round 1's recorded figures. What is reported beside the
+// and the kinds of fault are round 1's: what is read out of a report is in ./observing.mjs
+// and the criteria are computed from it by ./scoring.mjs, and tests/acceptance/rig/ holds
+// both to round 1's recorded figures and to the round 1 program. What is reported beside the
 // criteria (./reporting.mjs) is read by none of them.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
-import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, removeContainers, report, sleep, workDir } from './harness.mjs';
+import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, proxy, removeContainers, report, sleep, workDir } from './harness.mjs';
 import { describeEngine, sameEngine } from './engine.mjs';
-import { blockDetail, countBy, drawRecord, ownerItems, ownerLines, withEvidence, witnesses } from './reporting.mjs';
+import { blockOf, faultRoutes, faultSeen, identityJudge, onboardingOf, plantedFaults, runOf, secretsIn, standInFigures, wrongRun } from './observing.mjs';
+import { blockDetail, drawRecord, ownerItems, ownerLines, withEvidence, witnesses } from './reporting.mjs';
 import { again } from './rig.mjs';
 import { carryOver, fresh } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
-
-const pathOf = (url) => new URL(url ?? 'http://x/').pathname;
-const made = (scenario, route) => scenario.steps.some((step) => [step.candidate, step.baseline].some((side) => side?.request && `${side.request.method} ${pathOf(side.request.url)}` === route));
 
 /** A candidate that knows nothing: every request gets the same answer. */
 function standIn(kind) {
@@ -50,30 +49,6 @@ function standIn(kind) {
     });
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() })));
-}
-
-/** `$.data[*].created_at` → ['data', '*', 'created_at'] */
-function elements(jsonPath) {
-  const out = [];
-  for (const part of jsonPath.replace(/^\$\.?/, '').split('.')) {
-    if (!part) continue;
-    const name = part.replace(/\[[^\]]*\]/g, '');
-    if (name) out.push(name);
-    for (const _ of part.match(/\[[^\]]*\]/g) ?? []) out.push('*');
-  }
-  return out;
-}
-
-/** The routes the candidate was seen to answer that an operation (`GET /users/{id}`) covers. */
-function routesOf(operation, routes) {
-  const [method, template] = operation.split(/\s+/, 2);
-  if (!template) return [];
-  const plain = template.split('?')[0];
-  const pattern = new RegExp(`^${plain.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\\\{[^/]+?\\\}|\{\{[^/]+?\}\}|\{[^/]+?\}/g, '[^/]+')}$`);
-  return routes.filter((route) => {
-    const [m, p] = route.split(' ');
-    return m === method && (pattern.test(p) || p.endsWith(plain));
-  });
 }
 
 /**
@@ -171,20 +146,8 @@ export async function accept({ round, targets, names, network, substitutions = [
       const init = await cli(['init', ...(target.initArgs ?? []), '--baseline', urls.baseline, '--candidate', urls.candidate]);
       const steps = await target.onboard(dir, urls, init, env);
       if (steps.after) await cli(steps.after);
-      const discovered = /Found the (.*?) description at (\S+) \((\d+) operations?\)/.exec(init.out);
       const referenceText = target.reference ? await again('reference()', () => target.reference(upstreamA, env), { onRetry: retried }) : null;
-      const reference = referenceText ? JSON.parse(referenceText) : null;
-      const readsInReference = reference ? Object.values(reference.paths ?? {}).filter((item) => item?.get).length : null;
-      row.onboarding = {
-        commands: steps.commands,
-        lines_by_hand: steps.lines,
-        notes: steps.notes,
-        description_found: discovered ? `${discovered[1]} at ${new URL(discovered[2]).pathname}, ${discovered[3]} operations` : 'none',
-        found_operations: discovered ? Number(discovered[3]) : 0,
-        reference_operations: referenceText ? operationsIn(referenceText) : null,
-        reference_read_operations: readsInReference,
-        served_description: Boolean(target.reference),
-      };
+      row.onboarding = onboardingOf(steps, init.out, referenceText, Boolean(target.reference));
 
       // ── A block of identical runs ──
       const identical = async (label) => {
@@ -193,63 +156,10 @@ export async function accept({ round, targets, names, network, substitutions = [
           const run = await compare();
           const r = report(dir);
           if (!r) throw new Error(`${label}: no report (exit ${run.code}): ${run.out.slice(0, 300)}`);
-          runs.push({ ms: run.ms, peak_mb: run.peak_mb, summary: r.summary, preflight: r.preflight ?? null, outcomes: Object.fromEntries(r.scenarios.map((s) => [s.id, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`])) });
+          runs.push(runOf(run, r));
           if (i === 0) writeFileSync(path.join(dir, `${label}-1.json`), JSON.stringify(r));
         }
-        const first = JSON.parse(readFileSync(path.join(dir, `${label}-1.json`), 'utf8'));
-        const everChanged = new Set();
-        const variants = {};
-        for (const run of runs) for (const [id, outcome] of Object.entries(run.outcomes)) {
-          (variants[id] ??= new Set()).add(outcome);
-          if (outcome.startsWith('changed')) everChanged.add(id);
-        }
-        // Amendment 5: a scenario whose outcome differs between identical runs is unstable,
-        // unless the only thing it alternates with is "inconclusive because it varies".
-        const unstable = [];
-        const stochastic = [];
-        for (const [id, set] of Object.entries(variants)) {
-          if (set.size < 2) continue;
-          const others = [...set].filter((o) => o !== 'inconclusive:nondeterministic');
-          if (others.length <= 1) stochastic.push(id);
-          else unstable.push({ id, outcomes: [...set] });
-        }
-        const reads = new Set(first.scenarios.filter((s) => (s.source.operation ?? '').startsWith('GET ')).map((s) => s.source.operation));
-        const readsReached = new Set(first.scenarios.filter((s) => s.outcome === 'unchanged' && s.matched === 'success' && (s.source.operation ?? '').startsWith('GET ')).map((s) => s.source.operation));
-        const reasons = {};
-        for (const s of first.scenarios.filter((s) => s.outcome === 'inconclusive')) reasons[s.reason_code ?? 'none'] = (reasons[s.reason_code ?? 'none'] ?? 0) + 1;
-        const withProposal = first.scenarios.filter((s) => everChanged.has(s.id) && s.steps.some((st) => st.differences.some((d) => d.proposal))).length;
-        return {
-          first,
-          everChanged,
-          stats: {
-            runs: runs.length,
-            scenarios: first.summary.total,
-            requests: first.summary.requests,
-            stopped_by_preflight: runs.filter((r) => r.preflight).length,
-            unchanged: first.summary.unchanged,
-            matched: first.summary.matched,
-            equivalence: first.summary.equivalence ?? null,
-            inconclusive: first.summary.inconclusive,
-            inconclusive_by_reason: reasons,
-            errors: first.summary.errors,
-            skipped: first.summary.skipped,
-            scenarios_changed_in_any_run: everChanged.size,
-            of_which_carry_a_proposal: withProposal,
-            runs_reporting_a_change: runs.filter((r) => Object.values(r.outcomes).some((o) => o.startsWith('changed'))).length,
-            changed_scenarios: [...everChanged].slice(0, 40),
-            unstable_scenarios: unstable.slice(0, 40),
-            unstable: unstable.length,
-            stochastic_identified: stochastic.length,
-            read_operations_with_scenarios: reads.size,
-            read_operations_reached_on_success: readsReached.size,
-            seconds_median: Number((median(runs.map((r) => r.ms)) / 1000).toFixed(2)),
-            seconds_max: Number((Math.max(...runs.map((r) => r.ms)) / 1000).toFixed(2)),
-            peak_memory_mb: runs.some((r) => r.peak_mb !== null) ? Math.max(...runs.map((r) => r.peak_mb ?? 0)) : null,
-            normalized: first.summary.normalized ?? {},
-            proposals: (first.suggestions ?? []).map((s) => ({ id: s.rule.id, kind: s.rule.kind, operation: s.rule.operation, path: s.rule.path ?? '', scenarios: s.scenarios.length })),
-            rules_in_force: (first.rules ?? []).map((r) => ({ id: r.id, kind: r.kind, applied: r.applied })),
-          },
-        };
+        return blockOf(runs, JSON.parse(readFileSync(path.join(dir, `${label}-1.json`), 'utf8')));
       };
 
       // ── A block of faults ──
@@ -259,18 +169,10 @@ export async function accept({ round, targets, names, network, substitutions = [
           stateB.appliedPath = undefined;
           await compare();
           const r = report(dir);
-          const involved = (r?.scenarios ?? []).filter((s) => made(s, fault.route));
-          const recorded = {
-            ...fault,
-            field: stateB.appliedPath,
-            applied: stateB.applied,
-            detected: involved.some((s) => s.outcome === 'changed' && !noisy.has(s.id)),
-            masked: involved.some((s) => s.outcome === 'changed' && noisy.has(s.id)),
-            inconclusive: involved.some((s) => s.outcome === 'inconclusive'),
-            stopped: Boolean(r?.preflight),
-          };
+          const seen = faultSeen(r, fault.route, noisy);
+          const recorded = { ...fault, field: stateB.appliedPath, applied: stateB.applied, ...seen.flags };
           // Reporting only: what the scenarios involved relied on, for a fault that was not detected.
-          if (recorded.applied > 0 && !recorded.detected) recorded.seen_as = witnesses(involved);
+          if (recorded.applied > 0 && !recorded.detected) recorded.seen_as = witnesses(seen.involved);
           return recorded;
       };
       const inject = async (faults, noisy) => {
@@ -284,7 +186,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       const before = await identical('default');
       row.default = before.stats;
       row.default.detail = blockDetail(before.first, before.everChanged);
-      const routes = [...stateB.seen.entries()].filter(([, info]) => info.leaves > 0).map(([route]) => route).sort();
+      const routes = faultRoutes(stateB.seen);
       row.routes_answering_json = routes.length;
       // The list itself, so that the draws can be made again from the seed, the name and this.
       row.routes_drawn_from = routes;
@@ -304,19 +206,9 @@ export async function accept({ round, targets, names, network, substitutions = [
 
       // Identity: what was applied, against pairs the rig establishes itself (H3).
       if (target.truth) {
-        const judge = (first) => {
-          const mappings = (first.identity?.mappings ?? []).filter((m) => m.evidence !== 'variable');
-          return { mappings, total: first.identity?.mappings_total ?? 0 };
-        };
-        const truth = (await again('truth()', () => target.truth(upstreamA, upstreamB, env), { onRetry: retried })).filter(([x, y]) => x !== y);
-        const expected = new Map(truth.map(([x, y]) => [String(x), String(y)]));
-        row.identity_truth = { known_pairs: truth.length };
-        row.judge_identity = (first) => {
-          const { mappings, total } = judge(first);
-          const judged = mappings.filter((m) => expected.has(String(m.baseline)));
-          const correct = judged.filter((m) => expected.get(String(m.baseline)) === String(m.candidate)).length;
-          return { known_pairs: truth.length, mappings: total, paired_correctly: correct, paired_wrongly: judged.length - correct, beyond_what_the_rig_knows: mappings.length - judged.length, paired_wrongly_by_evidence: countBy(judged.filter((m) => expected.get(String(m.baseline)) !== String(m.candidate)).map((m) => String(m.evidence ?? 'not stated'))) };
-        };
+        const identity = identityJudge(await again('truth()', () => target.truth(upstreamA, upstreamB, env), { onRetry: retried }));
+        row.identity_truth = { known_pairs: identity.known_pairs };
+        row.judge_identity = identity.judge;
         row.default.identity = row.judge_identity(before.first);
       }
 
@@ -330,7 +222,7 @@ export async function accept({ round, targets, names, network, substitutions = [
           if (which === 'candidate' && JSON.stringify(spoiled) === JSON.stringify(target.wrongCredentials('both'))) continue;
           await compare([], { ...env, ...spoiled });
           const r = report(dir);
-          wrong.push({ which, stopped: Boolean(r?.preflight), rejected: r?.preflight?.rejected ?? [], requests: r?.summary?.requests ?? null, message: r?.preflight?.message ?? null, scenarios_run: r ? r.summary.total - r.summary.skipped : null });
+          wrong.push(wrongRun(which, r));
         }
         row.credentials = { wrong, working_runs: before.stats.runs, working_runs_stopped: before.stats.stopped_by_preflight };
       } else {
@@ -344,11 +236,7 @@ export async function accept({ round, targets, names, network, substitutions = [
         const stand = await standIn(kind);
         await compare(['--candidate', stand.url]);
         const r = report(dir);
-        // A scenario whose baseline answers are themselves `{}` matches `{}` honestly.
-        const honest = (s) => kind === 'json' && s.steps.every((step) => !step.compared || stateA.empty.has(`${step.baseline?.request?.method} ${pathOf(step.baseline?.request?.url)}`));
-        const all = (r?.scenarios ?? []).filter((s) => s.outcome === 'unchanged' && s.matched === 'success');
-        const fabricated = all.filter((s) => !honest(s));
-        row.stand_in[kind] = { scenarios: r?.summary?.total ?? 0, unchanged_on_success: fabricated.length, baseline_answer_is_itself_empty: all.length - fabricated.length, names: fabricated.slice(0, 20).map((s) => s.name), stopped: Boolean(r?.preflight) };
+        row.stand_in[kind] = standInFigures(kind, r, stateA.empty);
         stand.close();
       }
 
@@ -376,30 +264,17 @@ export async function accept({ round, targets, names, network, substitutions = [
       delete row.judge_identity;
 
       // Faults planted at, and beside, every location a rule covers (amendment 4).
-      const planted = [];
-      for (const rule of after.first.rules ?? []) {
-        if (!rule.path) continue;
-        for (const route of routesOf(rule.operation, routes).slice(0, 2)) {
-          const at = elements(rule.path);
-          for (const kind of rule.kind === 'unordered' ? ['array_truncate_here'] : ['null_field', 'type_change', 'drop_field']) {
-            planted.push(kind === 'array_truncate_here' ? { route, kind: 'drop_field', at: [...at, '*'], planted: `${rule.kind} ${rule.path}` } : { route, kind, at, planted: `${rule.kind} ${rule.path}` });
-          }
-          planted.push({ route, kind: 'value_change', at, beside: true, planted: `beside ${rule.kind} ${rule.path}` });
-        }
-      }
+      const planted = plantedFaults(after.first.rules, routes);
       await rest();
       row.with_rules.planted = await inject(planted, after.everChanged);
 
       // ── 5. The credentials in use must be in nothing Parity wrote (H5) ──
-      const secrets = (target.secrets ?? []).filter((s) => typeof s === 'string' && s.length >= 8);
       const texts = { 'terminal output': transcript.join('\n') };
       for (const format of ['markdown', 'junit', 'html', 'json', 'pretty']) texts[`report --format ${format}`] = (await parity(['report', '--format', format], dir, env)).out;
       const walk = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : [path.join(folder, entry.name)]));
       // What the user wrote (the curl commands, with their token) is not Parity's output.
       for (const file of walk(dir).filter((f) => !/calls\.sh$/.test(f))) texts[path.relative(dir, file)] = readFileSync(file, 'utf8');
-      const leaks = [];
-      for (const [where, text] of Object.entries(texts)) for (const [index, secret] of secrets.entries()) if (text.includes(secret)) leaks.push({ where, secret: index });
-      row.secrets = { planted: secrets.length, outputs_searched: Object.keys(texts).length, leaks };
+      row.secrets = secretsIn(texts, target.secrets);
 
       mkdirSync(path.join(evidence, 'reports'), { recursive: true });
       // The first report of each block, compressed: the raw evidence behind the figures.
