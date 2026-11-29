@@ -947,6 +947,98 @@ async fn ambiguity_and_a_wrong_reference_are_explained_without_the_redacted_valu
         .any(|d| d.path == "$.owner" && d.unsettled.is_none()));
 }
 
+/// F40: with no identity configured at all, a further identifier of resources that have the
+/// same primary identifier in both environments is paired by the engine on its own. Listed
+/// under `redaction.paths`, its two values are written nowhere.
+#[tokio::test]
+async fn a_derived_pair_at_a_redacted_path_is_not_written_without_any_identity_configuration() {
+    const SESSION_B: &str = "sessb-7Qm2xLr9Kd4TzVw1";
+    const SESSION_C: &str = "sessc-3Hn8pYc5Jf6UaGe0";
+    let api = Api::new(|side, request| {
+        let session = if side == Side::Baseline { SESSION_B } else { SESSION_C };
+        let staff = json!({"id": "staff_0001", "name": "Ada", "session_id": session});
+        match path(request) {
+            "/staff" => answer(200, json!([staff])),
+            "/staff/staff_0001" => answer(200, staff),
+            _ => answer(200, json!({"lead": {"id": "staff_0001", "session_id": session}})),
+        }
+    });
+    let scenarios = workflows(
+        "workflows:\n  - name: staff\n    steps:\n      - request: GET /staff\n  - name: one\n    steps:\n      - request: GET /staff/staff_0001\n  - name: team\n    steps:\n      - request: GET /team\n",
+    );
+    let report = compare(
+        &config("redaction: { paths: [\"$[*].session_id\", \"$.session_id\", \"$.lead.session_id\"] }\n"),
+        &scenarios,
+        &api,
+    )
+    .await;
+    assert_nowhere(&report, &[SESSION_B, SESSION_C]);
+}
+
+/// F40: redacting the member a resource is keyed on conceals nothing. With the key listed
+/// under `redaction.paths` (by index too, and in a list that holds something that is not a
+/// resource), a reference to the wrong resource, a reference to a resource nobody has seen,
+/// and a resource that is missing are each still reported.
+#[tokio::test]
+async fn a_redacted_key_conceals_no_regression() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Fault {
+        None,
+        WrongOwner,
+        FreshOwner,
+        MissingUser,
+    }
+    for fault in [Fault::None, Fault::WrongOwner, Fault::FreshOwner, Fault::MissingUser] {
+        let api = Api::new(move |side, request| {
+            let b = side == Side::Baseline;
+            let fault = if b { Fault::None } else { fault };
+            let user = |n: usize, email: &str| json!({"id": format!("usr_{}_{n:04}", if b { "b" } else { "c" }), "email": email});
+            match path(request) {
+                "/users" => {
+                    let mut users = vec![user(1, EMAIL_A), json!("a note, not a user"), user(2, EMAIL_B)];
+                    if fault == Fault::MissingUser {
+                        users.pop();
+                    }
+                    answer(200, Value::Array(users))
+                }
+                "/team" => {
+                    let owner = match (b, fault) {
+                        (true, _) => "usr_b_0001",
+                        (false, Fault::WrongOwner) => "usr_c_0002",
+                        (false, Fault::FreshOwner) => "usr_c_7777",
+                        (false, _) => "usr_c_0001",
+                    };
+                    answer(200, json!({"name": "core", "owner": owner}))
+                }
+                _ => answer(404, json!({"error": "not found"})),
+            }
+        });
+        let scenarios = workflows("workflows:\n  - name: users\n    steps:\n      - request: GET /users\n  - name: team\n    steps:\n      - request: GET /team\n");
+        let report = compare(
+            &config(&format!("redaction: {{ paths: [\"$[0].email\", \"$[2].email\"] }}\n{BY_EMAIL}")),
+            &scenarios,
+            &api,
+        )
+        .await;
+        assert_nowhere(&report, &[EMAIL_A, EMAIL_B]);
+        let (users, team) = (scenario(&report, "users"), scenario(&report, "team"));
+        match fault {
+            Fault::None => {
+                assert_eq!(
+                    (users.outcome, team.outcome),
+                    (Outcome::Unchanged, Outcome::Unchanged),
+                    "{:?}",
+                    verdicts(&report)
+                );
+            }
+            Fault::WrongOwner => assert_eq!(team.outcome, Outcome::Changed, "{fault:?}: {:?}", verdicts(&report)),
+            // An identifier nobody has seen is not called equal: a change, or not established.
+            Fault::FreshOwner => assert_ne!(team.outcome, Outcome::Unchanged, "{fault:?}: {:?}", verdicts(&report)),
+            Fault::MissingUser => assert_eq!(users.outcome, Outcome::Changed, "{fault:?}: {:?}", verdicts(&report)),
+        }
+    }
+}
+
 /// F40, below the floor: the key a resource is paired on is a short word (`admin`), listed
 /// under `redaction.paths`. A value that short is not searched for throughout a report: it
 /// would blank the word wherever it stands. It is withheld where body content is quoted on

@@ -370,6 +370,12 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     ));
     style.line(&format!("    2. {}    compare their behaviour", style.bold("parity compare")));
     style.line("");
+    // The file was written with the URLs as given. What is printed never shows a password
+    // in one; the file does hold it, and the person should know before committing it.
+    let carries_password = |raw: &str| parity_engine::redact::display_address(raw) != raw;
+    if carries_password(&args.baseline) || carries_password(&args.candidate) {
+        style.warn("parity.yaml holds the environment URL as you gave it, password included. Before committing the file, put `${NAME}` in the password's place and export NAME where Parity runs");
+    }
     exit::PASS
 }
 

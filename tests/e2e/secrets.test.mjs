@@ -388,6 +388,8 @@ test('a configuration error and `init` never print the password in an environmen
   const init = await parity(['init', '--baseline', 'http://ci:InitPw-SECRET-9876543210@127.0.0.1:9', '--candidate', 'http://ci:InitPw-SECRET-9876543210@127.0.0.1:9'], { cwd: fresh });
   assert.ok(!init.out.includes('InitPw-SECRET-9876543210'), init.out);
   assert.match(init.out, /http:\/\/127\.0\.0\.1:9/);
+  // The file was written as asked, and the person is told what it holds.
+  assert.match(init.out, /parity\.yaml holds the environment URL as you gave it, password included/);
 });
 
 // ───────────────────────────── recordings ─────────────────────────────
