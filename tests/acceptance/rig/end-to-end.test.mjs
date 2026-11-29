@@ -69,7 +69,12 @@ function copy(token, own, { stateful = false, log = null } = {}) {
     if (log?.read && log.at_first_engine_request === undefined && req.headers['accept-encoding'] === 'identity') log.at_first_engine_request = log.read();
     // What reaches this copy without passing the rig's proxy (which asks for an answer that is
     // not compressed) and asks for JSON with credentials: the rig's own reads of the state.
-    if (log && req.method === 'GET' && req.headers['accept-encoding'] !== 'identity' && req.headers.accept === 'application/json' && req.headers.authorization) log.read_by_the_rig = (log.read_by_the_rig ?? 0) + 1;
+    if (log && req.method === 'GET' && req.headers['accept-encoding'] !== 'identity' && req.headers.accept === 'application/json' && req.headers.authorization) {
+      log.read_by_the_rig = (log.read_by_the_rig ?? 0) + 1;
+      // A test has this copy say "not now" to one of those reads: the `at`-th of `route`.
+      const busy = log.busy_for_the_rig;
+      if (busy && route === busy.route && (busy.seen = (busy.seen ?? 0) + 1) === busy.at) return send(503, { error: 'busy' });
+    }
     if (route === '/openapi.json') return send(200, { openapi: '3.0.0', paths: { '/things': { get: {} }, '/things/{id}': { get: {} }, '/clock': { get: {} }, '/lottery': { get: {} }, '/void': { get: {} }, '/status': { get: {} }, ...(stateful ? { '/notes': { get: {}, post: {} }, '/notes/{id}': { get: {} } } : {}) } });
     if (route === '/status') return send(200, { ok: true, version: '1.0' });
     // Asked for by the rig alone, when a test wants a request of the rig's own refused once.
@@ -527,6 +532,9 @@ test('state restored before every run and the drift experiment; a criterion that
   const phiLog = path.join(SCRATCH, 'phi-comparisons.jsonl');
   const phi = target('phi', {}, { STAND_IN_LOG: phiLog }, { stateful: true, traits: { writes: true } });
   phi.stateReset = async () => commandReset(phi);
+  // The baseline of theta answers 503 to one read of the rig's own: the fourth of `/status`,
+  // which is the reading after the second run of the state-drift experiment.
+  theta.logs[0].busy_for_the_rig = { route: '/status', at: 4 };
   const { out, printed } = await run({ round: 'selftest-state', targets: [theta, mu, iota, kappa, lambda, rho, phi], evidence: kept2 });
   const [t, m, i, k, l, r, f] = out.applications;
   assert.deepEqual(out.applications.map((row) => [row.name, Boolean(row.error)]), [['theta', false], ['mu', false], ['iota', false], ['kappa', false], ['lambda', true], ['rho', false], ['phi', false]]);
@@ -659,7 +667,8 @@ test('state restored before every run and the drift experiment; a criterion that
     assert.deepEqual(d.by_reason, { 'inconclusive:prerequisite_missing → unchanged': 1 }, row.name);
     assert.deepEqual(d.locations, [{ read: 'baseline /notes', scenarios: 1, places: ['$.items'] }, { read: 'candidate /notes', scenarios: 1, places: ['$.items'] }], row.name);
     // Seven paths on each side, read twice before the first run and once after each of the three.
-    assert.deepEqual([d.observation.reads, d.observation.requests, d.observation.failed, d.observation.paths_not_read], [{ baseline: 7, candidate: 7 }, 5 * 14, 0, 0], row.name);
+    // On theta one of them was answered "not now": that is no reading of the state, and it is counted.
+    assert.deepEqual([d.observation.reads, d.observation.requests, d.observation.failed, d.observation.paths_not_read], [{ baseline: 7, candidate: 7 }, 5 * 14, row === t ? 1 : 0, 0], row.name);
     // `/lottery` is never the same twice, on either side: it varies by itself and is no part of the state.
     assert.equal(d.observation.varying_by_themselves, 2, row.name);
     // The comparison of no scenario left its report in a file of its own, and the report of the run before it where it was.
@@ -673,12 +682,14 @@ test('state restored before every run and the drift experiment; a criterion that
   // On theta one more scenario will not keep its verdict, whatever the state: the rig saw
   // nothing change at what it reads, and it is listed as unexplained, by itself.
   assert.deepEqual([t.state_drift.scenarios_differing, t.state_drift.drift, t.state_drift.unexplained_without_reset, t.state_drift.alternated_only_with_inconclusive_varies, t.state_drift.by_the_rule_of_h4, t.state_drift.differed_in_the_block_h4_counts_as_well, t.state_drift.scenarios_changed_in_any_run], [2, 1, 1, 0, 2, 1, 1]);
+  // (The read of `/status` that was answered 503 is not taken for a change of state: nothing changed there.)
   assert.deepEqual(t.state_drift.unexplained.map((s) => [s.id, s.cause, s.reads_it_depends_on, s.state_changed, s.steady_in_the_block_h4_counts]), [['openapi:GET /status#valid', 'unexplained without reset', 2, [], false]]);
+  assert.equal(theta.logs[0].busy_for_the_rig.seen, 5);
   assert.ok(t.state_drift.unexplained[0].no_state_change_seen.length >= 1);
   assert.deepEqual([f.state_drift.scenarios_differing, f.state_drift.drift, f.state_drift.unexplained_without_reset, f.state_drift.unexplained], [1, 1, 0, []]);
   // Without a reset the experiment begins from what was left: the notes are there, and no outcome changes any more.
   assert.deepEqual([m.state_drift.state_reset_taken_out, m.state_drift.started_from, m.state_drift.scenarios_differing, m.state_drift.drift, m.state_drift.unexplained_without_reset], [false, 'what the comparison before it left: the application has no state.reset', 0, 0, 0]);
-  assert.match(printed, /- state drift \(beside H4, counted by no criterion\): 3 identical runs with nothing restored before any of them \(the state\.reset taken out\), the first from the restored state: a comparison of no scenario, in which Parity carried out the state\.reset and nothing else\. 2 of 9 scenarios gave another outcome from run to run: 1 DRIFT \(the rig saw the state change at something the scenario depends on, between the runs that differed: not instability\), 1 UNEXPLAINED WITHOUT RESET \(listed below\); 1 of them differ in the runs H4 counts as well\. The rig read the state itself before and after every run: 7 reads on the baseline and 7 on the candidate each time, 70 requests in all\./);
+  assert.match(printed, /- state drift \(beside H4, counted by no criterion\): 3 identical runs with nothing restored before any of them \(the state\.reset taken out\), the first from the restored state: a comparison of no scenario, in which Parity carried out the state\.reset and nothing else\. 2 of 9 scenarios gave another outcome from run to run: 1 DRIFT \(the rig saw the state change at something the scenario depends on, between the runs that differed: not instability\), 1 UNEXPLAINED WITHOUT RESET \(listed below\); 1 of them differ in the runs H4 counts as well\. The rig read the state itself before and after every run: 7 reads on the baseline and 7 on the candidate each time, 70 requests in all, 1 of them without an answer\./);
   assert.match(printed, / {2}- drift, by what a user would see: inconclusive:prerequisite_missing → unchanged ×1\n {2}- the state changed at baseline \/notes \(\$\.items\): 1 scenarios that drifted depend on it\n/);
   assert.match(printed, / {2}- drift: openapi:GET \/notes\/\{id\}#valid \(GET \/notes\/\{id\}\): inconclusive:prerequisite_missing, then unchanged ×2; the state changed at baseline \/notes \(\$\.items\); candidate \/notes \(\$\.items\)\n/);
   assert.match(printed, / {2}- UNEXPLAINED WITHOUT RESET: openapi:GET \/status#valid \(GET \/status\): .*; the rig saw no change at the 2 reads it depends on between runs .* \[differs in the runs H4 counts too\]/);
