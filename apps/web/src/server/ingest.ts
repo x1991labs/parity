@@ -98,7 +98,9 @@ const PORT = /^\d*[)\]}.,;:!?'*]*$/;
  *  - `//host:123/a@b` is a port and a path, also when it was a password of digits and then a
  *    `/`. The same for `?`, `#` and `\`, and for no digits at all: a port may be empty, so a
  *    password that begins with one of those four, or with what ends the address in the text
- *    (a space, a quote), is read as `//host:` and what follows it.
+ *    (a space, a quote), is read as `//host:` and what follows it. A port with no name before
+ *    it (`//:8080/a@b`) is read the same way, though it is no address: it is how a listening
+ *    address is often written.
  *  - `//host/a:b@c` is a path and `//host a:b@c` a host and the words after it, also when it
  *    was a user name with a `/` or a space in it.
  *  - `//user:a@b/c@d` is the login `user:a` at the host `b`, also when the password was `a@b/c`.

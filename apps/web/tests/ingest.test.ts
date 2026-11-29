@@ -561,14 +561,24 @@ describe('ingest', () => {
         }
       }
     }
+    // The same with no name before the colon. A port alone is not an address, and it is how a
+    // listening address is often written; it is left, also when it was a login with no user name.
+    for (const given of ['listening on http://:8080/ (ask ops@example.test)', 'redis://:123/hunter2PW@cache.internal:6379/0']) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
     // Likewise where the text of the address ends straight after the colon.
     expect(stripUrlCredentials('GET https://user: hunter2PW@host.example.test/x failed')).toBe('GET https://user: hunter2PW@host.example.test/x failed');
     // A password with an `@` in it and a `/` further on is the same text as a shorter login, a
     // host and a path: the login goes as far as that `@`.
     expect(stripUrlCredentials('tried https://user:a@b/hunter2PW@host.example.test/x twice')).toBe('tried https://b/hunter2PW@host.example.test/x twice');
     // Only after a `://` written as itself does a login run on past the authority. In an encoded
-    // address, and in one with no scheme, a password that holds what ends the authority is not found.
-    for (const given of ['next=https%3A%2F%2Fuser%3Aab%2Fhunter2PW%40host.example.test%2Fx', 'see //user:ab/hunter2PW@host.example.test/x']) {
+    // address (where `&` ends it too) and in one with no scheme, a password that holds what ends
+    // the authority is not found.
+    for (const given of [
+      'next=https%3A%2F%2Fuser%3Aab%2Fhunter2PW%40host.example.test%2Fx',
+      'GET https://proxy.example.test/fetch/https:%2F%2Fuser:&hunter2PW@host.example.test%2Fx 502',
+      'see //user:ab/hunter2PW@host.example.test/x',
+    ]) {
       expect(stripUrlCredentials(given), given).toBe(given);
     }
     // In a query string `&` ends a value, so `user:` and `user:1` there are an address with a port
