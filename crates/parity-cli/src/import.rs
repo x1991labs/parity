@@ -1,10 +1,14 @@
 //! `parity import` — turns requests that already work into scenario files.
 
+use crate::project::{self, Edit};
 use crate::ui::Style;
 use clap::{Args, ValueEnum};
 use parity_engine::config::ConfigError;
 use parity_engine::report::exit;
-use parity_engine::sources::import::{self, Kind};
+use parity_engine::sources::{
+    self,
+    import::{self, Kind},
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -62,31 +66,38 @@ fn stem(file: &str) -> String {
     }
 }
 
-/// Adds a source to parity.yaml when that can be done without touching anything else:
-/// the line goes directly under the top-level `sources:` key. Returns whether it did.
-pub fn add_source(config_path: &Path, line: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(config_path) else {
-        return false;
-    };
-    if text.contains(line.trim()) {
-        return true;
-    }
-    let mut out = String::with_capacity(text.len() + line.len() + 1);
-    let mut added = false;
-    for row in text.split_inclusive('\n') {
-        out.push_str(row);
-        if !added && row.trim_end() == "sources:" {
-            out.push_str(line);
-            out.push('\n');
-            added = true;
-        }
-    }
-    added && std::fs::write(config_path, out).is_ok()
-}
-
 fn fail(style: &Style, error: ConfigError) -> i32 {
     style.config_error(&error);
     exit::CONFIG
+}
+
+/// A file the import puts in the project, and the source that reads it.
+struct Planned {
+    /// Where it goes, from the project directory. `None`: the file is already in the project
+    /// and is read where it is.
+    write: Option<String>,
+    contents: String,
+    key: &'static str,
+    /// The path as `sources` lists it.
+    listed: String,
+}
+
+/// Where an imported requests file goes. A directory the configuration reads as workflows is
+/// read with everything under it, so a requests file put there would be read as a workflow
+/// and stop the configuration from loading: it goes beside `tests/parity/` instead.
+fn requests_home(dir: &Path, roots: &[PathBuf], preferred: String, name: &str) -> Result<String, ConfigError> {
+    let free = |relative: &String| !roots.iter().any(|root| project::within(&dir.join(relative), root));
+    [preferred, format!("tests/requests/{name}.yaml")]
+        .into_iter()
+        .find(free)
+        .ok_or_else(|| {
+            ConfigError::new(
+                "there is nowhere to put the imported requests: parity.yaml reads both `tests/parity/` and `tests/requests/` as workflows",
+            )
+            .hint(
+                "a `workflows` source that names a directory reads every YAML file under it; name a narrower directory, then import again",
+            )
+        })
 }
 
 pub fn run(args: ImportArgs, style: &Style) -> i32 {
@@ -120,16 +131,37 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
     };
     let name = stem(&args.file);
     let config_path = args.dir.join("parity.yaml");
+    // What the configuration already reads as workflows decides where a requests file may go.
+    let roots = project::load(&config_path)
+        .map(|project| sources::workflow_roots(&project.config))
+        .unwrap_or_default();
+    let in_project = args.file != "-"
+        && Path::new(&args.file)
+            .parent()
+            .is_some_and(|p| p == args.dir || (p.as_os_str().is_empty() && args.dir == Path::new(".")));
 
-    // A description or a collection is a source as it is: copy it beside the configuration.
+    let mut planned: Vec<Planned> = Vec::new();
+    let mut summary: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     if matches!(
         kind,
         Kind::OpenApi3 | Kind::Swagger2 | Kind::Postman | Kind::Requests | Kind::Workflows
     ) {
+        // A description or a collection is a source as it is: copy it beside the configuration.
+        if args.stdout {
+            print!("{text}");
+            return exit::PASS;
+        }
         let (key, target) = match kind {
             Kind::Postman => ("postman", format!("{name}.postman.json")),
-            Kind::Requests => ("requests", format!("tests/parity/{name}.yaml")),
-            Kind::Workflows => ("workflows", "tests/parity/".to_string()),
+            Kind::Requests => (
+                "requests",
+                match requests_home(&args.dir, &roots, format!("tests/parity/{name}.yaml"), &name) {
+                    Ok(place) => place,
+                    Err(error) => return fail(style, error),
+                },
+            ),
+            Kind::Workflows => ("workflows", format!("tests/parity/{name}.yaml")),
             _ => (
                 "openapi",
                 if text.trim_start().starts_with('{') {
@@ -139,109 +171,41 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 },
             ),
         };
+        // Already in the project: refer to it where it is.
+        let place = in_project
+            .then(|| Path::new(&args.file).file_name().and_then(|f| f.to_str()).map(str::to_string))
+            .flatten();
+        summary.push(match &place {
+            Some(place) => format!("{}: {place}, read where it is", kind.label()),
+            None => format!(
+                "{}, copied from {}",
+                kind.label(),
+                if args.file == "-" { "standard input" } else { args.file.as_str() }
+            ),
+        });
+        planned.push(Planned {
+            listed: format!("./{}", place.as_deref().unwrap_or(&target)),
+            write: place.is_none().then_some(target),
+            contents: text,
+            key,
+        });
+    } else {
+        let (requests, found) = match kind {
+            Kind::Har => import::from_har(&text, args.host.as_deref()),
+            _ => import::from_curl(&text),
+        }
+        .unwrap_or_else(|e| {
+            style.config_error(&e);
+            std::process::exit(exit::CONFIG)
+        });
+        let outcome = import::write(requests, &args.file, found);
         if args.stdout {
-            print!("{text}");
+            for yaml in [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten() {
+                println!("{yaml}");
+            }
             return exit::PASS;
         }
-        let written = if args.file != "-"
-            && Path::new(&args.file)
-                .parent()
-                .is_some_and(|p| p == args.dir || (p.as_os_str().is_empty() && args.dir == Path::new(".")))
-        {
-            // Already in the project: refer to it where it is.
-            Path::new(&args.file)
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or(&target)
-                .to_string()
-        } else {
-            let file = if kind == Kind::Workflows {
-                format!("tests/parity/{name}.yaml")
-            } else {
-                target.clone()
-            };
-            let path = args.dir.join(&file);
-            if path.exists() && !args.force {
-                return fail(
-                    style,
-                    ConfigError::new(format!("{} already exists", path.display())).hint("pass --force to overwrite it"),
-                );
-            }
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(e) = std::fs::write(&path, &text) {
-                return fail(style, ConfigError::new(format!("cannot write {}: {e}", path.display())));
-            }
-            if kind == Kind::Workflows {
-                target
-            } else {
-                file
-            }
-        };
-        let line = format!("  - {key}: ./{written}");
-        style.line("");
-        style.line(&format!("  {} {}", style.green("+"), kind.label()));
-        report_source(style, &config_path, &line);
-        return exit::PASS;
-    }
-
-    let (requests, notes) = match kind {
-        Kind::Har => import::from_har(&text, args.host.as_deref()),
-        _ => import::from_curl(&text),
-    }
-    .unwrap_or_else(|e| {
-        style.config_error(&e);
-        std::process::exit(exit::CONFIG)
-    });
-    let outcome = import::write(requests, &args.file, notes);
-    if args.stdout {
-        for yaml in [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten() {
-            println!("{yaml}");
-        }
-        return exit::PASS;
-    }
-    let directory = args.dir.join("tests/parity");
-    let mut lines = Vec::new();
-    let mut created = Vec::new();
-    for (yaml, suffix, key) in [
-        (&outcome.workflows_yaml, "workflows", "workflows"),
-        (&outcome.requests_yaml, "requests", "requests"),
-    ] {
-        let Some(yaml) = yaml else { continue };
-        // Workflows and requests are different kinds of file; keep them in different directories
-        // so a `workflows:` source never tries to read a requests file.
-        let relative = if key == "workflows" {
-            format!("tests/parity/{name}.{suffix}.yaml")
-        } else {
-            format!("tests/parity/requests/{name}.yaml")
-        };
-        let path = args.dir.join(&relative);
-        if path.exists() && !args.force {
-            return fail(
-                style,
-                ConfigError::new(format!("{} already exists", path.display())).hint("pass --force to overwrite it"),
-            );
-        }
-        if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                return fail(style, ConfigError::new(format!("cannot create {}: {e}", parent.display())));
-            }
-        }
-        if let Err(e) = std::fs::write(&path, yaml) {
-            return fail(style, ConfigError::new(format!("cannot write {}: {e}", path.display())));
-        }
-        created.push(relative.clone());
-        lines.push(format!("  - {key}: ./{relative}"));
-    }
-    let _ = directory;
-    style.line("");
-    for path in &created {
-        style.line(&format!("  {} {}", style.green("+"), path));
-    }
-    style.line(&format!(
-        "  {}",
-        style.dim(&format!(
+        summary.push(format!(
             "{} from {}: {} stand-alone, {} chained into {}",
             if outcome.requests + outcome.workflows == 1 {
                 "1 scenario".to_string()
@@ -252,29 +216,198 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
             outcome.requests,
             outcome.workflows,
             if outcome.workflows == 1 { "a workflow" } else { "workflows" }
-        ))
-    ));
-    for note in &outcome.notes {
+        ));
+        notes = outcome.notes;
+        if let Some(yaml) = outcome.workflows_yaml {
+            let relative = format!("tests/parity/{name}.workflows.yaml");
+            planned.push(Planned {
+                listed: format!("./{relative}"),
+                write: Some(relative),
+                contents: yaml,
+                key: "workflows",
+            });
+        }
+        if let Some(yaml) = outcome.requests_yaml {
+            // Workflows and requests are different kinds of file: a requests file is kept
+            // where no `workflows` source reads it.
+            let preferred = format!("tests/parity/requests/{name}.yaml");
+            let relative = match requests_home(&args.dir, &roots, preferred.clone(), &name) {
+                Ok(place) => place,
+                Err(error) => return fail(style, error),
+            };
+            if relative != preferred {
+                notes.push("the requests are kept out of tests/parity/, which parity.yaml reads as workflows".to_string());
+            }
+            planned.push(Planned {
+                listed: format!("./{relative}"),
+                write: Some(relative),
+                contents: yaml,
+                key: "requests",
+            });
+        }
+    }
+
+    // Nothing is written until everything can be: a file with other content is in the way,
+    // one with the same content is this import, made before.
+    let mut there: Vec<&str> = Vec::new();
+    for file in &planned {
+        let Some(relative) = file.write.as_deref() else { continue };
+        let path = args.dir.join(relative);
+        if !path.exists() {
+            continue;
+        }
+        if std::fs::read_to_string(&path).is_ok_and(|existing| existing == file.contents) {
+            there.push(relative);
+        } else if !args.force {
+            return fail(
+                style,
+                ConfigError::new(format!("{} already exists", path.display())).hint("pass --force to overwrite it"),
+            );
+        }
+    }
+    let mut created: Vec<&str> = Vec::new();
+    for file in &planned {
+        let Some(relative) = file.write.as_deref().filter(|relative| !there.contains(relative)) else {
+            continue;
+        };
+        let path = args.dir.join(relative);
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return fail(style, ConfigError::new(format!("cannot create {}: {e}", parent.display())));
+            }
+        }
+        if let Err(e) = std::fs::write(&path, &file.contents) {
+            return fail(style, ConfigError::new(format!("cannot write {}: {e}", path.display())));
+        }
+        created.push(relative);
+    }
+
+    style.line("");
+    for path in &created {
+        style.line(&format!("  {} {}", style.green("+"), path));
+    }
+    for path in &there {
+        style.line(&format!("    {path}  {}", style.dim("already there, with the same content")));
+    }
+    for line in &summary {
+        style.line(&format!("  {}", style.dim(line)));
+    }
+    for note in &notes {
         style.line(&format!("  {}", style.dim(&format!("note: {note}"))));
     }
-    for line in &lines {
-        report_source(style, &config_path, line);
+    let mut listed = true;
+    for file in &planned {
+        listed &= report_source(style, &config_path, file, &args);
     }
-    exit::PASS
+    if !listed || !config_path.exists() {
+        return exit::PASS;
+    }
+    // The sources are listed. Whether they can be read is known only by reading them.
+    match project::load(&config_path).and_then(|project| sources::load(&project.config)) {
+        Ok(loaded) => {
+            let as_is = !matches!(kind, Kind::Har | Kind::Curl);
+            for file in &planned {
+                let Some(source) = loaded.sources.iter().find(|source| project::same_path(&source.label, &file.listed)) else {
+                    continue;
+                };
+                if source.scenarios == 0 {
+                    style.warn(&format!("no scenarios come from {}: it holds nothing Parity can send", file.listed));
+                } else if as_is {
+                    style.line(&format!(
+                        "  {}",
+                        style.dim(&format!(
+                            "{} from it",
+                            if source.scenarios == 1 {
+                                "1 scenario".to_string()
+                            } else {
+                                format!("{} scenarios", source.scenarios)
+                            }
+                        ))
+                    ));
+                }
+            }
+            exit::PASS
+        }
+        Err(error) => {
+            style.error(
+                &format!("the import is in place, but the configuration does not load: {error}"),
+                Some(
+                    error
+                        .hint
+                        .as_deref()
+                        .unwrap_or("`parity validate` checks the configuration and its sources"),
+                ),
+            );
+            exit::CONFIG
+        }
+    }
 }
 
-fn report_source(style: &Style, config_path: &Path, line: &str) {
-    if add_source(config_path, line) {
-        style.line(&format!("  {} parity.yaml  {}", style.green("~"), style.dim(line.trim())));
-    } else if config_path.exists() {
-        style.line(&format!("  Add this under `sources:` in parity.yaml:\n{line}"));
-    } else {
-        style.line(&format!(
-            "  {}",
-            style.dim("No parity.yaml here yet: run `parity init`, then add under `sources:`")
-        ));
-        style.line(line);
+/// Lists a source in parity.yaml and says what happened to the file, after it happened.
+/// Returns whether the configuration reads the source now.
+fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &ImportArgs) -> bool {
+    let line = format!("- {}: {}", file.key, project::scalar(&file.listed));
+    let outcome = project::add_source(config_path, file.key, &file.listed, "parity import");
+    match &outcome {
+        Edit::Added | Edit::Appended => {
+            style.line(&format!("  {} parity.yaml  {}", style.green("~"), style.dim(&line)));
+            if outcome == Edit::Appended {
+                style.line(&format!(
+                    "  {}",
+                    style.dim("in a new `sources:` block at the end of the file, which had none")
+                ));
+            }
+        }
+        Edit::Present => style.line(&format!(
+            "    parity.yaml  {}",
+            style.dim(&format!("already reads {}", file.listed))
+        )),
+        Edit::NoConfig => {
+            // The commands named are for this project directory.
+            let dir = if args.dir == Path::new(".") {
+                String::new()
+            } else {
+                format!(" --dir {}", args.dir.display())
+            };
+            let under_tests = project::within(Path::new(&file.listed), Path::new("tests/parity"));
+            if under_tests {
+                // `init` lists the scenario files it finds under tests/parity/.
+                style.line(&format!(
+                    "  {}",
+                    style.dim(&format!("No parity.yaml here yet: run `parity init{dir}`, which lists this file"))
+                ));
+            } else if file.key == "openapi" {
+                style.line(&format!(
+                    "  {}",
+                    style.dim(&format!(
+                        "No parity.yaml here yet: run `parity init{dir} --openapi {}`",
+                        file.listed
+                    ))
+                ));
+            } else if args.file != "-" {
+                style.line(&format!(
+                    "  {}",
+                    style.dim(&format!(
+                        "No parity.yaml here yet: run `parity init{dir}`, then `parity import {}{dir}` again to list it",
+                        args.file
+                    ))
+                ));
+            } else {
+                style.line(&format!(
+                    "  {}",
+                    style.dim(&format!(
+                        "No parity.yaml here yet: run `parity init{dir}`, then add under `sources:`"
+                    ))
+                ));
+                style.line(&format!("  {line}"));
+            }
+        }
+        Edit::Unchanged(reason) => {
+            style.line(&format!("  parity.yaml was not changed: {reason}. Add under `sources:`"));
+            style.line(&format!("  {line}"));
+        }
     }
+    outcome.holds()
 }
 
 #[cfg(test)]
@@ -291,14 +424,46 @@ mod tests {
             "version: 1\nsources:\n  - openapi: ./openapi.yaml\npolicy:\n  inconclusive: warn\n",
         )
         .unwrap();
-        assert!(add_source(&path, "  - requests: ./tests/parity/requests/session.yaml"));
-        assert!(add_source(&path, "  - requests: ./tests/parity/requests/session.yaml"));
+        let add = |path: &Path, key: &str, listed: &str| project::add_source(path, key, listed, "parity import").holds();
+        assert!(add(&path, "requests", "./tests/parity/requests/session.yaml"));
+        assert!(add(&path, "requests", "./tests/parity/requests/session.yaml"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("session.yaml").count(), 1);
         parity_engine::config::Config::parse(&text, &path, dir.clone(), &|_| None).unwrap();
-        // Without a top-level `sources:` nothing is rewritten.
+        // Without a top-level `sources:` the source goes into a marked block of its own at
+        // the end, and what was in the file stays as it was.
         std::fs::write(&path, "version: 1\n").unwrap();
-        assert!(!add_source(&path, "  - har: ./x.har"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "version: 1\n");
+        assert!(add(&path, "har", "./x.har"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("version: 1\n") && text.ends_with("sources:\n  - har: ./x.har\n"),
+            "{text}"
+        );
+        assert_eq!(
+            parity_engine::config::Config::parse(&text, &path, dir.clone(), &|_| None)
+                .unwrap()
+                .sources
+                .len(),
+            1
+        );
+    }
+
+    // A requests file is never put where a `workflows` source would read it as a workflow.
+    #[test]
+    fn imported_requests_stay_out_of_a_workflows_directory() {
+        let dir = Path::new(".");
+        let place = |roots: &[&str]| {
+            let roots: Vec<PathBuf> = roots.iter().map(|root| dir.join(root)).collect();
+            requests_home(dir, &roots, "tests/parity/requests/calls.yaml".to_string(), "calls")
+        };
+        assert_eq!(place(&[]).unwrap(), "tests/parity/requests/calls.yaml");
+        // A single workflow file is not a directory that reads other files.
+        assert_eq!(
+            place(&["./tests/parity/checkout.yaml"]).unwrap(),
+            "tests/parity/requests/calls.yaml"
+        );
+        assert_eq!(place(&["./tests/parity/"]).unwrap(), "tests/requests/calls.yaml");
+        assert_eq!(place(&["tests/parity/requests"]).unwrap(), "tests/requests/calls.yaml");
+        assert!(place(&["./tests"]).is_err());
     }
 }

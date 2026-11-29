@@ -2,6 +2,7 @@
 
 mod import;
 mod init;
+mod project;
 mod propose;
 mod rules;
 mod ui;
@@ -14,6 +15,7 @@ use parity_engine::scenario::Scenario;
 use parity_engine::sources::{self, openapi::glob_match, Loaded};
 use parity_engine::transport::{HttpOptions, HttpTransport};
 use parity_engine::{render, upload};
+use project::Project;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -338,26 +340,43 @@ fn runtime() -> tokio::runtime::Runtime {
 
 // ───────────────────────────── configuration ─────────────────────────────
 
-fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
+/// The configuration file a command reads.
+fn config_file(args: &SourceArgs) -> PathBuf {
+    args.config.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE))
+}
+
+/// Loads the configuration for `command`, with what the command line adds to it.
+///
+/// Variables the configuration refers to do not have to be set: what is not set comes back
+/// in `unset`. A command that sends nothing goes on without them; `compare` stops before its
+/// first request.
+fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError> {
     let explicit = args.config.clone();
-    let path = explicit.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
+    let path = config_file(args);
     let has_inline_sources = !(args.openapi.is_empty()
         && args.workflows.is_empty()
         && args.requests.is_empty()
         && args.postman.is_empty()
         && args.har.is_empty()
         && args.curl.is_empty());
-    let mut config = if path.exists() || explicit.is_some() {
-        Config::load(&path)?
+    let Project { mut config, unset } = if path.exists() || explicit.is_some() {
+        project::load(&path)?
     } else if has_inline_sources {
         // Config-less use: everything comes from flags. Rules approved in this directory apply.
         let mut config = Config::default();
         config.load_rules()?;
-        config
+        Project { config, unset: Vec::new() }
     } else {
-        return Err(ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(
-            "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml",
-        ));
+        // The way out that is named is one this command takes.
+        return Err(
+            ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(match command {
+                "compare" => {
+                    "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml"
+                        .to_string()
+                }
+                other => format!("run `parity init`, or pass sources directly: parity {other} --openapi openapi.yaml"),
+            }),
+        );
     };
     if let Some(url) = &args.baseline {
         config.environments.baseline.url = url.clone();
@@ -411,8 +430,14 @@ fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
     if let Some(max) = args.max_scenarios {
         config.generation.max_scenarios = max;
     }
+    for (name, environment) in [
+        ("baseline", &config.environments.baseline),
+        ("candidate", &config.environments.candidate),
+    ] {
+        project::check_address(name, &environment.url)?;
+    }
     config.validate()?;
-    Ok(config)
+    Ok(Project { config, unset })
 }
 
 fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
@@ -522,13 +547,25 @@ async fn interrupted() {
 
 async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     let style = Style::detect(color, args.ci, quiet, args.json);
-    let mut config = match load_config(&args.source) {
+    let Project { mut config, unset } = match load_config(&args.source, "compare") {
         Ok(c) => c,
         Err(e) => {
             style.config_error(&e);
             return exit::CONFIG;
         }
     };
+    // A variable is needed when a request that carries it is about to be sent, and not before.
+    if !unset.is_empty() {
+        if !args.dry_run {
+            style.config_error(&project::unset_error(&config_file(&args.source), &unset));
+            return exit::CONFIG;
+        }
+        style.caution(&format!(
+            "{}. A dry run sends nothing and goes on without; a comparison stops until {} set",
+            project::unset_message(&unset),
+            if unset.len() == 1 { "it is" } else { "they are" }
+        ));
+    }
     if let Err(e) = config
         .require_urls()
         .and_then(|_| apply_policy_overrides(&mut config, &args.policy))
@@ -773,7 +810,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
 
 fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
     let style = Style::detect(color, false, quiet, args.json);
-    let config = match load_config(&args.source) {
+    let Project { config, unset } = match load_config(&args.source, "validate") {
         Ok(c) => c,
         Err(e) => {
             style.config_error(&e);
@@ -792,6 +829,20 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
         return exit::CONFIG;
     }
     let mut warnings = loaded.warnings.clone();
+    // Checking a configuration sends nothing, so it does not need the values. It says which
+    // are missing, because the comparison will.
+    if !unset.is_empty() {
+        let (it_is, it) = if unset.len() == 1 { ("it is", "it") } else { ("they are", "them") };
+        warnings.push(format!(
+            "{}. `parity compare` stops until {it_is} set{}",
+            project::unset_message(&unset),
+            if unset.iter().any(project::Unset::beyond_environments) {
+                format!("; the fingerprint shown is of the configuration without {it}")
+            } else {
+                String::new()
+            }
+        ));
+    }
     if config.state.is_empty() && loaded.scenarios.iter().any(|s| s.is_mutating()) {
         warnings.push(
             "scenarios change state and no `state` section resets, seeds or verifies it; if the two environments hold different data, differences can come from the data rather than the code"
@@ -828,6 +879,7 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             "config_fingerprint": runner::config_fingerprint(&config),
             "sources": loaded.sources.iter().map(|s| serde_json::json!({"kind": s.kind, "label": s.label, "scenarios": s.scenarios})).collect::<Vec<_>>(),
             "warnings": warnings,
+            "unset_variables": unset.iter().map(|variable| serde_json::json!({"name": variable.name, "used_by": variable.used_by})).collect::<Vec<_>>(),
             "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
         });
         println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());

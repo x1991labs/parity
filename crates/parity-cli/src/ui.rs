@@ -108,6 +108,14 @@ impl Style {
         eprintln!("{} {message}", self.paint("33", "warning:"));
     }
 
+    /// A warning about the run itself. Left out when only the outcome was asked for: what it
+    /// says is in the full output and, where it bears on the result, in the report.
+    pub fn caution(&self, message: &str) {
+        if !self.quiet {
+            self.warn(message);
+        }
+    }
+
     pub fn config_error(&self, error: &ConfigError) {
         self.error(&error.to_string(), error.hint.as_deref());
     }

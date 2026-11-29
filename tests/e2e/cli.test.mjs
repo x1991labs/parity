@@ -204,6 +204,336 @@ test('F04: the bundled example keeps the ignores it wrote itself, and still pass
   assert.ok(listing.length > 0 && listing.every((s) => s.outcome === 'unchanged'), JSON.stringify(listing.map((s) => [s.id, s.outcome])));
 });
 
+// ───────────────────────────── F44: `import` does what it prints ─────────────────────────────
+
+// F44: the name `init` itself suggests for each kind is the name that used to match its commented template line.
+test('F44: import lists the source it says it lists, for every kind of file, and changes nothing else in parity.yaml', async () => {
+  const api = await itemsApi();
+  const cases = [
+    ['openapi.yaml, in the project', 'openapi.yaml', OPENAPI],
+    ['collection.postman.json, in the project', 'collection.postman.json', POSTMAN],
+    ['a requests file from elsewhere', 'elsewhere/requests.yaml', REQUESTS],
+    ['a workflow file from elsewhere', 'elsewhere/checkout-flow.yaml', WORKFLOW],
+    ['a recording', 'session.har', har(api.url)],
+    ['curl commands', 'calls.sh', `curl ${api.url}/items\n`],
+  ];
+  for (const [title, file, content] of cases) {
+    const dir = scratch();
+    assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: dir })).code, 0);
+    const before = read(dir, 'parity.yaml');
+    assert.deepEqual(activeSources(dir), [], title);
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), content);
+
+    const imported = await parity(['import', file], { cwd: dir });
+    assert.equal(imported.code, 0, `${title}: ${imported.all}`);
+    const said = /~ parity\.yaml\s+(- \w+: \S+)/.exec(imported.stdout)?.[1];
+    assert.ok(said, `${title}: nothing was said to be listed: ${imported.stdout}`);
+    const after = read(dir, 'parity.yaml');
+    assert.deepEqual(activeSources(dir), [said], `${title}: what was said is what is in the file`);
+    assert.ok(onlyAdded(before, after), `${title}: comments and layout are kept`);
+    assert.equal(after.split('\n').length, before.split('\n').length + 1, `${title}: one line was added`);
+
+    const validated = await parity(['validate', '--json'], { cwd: dir });
+    assert.equal(validated.code, 0, `${title}: ${validated.all}`);
+    const { sources, scenarios } = JSON.parse(validated.stdout);
+    assert.equal(sources.length, 1, title);
+    assert.ok(scenarios >= 1 && sources[0].scenarios === scenarios, `${title}: ${scenarios} scenarios selected`);
+    const compared = await parity(['compare'], { cwd: dir });
+    assert.equal(compared.code, 0, `${title}: ${compared.all}`);
+    assert.equal(readReport(dir).summary.unchanged, scenarios, title);
+
+    // The same import again: it is there already, and it says so instead of failing or adding twice.
+    const again = await parity(['import', file], { cwd: dir });
+    assert.equal(again.code, 0, `${title}: ${again.all}`);
+    assert.match(again.stdout, /parity\.yaml\s+already reads/, title);
+    assert.ok(!again.stdout.includes('~ parity.yaml'), title);
+    assert.equal(read(dir, 'parity.yaml'), after, `${title}: a second import changes nothing`);
+  }
+});
+
+// F44: where the file cannot be added to in place.
+test('F44: a parity.yaml without `sources` gets a marked block; one that cannot be added to is left alone, and import says so', async () => {
+  const api = await itemsApi();
+  const head = `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${api.url}\n`;
+  const without = scratch({ 'parity.yaml': head, 'calls.sh': `curl ${api.url}/items\n` });
+  const appended = await parity(['import', 'calls.sh'], { cwd: without });
+  assert.equal(appended.code, 0, appended.all);
+  assert.match(appended.stdout, /~ parity\.yaml\s+- requests: \.\/tests\/parity\/requests\/calls\.yaml/);
+  assert.match(appended.stdout, /in a new `sources:` block at the end of the file/);
+  const text = read(without, 'parity.yaml');
+  assert.ok(text.startsWith(head), 'what was there is untouched');
+  assert.match(text, /# Added by `parity import`.*\nsources:\n {2}- requests: \.\/tests\/parity\/requests\/calls\.yaml\n$/);
+  assert.equal(JSON.parse((await parity(['validate', '--json'], { cwd: without })).stdout).scenarios, 1);
+
+  // A list written on one line cannot be added to without rewriting the file.
+  const flow = `${head}sources: [{ openapi: ./openapi.yaml }]\n`;
+  const inline = scratch({ 'parity.yaml': flow, 'openapi.yaml': OPENAPI, 'calls.sh': `curl ${api.url}/items\n` });
+  const refused = await parity(['import', 'calls.sh'], { cwd: inline });
+  assert.equal(refused.code, 0, refused.all);
+  assert.equal(read(inline, 'parity.yaml'), flow, 'the file is exactly as it was');
+  assert.ok(!refused.stdout.includes('~ parity.yaml'), 'nothing is said to have been listed');
+  assert.match(refused.stdout, /parity\.yaml was not changed: .*Add under `sources:`\n\s+- requests: \.\/tests\/parity\/requests\/calls\.yaml/);
+  assert.ok(existsSync(path.join(inline, 'tests/parity/requests/calls.yaml')), 'the scenario file itself was written');
+});
+
+// F44 / F79: a success is said only once the configuration has been read with what was imported.
+test('F44: import reports a source only after reading it: an import the configuration cannot load is an error, an empty one a warning', async () => {
+  const api = await itemsApi();
+  const project = async (files) => {
+    const dir = scratch(files);
+    assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: dir })).code, 0);
+    return dir;
+  };
+  // A workflow that refers to a variable nothing defines.
+  const broken = await project({ 'elsewhere/flow.yaml': 'name: Broken\nsteps:\n  - id: read\n    request: GET /items/{{missing}}\n' });
+  const failed = await parity(['import', 'elsewhere/flow.yaml'], { cwd: broken });
+  assert.equal(failed.code, 3, failed.all);
+  assert.match(failed.stderr, /the import is in place, but the configuration does not load: .*\{\{missing\}\}/);
+  // An empty collection: listed, and said to give nothing.
+  const empty = await project({ 'collection.postman.json': JSON.stringify({ info: { name: 'c', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: [] }) });
+  const warned = await parity(['import', 'collection.postman.json'], { cwd: empty });
+  assert.equal(warned.code, 0, warned.all);
+  assert.match(warned.stderr, /warning: no scenarios come from \.\/collection\.postman\.json/);
+  // A collection with requests says how many scenarios it gives.
+  const full = await project({ 'collection.postman.json': POSTMAN });
+  assert.match((await parity(['import', 'collection.postman.json'], { cwd: full })).stdout, /1 scenario from it/);
+});
+
+// F79 (found beside F44): a `workflows` directory is read with everything under it.
+test('F44: imported requests are kept out of a directory the configuration reads as workflows', async () => {
+  const api = await itemsApi();
+  const dir = scratch({ 'tests/parity/flow.yaml': WORKFLOW, 'calls.sh': `curl ${api.url}/items\n` });
+  assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: dir })).code, 0);
+  assert.deepEqual(activeSources(dir), ['- workflows: ./tests/parity/']);
+  const imported = await parity(['import', 'calls.sh'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.all);
+  assert.match(imported.stdout, /\+ tests\/requests\/calls\.yaml/);
+  assert.match(imported.stdout, /kept out of tests\/parity\//);
+  assert.deepEqual(activeSources(dir), ['- requests: ./tests/requests/calls.yaml', '- workflows: ./tests/parity/']);
+  const validated = await parity(['validate', '--json'], { cwd: dir });
+  assert.equal(validated.code, 0, validated.all);
+  assert.equal(JSON.parse(validated.stdout).scenarios, 2);
+});
+
+// ───────────────────────────── F79: `init` says what holds ─────────────────────────────
+
+// F79 (a)
+test('F79: init does not find a description that is not there', async () => {
+  const dir = scratch();
+  const init = await parity(['init', '--no-discover', '--openapi', './api-description.yaml'], { cwd: dir });
+  assert.equal(init.code, 3, init.all);
+  assert.match(init.stderr, /--openapi \.\/api-description\.yaml: there is no such file/);
+  assert.ok(!/Found/.test(init.all));
+  assert.deepEqual(readdirSync(dir), [], 'nothing was written');
+});
+
+// F79 (a): "Found" is said with what was found in it.
+test('F79: init says how many scenarios a description gives, and says so when the configuration it wrote does not load', async () => {
+  const good = scratch({ 'openapi.yaml': OPENAPI });
+  const found = await parity(['init', '--no-discover'], { cwd: good });
+  assert.equal(found.code, 0, found.all);
+  assert.match(found.stdout, /Found \.\/openapi\.yaml — 1 scenario is generated from it\./);
+  assert.match(found.stdout, /Next:\n\s+1\. Start both versions of your API .*\n\s+2\. parity compare/);
+
+  const bad = scratch({ 'openapi.yaml': 'openapi: 3.0.0\ninfo: {title: t, version: "1"}\npaths:\n  /items:\n    get:\n      parameters:\n        - $ref: "#/components/parameters/Missing"\n      responses:\n        "200": {description: ok}\n' });
+  const init = await parity(['init', '--no-discover'], { cwd: bad });
+  assert.equal(init.code, 3, init.all);
+  assert.match(init.stderr, /^error: .*openapi\.yaml/m);
+  assert.match(init.stdout, /The configuration was written, and its sources do not load yet/);
+  assert.ok(!/generated from it|parity compare/.test(init.stdout), 'no success and no next step that would fail');
+  assert.ok(existsSync(path.join(bad, 'parity.yaml')));
+});
+
+// F79 (b), E8
+test('F79: with nothing to compare from, the next step init names is an import, and following its steps works', async () => {
+  const api = await itemsApi();
+  const dir = scratch({ 'calls.sh': `curl ${api.url}/items\n` });
+  const init = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.equal(init.code, 0, init.all);
+  assert.match(init.stdout, /publishes no API description at the usual addresses/);
+  assert.match(init.stdout, /No API description\. Start from requests that already work:\n\s+parity import session\.har/);
+  const steps = init.stdout.split('\n').filter((line) => /^\s+\d\. /.test(line)).map((line) => line.trim());
+  assert.equal(steps.length, 3, init.stdout);
+  assert.match(steps[0], /^1\. Import requests with one of the commands above\.$/);
+  assert.match(steps[1], /^2\. Start both versions of your API/);
+  assert.match(steps[2], /^3\. parity compare/);
+  // Step 3 without step 1 is what the old text sent people to.
+  assert.equal((await parity(['compare'], { cwd: dir })).code, 4);
+  assert.equal((await parity(['import', 'calls.sh'], { cwd: dir })).code, 0);
+  const compared = await parity(['compare'], { cwd: dir });
+  assert.equal(compared.code, 0, compared.all);
+  assert.equal(readReport(dir).summary.unchanged, 1);
+});
+
+// F79 (b), E8: "no description" and "nobody to ask" are different, and so is what to do next.
+test('F79: when the baseline does not answer, init says how to ask it again, and that asks it again', async () => {
+  const closed = createServer(() => {});
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const down = `http://127.0.0.1:${closed.address().port}`;
+  await new Promise((resolve) => closed.close(resolve));
+  const dir = scratch();
+  const init = await parity(['init', '--baseline', down, '--candidate', down], { cwd: dir });
+  assert.equal(init.code, 0, init.all);
+  assert.match(init.stdout, /did not answer/);
+  assert.match(init.stdout, /1\. Import requests with one of the commands above\. Or start the baseline and run parity init --force, which asks it for its API description\./);
+  assert.match(init.stdout, /3\. parity compare/);
+  // The baseline, started.
+  const up = await serve((p) => (p === '/openapi.json' ? description(['/status']) : p === '/status' ? { ok: true } : undefined));
+  const again = await parity(['init', '--force', '--baseline', up.url, '--candidate', up.url], { cwd: dir });
+  assert.equal(again.code, 0, again.all);
+  assert.match(again.stdout, /Found the OpenAPI description at .*\/openapi\.json \(1 operation\)/);
+  assert.match(again.stdout, /Next:\n\s+1\. Start both versions of your API .*\n\s+2\. parity compare/);
+  assert.equal((await parity(['compare'], { cwd: dir })).code, 0);
+});
+
+// F79 (c), E8
+test('F79: an import made before init is listed by init, each file as what it is', async () => {
+  const api = await itemsApi();
+  const dir = scratch({ 'calls.sh': `curl ${api.url}/items\n` });
+  const imported = await parity(['import', 'calls.sh'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.all);
+  assert.match(imported.stdout, /No parity\.yaml here yet: run `parity init`, which lists this file/);
+  // For another directory, the command that is named is the one for that directory.
+  const outside = scratch({ 'calls.sh': `curl ${api.url}/items\n` });
+  mkdirSync(path.join(outside, 'project'));
+  const elsewhere = await parity(['import', 'calls.sh', '--dir', 'project'], { cwd: outside });
+  assert.match(elsewhere.stdout, /run `parity init --dir project`, which lists this file/);
+  assert.equal((await parity(['init', '--dir', 'project', '--no-discover'], { cwd: outside })).code, 0);
+  assert.deepEqual(activeSources(path.join(outside, 'project')), ['- requests: ./tests/parity/requests/calls.yaml']);
+  const init = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.equal(init.code, 0, init.all);
+  assert.match(init.stdout, /Found \.\/tests\/parity\/requests\/calls\.yaml — 1 scenario\./);
+  assert.ok(!/No API description|Import requests/.test(init.stdout), init.stdout);
+  assert.match(init.stdout, /Next:\n\s+1\. Start both versions of your API .*\n\s+2\. parity compare/);
+  assert.deepEqual(activeSources(dir), ['- requests: ./tests/parity/requests/calls.yaml']);
+  const compared = await parity(['compare'], { cwd: dir });
+  assert.equal(compared.code, 0, compared.all);
+  assert.equal(readReport(dir).summary.unchanged, 1);
+
+  // A recording gives a workflow file and a requests file under tests/parity/. A `workflows`
+  // directory would read the requests file as a workflow, so each is listed by name.
+  const both = scratch({
+    'tests/parity/session.workflows.yaml': WORKFLOW,
+    'tests/parity/requests/session.yaml': REQUESTS,
+  });
+  assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: both })).code, 0);
+  assert.deepEqual(activeSources(both), ['- workflows: ./tests/parity/session.workflows.yaml', '- requests: ./tests/parity/requests/session.yaml']);
+  const validated = await parity(['validate', '--json'], { cwd: both });
+  assert.equal(validated.code, 0, validated.all);
+  assert.equal(JSON.parse(validated.stdout).scenarios, 2);
+
+  // Other kinds are not under tests/parity/: the import says the command that lists them.
+  const described = scratch({ 'elsewhere/petstore.yaml': OPENAPI });
+  const copied = await parity(['import', 'elsewhere/petstore.yaml'], { cwd: described });
+  assert.match(copied.stdout, /No parity\.yaml here yet: run `parity init --openapi \.\/petstore\.yaml`/);
+  assert.equal((await parity(['init', '--no-discover', '--openapi', './petstore.yaml'], { cwd: described })).code, 0);
+  assert.deepEqual(activeSources(described), ['- openapi: ./petstore.yaml']);
+  const collection = scratch({ 'collection.postman.json': POSTMAN });
+  assert.match((await parity(['import', 'collection.postman.json'], { cwd: collection })).stdout, /run `parity init`, then `parity import collection\.postman\.json` again to list it/);
+  assert.equal((await parity(['init', '--no-discover'], { cwd: collection })).code, 0);
+  assert.match((await parity(['import', 'collection.postman.json'], { cwd: collection })).stdout, /~ parity\.yaml\s+- postman: \.\/collection\.postman\.json/);
+});
+
+/** A server whose description depends on who asks, as many products' do. */
+function describing({ anonymous = 2, signedIn = 5, token = 'disc-token-0123456789abcdef', gate = false } = {}) {
+  const document = (count) => ({
+    openapi: '3.0.3',
+    info: { title: 'Described', version: '1' },
+    components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } },
+    paths: Object.fromEntries(Array.from({ length: count }, (_, i) => [`/things${i}`, { get: { responses: { 200: { description: 'ok' } } } }])),
+  });
+  return serve((p, req) => {
+    const authed = req.headers.authorization === `Bearer ${token}`;
+    if (p === '/openapi.json') return gate && !authed ? { raw: [401, 'application/json', '{"error":"sign in"}'] } : document(authed ? signedIn : anonymous);
+    return undefined;
+  });
+}
+
+// F79 (d): the command init itself names must not cost the person their configuration.
+test('F79: the command init names for reading the description with credentials leaves the configuration as it is', async () => {
+  const token = 'disc-token-0123456789abcdef';
+  const api = await describing({ token });
+  const dir = scratch({ 'calls.sh': `curl ${api.url}/things0\n` });
+  const first = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.equal(first.code, 0, first.all);
+  const hint = /To find out: (parity init --bearer-env NAME)( --force)?/.exec(first.stdout);
+  assert.ok(hint, first.stdout);
+  assert.equal(hint[2], undefined, 'the command that is named does not overwrite');
+
+  // What a person does next: an import, and an edit by hand.
+  assert.equal((await parity(['import', 'calls.sh'], { cwd: dir })).code, 0);
+  writeFileSync(path.join(dir, 'parity.yaml'), read(dir, 'parity.yaml').replace('generation:\n', 'generation:\n  methods: [GET]   # mine\n'));
+  const before = read(dir, 'parity.yaml');
+  const sourcesBefore = activeSources(dir);
+  assert.equal(sourcesBefore.length, 2);
+
+  const again = await parity(['init', '--bearer-env', 'API_TOKEN', '--baseline', api.url, '--candidate', api.url], { cwd: dir, env: { API_TOKEN: token } });
+  assert.equal(again.code, 0, again.all);
+  assert.match(again.stdout, /Without credentials the server lists 2 operations; with them, 5 operations/);
+  assert.match(again.stdout, /~ .*openapi\.json\s+5 operations; it listed 2/);
+  assert.equal(Object.keys(JSON.parse(read(dir, 'openapi.json')).paths).length, 5, 'the fuller description is on disk');
+  const after = read(dir, 'parity.yaml');
+  assert.deepEqual(activeSources(dir), sourcesBefore, 'the sources are the ones that were there');
+  assert.match(after, /methods: \[GET\] {3}# mine/, 'the edit made by hand is still there');
+  assert.ok(onlyAdded(before, after), 'nothing was removed or rewritten');
+  // Each environment sends the credential from now on: the variable is named, the value is not written.
+  assert.equal(after.match(/^ {4}auth:\n {6}bearer: \$\{API_TOKEN\}$/gm)?.length, 2, after);
+  assert.ok(!(after + again.all).includes(token));
+  assert.ok(!existsSync(path.join(dir, 'parity.yaml.bak')));
+  const validated = await parity(['validate', '--json'], { cwd: dir, env: { API_TOKEN: token } });
+  assert.equal(validated.code, 0, validated.all);
+  assert.equal(JSON.parse(validated.stdout).sources.find((s) => s.kind === 'openapi').scenarios > 2, true);
+
+  // Asked again, nothing is left to do, and nothing is done.
+  const third = await parity(['init', '--bearer-env', 'API_TOKEN', '--baseline', api.url, '--candidate', api.url], { cwd: dir, env: { API_TOKEN: token } });
+  assert.equal(third.code, 0, third.all);
+  assert.match(third.stdout, /openapi\.json already holds this description/);
+  assert.match(third.stdout, /parity\.yaml is as it was\./);
+  assert.ok(!/~ /.test(third.stdout), third.stdout);
+  assert.equal(read(dir, 'parity.yaml'), after);
+
+  // Without a credential and without --force, an existing configuration is still refused.
+  const refused = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.equal(refused.code, 3);
+  assert.match(refused.stderr, /already exists/);
+  assert.equal(read(dir, 'parity.yaml'), after);
+
+  // --force is still how a configuration is written again, and it keeps what it replaces.
+  const forced = await parity(['init', '--force', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.equal(forced.code, 0, forced.all);
+  assert.match(forced.stdout, /~ .*parity\.yaml\s+written again from the template; the file it replaces is kept as .*parity\.yaml\.bak/);
+  assert.equal(read(dir, 'parity.yaml.bak'), after, 'the replaced file is kept whole');
+  assert.ok(!read(dir, 'parity.yaml').includes('# mine'));
+});
+
+// F79: the other command init names, when the description is behind credentials.
+test('F79: the command init names when the server asks for credentials works on the configuration init just wrote', async () => {
+  const token = 'disc-token-0123456789abcdef';
+  const api = await describing({ token, gate: true });
+  const dir = scratch();
+  const first = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  assert.match(first.stdout, /asked for credentials at \/openapi\.json\. If it describes itself to signed-in callers: parity init --bearer-env NAME/);
+  assert.match(first.stdout, /1\. Import requests with one of the commands above\./);
+  const again = await parity(['init', '--bearer-env', 'API_TOKEN', '--baseline', api.url, '--candidate', api.url], { cwd: dir, env: { API_TOKEN: token } });
+  assert.equal(again.code, 0, again.all);
+  assert.match(again.stdout, /Found the OpenAPI description at .*\/openapi\.json \(5 operations\)/);
+  assert.match(again.stdout, /~ .*parity\.yaml\s+- openapi: \.\/openapi\.json/);
+  assert.deepEqual(activeSources(dir), ['- openapi: ./openapi.json']);
+  assert.equal(read(dir, 'parity.yaml').match(/^ {4}auth:\n {6}bearer: \$\{API_TOKEN\}$/gm)?.length, 2);
+  assert.match(again.stdout, /Next:\n\s+1\. Start both versions of your API .*\n\s+2\. parity compare/);
+  assert.equal((await parity(['validate'], { cwd: dir, env: { API_TOKEN: token } })).code, 0);
+  // Wrong credentials: nothing is found, nothing is changed, and that is what is said.
+  const fresh = scratch();
+  await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: fresh });
+  const config = read(fresh, 'parity.yaml');
+  const wrong = await parity(['init', '--bearer-env', 'API_TOKEN', '--baseline', api.url, '--candidate', api.url], { cwd: fresh, env: { API_TOKEN: 'not-the-token-0123456789' } });
+  assert.equal(wrong.code, 0, wrong.all);
+  assert.match(wrong.stdout, /rejected the credentials at \/openapi\.json/);
+  assert.match(wrong.stdout, /parity\.yaml is as it was/);
+  assert.equal(read(fresh, 'parity.yaml'), config);
+});
+
 // ───────────────────────────── the version names the build ─────────────────────────────
 
 test('version: `parity --version` names the commit the binary was built from, and the report carries the same', async () => {
@@ -234,5 +564,65 @@ test('version: `parity --version` names the commit the binary was built from, an
   delete older.run.tool.revision;
   writeFileSync(path.join(project, 'older.json'), JSON.stringify(older));
   assert.equal((await parity(['report', 'older.json'], { cwd: project })).code, 0);
+});
+
+// ───────────────────────────── F95: a variable is needed when a request needs it ─────────────────────────────
+
+// F95, E11
+test('F95: commands that send nothing do not need the API credential; compare names the variable and the environment before sending anything', async () => {
+  const T0 = Date.parse('2026-11-01T10:00:00.000Z');
+  const order = (ahead) => serve((p) => (p === '/orders/42' ? { number: 42, created_at: new Date(T0 + ahead).toISOString() } : undefined));
+  const [a, b] = [await order(0), await order(1000)];
+  const secret = 'tok-1234567890abcdef';
+  // The configuration as `parity init --bearer-env API_TOKEN` writes its credentials.
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n    auth:\n      bearer: \${API_TOKEN}\n  candidate:\n    url: ${b.url}\n    auth:\n      bearer: \${API_TOKEN}\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: order\n    path: /orders/42\n',
+  });
+  const first = await parity(['compare'], { cwd: dir, env: { API_TOKEN: secret } });
+  const id = /r-[0-9a-f]{8}/.exec(first.stdout)?.[0];
+  assert.ok(id, `a rule is proposed for the two timestamps: ${first.all}`);
+  const sentBefore = a.log.length + b.log.length;
+  assert.ok(sentBefore > 0);
+
+  // Without the variable. None of these sends a request.
+  const offline = [['validate'], ['validate', '--json'], ['compare', '--dry-run', '-o', 'plan.json'], ['rules'], ['rules', 'show', id], ['rules', 'accept', id], ['rules', 'reject', id], ['rules', 'remove', id], ['propose'], ['report']];
+  for (const args of offline) {
+    const run = await parity(args, { cwd: dir });
+    assert.equal(run.code, 0, `parity ${args.join(' ')}: ${run.all}`);
+    assert.ok(!run.all.includes(secret));
+  }
+  assert.equal(a.log.length + b.log.length, sentBefore, 'no request was sent by a command that sends nothing');
+
+  // `validate` says what the comparison will need.
+  const validated = await parity(['validate'], { cwd: dir });
+  assert.match(validated.stderr, /warning: environment variable not set: API_TOKEN, which the baseline and candidate environments need \(auth\.bearer\)\. `parity compare` stops until it is set/);
+  assert.deepEqual(JSON.parse((await parity(['validate', '--json'], { cwd: dir })).stdout).unset_variables, [{ name: 'API_TOKEN', used_by: ['environments.baseline.auth.bearer', 'environments.candidate.auth.bearer'] }]);
+  // With the variable set there is nothing to say, and the fingerprint is the same either way.
+  const withIt = JSON.parse((await parity(['validate', '--json'], { cwd: dir, env: { API_TOKEN: secret } })).stdout);
+  assert.deepEqual(withIt.unset_variables, []);
+  assert.equal(withIt.config_fingerprint, JSON.parse((await parity(['validate', '--json'], { cwd: dir })).stdout).config_fingerprint);
+  // The plan of a dry run carries nothing in place of the credential.
+  assert.ok(!read(dir, 'plan.json').includes('API_TOKEN'));
+
+  // A comparison is about to send requests that carry the credential: it stops, and says which variable and for whom.
+  const stopped = await parity(['compare'], { cwd: dir });
+  assert.equal(stopped.code, 3, stopped.all);
+  assert.match(stopped.stderr, /^error: parity\.yaml: environment variable not set: API_TOKEN, which the baseline and candidate environments need \(auth\.bearer\)\n\s+hint: export the variable/);
+  assert.equal(a.log.length + b.log.length, sentBefore, 'nothing was sent without the credential');
+  // An empty value is not a value.
+  assert.equal((await parity(['compare'], { cwd: dir, env: { API_TOKEN: '' } })).code, 3);
+
+  // One environment only, and a variable used outside the environments.
+  const one = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\n    auth:\n      header: { name: X-API-Key, value: "\${CANDIDATE_KEY}" }\nsources:\n  - requests:\n      - name: order\n        path: /orders/42\n        headers: { x-tenant: "\${TENANT}" }\n`,
+  });
+  const named = await parity(['compare'], { cwd: one });
+  assert.equal(named.code, 3);
+  assert.match(named.stderr, /environment variables not set: CANDIDATE_KEY, which the candidate environment needs \(auth\.header\.value\); TENANT, used at sources\[0\]\.requests\[0\]\.headers\.x-tenant/);
+  assert.match((await parity(['validate'], { cwd: one })).stderr, /the fingerprint shown is of the configuration without them/);
+  // A default is a value: nothing is missing.
+  writeFileSync(path.join(one, 'parity.yaml'), read(one, 'parity.yaml').replace('${CANDIDATE_KEY}', '${CANDIDATE_KEY:-k}').replace('${TENANT}', '${TENANT:-t}'));
+  assert.notEqual((await parity(['compare'], { cwd: one })).code, 3);
 });
 
