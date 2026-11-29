@@ -159,3 +159,184 @@ room is short; the pull commands are then recorded below.
 ## Corrections and replacements
 
 (Nothing yet. Filled in after the applications have been started and prepared.)
+
+## After selection (29 November 2026)
+
+Appended after the ten applications had been started and prepared; this is the section the
+line above announces. Nothing above this heading was changed after it was committed
+(`a0d3c54`, before the first container). **Parity was not run against any of the ten**, by
+the preparation or by anything recorded here: the targets were checked with
+`scripts/eval/verify-targets.mjs`, which uses `fetch` and the applications' own tools and
+never starts the engine.
+
+### Replacements
+
+None. All ten applications run on the evaluation machine, so the six selected stand and the
+reserve list is untouched, in its order: Shlink, Healthchecks, Flipt, RabbitMQ.
+
+### What each target showed
+
+`PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs --round 2 --dry-onboard --pull-missing --burst 300`,
+one application at a time, checked at 2026-11-29T01:43:06.954Z: 10 targets, 244 checks, 0 failed; no start had to be run a second time.
+The whole output is beside this file: `verify-targets-2026-11-29.txt` and `.json`.
+"Onboarding" is what `onboard()` counts on a stand-in `parity.yaml` written by the check, as if
+`init` had found no description; the real count is made in the round.
+
+| Application | Checks passed | Description served | Pairs the rig can judge (identifiers differ), of the pairs it has | Onboarding on the stand-in file | Start to end of checks |
+|---|---|---|---|---|---|
+| jellyfin | 27 of 27 | OpenAPI 3.0.4: 364 operations, 204 of them reads | 7 of 14 | 3 commands, 4 lines | 25 s |
+| komga | 25 of 25 | OpenAPI 3.1.0: 177 operations, 106 of them reads | 20 of 20 | 3 commands, 4 lines | 39 s |
+| weaviate | 24 of 24 | Swagger 2.0: 131 operations, 47 of them reads | 9 of 9 | 3 commands, 3 lines | 2 s |
+| influxdb | 26 of 26 | OpenAPI 3.0.0: 219 operations, 85 of them reads | 18 of 18 | 3 commands, 4 lines | 3 s |
+| umami | 25 of 25 | none; 12 curl commands, each answered 200 by the baseline | 12 of 13 | 3 commands, 14 lines | 20 s |
+| linkding | 23 of 23 | none; 11 curl commands, each answered 200 by the baseline | none: the identifiers are the same on both copies | 3 commands, 13 lines | 10 s |
+| R1 shlink | 22 of 22 | none; 12 curl commands, each answered 200 by the baseline | 5 of 6 | 3 commands, 14 lines | 50 s |
+| R2 healthchecks | 25 of 25 | none; 9 curl commands, each answered 200 by the baseline | 8 of 8 | 3 commands, 11 lines | 44 s |
+| R3 flipt | 24 of 24 | none; 11 curl commands, each answered 200 by the baseline | 15 of 15 | 3 commands, 13 lines | 5 s |
+| R4 rabbitmq | 22 of 22 | none; 12 curl commands, each answered 200 by the baseline | none: the identifiers are the same on both copies | 3 commands, 14 lines | 19 s |
+
+The six selected keep every selection rule (the last check of the output), and five of them
+have pairs the rig can judge, where the rule asks for four.
+
+### Corrections to what was expected
+
+- **Komga serves OpenAPI 3.1.0**, not 3.0 as "expected OpenAPI 3" suggested, at `/v3/api-docs`
+  without credentials. Whether a 3.1 description is read is therefore part of what the round
+  measures on Komga. Its series and books also get identifiers from the installation, not only
+  its libraries and users; the rig seeds them by copying small archives into the container.
+- **Weaviate serves Swagger 2.0** at `/v1/swagger.json`. The condition written under its entry
+  does not apply: Weaviate is the application compared with writes and InfluxDB is read-only.
+- **Weaviate's disk thresholds.** Weaviate makes itself read-only when the disk it stores on
+  is nearly full (by its defaults, as recalled: a warning at 80%, read-only at 90%). The Docker
+  VM of the evaluation machine is 96% full, for reasons that have nothing to do with this
+  work, and an unconfigured Weaviate refused every write of the seed with "store is read-only
+  due to: resource pressure". The target starts it
+  with `DISK_USE_WARNING_PERCENTAGE=100` and `DISK_USE_READONLY_PERCENTAGE=100`. This changes
+  nothing a client can observe on a machine with room; it is recorded because it departs from
+  the image's defaults.
+- **InfluxDB** accepts its operator token as `Authorization: Bearer …` as well as `Token …`
+  (seen when the application was first tried by hand), so `parity init --bearer-env` is what a
+  user would run. It failed to start once during preparation: nothing listened on its port
+  for three minutes and its volumes stayed empty. The cause was not found: it then started
+  twelve times out of twelve, alone and straight after Weaviate as on that occasion. A start
+  that fails now records what its containers were doing (state, exit code, last output), and
+  the rig starts an application a second time from nothing before giving it up.
+- **Linkding's token.** Linkding 1.47 has no route that issues a token and no longer has the
+  `drf_create_token` command: tokens are rows of its own (`bookmarks.models.ApiToken`, several
+  per user, each with a name) made on the settings page. The rig makes one per copy with the
+  application's own shell (`python manage.py shell`), which is what the settings page does.
+  The scheme on the wire is as expected: `Authorization: Token …`.
+- **Linkding closes the connections it had kept.** Its HTTP front (uWSGI) answers without
+  `Connection: close`, as if the connection stayed open, and ends it two milliseconds later.
+  A client that reuses the connection in that moment gets no answer: 0 to 2 of 300 requests
+  sent ten at a time, none when each has a connection of its own or they are sent one at a
+  time. Between Parity and the application stands the rig's proxy, and the reused connection
+  is the proxy's own. Through the proxy as it was in round 1, a plain client (not Parity)
+  keeping requests in flight was answered **502 by the rig** on 1 of 500 requests sent one
+  after another, 107 of 500 with four in flight and 128 of 500 with sixteen: answers the
+  application never gave, on one side only and not the same ones from run to run. The proxy
+  now sends such a request once more on a new connection, when it is safe to send twice and no
+  answer had begun: 500 of 500 in all three cases. A failure on a new connection, any failure
+  of a POST or PATCH, and every answer the application does give, 429 and 5xx included, reach
+  Parity exactly as before (`scripts/eval/harness.mjs`; `tests/acceptance/rig/requests.test.mjs`;
+  the trial is in `linkding-kept-connections-2026-11-29.txt`). None of the other nine left a
+  request of the burst unanswered.
+- **Flipt 1.59 serves no description.** Sixteen addresses where one could be (`/openapi.json`,
+  `/openapi.yaml`, `/swagger.json`, `/docs`, `/api/v1/openapi.json`, `/api/v1/swagger.json`
+  and ten more) answer 404, with and without the token (`flipt-description-2026-11-29.txt`).
+  Its entry in the reserve table left this open ("Not known") and made writes depend on it.
+  It is settled: Flipt is compared read-only from curl commands, and **no reserve can be the
+  application compared with writes**. If Weaviate is lost, the rule "at least one compared
+  with writes" cannot be kept by any replacement; the runner then records the broken rule in
+  the results and prints it as a protocol deviation (`scripts/eval-acceptance-2.mjs`;
+  `substitute` in the targets file).
+- **RabbitMQ 4.4** answers `/api/auth` with 404. The two routes it answers without
+  credentials are `/api/health/checks/is-in-service` and `/api/version`; the target's public
+  routes and its first curl command use them. RabbitMQ was pulled and started for the first
+  time during this verification.
+- **Healthchecks is passed over while Linkding stands**, as its entry says. The replacement
+  rule as the runner applies it: the reserve that leaves the fewest selection rules broken,
+  the earliest such in the list. While some reserve keeps every rule, that is the rule
+  written above; when none does, no second rule is broken that another reserve would have
+  kept. `tests/acceptance/rig/substitute.test.mjs` holds it over every single loss and every
+  ordered double loss.
+- The PostgreSQL image Umami uses is now referred to by its digest like the others.
+- Not every resource the rig names gets a different identifier on the two copies: 7 of
+  Jellyfin's 14, 12 of Umami's 13 and 5 of Shlink's 6 do (Shlink's sixth is the short code the
+  seed chooses itself). The acceptance run judges only pairs whose identifiers differ; the
+  table above counts those.
+
+### Images, by digest
+
+Each `start()` runs its image by digest and pulls it when it is not on the machine. The six
+selected images, Flipt's and PostgreSQL's are on the evaluation machine; Shlink's, Healthchecks'
+and RabbitMQ's were pulled for verification and removed again for want of room (2.4 GB
+free in the Docker VM afterwards). To have any of them at hand before the round:
+
+```
+docker pull jellyfin/jellyfin@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+docker pull gotson/komga@sha256:e4198a0d529d2be70bee5012484538154897c2d3071043b133bdaeacb806444e
+docker pull semitechnologies/weaviate@sha256:5a9445b1ff5c9ad33866cab623cf5b3301b23db828864d3922048174a5a0521d
+docker pull influxdb@sha256:6df3d6c5b8530ed149ecdd66086d251f40295330aa0620ae0bfdbbf3ddab4fdc
+docker pull ghcr.io/umami-software/umami@sha256:b64f40400d77bcadd39cf5c62a1e368c99524ca442024f96e1133355a19a5dbc
+docker pull sissbruecker/linkding@sha256:04e67acd04f1f1b3edd1bdd36fcf0dd5efaf8cdd99444e14be92c608575fa87a
+docker pull shlinkio/shlink@sha256:248d38c8d7fdba90d9e0c3c7ea9e73ef73ec9f54f7f46faf8f369153cc889aab
+docker pull healthchecks/healthchecks@sha256:5eb96eb72dc63ac24743f1c0fc4469931155329e05c9781a0809320de0ae479c
+docker pull flipt/flipt@sha256:f55635e76ca9e070346acf5529762ac5f402c8afa9cbd589319d739c30f27a43
+docker pull rabbitmq@sha256:675e71f68c51d4b6c6f43272a0eb102202af3d80d0e8feb0589cdbe1a13178b9
+docker pull postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+```
+
+### The fault draws: requirement and cap, fixed before any run
+
+Round 1 drew 30 faults per application; 22 to 24 of them found something to act on, and 4 to
+7 of the 10 aimed at identifiers, references and times: 116 and 25 over five applications,
+against the 150 and 50 that H1 requires. In round 2 (`ROUND2_PLAN.md`, "Rig, not engine") the
+draws go on:
+
+- The first 30 draws of an application are exactly the ones round 1's procedure makes: the
+  same seeded sequence, from its first draw.
+- Drawing continues in that sequence, without re-rolling and without regard to what a draw
+  did to the result, until **30 faults have been applied and 10 of them were aimed** ones.
+- It stops at **120 draws per application** whatever has been applied. An application that
+  reaches the cap is reported with the faults it has; H1's volume and S3's minimum of 25 are
+  then judged on those, as written.
+- A draw that had nothing to act on is still counted and reported as such.
+- After the rules are accepted the same faults are injected again, and no others.
+
+The cap is four times the first pass. At the lowest rate round 1 saw for aimed faults (4 of
+10), 10 are reached after about 75 draws; 120 allows for one in four. The numbers are in
+`scripts/eval/scoring.mjs` (`faultRequirement`), and `tests/acceptance/rig/faults.test.mjs`
+holds the sequence to round 1's: to its loop, taken from the history, and to the faults it
+recorded.
+
+### Rate limits
+
+Looked for by trying, on every one of the ten: after its other checks each target received
+300 requests with its credentials, ten at a time, on its first seeded route of the baseline,
+then 60 with wrong credentials, then one more with the right ones. Nothing was looked up: the
+preparation used the network only to pull images. That none of these projects is known to
+limit its API in the edition used here is recollection, as the selection above says.
+
+| Application | 300 with credentials | 60 with wrong credentials | Rate-limit headers seen | Right credentials afterwards | Unanswered |
+|---|---|---|---|---|---|
+| jellyfin | 200 ×300 in 2 s | 401 ×60 | none | 200 | none |
+| komga | 200 ×300 in 6.7 s | 401 ×60 | none | 200 | none |
+| weaviate | 200 ×300 in 0 s | 401 ×60 | none | 200 | none |
+| influxdb | 200 ×300 in 0.1 s | 401 ×60 | none | 200 | none |
+| umami | 200 ×300 in 1.4 s | 401 ×60 | none | 200 | none |
+| linkding | 200 ×299, no answer ×1 in 0.6 s | 401 ×60 | none | 200 | 1 over reused connections (other side closed); over a connection of its own each: 200 ×300 |
+| R1 shlink | 200 ×300 in 0.3 s | 401 ×60 | none | 200 | none |
+| R2 healthchecks | 200 ×300 in 0.3 s | 401 ×60 | none | 200 | none |
+| R3 flipt | 200 ×300 in 0.1 s | 401 ×60 | none | 200 | none |
+| R4 rabbitmq | 200 ×300 in 0.1 s | 401 ×60 | none | 200 | none |
+
+No application answered 429, none sent a rate-limit or `Retry-After` header, and none locked
+the account out after 60 refused requests. **No limit was found, so none is raised.** What this
+does not show: a limit over a longer window than the seconds of a burst, or one on signing in
+(the rig signs in once per copy, on Jellyfin and Umami). Against those, the rig's own requests
+are retried with back-off on 429, 502, 503 and 504 for up to eight attempts, honouring
+`Retry-After`; its whole steps (start, sign-in, description, read-back) are run again when
+they fail, and each such retry is written into the results; and it pauses three seconds
+between blocks. A 429 that Parity itself receives is passed on to it untouched: how the engine
+deals with it is part of the measurement.
