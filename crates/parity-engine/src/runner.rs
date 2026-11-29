@@ -65,6 +65,10 @@ struct Ctx<'a, T: Transport> {
     nonce: String,
     now: String,
     requests: AtomicUsize,
+    /// Per environment: the check made before the run showed it accepting its credentials
+    /// (answered with them, refused without). A refusal from it afterwards is not put down
+    /// to its credentials.
+    accepts_credentials: [bool; 2],
 }
 
 pub fn now_rfc3339() -> String {
@@ -153,6 +157,7 @@ pub async fn run<T: Transport>(
         nonce: nonce.clone(),
         now: started_at.clone(),
         requests: AtomicUsize::new(0),
+        accepts_credentials: [false; 2],
     };
 
     let deadline = config.execution.max_duration_s.map(|s| {
@@ -210,6 +215,10 @@ pub async fn run<T: Transport>(
         nonce,
         now: started_at.clone(),
         requests: AtomicUsize::new(preparing.requests.load(Ordering::SeqCst)),
+        accepts_credentials: credentials.as_ref().map_or([false; 2], |check| {
+            use crate::report::CredentialOutcome::Accepted;
+            [check.baseline == Accepted, check.candidate == Accepted]
+        }),
     };
     let stopped: Option<(ReasonCode, String)> = state
         .as_ref()
@@ -2226,7 +2235,10 @@ async fn execute_step<T: Transport>(
         );
     }
 
-    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) {
+    // Not where the check made before the run showed the refusing environment accepting its
+    // credentials: its refusal here is then a difference in what it does, and is compared as one.
+    let refusing = usize::from(rejected(observed_c.status));
+    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) && !ctx.accepts_credentials[refusing] {
         // One side lets the request in and the other does not. Far more often a credential or
         // permission that differs between the environments than a change in behaviour, and the
         // bodies behind it were never comparable. Declaring the status makes it the behaviour under test.
