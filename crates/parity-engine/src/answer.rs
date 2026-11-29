@@ -537,6 +537,9 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
                 }
             }
             Some(promised) if promised.json || promised.without_content() => Answer::NoContent,
+            // A different 2xx code cannot supply a success contract the description did not
+            // give it. Preserve the status match, including an author's explicit expectation.
+            None if asked.promise.origin == Origin::Description && asked.promise.declares_a_success() => status_alone,
             _ if write => Answer::NoContent,
             _ => status_alone,
         };
@@ -629,6 +632,7 @@ mod tests {
         let json_default_only = described(vec![json_at(Statuses::Default)]);
         let no_content_204_beside_default = described(vec![Promised::new(Statuses::Code(204)), json_at(Statuses::Default)]);
         let bodiless_200 = described(vec![Promised::new(Statuses::Code(200))]);
+        let json_201 = described(vec![json_at(Statuses::Code(201))]);
         let bodiless_201_beside_json_200 = described(vec![Promised::new(Statuses::Code(201)), json_at(Statuses::Code(200))]);
         let html_200 = described(vec![Promised {
             other: vec!["text/html".to_string()],
@@ -721,6 +725,7 @@ mod tests {
             ("205 to a write", "PUT", None, false, &nothing, 205, None, b"", Answer::NoContent),
             ("an empty 200 the description names without content", "GET", None, false, &bodiless_200, 200, None, b"", Answer::NoContent),
             ("an empty 201 to a write, nothing known", "POST", None, false, &nothing, 201, None, b"", Answer::NoContent),
+            ("an empty 200 to a write where 201 JSON is described", "POST", None, false, &json_201, 200, None, b"", Answer::StatusOnly),
             ("an empty 201 the description names without content", "POST", None, false, &bodiless_201_beside_json_200, 201, None, b"", Answer::NoContent),
             ("an empty answer where JSON is named and may be absent", "POST", None, false, &json_if_any_200, 200, Some("application/json"), b"", Answer::NoContent),
             ("HEAD, with a header compared", "HEAD", None, true, &nothing, 200, Some("application/pdf"), b"", Answer::NoContent),

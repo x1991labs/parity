@@ -7,6 +7,14 @@ finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md
 amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
 `REMEDIATION.md` (the programme up to the first freeze).
 
+## Undeclared empty write responses
+
+Generated case 95 at seed 20261129 produced exit 0 on two identical empty 200 responses
+despite the write declaring a different success response. This branch keeps the status
+match and requires contract evidence before the empty answer counts as a substantive
+write. The case remains separate from the validated improvements of `16c7c02`.
+
+
 ## Now: the handover of 29 November 2026
 
 - `main` is pushed to `origin` (private) as of 04:50, with twelve work branches: the owner
