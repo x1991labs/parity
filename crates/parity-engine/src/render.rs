@@ -79,9 +79,9 @@ pub fn headline(report: &Report) -> String {
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
     } else if misaddressed(report) > 0 {
-        // One environment gave every request the same kind of non-answer, and the scenarios
-        // that differed for it were not compared. Whatever else matched, "no behavioural
-        // changes" is not what such a run showed.
+        // One environment gave every request one and the same "not found" or page, and the
+        // scenarios that differed for it were not compared. Whatever else matched, "no
+        // behavioural changes" is not what such a run showed.
         format!(
             "{} of {} were not compared: one environment answered every request alike",
             misaddressed(report),
@@ -132,7 +132,7 @@ pub fn headline(report: &Report) -> String {
 }
 
 /// Scenarios not compared because one environment answered every request of the run with
-/// "not found" or a web page (the run's first violation names it).
+/// one and the same "not found" or web page (the run's first violation names it).
 fn misaddressed(report: &Report) -> usize {
     report
         .scenarios

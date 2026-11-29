@@ -74,10 +74,10 @@ pub enum ReasonCode {
     PrerequisiteMissing,
     /// No step of the scenario is compared, so it says nothing about the two environments.
     NothingCompared,
-    /// One environment answered every request of the run with "not found" or a web page (the
-    /// same bytes or not) while the other told the requests apart: the address is wrong or
-    /// the API is not served there, and no single difference says anything about its
-    /// operation.
+    /// One environment answered every request of the run with one and the same "not found"
+    /// or web page, none of them an answer anything names, while the other told the requests
+    /// apart: the address is wrong or the API is not served there, and no single difference
+    /// says anything about its operation.
     SameAnswerToEverything,
     /// Baseline and candidate are one and the same environment: the answer was compared
     /// with another answer from the same place.

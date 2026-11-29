@@ -1979,10 +1979,13 @@ async fn one_environment_answering_everything_with_the_same_not_found_is_not_a_c
     assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
 }
 
-/// F78 — the diagnosis does not depend on the answers being the same bytes. An environment at
-/// a wrong address answers "not found" to everything, and what that looks like varies: no
-/// content at all to a `HEAD` request, a body that repeats the path it was asked for. Every
-/// answer being a "not found" (or a page) is what is seen, and what is said.
+/// F78 — a wrong address is seen whatever its "not found" looks like, and what the run does
+/// about it follows what the answers show. One and the same response for every request (an
+/// answer to `HEAD` has no content, and need not say what type it would have had) shows that
+/// the environment told no request from another: those scenarios are not compared. A "not
+/// found" that repeats the path it was asked for is a different answer to each request, as
+/// an API's own "no such order" is: the differences are reported as they compared, and the
+/// run says what it saw and what to check.
 #[tokio::test]
 async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
     let config = config(VALID_ONLY);
@@ -1993,30 +1996,75 @@ async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
         &config,
     );
     assert_eq!(described.len(), 4);
-    type NotFound = fn(&str) -> Reply;
-    let not_founds: Vec<(&str, NotFound)> = vec![
-        ("one document for every address", |_| shop("/v2/anything")),
-        ("the path repeated in the body", |path| {
-            reply(
-                404,
-                Some("text/html; charset=utf-8"),
-                format!("<pre>Cannot GET /v2{path}</pre>").as_bytes(),
-            )
-        }),
-        ("a page for every address", |_| page()),
+    type NotFound = fn(&PreparedRequest) -> Reply;
+    // (what the "not found" looks like, the answer, whether it is one response for every request)
+    let not_founds: Vec<(&str, NotFound, bool)> = vec![
+        ("one document for every address", |_| shop("/v2/anything"), true),
+        (
+            "no type on the answer to HEAD",
+            |request| {
+                if request.method.eq_ignore_ascii_case("HEAD") {
+                    reply(404, None, b"")
+                } else {
+                    shop("/v2/anything")
+                }
+            },
+            true,
+        ),
+        ("a page for every address", |_| page(), true),
+        (
+            "the path repeated in the body",
+            |request| {
+                reply(
+                    404,
+                    Some("text/html; charset=utf-8"),
+                    format!("<pre>Cannot {} /v2{}</pre>", request.method, path_of(request)).as_bytes(),
+                )
+            },
+            false,
+        ),
     ];
-    for (case, not_found) in not_founds {
+    for (case, not_found, one_response) in not_founds {
         for wrong in [Side::Baseline, Side::Candidate] {
             let name = if wrong == Side::Baseline { "baseline" } else { "candidate" };
             let servers = Servers::new(move |side, request| {
-                let path = path_of(request);
                 if side == wrong {
-                    not_found(&path)
+                    not_found(request)
                 } else {
-                    shop(&path)
+                    shop(&path_of(request))
                 }
             });
             let report = execute(&config, &described, &servers).await;
+            assert_eq!(unchanged_on_success(&report), 0, "{case}, {name}");
+            let seen = format!("the {name} environment answered all 4 requests, to 4 different addresses, with");
+            if !one_response {
+                // The environment told the requests apart: every difference is reported.
+                for (scenario, verdict) in verdicts(&report) {
+                    assert_eq!(verdict, "changed:-", "{case}, {name}: {scenario}");
+                }
+                assert_eq!(
+                    (report.policy.exit_code, report.policy.verdict),
+                    (exit::CHANGES, Verdict::Fail),
+                    "{case}, {name}"
+                );
+                assert_eq!(report.policy.violations, vec!["4 scenarios with behavioural changes".to_string()]);
+                assert_eq!(headline(&report), "Behaviour changed in 4 of 4 scenarios");
+                // And the run still says what it saw, and what to check.
+                let said = report
+                    .policy
+                    .warnings
+                    .iter()
+                    .find(|warning| warning.contains(&seen))
+                    .unwrap_or_else(|| panic!("{case}, {name}: {:?}", report.policy.warnings));
+                assert!(
+                    said.contains("with 404 Not Found and nothing else")
+                        && !said.contains("one and the same response")
+                        && said.contains(&format!("check `environments.{name}.url`"))
+                        && said.contains("this is also what a wrong address looks like"),
+                    "{case}: {said}"
+                );
+                continue;
+            }
             let mut not_compared = 0;
             for (scenario, verdict) in verdicts(&report) {
                 // A `HEAD` request that a page-serving environment answers 200 to, as the API
@@ -2029,7 +2077,6 @@ async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
                 }
             }
             assert_eq!(report.summary.changed, 0, "{case}, {name}");
-            assert_eq!(unchanged_on_success(&report), 0, "{case}, {name}");
             assert_eq!(
                 (report.policy.exit_code, report.policy.verdict),
                 (exit::INCONCLUSIVE, Verdict::Fail),
@@ -2037,9 +2084,7 @@ async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
             );
             let said = &report.policy.violations[0];
             assert!(
-                said.contains(&format!(
-                    "the {name} environment answered all 4 requests, to 4 different addresses, with"
-                )) && said.contains("its URL or base path looks wrong"),
+                said.contains(&seen) && said.contains("one and the same response") && said.contains("its URL or base path looks wrong"),
                 "{case}: {said}"
             );
             assert!(
@@ -2058,21 +2103,6 @@ async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
             assert_eq!(headline(&report), first_line, "{case}, {name}");
         }
     }
-    // What is said follows what was seen: "one and the same response" only when it was one.
-    let echoing = Servers::new(|side, request| {
-        let path = path_of(request);
-        if side == Side::Candidate {
-            reply(404, Some("text/plain"), format!("Cannot GET /v2{path}").as_bytes())
-        } else {
-            shop(&path)
-        }
-    });
-    let report = execute(&config, &described, &echoing).await;
-    let said = &report.policy.violations[0];
-    assert!(
-        said.contains("with 404 Not Found and nothing else") && !said.contains("one and the same response"),
-        "{said}"
-    );
 }
 
 /// F78 — when the misaddressed environment and the other agree on something (a page both
@@ -2155,6 +2185,576 @@ async fn a_route_that_is_gone_in_the_candidate_is_still_a_change() {
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
     assert_eq!(by["GET /health"], "changed:-");
     assert_eq!(by["GET /missing"], "unchanged:unexpected_error");
+}
+
+/// Whether the run said anything about an environment's address: as a stop or as a hint.
+fn said_of_an_address(report: &Report) -> Vec<String> {
+    report
+        .policy
+        .violations
+        .iter()
+        .chain(&report.policy.warnings)
+        .filter(|said| said.contains("environment answered all"))
+        .cloned()
+        .collect()
+}
+
+fn written_requests(lines: &[&str]) -> Vec<Scenario> {
+    let mut raw = "requests:\n".to_string();
+    for line in lines {
+        raw.push_str(&format!("  - {line}\n"));
+    }
+    parse_requests(&raw, Path::new("r.yaml"), "r.yaml").unwrap()
+}
+
+/// A site of three pages, each its own, and a page of its own for what it does not have.
+fn site(path: &str, price: &str) -> Reply {
+    let html = |status: u16, text: String| reply(status, Some("text/html; charset=utf-8"), text.as_bytes());
+    match path {
+        "/" | "/home" => html(200, "<!doctype html><title>Home</title><h1>Welcome</h1>".to_string()),
+        "/about" => html(200, "<!doctype html><title>About</title><p>About us</p>".to_string()),
+        "/pricing" => html(200, format!("<!doctype html><title>Pricing</title><p>Plan: {price}</p>")),
+        _ => html(404, "<!doctype html><title>Not found</title>".to_string()),
+    }
+}
+
+/// F78 — a page that is asked for is the operation's own answer, and never evidence that an
+/// environment is at a wrong address. Two identical copies of a site whose pages are asked
+/// for are a pass, however the pages are named: by the request, by the environments, by a
+/// description, by a recording. A page that changed in the candidate is a change, and the
+/// baseline is not called misaddressed for serving what it was asked for.
+#[tokio::test]
+async fn a_page_that_is_asked_for_is_never_evidence_of_a_wrong_address() {
+    let plain = config("");
+    let asking = {
+        let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", headers: { Accept: text/html } }\n  candidate: { url: \"http://candidate.test\", headers: { Accept: text/html } }\nidentity: { discover: 0 }\n";
+        let mut config = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+        config.execution.preflight = false;
+        config
+    };
+    let described = config(VALID_ONLY);
+    let cases: Vec<(&str, &Config, Vec<Scenario>)> = vec![
+        (
+            "the request asks for a page",
+            &plain,
+            written_requests(&[
+                "{ name: home, path: /, headers: { Accept: text/html } }",
+                "{ name: about, path: /about, headers: { Accept: text/html } }",
+                "{ name: pricing, path: /pricing, headers: { Accept: text/html } }",
+            ]),
+        ),
+        (
+            "two requests are enough",
+            &plain,
+            written_requests(&[
+                "{ name: about, path: /about, headers: { Accept: text/html } }",
+                "{ name: pricing, path: /pricing, headers: { Accept: text/html } }",
+            ]),
+        ),
+        (
+            "the environments ask for pages",
+            &asking,
+            requests(&["/", "/about", "/pricing"]),
+        ),
+        (
+            "the description names a page",
+            &described,
+            generated(
+                "openapi: 3.0.3\ninfo: { title: site, version: '1' }\npaths:\n  /home: { get: { responses: { '200': { description: page, content: { text/html: { schema: { type: string } } } } } } }\n  /about: { get: { responses: { '200': { description: page, content: { text/html: { schema: { type: string } } } } } } }\n  /pricing: { get: { responses: { '200': { description: page, content: { text/html: { schema: { type: string } } } } } } }\n",
+                &described,
+            ),
+        ),
+        (
+            "a recording saw pages",
+            &plain,
+            written_requests(&[
+                "{ name: home, path: /, recorded: { status: 200, type: text/html } }",
+                "{ name: about, path: /about, recorded: { status: 200, type: text/html } }",
+                "{ name: pricing, path: /pricing, recorded: { status: 200, type: text/html } }",
+            ]),
+        ),
+        (
+            "one workflow of page steps",
+            &plain,
+            workflow(
+                "name: browse\nsteps:\n  - request: { method: GET, path: /, headers: { Accept: text/html } }\n  - request: { method: GET, path: /about, headers: { Accept: text/html } }\n  - request: { method: GET, path: /pricing, headers: { Accept: text/html } }\n",
+            ),
+        ),
+    ];
+    for (case, config, scenarios) in &cases {
+        assert!(!scenarios.is_empty(), "{case}");
+        // Identical copies: every scenario matched on a success, and the run passes.
+        let identical = Servers::both(|path| site(path, "9.99"));
+        let report = execute(config, scenarios, &identical).await;
+        for (scenario, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "unchanged:success", "{case}: {scenario}");
+        }
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::PASS, Verdict::Pass),
+            "{case}: {:?}",
+            report.policy
+        );
+        assert!(report.policy.violations.is_empty(), "{case}: {:?}", report.policy.violations);
+        assert!(said_of_an_address(&report).is_empty(), "{case}: {:?}", said_of_an_address(&report));
+        assert!(
+            headline(&report).starts_with("No behavioural changes across"),
+            "{case}: {}",
+            headline(&report)
+        );
+
+        // One page changed in the candidate: that scenario is a change, and nothing else is said.
+        let one_changed = Servers::new(|side, request| site(&path_of(request), if side == Side::Baseline { "9.99" } else { "19.99" }));
+        let report = execute(config, scenarios, &one_changed).await;
+        assert_eq!(report.summary.changed, 1, "{case}: {:?}", verdicts(&report));
+        assert_eq!(report.summary.inconclusive, 0, "{case}: {:?}", verdicts(&report));
+        assert_eq!(report.summary.unchanged, scenarios.len() - 1, "{case}");
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::CHANGES, Verdict::Fail),
+            "{case}"
+        );
+        assert!(said_of_an_address(&report).is_empty(), "{case}: {:?}", said_of_an_address(&report));
+    }
+
+    // Every page different between the two: three changes, and still no word about an address.
+    let (_, config, scenarios) = &cases[0];
+    let rebuilt = Servers::new(|side, request| {
+        reply(
+            200,
+            Some("text/html"),
+            format!("<!doctype html><title>{}</title><p>build {side:?}</p>", path_of(request)).as_bytes(),
+        )
+    });
+    let report = execute(config, scenarios, &rebuilt).await;
+    assert_eq!(report.summary.changed, 3, "{:?}", verdicts(&report));
+    assert!(said_of_an_address(&report).is_empty());
+}
+
+/// F78 — whatever two identical environments answer, neither is told that its address looks
+/// wrong, and no scenario is left uncompared for it: one environment can be held to answer
+/// nothing as the API only against another that does. Pages that are asked for beside pages
+/// that are not, expected and unexpected "not found", refused methods, redirects.
+#[tokio::test]
+async fn identical_environments_are_never_told_that_one_of_them_is_misaddressed() {
+    let scenarios = written_requests(&[
+        "{ name: a, path: /a }",
+        "{ name: b, path: /b }",
+        "{ name: page a, path: /pages/a, headers: { Accept: text/html } }",
+        "{ name: page b, path: /pages/b, headers: { Accept: text/html } }",
+        "{ name: missing a, path: /missing/a, expect: { status: 404 } }",
+        "{ name: missing b, path: /missing/b, expect: { status: 404 } }",
+        "{ name: exists, method: HEAD, path: /a }",
+        "{ name: create, method: POST, path: /a, body: { name: new } }",
+    ]);
+    type Server = fn(&PreparedRequest) -> Reply;
+    let shapes: Vec<(&str, Server)> = vec![
+        ("one \"not found\" for everything", |_| shop("/gone")),
+        ("a \"not found\" of its own for each address", |request| {
+            reply(404, Some("text/plain"), format!("nothing at {}", path_of(request)).as_bytes())
+        }),
+        ("one page for everything", |_| page()),
+        ("a page of its own for each address", |request| {
+            reply(
+                200,
+                Some("text/html"),
+                format!("<!doctype html><title>{}</title>", path_of(request)).as_bytes(),
+            )
+        }),
+        ("pages where pages are, \"not found\" elsewhere", |request| {
+            let path = path_of(request);
+            if path.starts_with("/pages/") {
+                reply(200, Some("text/html"), format!("<!doctype html><title>{path}</title>").as_bytes())
+            } else {
+                shop("/gone")
+            }
+        }),
+        ("\"not found\" to reads, the method refused to writes", |request| {
+            if request.method.eq_ignore_ascii_case("POST") {
+                reply(405, Some("text/html"), b"<h1>405 Not Allowed</h1>")
+            } else {
+                reply(404, Some("text/html"), b"<h1>404 Not Found</h1>")
+            }
+        }),
+        ("everything redirected to a sign-in page", |_| redirect(302, "/login")),
+        ("an API that has some of it", |request| match path_of(request).as_str() {
+            "/a" => document(json!({"id": "a"})),
+            "/pages/a" => page(),
+            _ => shop("/gone"),
+        }),
+    ];
+    for (shape, server) in shapes {
+        let servers = Servers::new(move |_, request| server(request));
+        let report = execute(&config(""), &scenarios, &servers).await;
+        assert_eq!(report.summary.changed, 0, "{shape}: {:?}", verdicts(&report));
+        for (scenario, verdict) in verdicts(&report) {
+            assert_ne!(verdict, "inconclusive:same_answer_to_everything", "{shape}: {scenario}");
+        }
+        assert!(said_of_an_address(&report).is_empty(), "{shape}: {:?}", said_of_an_address(&report));
+    }
+}
+
+/// F78 — a "not found" the step expects is the operation's own answer too. A baseline that
+/// answers 404 where the step says 404, against a candidate that now answers 200, is a
+/// change in the candidate: the baseline is not called misaddressed for doing what the step
+/// expects, whether its "not found" is one document or one for each request.
+#[tokio::test]
+async fn a_not_found_that_the_step_expects_is_never_evidence_of_a_wrong_address() {
+    let negative = written_requests(&[
+        "{ name: missing order, path: /orders/999999, expect: { status: 404 } }",
+        "{ name: missing user, path: /users/999999, expect: { status: 404 } }",
+        "{ name: missing item, path: /items/999999, expect: { status: [404, 410] } }",
+    ]);
+    type NotFound = fn(&str) -> Reply;
+    let not_founds: Vec<(&str, NotFound)> = vec![
+        ("one document", |_| {
+            reply(404, Some("application/json"), b"{\"error\":\"not found\"}")
+        }),
+        ("the path in the document", |path| {
+            reply(
+                404,
+                Some("application/json"),
+                json!({"error": "not found", "path": path}).to_string().as_bytes(),
+            )
+        }),
+    ];
+    for (case, not_found) in not_founds {
+        // In either direction: the environment that answers 200 is the one that differs.
+        for leaking in [Side::Candidate, Side::Baseline] {
+            let servers = Servers::new(move |side, request| {
+                let path = path_of(request);
+                if side == leaking {
+                    document(json!({"id": 999999, "kind": path.split('/').nth(1)}))
+                } else {
+                    not_found(&path)
+                }
+            });
+            let report = execute(&config(""), &negative, &servers).await;
+            for (scenario, verdict) in verdicts(&report) {
+                assert_eq!(verdict, "changed:-", "{case}, {leaking:?}: {scenario}");
+            }
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::CHANGES, Verdict::Fail),
+                "{case}, {leaking:?}"
+            );
+            assert_eq!(report.policy.violations, vec!["3 scenarios with behavioural changes".to_string()]);
+            assert!(
+                said_of_an_address(&report).is_empty(),
+                "{case}, {leaking:?}: {:?}",
+                said_of_an_address(&report)
+            );
+            assert_eq!(headline(&report), "Behaviour changed in 3 of 3 scenarios");
+        }
+    }
+
+    // An expected "not found" shows nothing about the address either way. Beside requests
+    // meant to work, an environment that answers everything with its one "not found" is
+    // still seen: the expected ones match on what was expected, the others were not compared.
+    let mut mixed = requests(&SHOP);
+    mixed.extend(negative.clone());
+    let servers = Servers::new(|side, request| {
+        if side == Side::Candidate {
+            shop("/v2/anything")
+        } else {
+            shop(&path_of(request))
+        }
+    });
+    let report = execute(&config(""), &mixed, &servers).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    for path in SHOP {
+        assert_eq!(by[&format!("GET {path}")], "inconclusive:same_answer_to_everything");
+    }
+    for name in ["missing order", "missing user", "missing item"] {
+        assert_eq!(by[name], "unchanged:expected_error");
+    }
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::INCONCLUSIVE, Verdict::Fail),
+        "a run stopped for a misaddressed environment does not pass on what else matched"
+    );
+    assert!(
+        report.policy.violations[0]
+            .contains("the candidate environment answered all 7 requests, to 7 different addresses, with one and the same response")
+            && report.policy.violations[0].contains("4 scenarios were not compared"),
+        "{:?}",
+        report.policy.violations
+    );
+    assert_eq!(
+        headline(&report),
+        "4 of 7 scenarios were not compared: one environment answered every request alike"
+    );
+}
+
+/// F78 — a request built to be refused (a generated negative case) that one environment
+/// refuses with "not found" got what it was built for. A candidate that stopped refusing is
+/// a change, and the baseline is not held to be misaddressed for refusing.
+#[tokio::test]
+async fn a_request_built_to_be_refused_is_not_held_against_the_environment_that_refuses_it() {
+    let description = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /users: { get: { parameters: [{ name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }], responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { type: object } } } } } } } }\n  /orders: { get: { parameters: [{ name: status, in: query, schema: { type: string, enum: [open, closed] } }], responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { type: object } } } } } } } }\n";
+    let negative = config("generation: { variations: [invalid_enum, invalid_type] }\n");
+    let scenarios = generated(description, &negative);
+    assert!(scenarios.len() >= 2 && scenarios.iter().all(|s| s.expects == Expectation::ClientError));
+    // The baseline refuses each with its one "not found"; the candidate answers them all.
+    let servers = Servers::new(|side, request| {
+        if side == Side::Baseline {
+            reply(404, Some("application/json"), b"{\"error\":\"no such resource\"}")
+        } else {
+            document(json!([{ "from": path_of(request) }]))
+        }
+    });
+    let report = execute(&negative, &scenarios, &servers).await;
+    for (scenario, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "changed:-", "{scenario}");
+    }
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    assert!(said_of_an_address(&report).is_empty(), "{:?}", said_of_an_address(&report));
+}
+
+/// F78 — an environment that answers each request with a "not found" of its own told the
+/// requests apart: it lost its records, or what the run asks for, and each difference is a
+/// change, as it was before the diagnosis existed. The run still says what it saw, as a
+/// hint: a wrong address can look like this too, and nothing in the answers settles which.
+#[tokio::test]
+async fn a_not_found_of_its_own_for_each_request_is_a_change_and_the_run_says_what_it_saw() {
+    let paths = ["/orders/1", "/orders/2", "/orders/3", "/users/1", "/users/2", "/users/3"];
+    fn record(path: &str) -> Reply {
+        let mut parts = path.split('/').skip(1);
+        document(json!({"kind": parts.next(), "id": parts.next()}))
+    }
+    fn missing(path: &str) -> Reply {
+        let mut parts = path.split('/').skip(1);
+        let (kind, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        reply(
+            404,
+            Some("application/json"),
+            json!({"error": format!("no {kind} with id {id}")}).to_string().as_bytes(),
+        )
+    }
+    for lost in [Side::Candidate, Side::Baseline] {
+        let name = if lost == Side::Baseline { "baseline" } else { "candidate" };
+        let servers = Servers::new(move |side, request| {
+            let path = path_of(request);
+            if side == lost {
+                missing(&path)
+            } else {
+                record(&path)
+            }
+        });
+        let report = execute(&config(""), &requests(&paths), &servers).await;
+        for (scenario, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "changed:-", "{name}: {scenario}");
+        }
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::CHANGES, Verdict::Fail),
+            "{name}"
+        );
+        assert_eq!(report.policy.violations, vec!["6 scenarios with behavioural changes".to_string()]);
+        assert_eq!(headline(&report), "Behaviour changed in 6 of 6 scenarios");
+        let said = said_of_an_address(&report);
+        assert_eq!(said.len(), 1, "{name}: {said:?}");
+        assert!(
+            said[0].contains(&format!(
+                "the {name} environment answered all 6 requests, to 6 different addresses, with 404 Not Found and nothing else"
+            )) && said[0].contains("The differences are reported as they compared")
+                && said[0].contains(&format!("check `environments.{name}.url`")),
+            "{name}: {said:?}"
+        );
+        assert!(report.policy.warnings.contains(&said[0]), "a hint, not a stop");
+    }
+}
+
+/// F78 — a step that names the status it expects says what the behaviour under test is, and
+/// a difference from it is a change whatever the other answers of the run were: as a refusal
+/// on one side is a change once the step names its status. The run still names the
+/// environment that answered everything alike.
+#[tokio::test]
+async fn a_step_that_names_the_status_it_expects_is_reported_as_it_compared() {
+    fn things(path: &str) -> Reply {
+        match path {
+            "/things/1" => document(json!({"id": 1, "name": "one"})),
+            "/things/2" => document(json!({"id": 2, "name": "two"})),
+            other => shop(other),
+        }
+    }
+    let lost = Servers::new(|side, request| {
+        if side == Side::Candidate {
+            shop("/gone")
+        } else {
+            things(&path_of(request))
+        }
+    });
+    let declared = written_requests(&[
+        "{ name: thing 1, path: /things/1, expect: { status: 200 } }",
+        "{ name: thing 2, path: /things/2, expect: { status: 200 } }",
+    ]);
+    let report = execute(&config(""), &declared, &lost).await;
+    for (scenario, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "changed:-", "{scenario}");
+    }
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+    assert_eq!(report.policy.violations, vec!["2 scenarios with behavioural changes".to_string()]);
+    let said = said_of_an_address(&report);
+    assert!(
+        said.len() == 1
+            && report.policy.warnings.contains(&said[0])
+            && said[0].contains("the candidate environment answered all 2 requests")
+            && said[0].contains("its URL or base path looks wrong")
+            && said[0].contains("2 scenarios that name the status they expect (`expect`) are reported as changed"),
+        "{said:?}"
+    );
+
+    // Beside requests that name nothing: those were not compared, the declared one is a change.
+    let mut mixed = requests(&SHOP);
+    mixed.extend(declared[..1].to_vec());
+    let report = execute(&config(""), &mixed, &lost).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    for path in SHOP {
+        assert_eq!(by[&format!("GET {path}")], "inconclusive:same_answer_to_everything");
+    }
+    assert_eq!(by["thing 1"], "changed:-");
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+    assert!(
+        report.policy.violations[0]
+            .contains("4 scenarios were not compared; 1 scenario that names the status it expects (`expect`) is reported as changed"),
+        "{:?}",
+        report.policy.violations
+    );
+    assert!(
+        report.scenarios[0]
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("name the status the step expects (`expect`)"),
+        "the way to have it compared is said: {:?}",
+        report.scenarios[0].reason
+    );
+}
+
+/// F78 — what the answers cannot tell, as it stands. A run of two item reads on a route the
+/// candidate lost, answered with the API's one "not found" document, looks exactly like a
+/// candidate at a wrong base path: the same answer to every request of the run. Both are
+/// inconclusive, the run fails under every policy, and it says "or it serves none of what
+/// this run asks for". One request the candidate still answers settles it (the route is
+/// gone: a change), and so does a step that names its status. The alternative is to keep
+/// such a run `changed` and give the diagnosis as a hint only: that is a product decision,
+/// and this test is where the present one is written down.
+#[tokio::test]
+async fn a_lost_route_answered_with_one_not_found_is_not_told_from_a_wrong_address() {
+    fn things(path: &str) -> Reply {
+        match path {
+            "/things" => document(json!([{"id": 1}, {"id": 2}])),
+            "/things/1" => document(json!({"id": 1, "name": "one"})),
+            "/things/2" => document(json!({"id": 2, "name": "two"})),
+            other => shop(other),
+        }
+    }
+    // The candidate lost the item route; its list still answers.
+    let lost_items = || {
+        Servers::new(|side, request| {
+            let path = path_of(request);
+            if side == Side::Candidate && path != "/things" {
+                shop("/gone")
+            } else {
+                things(&path)
+            }
+        })
+    };
+    for policy in ["", "policy: { inconclusive: ignore }\n"] {
+        let report = execute(&config(policy), &requests(&["/things/1", "/things/2"]), &lost_items()).await;
+        for (scenario, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "inconclusive:same_answer_to_everything", "{scenario}");
+        }
+        assert!(report.summary.differences > 0, "what differed is still in the report");
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "never a pass, under `{policy}`"
+        );
+        assert!(
+            report.policy.violations[0].contains("or it serves none of what this run asks for"),
+            "{:?}",
+            report.policy.violations
+        );
+    }
+    // With the list in the run, the candidate is seen to answer: the lost route is a change.
+    let report = execute(&config(""), &requests(&["/things/1", "/things/2", "/things"]), &lost_items()).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["GET /things/1"], "changed:-");
+    assert_eq!(by["GET /things/2"], "changed:-");
+    assert_eq!(by["GET /things"], "unchanged:success");
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    assert!(said_of_an_address(&report).is_empty());
+}
+
+/// F78 — other things a server gives requests it has no operation for: a refusal of the
+/// method to a write, a redirect to somewhere else for everything. The run names the
+/// environment and says what to check. No outcome is touched for them: the differences are
+/// reported as they compared.
+#[tokio::test]
+async fn a_server_that_refuses_writes_or_redirects_everything_is_named_and_every_difference_reported() {
+    fn api(request: &PreparedRequest) -> Reply {
+        match (request.method.to_ascii_uppercase().as_str(), path_of(request).as_str()) {
+            ("POST", "/things") => reply(201, Some("application/json"), b"{\"id\":3,\"name\":\"new\"}"),
+            (_, "/things") => document(json!([{"id": 1}, {"id": 2}])),
+            (_, "/things/1") => document(json!({"id": 1, "name": "one"})),
+            (_, "/health") => document(json!({"status": "ok"})),
+            _ => shop("/gone"),
+        }
+    }
+    let scenarios = written_requests(&[
+        "{ name: things, path: /things }",
+        "{ name: thing 1, path: /things/1 }",
+        "{ name: health, path: /health }",
+        "{ name: create, method: POST, path: /things, body: { name: new } }",
+    ]);
+    // A static file server where the API was meant to be: 404 to reads, 405 to writes.
+    let files = Servers::new(|side, request| {
+        if side == Side::Baseline {
+            api(request)
+        } else if request.method.eq_ignore_ascii_case("GET") {
+            reply(404, Some("text/html"), b"<html><body><h1>404 Not Found</h1></body></html>")
+        } else {
+            reply(405, Some("text/html"), b"<html><body><h1>405 Not Allowed</h1></body></html>")
+        }
+    });
+    // Something in front of the API that sends everything to a sign-in page.
+    let wall = Servers::new(|side, request| {
+        if side == Side::Baseline {
+            api(request)
+        } else {
+            redirect(302, "/login")
+        }
+    });
+    for (case, servers, with) in [
+        (
+            "a static server",
+            files,
+            "with 404 Not Found or 405 Method Not Allowed and nothing else",
+        ),
+        ("a wall of redirects", wall, "with one and the same response (302 Found"),
+    ] {
+        let report = execute(&config(""), &scenarios, &servers).await;
+        for (scenario, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "changed:-", "{case}: {scenario}");
+        }
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::CHANGES, Verdict::Fail),
+            "{case}"
+        );
+        assert_eq!(report.policy.violations, vec!["4 scenarios with behavioural changes".to_string()]);
+        let said = said_of_an_address(&report);
+        assert!(
+            said.len() == 1
+                && report.policy.warnings.contains(&said[0])
+                && said[0].contains("the candidate environment answered all 4 requests, to 4 different addresses,")
+                && said[0].contains(with)
+                && said[0].contains("check `environments.candidate.url`"),
+            "{case}: {said:?}"
+        );
+    }
 }
 
 // ───────────────────────────── F89: one environment under both names ─────────────────────────────

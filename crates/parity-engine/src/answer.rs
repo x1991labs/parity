@@ -27,6 +27,9 @@
 //!   that status, or a header was compared as well.
 //! * The classification never decides whether two answers are equal. It is applied to
 //!   answers that already compared equal, and says what that equality is worth.
+//! * An answer that something names as the operation's own is never evidence that an
+//!   environment does not serve the operation: a page the request asks for, a "not found" the
+//!   step expects, a redirect the description declares ([`unserved`]).
 
 use crate::diff::{Observed, ObservedBody};
 use serde_json::Value;
@@ -352,7 +355,7 @@ fn asks_for_a_page(accept: &str) -> bool {
 
 /// A web page: text sent as HTML, or text sent with no type or as plain text that opens as
 /// an HTML document does. JSON sent under an HTML type is JSON, not a page.
-pub fn is_page(observed: &Observed) -> bool {
+fn is_page(observed: &Observed) -> bool {
     let ObservedBody::Text(text) = &observed.body else {
         return false;
     };
@@ -374,8 +377,61 @@ pub fn is_page(observed: &Observed) -> bool {
 
 /// What a web page looks like in answer to `HEAD`: a success status that announces HTML, and
 /// no content, as no answer to `HEAD` has any.
-pub fn announces_a_page(observed: &Observed) -> bool {
+fn announces_a_page(observed: &Observed) -> bool {
     (200..300).contains(&observed.status) && observed.header("content-type").is_some_and(is_html)
+}
+
+/// Whether something names a web page as the answer with this status: the request's own
+/// `Accept` header, or the description or the recording for that status. A status the step
+/// names with `expect` does not: it says nothing about content.
+fn page_is_named(asked: &Asked<'_>, status: u16) -> bool {
+    let by_request = asked.accept.is_some_and(asks_for_a_page);
+    let by_promise = asked
+        .promise
+        .for_status(status)
+        .is_some_and(|promised| !promised.json && promised.names_a_page());
+    by_request || by_promise
+}
+
+/// What a server answers a request it has no operation for: an address it does not know, a
+/// method it does not take there, somewhere else to go, the page it shows for anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unserved {
+    /// 404.
+    NotFound,
+    /// 405.
+    MethodNotAllowed,
+    /// A redirect (not 304).
+    Redirect,
+    /// A success status and a web page; to `HEAD`, a success status that announces one.
+    Page,
+}
+
+/// Whether an answer is of a kind a server gives a request it has no operation for, and if
+/// so, whether something names that very answer as the operation's own (`true`): the step's
+/// `expect` for a "not found" or a refusal of the method, the description, the recording or
+/// the step for a redirect, the request's `Accept`, the description or the recording for a
+/// page.
+///
+/// An answer that is named is what was asked for. It is no evidence that the environment
+/// does not serve the operation, and none that it does: a server that serves nothing gives
+/// the same "not found" to a request that expects one.
+pub fn unserved(asked: &Asked<'_>, observed: &Observed) -> Option<(Unserved, bool)> {
+    let status = observed.status;
+    match status {
+        404 => Some((Unserved::NotFound, asked.named)),
+        405 => Some((Unserved::MethodNotAllowed, asked.named)),
+        _ if is_redirect(status) => Some((Unserved::Redirect, asked.promise.names(status) || asked.named)),
+        200..=299 => {
+            let page = if asked.method.eq_ignore_ascii_case("HEAD") {
+                announces_a_page(observed)
+            } else {
+                is_page(observed)
+            };
+            page.then(|| (Unserved::Page, page_is_named(asked, status)))
+        }
+        _ => None,
+    }
 }
 
 /// Text that is one JSON document, whatever it was sent as. Neither a byte order mark
@@ -474,9 +530,7 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
 fn of_content(asked: &Asked<'_>, observed: &Observed, declared: Option<&Promised>) -> Answer {
     if is_page(observed) {
         // A status the step names says nothing about content: a page is a page under it.
-        let by_request = asked.accept.is_some_and(asks_for_a_page);
-        let by_promise = declared.is_some_and(|promised| !promised.json && promised.names_a_page());
-        return if by_request || by_promise {
+        return if page_is_named(asked, observed.status) {
             Answer::Substantive
         } else {
             Answer::Page
@@ -887,5 +941,99 @@ mod tests {
         assert_eq!(worse(Answer::Page, Answer::StatusOnly), Answer::Page);
         assert!(Answer::Page.not_the_operation() && Answer::Hollow.not_the_operation() && Answer::NotJson.not_the_operation());
         assert!(!Answer::Redirect.not_the_operation() && !Answer::ErrorDocument.not_the_operation());
+    }
+
+    /// What a server gives a request it has no operation for, and when that very answer is
+    /// what the step, the request or the source names as the operation's own. A named answer
+    /// is never held against an environment.
+    #[test]
+    fn an_answer_that_is_named_is_not_held_against_the_environment() {
+        let nothing = Promise::default();
+        let json_200 = described(vec![json_at(Statuses::Code(200))]);
+        let json_200_and_404 = described(vec![json_at(Statuses::Code(200)), json_at(Statuses::Code(404))]);
+        let html_200 = described(vec![Promised {
+            other: vec!["text/html".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let anything_200 = described(vec![Promised {
+            other: vec!["*/*".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
+        let redirect_302 = described(vec![Promised::new(Statuses::Code(302))]);
+        let recorded_page = Promise::recorded(Some(200), Some("text/html"));
+        let recorded_redirect = Promise::recorded(Some(302), None);
+        const NOT_FOUND: &[u8] = br#"{"error":"not found"}"#;
+
+        // (what the case is, method, own Accept, the step names the status, what is known, status, content type, body, what it is)
+        #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
+        let table: Vec<(&str, &str, Option<&str>, bool, &Promise, u16, Option<&str>, &[u8], Option<(Unserved, bool)>)> = vec![
+            // ── "not found" ──
+            ("404, nothing known", "GET", None, false, &nothing, 404, Some("application/json"), NOT_FOUND, Some((Unserved::NotFound, false))),
+            ("404 as a page", "GET", None, false, &json_200, 404, Some("text/html"), PAGE, Some((Unserved::NotFound, false))),
+            ("404 to HEAD", "HEAD", None, false, &nothing, 404, None, b"", Some((Unserved::NotFound, false))),
+            ("404 the step names", "GET", None, true, &nothing, 404, Some("application/json"), NOT_FOUND, Some((Unserved::NotFound, true))),
+            // A description that lists 404 among an operation's answers says the operation can
+            // give one, not that this request is to get one.
+            ("404 the description lists", "GET", None, false, &json_200_and_404, 404, Some("application/json"), NOT_FOUND, Some((Unserved::NotFound, false))),
+            ("404, the request asks for a page", "GET", Some("text/html"), false, &nothing, 404, Some("text/html"), PAGE, Some((Unserved::NotFound, false))),
+            // ── a method the server does not take ──
+            ("405 to a write", "POST", None, false, &nothing, 405, Some("text/html"), b"<h1>405 Not Allowed</h1>", Some((Unserved::MethodNotAllowed, false))),
+            ("405 the step names", "DELETE", None, true, &nothing, 405, None, b"", Some((Unserved::MethodNotAllowed, true))),
+            // ── somewhere else to go ──
+            ("302, nothing known", "GET", None, false, &nothing, 302, None, b"", Some((Unserved::Redirect, false))),
+            ("301 where 200 is described", "GET", None, false, &json_200, 301, Some("text/html"), b"<a href=\"/x/\">Moved</a>", Some((Unserved::Redirect, false))),
+            ("302 the step names", "GET", None, true, &nothing, 302, None, b"", Some((Unserved::Redirect, true))),
+            ("302 the description names", "GET", None, false, &redirect_302, 302, None, b"", Some((Unserved::Redirect, true))),
+            ("302 the recording saw", "POST", None, false, &recorded_redirect, 302, None, b"", Some((Unserved::Redirect, true))),
+            // ── the page shown for anything ──
+            ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
+            ("a page, JSON described", "GET", None, false, &json_200, 200, Some("text/html; charset=utf-8"), PAGE, Some((Unserved::Page, false))),
+            ("a page, the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
+            ("a page, the request accepts anything", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
+            // A status the step names says nothing about content.
+            ("a page under a status the step names", "GET", None, true, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
+            ("a page the request asks for", "GET", Some("text/html"), false, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, true))),
+            ("a page the description names", "GET", None, false, &html_200, 200, Some("text/html"), PAGE, Some((Unserved::Page, true))),
+            ("a page the recording saw", "GET", None, false, &recorded_page, 200, Some("text/html; charset=utf-8"), PAGE, Some((Unserved::Page, true))),
+            ("a page announced to HEAD", "HEAD", None, false, &nothing, 200, Some("text/html"), b"", Some((Unserved::Page, false))),
+            ("a page announced to HEAD, the request asks for one", "HEAD", Some("text/html"), false, &nothing, 200, Some("text/html"), b"", Some((Unserved::Page, true))),
+            // ── answers that are none of these ──
+            ("a document", "GET", None, false, &nothing, 200, Some("application/json"), br#"{"id":1}"#, None),
+            ("JSON sent under an HTML type", "GET", None, false, &nothing, 200, Some("text/html"), br#"{"id":1}"#, None),
+            ("an empty 200", "GET", None, false, &json_200, 200, None, b"", None),
+            ("HEAD answered without a type", "HEAD", None, false, &nothing, 200, None, b"", None),
+            ("204", "DELETE", None, false, &nothing, 204, None, b"", None),
+            ("304", "GET", None, false, &nothing, 304, None, b"", None),
+            ("400", "POST", None, false, &nothing, 400, Some("application/json"), br#"{"error":"invalid"}"#, None),
+            ("401", "GET", None, false, &nothing, 401, None, b"", None),
+            ("410", "GET", None, false, &nothing, 410, None, b"", None),
+            ("422", "POST", None, false, &nothing, 422, Some("application/json"), br#"{"error":"invalid"}"#, None),
+            ("500", "GET", None, false, &nothing, 500, Some("text/plain"), b"boom", None),
+        ];
+        let mut wrong = Vec::new();
+        for (case, method, accept, named, promise, status, content_type, body, expected) in &table {
+            let asked = Asked {
+                method,
+                accept: *accept,
+                promise,
+                headers_compared: false,
+                body_compared: true,
+                named: *named,
+            };
+            let got = unserved(&asked, &observed(*status, *content_type, body));
+            if got != *expected {
+                wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
+            }
+            // The two classifications agree: what `classify` calls the operation's answer is
+            // never held against the environment.
+            let class = classify(&asked, &observed(*status, *content_type, body));
+            if matches!(class, Answer::Substantive) && matches!(got, Some((_, false))) {
+                wrong.push(format!(
+                    "{case}: the operation's answer by `classify`, and held against the environment"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

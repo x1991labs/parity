@@ -149,9 +149,9 @@ export type ReasonCode =
   /** No step of the scenario is compared. */
   | 'nothing_compared'
   /**
-   * One environment answered every request of the run with "not found" or a web page (the same
-   * bytes or not) while the other told the requests apart: its address is wrong, or it serves
-   * none of what the run asks for.
+   * One environment answered every request of the run with one and the same "not found" or web
+   * page, none of them an answer anything names, while the other told the requests apart: its
+   * address is wrong, or it serves none of what the run asks for.
    */
   | 'same_answer_to_everything'
   /** Baseline and candidate are one and the same environment. */
