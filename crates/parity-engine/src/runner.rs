@@ -713,11 +713,18 @@ fn propose_rules(
     let mut clocks: IndexMap<String, ClockEvidence> = IndexMap::new();
     // Approved `clock` rules whose location holds something a clock rule does not settle.
     let mut unused: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // `clock` rules that are not proposed: at their location the candidate, asked again, gave
+    // another time where the baseline gave the same one. A rule that allowed for two clocks
+    // there would hide exactly that.
+    let mut stamped: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for scenario in scenarios.iter_mut() {
         let source = scenario.clone();
         for step in &mut scenario.steps {
             let operation = operation_of(&source, step);
             for difference in &mut step.differences {
+                if difference.location == diff::Location::Body && difference.message.contains(CANDIDATE_STAMPS) {
+                    stamped.insert(rule_id(RuleKind::Clock, &operation, &generalise(&difference.path), &[]));
+                }
                 if difference.location == diff::Location::Body && config.approved.iter().any(|rule| rule.kind == RuleKind::Clock) {
                     // The approved `clock` rule for this operation and location, whatever
                     // identifier it was given: one written by hand need not have the engine's.
@@ -834,6 +841,14 @@ fn propose_rules(
             entry.rule.evidence = seen.evidence();
         }
     }
+    if !stamped.is_empty() {
+        found.retain(|id, _| !stamped.contains(id));
+        for difference in scenarios.iter_mut().flat_map(|s| &mut s.steps).flat_map(|s| &mut s.differences) {
+            if difference.proposal.as_ref().is_some_and(|id| stamped.contains(id)) {
+                difference.proposal = None;
+            }
+        }
+    }
     // A scenario is settled by a rule when the rule covers every difference it has.
     for scenario in scenarios.iter() {
         let all: Vec<&Difference> = scenario.steps.iter().flat_map(|s| &s.differences).collect();
@@ -931,6 +946,9 @@ struct ClockEvidence {
     in_run: usize,
     /// Such pairs of which both environments, asked again later, gave the same value again.
     held: usize,
+    /// Such pairs that both environments gave again and that the run can have made them
+    /// record: each value lies within the time of a request of this run that changes state.
+    recorded: usize,
     /// Pairs whose values are withheld from the report, of which nothing more is said.
     withheld: usize,
     /// Asked again, the baseline gave another value.
@@ -956,10 +974,11 @@ impl ClockEvidence {
             if difference.baseline == difference.candidate {
                 self.equal += 1;
             }
-            if difference.message.contains(diff::WITHIN_RUN) {
+            if difference.message.contains(diff::SEEN_RECORDED) {
+                self.recorded += 1;
+            } else if difference.message.contains(diff::WITHIN_RUN) {
                 self.in_run += 1;
-            }
-            if difference.message.contains(diff::SEEN_STORED) {
+            } else if difference.message.contains(diff::SEEN_STORED) {
                 self.held += 1;
             }
         }
@@ -1020,10 +1039,16 @@ impl ClockEvidence {
                 of(self.held)
             ));
         }
-        if seen > self.in_run + self.held {
+        if self.recorded > 0 {
+            text.push_str(&format!(
+                " For {}, each value lies between the start of this run and its own answer {CLOCK_READ}, and each environment, asked again more than a second later, gave the same value again; each also lies within the time of a request of this run that changes state (what the run did to reset the environment, or a write): a time each environment recorded for itself during this run, as far as a clock can tell, and not the time of the request.",
+                of(self.recorded)
+            ));
+        }
+        if seen > self.in_run + self.held + self.recorded {
             text.push_str(&format!(
                 " For {}, at least one value lies outside this run on the clock of the server that gave it: it was recorded before the run, or does not follow that clock.",
-                of(seen - self.in_run - self.held)
+                of(seen - self.in_run - self.held - self.recorded)
             ));
         }
         if self.varied > 0 {
@@ -1939,7 +1964,12 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                         continue;
                     }
                     let label = if slot == 0 { "baseline" } else { "candidate" };
+                    let began = ctx.pace.began.elapsed();
                     let outcome = run_command(command, label, &display_url(&ctx.redactor, &env.url), &ctx.config.base_dir).await;
+                    // A command that prepares an environment changes its state like a request
+                    // does, and gives no answer to read that environment's clock from.
+                    let side = if slot == 0 { Side::Baseline } else { Side::Candidate };
+                    ctx.pace.wrote(side, None, began, ctx.pace.began.elapsed());
                     let shown = match &outcome {
                         Ok(()) => "exit 0".to_string(),
                         Err(e) => ctx.redactor.text(e),
@@ -2459,9 +2489,10 @@ async fn send<T: Transport>(
     teardown: bool,
 ) -> Result<RawResponse, TransportError> {
     ctx.requests.fetch_add(1, Ordering::SeqCst);
-    if teardown {
+    let sent = ctx.pace.began.elapsed();
+    let result = if teardown {
         // Teardown still runs after cancellation, but is not allowed to hang the exit.
-        return match tokio::time::timeout(
+        match tokio::time::timeout(
             TEARDOWN_GRACE.max(Duration::from_millis(ctx.config.execution.timeout_ms.min(5_000))),
             ctx.transport.send(side, request),
         )
@@ -2469,12 +2500,25 @@ async fn send<T: Transport>(
         {
             Ok(result) => result,
             Err(_) => Err(TransportError::new(TransportErrorKind::Timeout, "teardown request timed out")),
-        };
+        }
+    } else {
+        tokio::select! {
+            result = ctx.transport.send(side, request) => result,
+            _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
+        }
+    };
+    // A request that changes state, or may have (one that was not answered may still have
+    // been carried out): what the environment holds from now on may have been recorded then.
+    if !crate::scenario::is_safe_method(&request.method) {
+        let date = result.as_ref().ok().and_then(|raw| {
+            raw.headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("date"))
+                .map(|(_, value)| value.as_str())
+        });
+        ctx.pace.wrote(side, date, sent, ctx.pace.began.elapsed());
     }
-    tokio::select! {
-        result = ctx.transport.send(side, request) => result,
-        _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
-    }
+    result
 }
 
 fn transport_abort(baseline: Option<&TransportError>, candidate: Option<&TransportError>) -> Abort {
@@ -2883,12 +2927,14 @@ async fn execute_step<T: Transport>(
             )
         };
         let (sent_b, sent_c) = (sent(&built_b.prepared), sent(&built_c.prepared));
+        let (wrote_b, wrote_c) = ctx.pace.writes();
         let in_run = diff::InRun {
             spans: (
                 ctx.pace.span(&observed_b, sent_at, arrived_b),
                 ctx.pace.span(&observed_c, sent_at, arrived_c),
             ),
             sent: (&sent_b, &sent_c),
+            writes: (&wrote_b, &wrote_c),
         };
         let (mut differences, normalized, in_run_readings) = diff::compare_in_run(&observed_b, &observed_c, rules, corr, Some(in_run));
         readings = in_run_readings;
@@ -3118,6 +3164,10 @@ struct Pace {
     began: Instant,
     began_at: time::OffsetDateTime,
     reads: tokio::sync::Semaphore,
+    /// When this run changed each environment's state (baseline, candidate): the time of each
+    /// request whose method is not a safe one, and of each command run to prepare it, on that
+    /// environment's own clock.
+    writes: std::sync::Mutex<(Vec<diff::RunSpan>, Vec<diff::RunSpan>)>,
 }
 
 impl Pace {
@@ -3126,7 +3176,25 @@ impl Pace {
             began,
             began_at: time::OffsetDateTime::now_utc(),
             reads: tokio::sync::Semaphore::new(concurrency.max(1)),
+            writes: std::sync::Mutex::new((Vec::new(), Vec::new())),
         }
+    }
+
+    /// Notes that the run changed an environment's state, or may have: a request that left
+    /// `sent` after the run began and was answered (or given up) `arrived` after it, with the
+    /// `Date` header of its answer where there is one.
+    fn wrote(&self, side: Side, date: Option<&str>, sent: Duration, arrived: Duration) {
+        let span = diff::RunSpan::of_request(date, self.began_at, sent, arrived);
+        let mut writes = self.writes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = if side == Side::Baseline { &mut writes.0 } else { &mut writes.1 };
+        if !list.last_mut().is_some_and(|last| last.absorb(&span)) {
+            list.push(span);
+        }
+    }
+
+    /// When the run has changed each environment's state so far.
+    fn writes(&self) -> (Vec<diff::RunSpan>, Vec<diff::RunSpan>) {
+        self.writes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// The span of this run on the clock of the server that gave `observed`, for a request
@@ -3179,6 +3247,9 @@ struct Open {
     /// Differences that would make the scenario changed, where the candidate was seen to
     /// answer differently from one request to the next and the baseline was not.
     varying: bool,
+    /// Times a moment apart, or coinciding, where the candidate was seen to give another
+    /// value and the baseline was not.
+    stamping: bool,
 }
 
 impl Open {
@@ -3191,6 +3262,7 @@ impl Open {
             clocks: false,
             other: false,
             varying: false,
+            stamping: false,
         };
         // What a clock that counts in seconds could be behind: two numbers, or two texts with
         // digits in them. Not two times the engine reads that are further apart than two
@@ -3215,7 +3287,10 @@ impl Open {
                     // Values withheld from the report cannot be looked at: taken as possible.
                     open.digits |= difference.redacted || ticking(difference);
                 }
-                Some(Unsettled::Clock | Unsettled::NumericTime) => open.clocks = true,
+                Some(Unsettled::Clock | Unsettled::NumericTime) => {
+                    open.clocks = true;
+                    open.stamping |= difference.candidate_varies;
+                }
                 Some(_) => open.other = true,
             }
         }
@@ -3241,6 +3316,10 @@ impl Open {
 /// seconds read twice within the same second). A scenario whose differences are all
 /// explained stops at once.
 ///
+/// A time that is a moment from the other environment's, or coincides with it, is asked for
+/// again from both environments once their clocks have moved on, whether or not it lies within
+/// the run: what each environment then gives says what the time is ([`settle_times`]).
+///
 /// A scenario that writes is replayed only where `execution.replay_mutating` says so, against
 /// both environments (so that their state stays in step), as before.
 async fn mark_nondeterministic<'a, T: Transport>(
@@ -3256,7 +3335,7 @@ async fn mark_nondeterministic<'a, T: Transport>(
         return replay_writes(ctx, scenario, corr, kept, steps).await;
     }
     let first_seen = Instant::now();
-    let (mut looks, mut late) = (0, false);
+    let (mut looks, mut late, mut confirmed) = (0, false, false);
     loop {
         let open = Open::of(steps);
         // The baseline is asked every time while a difference is, or was, on its way to being
@@ -3277,7 +3356,17 @@ async fn mark_nondeterministic<'a, T: Transport>(
             // Only the baseline is asked from here on: what is still to be learnt is whether
             // it varies as the candidate was seen to.
             false
+        } else if open.stamping && !confirmed {
+            // The candidate gave another time where the baseline had given the same one. The
+            // baseline is asked once more, after the candidate: a time that both work out
+            // from their clocks at a coarser grain (the start of a period) moves for both,
+            // and the candidate may only have been asked just after it did.
+            confirmed = true;
+            false
         } else {
+            if late {
+                candidate_stamps(steps);
+            }
             return true;
         };
         // Cut short: the looks that were still needed were not made.
@@ -3296,10 +3385,11 @@ async fn mark_nondeterministic<'a, T: Transport>(
             return false;
         }
         // The candidate is asked again while something would still be called a change; and,
-        // once the clocks have moved on, where a time that lies within the run has not been
-        // seen to move on the baseline: whether the candidate holds its value too is what
-        // tells a recorded time from the time of the request.
-        if ((Open::of(steps).changes && looks <= LOOKS) || (delayed && readings_open(kept, steps)))
+        // once the clocks have moved on, where a time has not been seen to move on the
+        // baseline: whether the candidate holds its value too is what tells two recorded
+        // times from a candidate that answers with the time of the request.
+        let now = Open::of(steps);
+        if ((now.changes && looks <= LOOKS) || (delayed && now.clocks))
             && replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps))
                 .await
                 .is_none()
@@ -3320,33 +3410,37 @@ fn reading_at(step: &StepResult, reading: &diff::InRunReading) -> Option<usize> 
         .position(|d| d.location == Location::Body && d.path == reading.path && d.message.contains(diff::WITHIN_RUN))
 }
 
-/// Whether a time that lies within the run is still to be told apart: a reading of the clock
-/// made while answering, or a value the environment holds. Neither environment has been
-/// seen to give another value there.
-fn readings_open(kept: &[Kept], steps: &[StepResult]) -> bool {
-    kept.iter().any(|kept| {
-        let step = &steps[kept.step_index];
-        kept.readings
-            .iter()
-            .filter_map(|reading| reading_at(step, reading))
-            .any(|at| !step.differences[at].nondeterministic && !step.differences[at].candidate_varies)
-    })
-}
+/// What is said of a time where the candidate, asked again, gave another value and the
+/// baseline gave the same one.
+const CANDIDATE_STAMPS: &str = " Asked again more than a second later, the baseline gave the same value again and the candidate gave another: the candidate answers here with a time it takes while answering, where the baseline holds a value. An environment that answers differently from one request to the next where the other does not has changed.";
 
 /// After both environments were asked again with their clocks moved on: a time that lies
-/// within the run and that each environment gave again, unchanged, was not taken from a clock
-/// while answering. It is a value both hold (recorded in the few seconds before the run
-/// began, by a run that came just before this one, for instance), and it is compared as any
-/// stored value is: two equal ones are equal, and nothing is reported; two that differ are
-/// reported as two recorded times a moment apart, or as a change where they are not times
-/// the engine reads. Where either environment gave another value, the difference stays as it
-/// was reported.
+/// within the run and that each environment gave again was not taken from a clock while
+/// answering. Both hold it.
+///
+/// Where each value lies within the time of a request of this run that changed its
+/// environment's state, each environment recorded its own during the run, as far as a clock
+/// can tell. Whether two such times agree is a matter of a tick, so the difference stays as it
+/// was reported, in every run, and says what was seen.
+///
+/// Otherwise both were there before the run did anything (recorded in the few seconds before
+/// it began, by a run that came just before this one, for instance), and they are compared as
+/// any two stored values are: two equal ones are equal, and nothing is reported; two that
+/// differ are reported as two recorded times a moment apart, or as a change where they are not
+/// times the engine reads. What that comparison settled by a rule or a correspondence is
+/// counted with it.
+///
+/// Where either environment gave another value, the difference stays as it was reported.
 fn settle_readings(kept: &[Kept], steps: &mut [StepResult]) {
     for kept in kept {
         let step = &mut steps[kept.step_index];
         for reading in &kept.readings {
             let Some(at) = reading_at(step, reading) else { continue };
             if step.differences[at].nondeterministic || step.differences[at].candidate_varies {
+                continue;
+            }
+            if reading.recorded_in_run {
+                step.differences[at].message.push_str(diff::SEEN_RECORDED);
                 continue;
             }
             match &reading.if_stored {
@@ -3359,9 +3453,28 @@ fn settle_readings(kept: &[Kept], steps: &mut [StepResult]) {
                     step.differences.remove(at);
                 }
             }
+            if !reading.settled.is_empty() {
+                step.normalized.get_or_insert_with(Default::default).add(&reading.settled);
+            }
         }
         if step.differences.is_empty() && step.outcome == Outcome::Changed {
             step.outcome = Outcome::Unchanged;
+        }
+    }
+}
+
+/// Once every look was made, with the clocks moved on: a time the baseline gave again every
+/// time and the candidate did not. The candidate answers with the time of the request where
+/// the baseline holds a value. An environment that contradicts itself where the other does not
+/// has changed, and a time is no exception: the difference is the change it is, and no rule is
+/// proposed for it.
+fn candidate_stamps(steps: &mut [StepResult]) {
+    for difference in steps.iter_mut().flat_map(|step| &mut step.differences) {
+        let time = matches!(difference.unsettled, Some(diff::Unsettled::Clock | diff::Unsettled::NumericTime));
+        if time && difference.candidate_varies && !difference.nondeterministic {
+            difference.unsettled = None;
+            difference.message = difference.message.replace(CANDIDATE_VARIES, "");
+            difference.message.push_str(CANDIDATE_STAMPS);
         }
     }
 }
@@ -3509,6 +3622,22 @@ fn explains(own: &Difference, candidate: &Difference) -> bool {
         )
 }
 
+/// Whether an environment gave the same answer twice: status, body, and every header but the
+/// date of the answer.
+fn same_answer(first: &Observed, again: &Observed) -> bool {
+    let headers = |observed: &Observed| -> Vec<(String, String)> {
+        let mut headers: Vec<(String, String)> = observed
+            .headers
+            .iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("date"))
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+            .collect();
+        headers.sort();
+        headers
+    };
+    first.status == again.status && first.body == again.body && first.exact == again.exact && headers(first) == headers(again)
+}
+
 /// One replay against one environment. With `steps`, the replayed answers are compared with
 /// the first ones and the differences of the scenario are marked: for the baseline, the ones
 /// its own variation explains; for the candidate, the ones where it disagrees with itself,
@@ -3581,9 +3710,13 @@ async fn replay<T: Transport>(
         if side == Side::Candidate {
             let Some(first) = &original.candidate else { continue };
             let self_diff = diff::compare(first, &replayed, &own, &Correlation::default());
-            // What this answer of the candidate differs in from the baseline's first.
-            let again = (!scenario.is_mutating())
-                .then(|| diff::compare(&original.baseline, &replayed, &compiled_for(ctx, scenario, Some(step)), corr));
+            // What this answer of the candidate differs in from the baseline's first: the
+            // two environments compared as they were for the report, with every judgement
+            // made there. Not asked where the candidate gave its first answer again: what
+            // was found between that answer and the baseline's is then all still there, and
+            // nothing can be said to have gone.
+            let again = (!scenario.is_mutating() && !same_answer(first, &replayed))
+                .then(|| diff::compare_again(&original.baseline, &replayed, &compiled_for(ctx, scenario, Some(step)), corr));
             for difference in &mut steps[step_index].differences {
                 if difference.nondeterministic {
                     continue;

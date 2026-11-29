@@ -123,7 +123,7 @@ pub enum Unsettled {
     Secret,
     /// Two times written the same way as text: a moment apart, or each lying within this run
     /// on the clock of the environment that gave it (and not seen to be a value that
-    /// environment holds). A `clock` rule would settle them.
+    /// environment held before the run did anything to it). A `clock` rule would settle them.
     Clock,
     /// Two times written the same way, further apart than two clocks explain, on a resource
     /// that each environment holds its own copy of.
@@ -388,12 +388,25 @@ thread_local! {
     /// The tally of the comparison in progress on this thread. A comparison is one synchronous
     /// call, so nothing else can run on the thread while it is set.
     static TALLY: std::cell::RefCell<Option<Normalized>> = const { std::cell::RefCell::new(None) };
+    /// Set while a comparison between the two environments is made that is not the one the
+    /// report counts: the same answers looked at a second way, or a later answer to the same
+    /// request ([`apart`]). See [`recording`].
+    static UNRECORDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the comparison in progress is one whose result is reported (as opposed to a probe,
-/// or a replay made to check for nondeterminism).
+/// Whether the comparison in progress is one between the two environments' answers, made as
+/// the one whose result is reported is made: every judgement that one makes, this one makes.
+/// Not so for a probe, nor where one environment's answers are compared with each other.
 fn tallying() -> bool {
     TALLY.with(|cell| cell.borrow().is_some())
+}
+
+/// Whether what the comparison in progress settles through the identity map is counted there
+/// (how often each pair was applied). Only the comparison the report counts does that: one
+/// made a second time for the same request must find what the first found, and must not be
+/// counted as a second use of anything.
+fn recording() -> bool {
+    tallying() && !UNRECORDED.with(std::cell::Cell::get)
 }
 
 fn tally(update: impl FnOnce(&mut Normalized)) {
@@ -424,6 +437,12 @@ pub struct InRun<'a> {
     /// itself carried, under the member it comes back in, is not a reading of the answering
     /// server's clock.
     pub sent: (&'a str, &'a str),
+    /// The time, on each environment's own clock, of every request of this run that changed
+    /// that environment's state and was answered before these answers were: what the run did
+    /// to reset it, and each request whose method is not a safe one
+    /// ([`RunSpan::of_request`]). A time an environment holds that lies within one of them
+    /// may have been recorded by that environment because of this run.
+    pub writes: (&'a [RunSpan], &'a [RunSpan]),
 }
 
 /// A difference that was reported because both of its values lie within the run on the clock
@@ -431,14 +450,28 @@ pub struct InRun<'a> {
 /// answering looks like, and it is also what a time recorded in the few seconds before the
 /// run began looks like: one answer cannot tell the two apart. Asking again can. An
 /// environment that gives the same value once its clock has moved on did not take it from the
-/// clock while answering, and the two values are then compared as any two stored values are.
+/// clock while answering: it holds the value.
+///
+/// What two held values are then depends on whether this run can have made the environments
+/// record them. Where each lies within the time of a request of this run that changed its
+/// environment's state (`recorded_in_run`), each environment recorded its own during the run,
+/// as far as a clock can tell: whether the two agree is a matter of a tick, so the difference
+/// stays as it was reported, in every run. Otherwise both were there before the run did
+/// anything, and they are compared as any two stored values are (`if_stored`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct InRunReading {
     /// Where the difference is, as its `path` gives it.
     pub path: String,
-    /// What is reported in its place when both environments are seen to repeat their value:
-    /// nothing when the two are equal.
+    /// What is reported in its place when both environments are seen to repeat their value
+    /// and the run did not make them record it: nothing when the two are equal.
     pub if_stored: Option<Difference>,
+    /// What comparing the two as stored values settled by a rule or a correspondence (each
+    /// environment's own address inside a link, say). It is counted when the reading is
+    /// settled as stored, and not before: until then nothing was settled.
+    pub settled: Normalized,
+    /// Each value lies within the time of a request of this run that changed the state of the
+    /// environment that gave it ([`InRun::writes`]).
+    pub recorded_in_run: bool,
 }
 
 thread_local! {
@@ -446,15 +479,18 @@ thread_local! {
     static IN_RUN: std::cell::RefCell<Option<Vec<InRunReading>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Runs a comparison whose findings are not part of the result: nothing it settles is counted
-/// and nothing it finds is noted.
-fn aside<R>(compare: impl FnOnce() -> R) -> R {
-    let counts = TALLY.with(|cell| cell.borrow_mut().take());
+/// Runs a comparison apart from the one in progress, and returns what it settled. It is made
+/// as a reported comparison is made (see [`tallying`]); what it settles is counted nowhere
+/// but in the tally returned, and nothing it finds is noted.
+fn apart_from_the_report<R>(compare: impl FnOnce() -> R) -> (R, Normalized) {
+    let counts = TALLY.with(|cell| cell.borrow_mut().replace(Normalized::default()));
     let noted = IN_RUN.with(|cell| cell.borrow_mut().take());
+    let unrecorded = UNRECORDED.with(|cell| cell.replace(true));
     let result = compare();
-    TALLY.with(|cell| *cell.borrow_mut() = counts);
+    let settled = TALLY.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), counts));
     IN_RUN.with(|cell| *cell.borrow_mut() = noted);
-    result
+    UNRECORDED.with(|cell| cell.set(unrecorded));
+    (result, settled.unwrap_or_default())
 }
 
 /// [`compare_tallied`] for two answers observed in a run. With the span of the run on each
@@ -481,6 +517,18 @@ pub fn compare_in_run(
 /// Compares two observed responses under `rules`.
 pub fn compare(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
     compare_seen(baseline, candidate, rules, corr, None)
+}
+
+/// Compares the baseline's answer with a later answer of the candidate to the same request,
+/// as the two answers that are reported were compared ([`compare_tallied`]): every judgement
+/// made there is made here, so a difference found the first time is found again wherever it
+/// is still there. Nothing this settles is counted, in the report or in the identity map: the
+/// first comparison was counted, and this is the same request looked at again.
+///
+/// Times are compared by value. Where the first two answers lie on their servers' clocks was
+/// asked when they were compared, and is not what a second answer is asked about.
+pub fn compare_again(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
+    apart_from_the_report(|| compare_seen(baseline, candidate, rules, corr, None)).0
 }
 
 fn compare_seen(
@@ -697,7 +745,7 @@ fn identity_judgement(rules: &CompiledComparison, baseline: &str, candidate: &st
     let Some(identity) = &rules.identity else {
         return Judgement::Unknown;
     };
-    let count = count && tallying();
+    let count = count && recording();
     match identity.judge_text(baseline, candidate, named, count) {
         Judgement::Unknown => match rules.in_candidate_terms(baseline) {
             Some(rewritten) if rewritten != baseline => identity.judge_text(&rewritten, candidate, named, count),
@@ -1076,7 +1124,7 @@ impl Walker<'_> {
             return;
         }
         if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
-            match identity.judge(b, c, true, tallying() && !self.probe) {
+            match identity.judge(b, c, true, recording() && !self.probe) {
                 Judgement::Same => {
                     if !self.probe {
                         tally(|t| t.identity += 1);
@@ -1339,13 +1387,15 @@ impl Walker<'_> {
     }
 
     /// Notes, for the difference just reported at `path` because both values lie within the
-    /// run, what the two values are if they are stored ones ([`InRunReading`]).
+    /// run, what the two values are if they are stored ones, what comparing them as such
+    /// settles, and whether the run can have made the environments record them
+    /// ([`InRunReading`]).
     fn note_reading(&mut self, path: &[PathElem], b: &Value, c: &Value) {
         if self.probe || self.lenient || !IN_RUN.with(|cell| cell.borrow().is_some()) {
             return;
         }
         let mut otherwise = Vec::new();
-        aside(|| {
+        let ((), settled) = apart_from_the_report(|| {
             let mut walker = Walker {
                 rules: self.rules,
                 corr: self.corr,
@@ -1358,9 +1408,15 @@ impl Walker<'_> {
             };
             walker.value(&mut path.to_vec(), b, c);
         });
+        let recorded_in_run = self
+            .seen
+            .run
+            .is_some_and(|run| recorded_within(b, run.writes.0) && recorded_within(c, run.writes.1));
         let reading = InRunReading {
             path: render(path),
             if_stored: otherwise.into_iter().next(),
+            settled,
+            recorded_in_run,
         };
         IN_RUN.with(|cell| {
             if let Some(noted) = cell.borrow_mut().as_mut() {
@@ -2006,6 +2062,10 @@ pub fn withheld_reading(path: &str) -> String {
 /// What an [`InRunReading`] is said to be once both environments were seen to repeat it.
 pub const SEEN_STORED: &str = " Asked again more than a second later, each environment gave the same value again: it is a value they hold, not the time of the request.";
 
+/// What is added of an [`InRunReading`] that both environments were seen to repeat and that
+/// the run can have made them record ([`InRunReading::recorded_in_run`]).
+pub const SEEN_RECORDED: &str = " Asked again more than a second later, each environment gave its value again, so it is not the time of the request: each environment holds it. Each value lies within the time of a request of this run that changes state (what the run did to reset the environment, or a write) on the clock of the environment that gave it: as far as a clock can tell, each environment recorded its own during this run. Two that do so agree only when both do so within the same tick, so the location is reported in every run, whether the two agree this time or not.";
+
 const DIGITS_UNNAMED: &str = " It is written as digits in a string under a member that is not named as a time, so no rule is proposed for it; exclude the location with an ignore rule if it is not part of the contract.";
 const WITHIN_TEXT: &str = " It is part of a longer text, so no rule is proposed for it; exclude the location with an ignore rule if it is not part of the contract.";
 
@@ -2497,6 +2557,25 @@ fn within_text(x: &str, y: &str, spans: (RunSpan, RunSpan)) -> Option<f64> {
     gap
 }
 
+/// Whether a value lies within the time of one of `writes`: read as a time under any name,
+/// or, where it is a longer text, any time inside it ([`pieces`]).
+fn recorded_within(value: &Value, writes: &[RunSpan]) -> bool {
+    if writes.is_empty() {
+        return false;
+    }
+    let within = |read: &TimeRead| writes.iter().any(|span| span.holds(read));
+    match read_any(value) {
+        Some(read) => within(&read),
+        None => value.as_str().is_some_and(|text| {
+            pieces(text)
+                .into_iter()
+                .filter(|(time, _)| *time)
+                .filter_map(|(_, token)| read_text(token, true))
+                .any(|read| within(&read))
+        }),
+    }
+}
+
 /// Reads a value as a point in time. Recognition is for saying what a difference is and for
 /// proposing a rule; nothing is ever made equal by it. A bare number is read as a time only
 /// under a member named as one (`key`), and only in the range of plausible dates, where
@@ -2550,6 +2629,9 @@ pub struct RunSpan {
     /// too far from the engine's clock to say which clock the body follows, and alone when
     /// the answer carries no usable `Date`.
     engine: Option<(time::OffsetDateTime, time::OffsetDateTime)>,
+    /// Whether `from` and `until` were read from a `Date` header (the server's clock) and not
+    /// from the engine's own clock.
+    dated: bool,
 }
 
 impl RunSpan {
@@ -2570,6 +2652,7 @@ impl RunSpan {
                 from: engine.0,
                 until: engine.1,
                 engine: None,
+                dated: false,
             };
         };
         // The header was written while the request was out, and says what the server's clock
@@ -2584,7 +2667,55 @@ impl RunSpan {
             from,
             until,
             engine: astray.then_some(engine),
+            dated: true,
         }
+    }
+
+    /// The time of one request on the answering server's clock, as its answer shows it: from
+    /// the request leaving to the answer arriving. Read as [`RunSpan::of`] reads the span of
+    /// a run, with the same allowances; what differs is where it begins. `date` is `None`
+    /// for something done to an environment that gives no answer to read a clock from (a
+    /// command), and the engine's own clock then stands in.
+    pub fn of_request(
+        date: Option<&str>,
+        began: time::OffsetDateTime,
+        sent: std::time::Duration,
+        received: std::time::Duration,
+    ) -> RunSpan {
+        let received = received.max(sent);
+        let took = received - sent;
+        let engine = (began + sent - Self::WITHOUT_DATE, began + received + Self::WITHOUT_DATE);
+        let Some(date) = date.and_then(http_date) else {
+            return RunSpan {
+                from: engine.0,
+                until: engine.1,
+                engine: None,
+                dated: false,
+            };
+        };
+        // The clock showed `date` to `date + 2 s` at some moment while the request was out:
+        // no less than `date - took` when it left, no more than `date + 2 s + took` when its
+        // answer arrived.
+        let astray = (date - (began + received)).abs() > Self::IMPLAUSIBLE;
+        RunSpan {
+            from: date - took,
+            until: date + 2 * time::Duration::SECOND + took,
+            engine: astray.then_some(engine),
+            dated: true,
+        }
+    }
+
+    /// Widens this span to cover `other` as well, where the two overlap on one clock, and
+    /// says whether it did. Requests that follow each other closely are then one stretch of
+    /// time and not a list that grows with the run.
+    pub fn absorb(&mut self, other: &RunSpan) -> bool {
+        let one_clock = self.dated == other.dated && self.engine.is_none() && other.engine.is_none();
+        if !one_clock || other.from > self.until || self.from > other.until {
+            return false;
+        }
+        self.from = self.from.min(other.from);
+        self.until = self.until.max(other.until);
+        true
     }
 
     fn within(read: &TimeRead, from: time::OffsetDateTime, until: time::OffsetDateTime) -> bool {

@@ -663,3 +663,39 @@ async fn f17_approved_value_rules_still_apply_when_an_environment_is_compared_wi
     let report = compare(&cfg, &read("/users"), &api).await;
     assert_eq!(verdict(&report.scenarios[0]), "unchanged", "{:?}", report.scenarios[0].reason);
 }
+
+/// F17 — when the candidate is asked again, its new answer is compared with the baseline's
+/// first as the two first answers were: with the pairing of identifiers, and every judgement
+/// that comparison makes. It is the same request looked at again, so a pair it applies is not
+/// counted as used once more: however often the candidate is asked, the report says each pair
+/// was applied as often as it says with the check switched off.
+#[tokio::test]
+async fn f17_asking_the_candidate_again_counts_no_pair_as_used_again() {
+    let (how, cfg) = pairings().remove(1);
+    // A candidate that counts its requests where the baseline does not, so that it is asked
+    // again every time and never gives one answer twice.
+    let api = || {
+        Script::new(|side, _, nth| {
+            let mut list = users(side);
+            for user in &mut list {
+                user["seq"] = json!(format!("s{}", if side == Side::Baseline { 0 } else { nth + 1 }));
+            }
+            (200, json!(list))
+        })
+    };
+    let applied = |report: &Report| -> Vec<usize> {
+        let identity = report.identity.as_ref().expect("an identity section");
+        identity.mappings.iter().map(|mapping| mapping.applied).collect()
+    };
+    let mut once = cfg.clone();
+    once.execution.nondeterminism_check = parity_engine::config::NondeterminismCheck::Off;
+    let script = api();
+    let single = compare(&once, &read("/users"), &script).await;
+    assert_eq!(script.times_asked(Side::Candidate, "GET /users"), 1, "{how}");
+    let script = api();
+    let asked_again = compare(&cfg, &read("/users"), &script).await;
+    assert_eq!(script.times_asked(Side::Candidate, "GET /users"), 6, "{how}");
+    assert_eq!(verdict(&asked_again.scenarios[0]), "changed", "{how}");
+    assert_eq!(applied(&single), [1, 1, 1], "{how}");
+    assert_eq!(applied(&asked_again), applied(&single), "{how}");
+}
