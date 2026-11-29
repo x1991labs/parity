@@ -8,11 +8,12 @@ order: 96
 
 # Managed execution: operating the control plane
 
-Written on 28 November 2026. **Managed execution is off everywhere and no executor is
-provisioned.** This describes how the control-plane side (`apps/web/src/server/managed/`) is
-operated once it is, so that the first deployment does not have to work it out. Every procedure
-here was run locally against PostgreSQL 17 and the local executor binary; the table at the end
-says what that does and does not show.
+Written on 28 November 2026, brought up to date on 29 November. **Managed execution is off
+everywhere and no executor is provisioned.** This describes how the control-plane side
+(`apps/web/src/server/managed/`) is operated once it is, so that the first deployment does not
+have to work it out. Every procedure here was run locally against PostgreSQL 17 and the local
+executor binary; the table at the end says what that does and does not show. **Nothing here has
+been run against a real host, real DNS or a Worker.**
 
 Read with [`MANAGED_EXECUTION.md`](../../MANAGED_EXECUTION.md) (the specification; §12 is the gate
 table) and [`infra/executor/ARCHITECTURE.md`](../../infra/executor/ARCHITECTURE.md) (the executor).
@@ -44,29 +45,73 @@ to configure and nothing to turn on.
 | DNS record | This application asks the DNS-over-HTTPS resolver in `PARITY_MANAGED_DOH_URL` (Cloudflare's by default) for the TXT record and the host's addresses. The resolver is the only place the request goes | `POST …/destinations/:id/check` answers `200` with what was found |
 | Well-known HTTP token | **The executor**, as a signed probe it collects with its poll. This application stores the probe, signs it at hand-out and accepts only a signed result | The check answers `202` and `check.outcome: "pending"`; the destination shows `pending_check` until the result arrives, then `last_check`. Audit: `managed.destination.probe_requested`, `probe_dispatched`, then `verified` / `rechecked` / `check_failed` / `revoked` |
 
-**Today the well-known method verifies nothing.** The executor (`crates/parity-executor`) does not
-implement the probe yet (`infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1
-concludes"). It polls without the `probe` capability, so a check by that method answers
-`503 verification_probe_unavailable` and stores nothing. `GET /api/internal/managed/dispatch`
-shows what the executor said it can do (`capabilities`); when that list holds `probe`, the method
-works. Do not look for a switch: the capability is the executor's own statement, in a poll signed
-with its key, and it is forgotten when the executor has not polled for
-`PARITY_MANAGED_POLL_MAX_HOLD_S` + 60 seconds.
+**The well-known method works when an executor that carries out probes is connected.** The
+executor (`crates/parity-executor`) implements the probe since 29 November 2026
+(`infra/executor/ARCHITECTURE.md` §9) and says so in every poll (`capabilities: ["probe"]`).
+`GET /api/internal/managed/dispatch` shows what the executor last said it can do. While that list
+does not hold `probe` (no executor has polled, or an older build is running), a check by that
+method answers `503 verification_probe_unavailable` and stores nothing. Do not look for a switch:
+the capability is the executor's own statement, in a poll signed with its key, and it is forgotten
+when the executor has not polled for `PARITY_MANAGED_POLL_MAX_HOLD_S` + 60 seconds. On the
+executor, at most `PARITY_EXECUTOR_MAX_PROBES` (4) probes run at once; they take no run slot.
+
+What a host's operator sees of a probe: one `GET /.well-known/parity-challenge/<32 hex digits>`
+over HTTPS, with `User-Agent: parity-verification/1 (+https://parity.x1991labs.com; destination
+ownership check)` and `x-parity-run: probe:<probe id>`, no credential and no cookie. It is never
+retried and never follows a redirect.
+
+**A verification costs the customer nothing**, whatever its outcome: a probe reserves nothing and
+writes nothing to the usage ledger (owner, 29 November 2026: "Do not charge customers for
+destination ownership verification, queue time or infrastructure failures attributable to x1991
+Labs."). A workspace with a spending limit of zero can still verify a destination.
 
 **Plain http** is not a destination. `http://…` is refused with `plaintext_unsupported` when a
 challenge is asked for and when a run is admitted; the database refuses such a row.
 
 **Shared-platform host names** (`*.vercel.app`, `*.herokuapp.com`, tunnels, and
 `PARITY_MANAGED_SHARED_PLATFORM_SUFFIXES`): verified for their exact origin only, for
-`PARITY_MANAGED_SHARED_VERIFICATION_HOURS` (8; **a proposal awaiting the owner's confirmation**)
-after the last successful check, and never renewed by the periodic job. A customer who says "it
-worked this morning" about a preview deployment has most likely met this: they ask for the check
-again. After 7 days the token itself runs out and they need a new challenge.
+`PARITY_MANAGED_SHARED_VERIFICATION_HOURS` (8 by default; decided by the owner on 29 November
+2026: "Approve eight-hour authorization for exact-origin HTTPS token verification on
+shared-platform hostnames.") after the last successful check, and never renewed by the periodic
+job. A customer who says "it worked this morning" about a preview deployment has most likely met
+this: they ask for the check again. After 7 days the token itself runs out and they need a new
+challenge.
+
+**Expiry is enforced three times**: when a run is admitted (`403 destination_expired`), when its
+job is handed out (the run ends there, unbilled), and by the executor, which refuses a job past
+the moment and **ends a run at the moment** if it arrives during one. That last case shows on the
+run as `status: limit_exceeded`, `limit: verification_expired`, `failure_class: customer`, with
+the time used billed; the customer verifies the host again and starts a new run. It is not an
+incident.
+
+**The DNS lookup** goes to the resolver in `PARITY_MANAGED_DOH_URL` and nowhere else. The setting
+must be an `https` URL with no credentials, no query and no fragment; with anything else nothing
+is asked and nothing verifies by DNS, which looks like every DNS check answering "could not be
+checked". The name asked about is validated before anything is sent (a lower-case ASCII host
+name; an internationalised name only in its `xn--` form), and nothing an answer names is ever
+connected to.
 
 **Probes in flight.** One per destination; `PARITY_MANAGED_PROBE_QUEUE_TTL_S` (120) to be
 collected, `PARITY_MANAGED_PROBE_TTL_S` (60) valid once handed out. A probe nobody collected or
 answered is closed by the periodic job as "could not be checked", which neither verifies nor
 revokes. The kill switch below stops probes being handed out, as it stops jobs.
+
+## Runs: the credential preflight, and what a run record says about credentials
+
+The engine's credential preflight is mandatory in a managed run (owner, 29 November 2026:
+"Credential preflight is mandatory for managed comparisons."). It is part of the run process, so
+its time is runner time and its requests count against the run's limits. There is nothing to
+configure.
+
+| What a customer or an operator sees | What it means | What to do |
+|---|---|---|
+| `400 preflight_required` when a run is submitted | The plan's `execution.preflight` is `false`, or is there with a value that is not a boolean (`no`, `off`, a quoted word, a number). Nothing was reserved or stored | Remove the line from the plan. A member called `preflight` anywhere else in the plan (a query parameter, a header, a body) is not what is meant and is not refused |
+| A run `refused` with `refusal: preflight_disabled` | The executor read `execution.preflight: false` in a plan that admission read differently (the engine's YAML parser is the authority). Nothing was sent; nothing is billed | The same |
+| A run `completed` with `failure_class: customer` and a reason beginning "Credentials rejected by the baseline environment before any scenario ran." (or the candidate, or both) | The engine's check found that an environment refuses the credentials it was given. No scenario ran. The run is billed for the seconds the check took; the rest of its reservation was released at once | The customer corrects the credential and starts a new run. The reason carries the engine's own diagnostic |
+| `credential_check` on a run: `accepted`, `rejected` or `not_established` for each environment, with the engine's account | What the check established, as the engine's report states it. **`not_established` is not a success**: the check reached only operations that answer anyone, so nothing shows that the credentials work. Such a run is not stopped and is billed like any run. `null` means the report stated nothing (the run did not reach the check, or the engine in the executor does not report outcomes) and is not a success either | Nothing, unless the customer expected their credentials to be exercised: then the plan needs a read that requires them |
+
+The number of requests the check makes, their order, whether one goes without credentials and the
+wording of the engine's message are the engine's and have changed; nothing above depends on them.
 
 ## Keys
 
@@ -166,7 +211,9 @@ No alert is configured anywhere; this is the specification, in the form of
 | Results ignored | Audit action `managed.run.result_ignored` | Any | Ticket |
 | Reports not stored | `report_status = 'rejected'` on `parity.managed_runs` | Any | Ticket |
 | Verifications revoked by the re-check | Audit action `managed.destination.revoked` with `cause: recheck_failed` | A burst across workspaces means the resolver or the executor, not the customers | Ticket |
-| Executor cannot carry out probes | `capabilities` in `GET /api/internal/managed/dispatch` lacks `probe`; `503 verification_probe_unavailable` on check routes | Any, once the executor implements probes (today it is the expected state) | Ticket |
+| Executor cannot carry out probes | `capabilities` in `GET /api/internal/managed/dispatch` lacks `probe`; `503 verification_probe_unavailable` on check routes | Any, while the gate is open | Ticket |
+| Runs ended by an authorisation that expired | `limit_kind = 'verification_expired'` on `parity.managed_runs` | Not an incident on its own (a shared-platform authorisation lasts 8 hours). A burst, or one on a custom domain, means verifications are not being renewed | Ticket |
+| Runs refused by the executor for the preflight setting | `refusal = 'preflight_disabled'` on `parity.managed_runs` | Any sustained number: admission should have refused them first, so its reading of plans and the engine's differ more than expected | Ticket |
 | Probes not answered | `managed.probes_expired` in the cron answer | Any sustained number | Ticket |
 | A probe result that contradicts itself or reports a non-public address | Audit action `managed.destination.probe_anomaly` | Any: a correct executor never sends one. Treat as a possible fault in the executor's egress guard | **Page** |
 | Probe results ignored | Audit action `managed.destination.probe_result_ignored` | Any | Ticket |
@@ -181,9 +228,13 @@ No alert is configured anywhere; this is the specification, in the form of
 | The periodic job closes expired leases with the gate shut, before the ledger's sweep | Same file | A real cron trigger |
 | Keys in the form `keygen` writes are accepted | `tests/managed-e2e.test.ts` writes them in that form for the real binary | `keygen` output itself was not fed in; rotation was not rehearsed |
 | A poll is held, not answered at once | `tests/managed-dispatch.test.ts` ("a poll with nothing to do is held") and the real executor in the end-to-end test | **Whether a Worker may hold a request for 25 s on the current plan, and what that costs.** Not verified; `PARITY_MANAGED_POLL_MAX_HOLD_S` shortens it |
-| DNS over HTTPS | The answer parser, with a stand-in `fetch` | **No real DNS query was made**, to any resolver |
+| DNS over HTTPS | The answer parser, with a stand-in `fetch`; and `tests/managed-dns.test.ts` (10 tests): the name asked about is validated before anything is sent, the resolver is the operator's setting only, nothing an answer names is connected to | **No real DNS query was made**, to any resolver |
 | This application sends nothing to a customer's host | `tests/managed-boundary.test.ts`: the list of outbound call sites, and `fetch` and socket connections recorded while every managed route, a whole run and the periodic job are exercised | On a deployed Worker; a dependency that opens a connection of its own |
-| The verification probe: stored, signed, handed out, its result verified and applied once | `tests/managed-probes.test.ts`, against a **stand-in executor written in TypeScript** | **Against the real executor: it does not implement the probe.** No probe has ever requested anything from a real host |
-| The real executor is offered no probe and the HTTP method answers 503 | `tests/managed-e2e.test.ts`, with the real binary | — |
-| Shared-platform names: exact origin, 8 hours, never renewed automatically | `tests/managed-probes.test.ts`, "a host name on a shared platform" | The number of hours is a proposal. The Public Suffix List is the snapshot bundled with `tldts`, never refreshed |
-| Both migrations apply and reverse | `tests/operations.test.ts`, on PGlite; the suite itself on PostgreSQL 17 | Applied to no remote database |
+| The verification probe: stored, signed, handed out, its result verified and applied once | `tests/managed-probes.test.ts`, against a stand-in executor written in TypeScript; `tests/managed-wire.test.ts`, the bytes against vectors the crate generated | — |
+| The real executor carries out probes: a destination is verified by the token it fetched, and a wrong token, a redirect, a private address and IPv6 loopback verify nothing | `tests/managed-e2e.test.ts`, "verification probes carried out by the real executor" (4 tests), with the real binary, a `test-hooks` build, against TLS servers on loopback | **A real host, real DNS, a certificate from a public authority, a production build, a deployed executor.** No probe has ever requested anything from a real host |
+| With no executor that carries out probes connected, the HTTP method answers 503 and stores nothing | `tests/managed-boundary.test.ts`, `tests/managed-probes.test.ts` | — |
+| A probe is never billed | `tests/managed-probes.test.ts`, "destination ownership verification is never charged for" (4 tests) | — |
+| Shared-platform names: exact origin, 8 hours, never renewed automatically; expiry at admission, at hand-out and during a run | `tests/managed-probes.test.ts`, "a host name on a shared platform"; `tests/managed-dispatch.test.ts`; with the real binary, `tests/managed-e2e.test.ts`, "an eight-hour authorisation that runs out during a run…" | The Public Suffix List is the snapshot bundled with `tldts`, never refreshed. Two real clocks |
+| The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (13 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (4 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run once against it (in a throwaway merge, 29 November 2026) and do not depend on its request count, order or wording |
+| A production build of the executor ignores the test hooks, plain http included | `cargo test -p parity-executor --test executor -- --ignored a_production_build` with `PARITY_EXECUTOR_PROD_BIN` (run 29 November 2026: 1 passed) | On Linux; on the deployment's own binary |
+| The three managed migrations apply and reverse | `tests/operations.test.ts`, on PGlite; the suite itself on PostgreSQL 17 | Applied to no remote database |

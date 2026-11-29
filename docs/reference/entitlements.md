@@ -71,7 +71,7 @@ Everything in Pro, and:
 
 ## Managed execution
 
-Managed execution is **specified, not built**. Third-party API monitoring is out of scope for the initial release.
+Managed execution is **built locally and gated off; it is not deployed, not available to anyone, and nothing is billed**. The executor (`crates/parity-executor`) and the control plane (`apps/web/src/server/managed/`, the usage ledger) exist and are tested on a developer machine; [`MANAGED_EXECUTION.md`](../../MANAGED_EXECUTION.md) §16 says what is built and §12 what has to be shown before it can be released (no gate has passed). The statuses in the tables below were written on 28 November 2026 before that work and say "specified, not built" where the section on [destinations](#destinations) and the billing rules of 29 November have since been brought up to date; where a row still says "not built", `MANAGED_EXECUTION.md` §16 is the current statement. Third-party API monitoring is out of scope for the initial release.
 
 ### Who may use it
 
@@ -81,13 +81,20 @@ Pro and Team workspaces. Free has no general-purpose managed execution. Whether 
 
 A workspace may target only a destination it has verified it controls.
 
+Brought up to date on 29 November 2026. "Built" here means implemented and tested locally, gated off; **nothing has been verified against a real host or a real DNS resolver**. The full statement is `MANAGED_EXECUTION.md` §5.1.
+
 | Rule | Value | Status |
 |---|---|---|
-| Methods | A DNS TXT record `_parity-verification.<host>`, or a token served at `https://<host>/.well-known/parity-verification/<token>` | **Decided** (owner); specified, not built |
-| Ownership scope | The exact host and port. No wildcards; a verified host does not cover its subdomains or its parent. One workspace: another workspace must verify the same host separately | Specified, not built |
-| Token | Unique to the workspace and host | Specified, not built |
-| Expiry | Re-checked at least every 30 days and whenever the host's addresses change class (public to private). A failed re-check withdraws the verification at once. **[Proposed]** a verification that has not been re-checked successfully for 30 days is expired and must be repeated | 30-day re-check is in `MANAGED_EXECUTION.md` §5.1; the expiry rule is a proposal |
-| Record | Who verified, when, by which method, in the audit log | Specified, not built |
+| Methods | Either, for every `https` origin: a DNS TXT record at `_parity-challenge.<host>` holding `parity-challenge=<token>`; or the token served as `text/plain` at `https://<host>[:<port>]/.well-known/parity-challenge/<challenge id>` (the URL carries the challenge id, not the token) | **Decided** (owner, 28 November 2026). Built |
+| Who makes the request | The DNS record is looked up by the control plane through a fixed DNS-over-HTTPS resolver; it connects to nothing the answer names. The HTTPS token is fetched by the **executor**, as a signed probe, behind the same egress guard as a run's requests. The control plane sends no request to a customer's host | **Decided** (owner, 28 November 2026: "Move destination verification into the hardened executor."; 29 November 2026: "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver, validates query inputs and never connects to addresses returned by DNS."). Built on both sides |
+| Plain `http` | Not a destination | **Decided** (owner, 28 November 2026). Built: refused by the control plane and by the executor |
+| Ownership scope | The exact scheme, host and port. No wildcards; a verified origin does not cover its subdomains, its parent, a sibling deployment or another port. One workspace: another workspace must verify the same origin separately | **Decided** (owner, 28 and 29 November 2026: "Authorization must never extend to parent domains, sibling deployments or subdomains."). Built |
+| Token | Bound to the organisation, the exact origin, the challenge and the challenge's expiry (an HMAC over them); a token copied anywhere else verifies nothing | **Decided** (owner, 28 November 2026). Built |
+| Shared-platform host names (`*.vercel.app`, `*.herokuapp.com`, tunnels, …) | Verified like any other origin, for the exact origin, and authorised for **8 hours** after the last successful check; never extended automatically; the same token renews it until the token's own expiry (7 days) | **Decided** (owner, 29 November 2026: "Approve eight-hour authorization for exact-origin HTTPS token verification on shared-platform hostnames."). Built; the number is configuration |
+| Expiry of a custom domain's verification | 30 days after the last successful check; re-checked by the periodic job after 7. A definite negative re-check revokes at once; a re-check that could not get an answer changes nothing | Built with these values. **The 30 days and the 7 are proposals** (`MANAGED_EXECUTION.md` §14, rows 12 and 13) |
+| Enforcement of expiry | When a run is admitted, when its job is handed out, and by the executor during the run: a run whose authorisation ends is stopped at that moment and billed for the time it used | **Decided** (owner, 29 November 2026: "Check authorization expiry before admitting a run and enforce it during execution."). Built |
+| Record | Who asked for a challenge, a check or a revocation, when, by which method, and what the check found, in the audit log | Built |
+| Cost of verifying | Nothing: a verification is never metered, reserved or billed | **Decided** (owner, 29 November 2026). Built |
 | Third-party APIs | Not allowed | **Decided** (owner) |
 
 ### Price
@@ -98,9 +105,21 @@ Managed execution is billed separately from the subscription, **per runner-secon
 - A **runner-second** is one second during which a runner is executing one run. **[Proposed definition, needs the owner's confirmation]**: metering starts when the executor starts the run's process and stops when that process exits; state preparation and teardown that the configuration asks for are inside the interval; time is measured in milliseconds on the executor's monotonic clock and rounded up to a whole second once per run; there is no minimum charge.
 - Amounts are held as integers in millionths of a dollar (the rate is 50 per second), so that no rounding happens before the monthly total.
 
+**Decided on 29 November 2026** (owner; the words are quoted whole in `MANAGED_EXECUTION.md` §8.1):
+
+| Rule | The owner's words | Status |
+|---|---|---|
+| The credential preflight is part of every managed comparison and cannot be switched off | "Credential preflight is mandatory for managed comparisons." | Built: a plan that switches it off is refused at admission and, independently, by the executor |
+| Its time is runner time; there is no other charge | "Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." | Built: one meter, the runner-second, measured over the life of the run process. This settles the proposed definition above as far as the preflight is concerned |
+| What is never charged | "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." | Built |
+| A failure the customer's configuration causes | "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Built: credentials an environment rejects stop the run before any scenario, with a reason that names the environment, billed for the seconds used; a plan the executor cannot run is refused before anything is sent and costs nothing |
+| Reservations and limits | "Enforce spending reservations and hard spending limits across preflight and execution." | Built: both are sized from the run's maximum duration, which is counted from the start of the run process |
+
+Not decided, and implemented one way pending confirmation: a run whose credential check establishes nothing (the check reached only operations that answer anyone) is not stopped, is billed like any run, and is recorded as "not established", never as a successful check (`MANAGED_EXECUTION.md` §14, row 29).
+
 ### Required behaviours
 
-All of these are **specified, not built**. Nothing in the repository meters time, reserves spend, issues credits or prepares a usage invoice.
+These were written as requirements on 28 November 2026, when nothing in the repository metered time or reserved spend. Since then a usage ledger has been built locally (`apps/web/src/server/usage-ledger.ts`, tested in `apps/web/tests/usage-ledger.test.ts`): reservations, the hard spending limit, settlement, promotional credits, per-run cost and a computed monthly statement, with managed runs settled through it (`MANAGED_EXECUTION.md` §16.3). No payment provider receives anything from it, no invoice is issued, and nothing is billed. The rows below are the requirements as written; this page has not been re-audited row by row against that code.
 
 | Behaviour | Specification |
 |---|---|

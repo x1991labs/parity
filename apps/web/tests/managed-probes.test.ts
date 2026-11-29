@@ -9,10 +9,14 @@
  *     never a sibling deployment, never a parent domain;
  *   - destination verification is the executor's job: the control plane sends
  *     no request to a customer's host (see also managed-boundary.test.ts).
+ * And of 29 November 2026: the short-lived authorisation is eight hours, and
+ * a verification is never charged for.
  *
- * The executor is the stand-in of managed-helpers.ts, which carries out
- * probes against an in-memory table. The crate does not implement the probe
- * job yet; nothing here says it does.
+ * The executor in this file is the stand-in of managed-helpers.ts, which
+ * carries out probes against an in-memory table: what is tested here is the
+ * control plane. The crate implements the probe too (`probe.rs`); the real
+ * binary carries probes out in managed-e2e.test.ts, and the bytes the two
+ * sides exchange are pinned in managed-wire.test.ts.
  */
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';

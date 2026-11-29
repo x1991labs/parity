@@ -1,6 +1,6 @@
 # Managed-execution executor: architecture and evidence
 
-Status, 28 November 2026: **implemented and tested locally. Nothing is provisioned, deployed or
+Status, 29 November 2026: **implemented and tested locally. Nothing is provisioned, deployed or
 reachable.** The code is `crates/parity-executor`. The control-plane side of the protocol below is
 implemented too, locally and gated off, in `apps/web/src/server/managed/` (§8); the two were run
 against each other on one machine (`apps/web/tests/managed-e2e.test.ts`). Everything below that says "proven" names a
@@ -8,10 +8,13 @@ test that was executed on a developer machine (macOS, loopback only). Everything
 host, a real network or the control plane is listed as **not verified** and stays that way until
 it has a recorded result.
 
-**One change to this crate is specified and deliberately not made**: the verification probe, at the
-end of this document under "Deferred until acceptance round 1 concludes". `crates/` is frozen while
-an acceptance evaluation runs against it. Until that change is made, no destination can be verified
-by the well-known HTTP method, because the control plane no longer makes that request itself.
+**The verification probe is implemented** (§9): the request that proves control of an origin by
+the well-known HTTP token is made by this crate, through the same egress guard as every request of
+a run. It was specified here as a deferred change on 28 November and built on 29 November, after
+the owner's decision of that day ("Approve implementing the executor-side verification probe
+now."). The same day's decisions on expiry, the credential preflight and plain http are in §10.
+**No probe has been sent to a real host, over real DNS, or from a deployed executor**: every probe
+so far went to a TLS server on loopback, from a test build.
 
 Read with [`MANAGED_EXECUTION.md`](../../MANAGED_EXECUTION.md) (the specification) and
 [`DEPLOYMENT_PLAN.md`](./DEPLOYMENT_PLAN.md) (the Google Cloud configuration awaiting approval).
@@ -31,6 +34,11 @@ parity-executor run-job          one process per run: empty environment, own dir
    ▼
 baseline / candidate             only the two origins the signed job verifies, only at addresses
                                  validated in the same lookup that the connection uses
+
+parity-executor run-probe        one process per verification probe: empty environment, no key,
+   │  one GET through the same egress guard, authorised for one origin until the probe expires
+   ▼
+the origin being verified        only `https://<host>[:port]/.well-known/parity-challenge/<id>`
 ```
 
 | Module | What it is |
@@ -41,9 +49,10 @@ baseline / candidate             only the two origins the signed job verifies, o
 | `guard.rs` | `GuardedTransport`, the engine's only transport: the checks above, the budget, the peer-address check on every response, no redirect following, no proxy |
 | `limits.rs` | Per-run limits and their accounting |
 | `job.rs` | Envelopes, Ed25519 verification, replay protection, sealed credentials |
-| `child.rs` | The run process: plan checks, the engine, the result |
-| `supervisor.rs` | One process per run, cancellation, deadlines, runner time, the result's tenant |
-| `control.rs` | The outbound poll loop |
+| `child.rs` | The run process: plan checks (the mandatory credential preflight among them), the engine, the end of an authorisation during a run, the result |
+| `probe.rs` | The verification probe: one request through `GuardedTransport`, four facts back (§9) |
+| `supervisor.rs` | One process per run and per probe, cancellation, deadlines, runner time, the result's tenant |
+| `control.rs` | The outbound poll loop: jobs, cancellations and probes in; progress, results and probe results out |
 
 ## 2. Dispatch: outbound polling instead of an inbound service
 
@@ -71,14 +80,16 @@ DNS record on `x1991labs.com`) is no longer needed. **No DNS change is required 
 
 Every signed message is an envelope: `{ key_id, payload, signature }`. `payload` is base64 of the
 exact bytes that were signed; the signature is Ed25519 over a context string followed by those
-bytes. Contexts: `parity-executor/job/v1`, `…/cancel/v1`, `…/result/v1`, `…/request/v1`. A signed
-cancellation therefore cannot be presented as a job, and nothing depends on JSON canonicalisation.
+bytes. Contexts: `parity-executor/job/v1`, `…/cancel/v1`, `…/result/v1`, `…/request/v1`,
+`…/probe/v1`, `…/probe-result/v1`. A signed cancellation therefore cannot be presented as a job, a
+probe is never a job, and nothing depends on JSON canonicalisation.
 
 | Endpoint (executor → control plane, POST) | Body | Response |
 |---|---|---|
-| `/v1/executor/poll` | `executor_id, sent_at, nonce, free_slots, active[], wait_s, version` | `200 { jobs: [envelope], cancels: [envelope] }` or `204` |
+| `/v1/executor/poll` | `executor_id, sent_at, nonce, free_slots, active[], wait_s, version, capabilities[]` (`["probe"]`) | `200 { jobs: [envelope], cancels: [envelope], probes: [envelope] }` or `204` |
 | `/v1/executor/progress` | `executor_id, sent_at, nonce, job_id, tenant_id, completed, total` | `2xx` (best effort, at most two a second per job) |
-| `/v1/executor/results` | A result envelope: `{kind: "result", …}` or `{kind: "rejection", …}` | `2xx`, retried otherwise |
+| `/v1/executor/results` | A result envelope: `{kind: "result", …}` or `{kind: "rejection", …}` (a rejected probe is reported here too) | `2xx`, retried otherwise |
+| `/v1/executor/probe-results` | A probe-result envelope (§9.1) | `2xx`, retried otherwise |
 
 Headers on every request: `x-parity-executor`, `x-parity-key-id`, `x-parity-signature` (over
 `"POST <path>\n" + body`).
@@ -110,18 +121,25 @@ question 5 of the deployment plan.
 **Authorised destinations.** A destination is `scheme + host + port + verified_until`, on the signed
 job. Scope is exact: no sub-domains, no other port, no other scheme. A request must go to the
 origin of the environment it belongs to, and that origin must be an unexpired entry of the list.
-Expiry is checked on every request, so a verification that lapses mid-run stops the run's
-requests. For a shared-platform host name (`*.vercel.app`, `*.herokuapp.com`, …) `verified_until`
-is hours away, not days (specification §5.1); nothing changes here, the executor enforces the
-moment it is given. The control plane never signs an `http` destination: plain http is not
-supported in managed execution (owner, 28 November 2026). The crate still accepts the scheme in a
-signed list; refusing it here too is part of the deferred change below.
+A job whose authorisation has already ended is refused before anything is sent
+(`verification_expired`). Expiry is checked again on every request, and the run process watches
+the clock as well: **at the moment the first authorisation ends, the run ends**, as a limit named
+`verification_expired`, with a partial report and the time used (§5, §10). For a shared-platform
+host name (`*.vercel.app`, `*.herokuapp.com`, …) `verified_until` is eight hours after the last
+successful check, not days (specification §5.1); the executor enforces the moment it is given.
+
+**Plain http is refused here too.** The control plane never signs an `http` destination (owner,
+28 November 2026: "Plain HTTP destinations can remain unsupported in managed execution
+initially."), and since 29 November the crate refuses the scheme whatever a signed job lists
+(`destination.rs::parse_target`, refusal `scheme`: "plain http is not supported in managed
+execution"). The one exception is a `test-hooks` build told so by `PARITY_EXECUTOR_TEST_PLAIN_HTTP`,
+which the crate's own tests use for their loopback stubs; a production build has no such setting
+and the production-build check (§6) shows it ignores the variable.
 
 Deciding that a workspace controls a host is the control plane's job
 (`apps/web/src/server/managed/verification.ts`), but **the request that proves it by the
-well-known HTTP token is to be made here**, by a probe job, because only the executor connects to
-the address it validated. The control plane makes no request to a customer's host. That job kind
-is not implemented in this crate yet: see "Deferred until acceptance round 1 concludes".
+well-known HTTP token is made here**, by a probe (§9), because only the executor connects to
+the address it validated. The control plane makes no request to a customer's host.
 
 ### One boundary
 
@@ -131,11 +149,11 @@ Every kind of request that can reach a customer-controlled host, and where it is
 | Kind of request | Sent by | Enforced by | Status |
 |---|---|---|---|
 | Comparison requests of a run (both sides, replays, the engine's credential preflight, state reads) | The run process | `GuardedTransport`, the engine's only transport: every check of this section | Built, proven locally (§6.1) |
-| Verification probe (the well-known HTTP token) | To be: a probe process started by the supervisor | To be: the same `GuardedTransport`, with an authorisation of exactly one origin | **Not built.** Deferred, specified below. The control-plane side exists |
+| Verification probe (the well-known HTTP token) | A probe process started by the supervisor (`run-probe`) | The same `GuardedTransport`, constructed by the same function with the same options type as a run's, with an authorisation of exactly one origin (§9.3) | Built, proven locally (§9.4), and with the real binary against the control plane's routes (`managed-e2e.test.ts`). **Not on a real host** |
 | Description discovery | To be: a run, or its own job kind | To be: `GuardedTransport`, for an origin on a signed list only | **Does not exist** on either side |
 | A redirect's target | Nobody: never followed | — | Proven (§6.1) |
-| DNS lookups of a destination's name | The run process's resolver (system resolver, trailing dot) | `GuardResolver`: one lookup, every answer validated, only validated addresses handed to the client | Built, proven locally. The control plane's own TXT/address lookup goes to a public DNS-over-HTTPS resolver and connects to nothing the answer names |
-| The control connection (poll, progress, results) | The supervisor | Not a customer host: `PARITY_EXECUTOR_CONTROL_URL`, HTTPS, signed both ways | Built, proven locally |
+| DNS lookups of a destination's name | The run or probe process's resolver (system resolver, trailing dot) | `GuardResolver`: one lookup, every answer validated, only validated addresses handed to the client | Built, proven locally. The control plane's own TXT/address lookup goes to a public DNS-over-HTTPS resolver and connects to nothing the answer names (owner, 29 November 2026, §10; `apps/web/tests/managed-dns.test.ts`) |
+| The control connection (poll, progress, results, probe results) | The supervisor | Not a customer host: `PARITY_EXECUTOR_CONTROL_URL`, HTTPS, signed both ways | Built, proven locally |
 
 **Connection-time validation.** The client is given our resolver. For each new connection it
 resolves once, checks every address, and hands the client only those addresses; the client
@@ -186,6 +204,8 @@ connection. Authorisation and expiry are still checked on every request.
   the signed job, so a sealed box cannot be attached to another tenant's job.
 - A plan reaches a credential only as `${NAME}`. The values are registered with the engine's
   redactor and scrubbed from every string the run process emits.
+- A probe process is started the same way (empty environment, standard input and output only) and
+  is given no key and no credential: a probe has no field one could be in (§9).
 - A managed plan may not: run a command (`state` steps with `command` are refused), name a file
   that is not part of the job (absolute paths and `..` are refused), read the process environment
   (it is empty), raise its own limits, or allow its own writes.
@@ -203,6 +223,7 @@ connection. Authorisation and expiry are still checked on every request.
 | `max_response_bytes` | Engine transport, while streaming | That response is refused (`too_large`); the run continues |
 | `max_total_response_bytes` | Guard | Run stops; `limit_exceeded: total_response_bytes` |
 | `max_scenarios` | Run process, before anything is sent | Nothing runs; `limit_exceeded: scenarios`; not billable |
+| Each destination's `verified_until` (not a number the job chooses: the end of the workspace's authorisation) | Before the run: `Authorisation::new`. During it: the guard on every request, and a watchdog in the run process | Before: refused, `verification_expired`, nothing sent, not billable. During: the run stops at that moment; `limit_exceeded: verification_expired`; partial report; billable for the time used |
 | `concurrency` | Guard (semaphore) and the engine's own setting | Requests wait |
 | `requests_per_second` (per host) | Guard (spacing) | Requests wait |
 | `request_timeout_ms` | Engine transport | That request times out |
@@ -218,12 +239,31 @@ process to its exit, measured by the supervisor; `usage.queued_ms` is separate. 
 `job` (the dispatched job could not be run) or `executor` (ours). `billable` is true only for a
 completed, limited or customer-cancelled run with `fault: none`.
 
+**The credential preflight is part of the run and of its time** (owner, 29 November 2026, §10).
+The engine's check runs inside the run process, so its requests pass the guard, count against
+`max_requests`, and its time is runner time; `max_duration_ms` starts with the process, so a slow
+preflight cannot outlast the limit the reservation was sized from. A plan that switches the check
+off (`execution.preflight: false`) is refused before anything is sent (`preflight_disabled`, not
+billable); the decision is made with the engine's own parser, in `child.rs::prepare`, which is why
+it does not depend on what the control plane's admission check made of the plan's text. A run
+whose credentials an environment rejects ends as `completed` with the engine's report saying so,
+billable for the time the check took. A probe has no usage at all: it is not a run and nothing
+about it is billable.
+
+What the crate does **not** decide: what the engine's check concluded. The check has three
+outcomes for each environment (accepted, rejected, not established); only a rejection stops a run,
+and the engine's report states which it was. The executor passes the report through unchanged; the
+control plane reads the outcome from the report's structure and records it on the run
+(`MANAGED_EXECUTION.md` §16.3). The number and order of the check's requests, whether one of them
+is sent without credentials, and the wording of its message are the engine's and are changing; no
+test of this crate or of the control plane depends on them (§6.5).
+
 ## 6. What is proven locally, and what is not
 
 Commands (from the repository root, after `export PATH="$HOME/.cargo/bin:$PATH"`):
 
 ```bash
-cargo test -p parity-executor                 # 107 tests; one more is run on purpose, below
+cargo test -p parity-executor                 # 149 tests; one more is run on purpose, below
 cargo test --workspace
 cargo build -p parity-executor --target-dir target/prod-check
 PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
@@ -233,14 +273,17 @@ PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
 The tests reach servers on loopback through a feature, `test-hooks`, that lets a test build treat
 named loopback addresses as public and script the resolver. `parity-executor self-check` fails on
 such a build, the service unit runs it before starting, and the last command above shows that a
-build without the feature ignores the hooks. Test names below are `file::name`; `lib` is the unit
-tests under `src/`.
+build without the feature ignores the hooks, in `run-job` and in `run-probe`, plain http included
+(run on 29 November 2026: 1 passed; it makes real DNS queries for a name that does not exist,
+`no-such-host-7f3a9c.example.net`). Test names below are `file::name`; `lib` is the unit
+tests under `src/`. Counts on 29 November 2026: `lib` 70, `executor` 34 (and the one ignored),
+`guard` 24, `polling` 8, `probe` 13.
 
 ### 6.1 The owner's requirements
 
 | Requirement | Proven locally by | Not verified |
 |---|---|---|
-| Authorised destinations | `lib destination::*` (13 tests), `guard::requests_outside_the_authorised_scope_are_not_sent`, `guard::a_verification_that_expires_during_a_run_stops_requests`, `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `executor::an_expired_verification_refuses_the_job` | Host verification is built on the control plane and tested with a local resolver and a stand-in executor (`apps/web/tests/managed-verification.test.ts`, `managed-probes.test.ts`); **never against real DNS, and the HTTP method never through this crate: the probe job is not implemented here** |
+| Authorised destinations | `lib destination::*`, `guard::requests_outside_the_authorised_scope_are_not_sent`, `guard::a_verification_that_expires_during_a_run_stops_requests`, `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `executor::an_expired_verification_refuses_the_job`, `executor::a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bills_the_time_used`, `lib destination::plain_http_is_refused_even_when_a_signed_job_lists_it` | Host verification is built on the control plane and tested with a local resolver, a stand-in executor and this crate's real binary on loopback (`apps/web/tests/managed-verification.test.ts`, `managed-probes.test.ts`, `managed-e2e.test.ts`); **never against real DNS, and never against a real host** |
 | Connection-time validation and IP enforcement | `guard::a_request_goes_to_the_validated_address_with_the_original_host_name`, `guard::a_public_name_resolving_to_each_forbidden_range_sends_nothing`, `guard::an_address_literal_bypasses_no_check_because_it_is_never_sent`, `guard::https_connects_to_the_validated_address_and_speaks_tls_for_the_original_name`, `lib netpolicy::*`, `lib resolve::*` | Against real DNS and real routable private ranges on a host |
 | DNS rebinding | `guard::dns_rebinding_public_first_then_private_never_reaches_the_private_address`, `…_over_ipv6_never_reaches_the_private_ipv4_address`, `…_private_first_is_refused_and_a_later_public_answer_is_used`, `…_over_https_never_reaches_the_private_address`, `guard::a_name_with_a_public_and_a_private_address_is_refused_whole`, `executor::dns_rebinding_through_the_whole_executor_never_reaches_the_private_address` | With an authoritative DNS server at TTL 0 on the internet (the fixture of §5.6) |
 | Redirect validation | `guard::a_redirect_to_a_private_address_is_returned_as_a_response_and_not_followed`, `guard::a_redirect_within_the_same_origin_can_be_requested_and_is_checked_again`, `executor::a_redirect_to_the_metadata_address_is_compared_and_never_followed` | — |
@@ -251,7 +294,9 @@ tests under `src/`.
 | Resource and spending limits | `executor::the_time_limit_…`, `…the_request_limit_…`, `…a_plan_over_the_scenario_limit_…`, `…an_oversized_response_…`, `…a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit`, `guard::an_oversized_response_is_refused_and_the_total_limit_stops_the_run`, `guard::a_slow_response_times_out`, `lib limits::*`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | Runs at once and per day per workspace, the deployment's daily ceiling and the kill switch are built on the control plane and tested locally. **Per-host request limits across workspaces are not built.** Memory and CPU ceilings: unit file, design only |
 | Cancellation | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `…a_cancellation_that_arrives_before_its_job_…`, `…a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `…a_run_process_that_overruns_its_deadline_is_killed`, `polling::a_cancellation_is_delivered…`, `polling::losing_the_control_plane…`, `polling::stopping_the_service…` | — |
 | Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing`, `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
-| Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
+| Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `…the_time_limit_covers_the_preflight_too`, `…credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
+| Mandatory credential preflight | `executor::a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`, `lib child::a_plan_that_switches_the_credential_preflight_off_is_refused`, `lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`, `lib child::a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting`, `lib child::the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text` | What the engine's check concludes for a real API. The engine's check is being redesigned on the main line (§6.5) |
+| Verification probe | §9.4 | A real host, real DNS, a real certificate chain, a deployed executor |
 
 ### 6.2 Tests T1–T9 of the specification, §5.6
 
@@ -273,19 +318,20 @@ This table is the executor's part. The combined table, with the control plane's 
 | Gate | Locally | Still needed before the gate can be called passed |
 |---|---|---|
 | G1 Conformance | Partial: `executor::the_executor_reaches_the_same_verdicts_as_the_engine_run_directly` (four requests) | The conformance suite of §4 through the executor |
-| G2 Destination safety | The code layer: every range by name and by redirect fails (§6.1) | From the deployed VM: firewall alone with the code check disabled, code alone with the firewall disabled |
-| G2b Connection-time enforcement | Proven in code, IPv4, IPv6, HTTPS, first requests and after redirects (§6.1) | The same from a real network with a real rebinding DNS server |
-| G3 Authorisation | All four cases refused: unverified host, expired verification, another workspace's host, a verified host now resolving privately (`executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`) | The verification flow exists (specification §5.1, §12); what is missing is real DNS and a real host |
+| G2 Destination safety | The code layer: every range by name and by redirect fails, for a run's requests (§6.1) and for a probe's (`probe::a_name_resolving_to_each_forbidden_range_sends_nothing`, `probe::a_redirect_is_reported_and_never_followed`) | From the deployed VM: firewall alone with the code check disabled, code alone with the firewall disabled |
+| G2b Connection-time enforcement | Proven in code, IPv4, IPv6, HTTPS, first requests and after redirects (§6.1); for a probe, `probe::dns_rebinding_*` (three tests) | The same from a real network with a real rebinding DNS server |
+| G3 Authorisation | All four cases refused: unverified host, expired verification (before a run and during one), another workspace's host, a verified host now resolving privately (`executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`). The probe that establishes an authorisation: §9.4 | The verification flow exists on both sides (specification §5.1, §12); what is missing is real DNS and a real host |
 | G4 Credentials | The executor's part (§6.1) | Queue messages, Workflow parameters, API responses, analytics; a traced run on the real host |
 | G5 Limits | Every limit the executor owns | The control plane's limits and kill switch exist and are tested locally (specification §12, G5); per-host limits across workspaces do not |
 | G6 Cancellation | Proven (§6.1) | — beyond the control plane's own cancel endpoint |
-| G7 Abuse | A refused request sends nothing and resolves nothing for an unlisted host | Bounds on verification probes exist (specification §12, G7); discovery does not exist |
+| G7 Abuse | A refused request sends nothing and resolves nothing for an unlisted host. A probe is one request, never retried (`probe::one_request_and_no_more`), and at most `PARITY_EXECUTOR_MAX_PROBES` run at once | Bounds on how many probes are asked for are the control plane's (specification §12, G7); discovery does not exist |
 | G8 Cost | Not measured | A week of synthetic load |
 | G9 Mutation | The executor sends writes only when the signed job says so: `guard::writing_methods_are_sent_only_when_the_job_allows_them`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | The three authorisations of §6, which decide what the control plane signs |
 
 ### 6.4 Never executed anywhere
 
 - `nftables.conf` and `parity-executor.service`: written, not loaded, not syntax-checked.
+- A verification probe against anything but a TLS server on loopback, from a `test-hooks` build.
 - Running run processes as a separate user (`PARITY_EXECUTOR_RUN_UID`): compiled, never exercised.
 - Linux as a whole: every test ran on macOS. The code has no macOS-specific path, but that is a
   statement about the code, not a test.
@@ -294,6 +340,33 @@ This table is the executor's part. The combined table, with the control plane's 
 - The MSRV: `cargo clippy` checks API use against `rust-version = 1.80`, but the crate was only
   compiled with the installed toolchain.
 - Load: nothing was measured beyond single runs.
+
+### 6.5 What the tests do not depend on
+
+The engine's credential preflight is the engine's: how many reads it makes, in which order, on
+which of the plan's paths, whether one read is repeated without credentials (to learn whether an
+operation answers anyone), and how its message is worded all changed on the main line on
+29 November 2026 and will change again. The tests of this crate and of the control plane were
+rewritten that day to assert what matters and nothing incidental:
+
+- **A run stopped by rejected credentials** stopped before any scenario (the report's `preflight`
+  names the environment; no scenario has a verdict about behaviour; each environment was asked for
+  fewer of the plan's paths than one pass over them asks), only that time is billed, and the
+  diagnostic names the environment and holds no credential.
+- **Request accounting**: every request a run counted is one a server saw, there are at least as
+  many as its scenarios need, and the total is within the job's `max_requests`
+  (`support/world.rs::assert_accounted`).
+- **Credentials and tenants, strictly**: every request a server saw carried that environment's
+  own credential or none at all, at least one carried it, and nothing of another environment or
+  another tenant (a token, a host name, a job id) appears anywhere in any request
+  (`assert_only_own_credentials`; `executor::two_tenants_running_at_once_share_nothing`). A request
+  without credentials is allowed. A request with anyone else's is not.
+
+Checked on 29 November 2026 against the main line's engine as it then was (three outcomes, a
+control request without credentials): this branch merged with `main` at `71fb304` in a throwaway
+worktree, `cargo test -p parity-executor` 149 passed and 1 ignored, and the end-to-end test with
+that binary 13 passed and 1 skipped (the vector check, whose helper binary was not built there).
+The merge itself was not kept.
 
 ## 7. Differences from the specification, and decisions it needs
 
@@ -323,7 +396,11 @@ This table is the executor's part. The combined table, with the control plane's 
 10. **T4 gates the recommended path but is written about Workers** (`fetch` and raw sockets). It
     needs restating for the executor, or the gate is G2 and G2b on the VM.
 11. **Who pays when we cancel.** Implemented: a customer-requested cancellation is billable for the
-    time used; a cancellation caused by a lost control plane or a shutdown is not. **Owner decision.**
+    time used; a cancellation caused by a lost control plane or a shutdown is not. The second half
+    is decided (owner, 29 November 2026: "Do not charge customers for destination ownership
+    verification, queue time or infrastructure failures attributable to x1991 Labs."). The first
+    half follows from "actual per-second runner usage" but a customer's own cancellation is not
+    named in that message: **to confirm.**
 12. **Clocks.** Jobs are refused when dated more than 60 s ahead, when expired, or when issued
     before the executor started. The control plane must sign at hand-out and its clock must be
     within a minute of the executor's. How the control plane does it: §8, point 4.
@@ -335,22 +412,24 @@ This table is the executor's part. The combined table, with the control plane's 
 Implemented in `apps/web/src/server/managed/` (`wire.ts`, `executor.ts`, `runs.ts`), locally, gated
 off. The specification's §16 describes it; this section is about the wire.
 
-**Byte-level compatibility.** `apps/web/tests/fixtures/executor/vectors.json` was generated once by
-a small program that links this crate unchanged (`…/generator`, not a workspace member). The
-TypeScript side reproduces the crate's job payload, key ids and signatures byte for byte, verifies
-the crate's signed requests and results, and opens a box the crate sealed
-(`apps/web/tests/managed-wire.test.ts`, 14 tests). In the other direction, the crate's own
-`JobVerifier` admits a job signed in TypeScript and opens a box sealed in TypeScript
-(`generator check`), and the real binary does the same in `managed-e2e.test.ts`. Pure JavaScript
+**Byte-level compatibility.** `apps/web/tests/fixtures/executor/vectors.json` is generated by
+a small program that links this crate unchanged (`…/generator`, not a workspace member); it was
+regenerated on 29 November 2026 with a probe, two signed probe results, the probe-result request,
+the capability and the failure classes. The TypeScript side reproduces the crate's job and probe
+payloads, key ids and signatures byte for byte, verifies the crate's signed requests, results and
+probe results, and opens a box the crate sealed (`apps/web/tests/managed-wire.test.ts`, 20 tests).
+In the other direction, the crate's own `JobVerifier` admits a job and a probe signed in
+TypeScript and opens a box sealed in TypeScript (`generator check`), and the real binary does the
+same in `managed-e2e.test.ts`. Pure JavaScript
 (`@noble/curves`, `@noble/ciphers`, `@noble/hashes`); no native module, no WebCrypto algorithm.
 
 **Paths.** The executor signs `/v1/executor/poll`. The application serves it at
 `/api/v1/executor/poll`, so `PARITY_EXECUTOR_CONTROL_URL` ends in `/api` and the control plane
 verifies the signature over the protocol path, not over its own route path.
 
-Nothing in the crate was changed. These are the places where the protocol, as it is, pushes work
-or risk onto the control plane, or cannot do what the specification asks. Each would be a change to
-`crates/parity-executor`; none was made.
+These are the places where the protocol, as it was on 28 November, pushes work or risk onto the
+control plane, or cannot do what the specification asks. Each would be a change to
+`crates/parity-executor`; point 7 was made on 29 November, the others were not.
 
 1. **The executor has no delay between polls.** `control::serve` sends the next poll the moment
    one returns. A control plane that answers an empty poll at once is therefore hammered in a
@@ -392,13 +471,13 @@ or risk onto the control plane, or cannot do what the specification asks. Each w
    is "differences and metadata, not full bodies" (§9, decision 6); reducing a report is the
    engine's job; the executor returns the full report. *Needed:* a `share` field in the job
    (`full` / `differences` / `outline`), applied by the engine before the result leaves.
-7. **There is no job kind for a verification probe.** The well-known HTTP check was made by the
+7. **There was no job kind for a verification probe.** The well-known HTTP check was made by the
    control plane's `fetch`, which cannot connect to the address it validated. **Decided (owner,
    28 November 2026): that is not acceptable, even for one unauthenticated GET.** The control
-   plane's probe is deleted; it now stores a probe for the executor, signs it at hand-out and
+   plane's probe is deleted; it stores a probe for the executor, signs it at hand-out and
    accepts only a signed result (`apps/web/src/server/managed/probes.ts`, `probe-dispatch.ts`,
-   `wire.ts`). The crate's side is specified below and not built, so today nothing verifies by
-   HTTP.
+   `wire.ts`). The crate's side is built (§9), and this is the one place where "nothing in the
+   crate was changed" above stopped being true.
 8. **`billable` is the executor's opinion of a cancellation it cannot classify.** A signed
    cancellation always reads as "requested" (`fault: none`, billable), whether the customer or
    the operator's kill switch asked for it. The control plane remembers who asked and does not
@@ -408,41 +487,41 @@ or risk onto the control plane, or cannot do what the specification asks. Each w
    stores that hash at hand-out to find the run. It works. `replayed` rejections are ignored (the
    job is already running); every other rejection fails the run as ours.
 
-## Deferred until acceptance round 1 concludes
+## 9. The verification probe
 
-**Status: specified, not implemented. `crates/` is frozen while an acceptance evaluation runs
-against it, and nothing under it was changed for this.** The control plane already implements its
-half against this specification, with a stand-in executor in its tests
-(`apps/web/tests/managed-helpers.ts`, `runProbe`, which is the reference for the behaviour below).
-Until the change is made the real executor names no capability in its poll, the control plane
-hands it no probe, and no destination can be verified by the well-known HTTP method
-(`503 verification_probe_unavailable`). Managed runs are unaffected.
+**Status: implemented on 29 November 2026 and tested locally** (owner, that day: "Approve
+implementing the executor-side verification probe now."). It was specified in this document on
+28 November as a deferred change, while `crates/` was frozen for an acceptance evaluation; this
+section is that specification turned into a description of what was built, with the places where
+the two differ listed in §9.5. The control plane implemented its half first, against a stand-in
+(`apps/web/tests/managed-helpers.ts`, `runProbe`), and that stand-in is still the reference its
+unit tests use; with the real binary the two halves are exercised together in
+`apps/web/tests/managed-e2e.test.ts`.
 
-The change is one new job kind, **the verification probe**: one GET of the well-known challenge
-URL of one origin, through the egress guard, answered with four facts.
+**Not verified:** a probe against a real host, over real DNS, with a certificate from a public
+authority, from a production build, or from a deployed executor. Every probe ever carried out went
+to a TLS server on loopback from a `test-hooks` build that was told to treat `127.0.0.1` as a
+public address and to trust a throwaway root.
 
-### D1. Wire format
+The probe is one job kind: one GET of the well-known challenge URL of one origin, through the
+egress guard, answered with four facts.
+
+### 9.1 Wire format
 
 Envelopes are as in §2 (`{ key_id, payload, signature }`, Ed25519 over a context followed by the
-payload bytes). Two new contexts, so that a probe is never a job or a cancellation and a probe
-result is never a run's result:
+payload bytes). Two contexts of its own, so that a probe is never a job or a cancellation and a
+probe result is never a run's result:
 
-| Constant (to add in `job.rs`) | Value | Signed by |
+| Constant (`job.rs`) | Value | Signed by |
 |---|---|---|
 | `PROBE_CONTEXT` | `parity-executor/probe/v1\n` | Control plane (dispatch key) |
 | `PROBE_RESULT_CONTEXT` | `parity-executor/probe-result/v1\n` | Executor (signing key) |
 
-**Poll request** gains one field, serialised always:
+**Poll request**: one more field, always serialised: `"capabilities": ["probe"]`. The control
+plane hands out probes only to a poll that names `probe`, and stores the list of the last poll: an
+executor that stops naming it stops being given any.
 
-```json
-{ "executor_id": "…", "sent_at": 0, "nonce": "…", "free_slots": 0, "active": [], "wait_s": 0, "version": "…",
-  "capabilities": ["probe"] }
-```
-
-The control plane hands out probes only to a poll that names `probe`, and stores the list of the
-last poll: an executor that stops naming it stops being given any.
-
-**Poll response** gains one field, `#[serde(default)]`: `"probes": [envelope, …]`.
+**Poll response**: one more field, `#[serde(default)]`: `"probes": [envelope, …]`.
 
 **The probe** (payload of an envelope under `PROBE_CONTEXT`; `#[serde(deny_unknown_fields)]`;
 fields in this order, which is the order the control plane serialises and the vector test pins):
@@ -453,20 +532,20 @@ fields in this order, which is the order the control plane serialises and the ve
 | `probe_id` | string, `valid_id` | Names the probe; repeated in the result |
 | `tenant_id` | string, `valid_id` | The organisation the probe is for; repeated in the result |
 | `executor_id` | string | Must equal this executor's id |
-| `issued_at`, `expires_at` | u64, Unix seconds | Signed at hand-out; the control plane uses a lifetime of 60 s |
+| `issued_at`, `expires_at` | u64, Unix seconds | Signed at hand-out; the control plane uses a lifetime of 60 s; more than 300 s is refused |
 | `nonce` | string, 16–128 chars | Single-use; repeated in the result |
-| `origin` | `{ "scheme": "https", "host": "…", "port": 443 }`, `deny_unknown_fields` | The exact origin. `scheme` is always `https` |
+| `origin` | `{ "scheme": "https", "host": "…", "port": 443 }`, `deny_unknown_fields` | The exact origin. Any scheme but `https` is malformed |
 | `challenge_id` | string, exactly 32 lower-case hex digits | The last segment of the URL |
 | `expected_body_sha256` | string, exactly 64 lower-case hex digits | SHA-256 of the token. The token itself is not in the probe |
-| `timeout_ms` | u64 | Whole-request timeout. The control plane sends 5000; cap at 10000 |
-| `max_body_bytes` | u64 | The control plane sends 1024; cap at 4096 |
+| `timeout_ms` | u64 | Whole-request timeout. The control plane sends 5000; capped at 10000 |
+| `max_body_bytes` | u64 | The control plane sends 1024; capped at 4096 |
 
 There is **no credential field, no header field, no URL and no path**, and `deny_unknown_fields`
 keeps it that way: a probe with `sealed_credentials`, `headers` or `path` in it is malformed.
 
 **The result** (payload of an envelope under `PROBE_RESULT_CONTEXT`, POSTed to
-`/v1/executor/probe-results` in a request signed like every other, body limit 16 KiB, retried like
-a run's result; `2xx` ends the retries):
+`/v1/executor/probe-results` in a request signed like every other, retried like a run's result;
+`2xx` ends the retries):
 
 ```json
 { "kind": "probe_result", "version": 1,
@@ -481,8 +560,8 @@ anything else: **no status code, no header, no byte of the body, no error text, 
 | Field | Meaning |
 |---|---|
 | `answered` | An HTTP response was received from the origin, whatever it was |
-| `matched` | The body equalled the token: see D3, step 7. `true` only with `answered: true`, `failure: "none"` and an `address` |
-| `address` | The peer address of the connection, which the resolver validated, as `IpAddr` prints it. `null` when no connection was made |
+| `matched` | The body equalled the token: see §9.3, step 7. `true` only with `answered: true`, `failure: "none"` and an `address` |
+| `address` | The peer address of the connection, which the resolver validated, as `IpAddr` prints it. `null` when no response arrived on a connection the guard approved |
 | `failure` | One of the classes below; `none` only with `matched: true` |
 
 | `failure` | When | `answered` | What the control plane does with it |
@@ -492,7 +571,7 @@ anything else: **no status code, no header, no byte of the body, no error text, 
 | `no_address` | `ResolveRefusal::NoAddresses` | false | Definite |
 | `address_not_public` | `ResolveRefusal::Denied` (any refused address in the answer) | false | Definite |
 | `dns_unavailable` | `ResolveRefusal::Failed` | false | Proves nothing |
-| `connect` | TCP connection failed or was refused | false | Proves nothing |
+| `connect` | TCP connection failed or was refused, or ended before a complete response | false | Proves nothing |
 | `tls` | Handshake or certificate verification failed | false | Proves nothing |
 | `timeout` | No complete answer within `timeout_ms` | false | Proves nothing |
 | `redirect` | Status 300–399 (never followed, wherever it points) | true | Definite |
@@ -500,43 +579,51 @@ anything else: **no status code, no header, no byte of the body, no error text, 
 | `content_type` | Status 200 without `Content-Type: text/plain` (parameters allowed) | true | Definite |
 | `body_too_large` | More than `max_body_bytes` of body | true | Definite |
 | `token_mismatch` | A readable body that is not the token | true | Definite |
-| `executor` | Anything that is the executor's own failure, including a peer address the resolver did not validate (`ConnectionMismatch`) | false | Proves nothing; nothing of the response is reported |
+| `executor` | Anything that is the executor's own failure, including a peer address the resolver did not validate, a probe process that printed something other than four consistent facts, and one that had to be killed | false | Proves nothing; nothing of the response is reported |
 
 **A probe the executor will not accept** (bad signature, unknown key, expired, replayed, another
-executor) is reported as today's `rejection` message on `/v1/executor/results`, with the
-`payload_sha256` of the envelope's payload text. The control plane already matches it to the probe.
+executor, malformed) is reported as a `rejection` message on `/v1/executor/results`, with the
+`payload_sha256` of the envelope's payload text, exactly as a rejected job is. The control plane
+matches it to the probe.
 
-### D2. Where it goes in the crate
+### 9.2 Where it is in the crate
 
-| File | Change |
+| File | What is there |
 |---|---|
-| `job.rs` | The two contexts; `struct Probe` and `struct ProbeOrigin` as in D1; `JobVerifier::admit_probe(&self, envelope, now) -> Result<Probe, JobError>`, with **the same rules as `admit`**: signature under `PROBE_CONTEXT` against the pinned dispatch keys, version, executor id, `expires_at - issued_at` at most 300 s, not dated more than `CLOCK_LEEWAY_S` ahead, not expired, issued after this process started, and neither its id nor its nonce accepted before. The probe ids and nonces share the replay memory of jobs, so a probe id can never collide with a job id |
-| `probe.rs` (new) | `struct ProbeFacts { answered, matched, address, failure }`, `enum ProbeFailure` (snake_case, as the table), and `async fn carry_out(probe: &Probe, lookup, policy, hosts: HostRules, clock) -> ProbeFacts`: D3 |
-| `guard.rs` | Nothing in the checks. One addition: a way for the caller to learn the peer address the connection check approved (the closure passed to `with_connection_check` already sees it; record the last approved peer in the guard and expose `last_peer()`). The probe must not read the address from anywhere else |
-| `destination.rs` | Refuse `http` in `Authorisation::new` unless a `test-hooks` build asks for it. Not needed by the probe (its origin is `https` by type); it is the crate's half of "plain http is not supported", and today's e2e already runs over TLS |
-| `main.rs`, `child.rs` | A `run-probe` sub-command, the probe's analogue of `run-job`: started by the supervisor with an **empty environment**, the verified probe on standard input as JSON, `ProbeFacts` on standard output as one JSON line. It holds no key. In a `test-hooks` build it reads the same three test variables as `run-job` |
-| `supervisor.rs` | `start_probe(probe)`: at most `PARITY_EXECUTOR_MAX_PROBES` (default 4) probe processes at once, outside the run slots (`free_slots` does not count them); a hard kill at `timeout_ms` + 5 s, reported as `failure: "executor"`; the result's `probe_id`, `tenant_id`, `nonce`, `origin` and `challenge_id` are **copied from the verified probe by the supervisor**, never taken from what the probe process printed (as `tenant_id` is for a run) |
-| `control.rs` | `capabilities: vec!["probe"]` in `PollRequest`; `probes` in `PollResponse`; in `serve`, each probe envelope goes to `admit_probe` then `start_probe`, a refusal to the existing rejection path; `PROBE_RESULT_PATH = "/v1/executor/probe-results"` and `post_probe_result`, queued and retried like `post_result`; log lines `probe_started` / `probe_finished` with the probe id, tenant, host and failure class, and **never** the digest or anything of the response |
-| `settings.rs`, `.env.example` | `PARITY_EXECUTOR_MAX_PROBES`; pass the test variables to `run-probe` in a `test-hooks` build |
-| `apps/web/tests/fixtures/executor/generator` | Emit a probe payload, its signature and a signed probe result into `vectors.json`, so that `managed-wire.test.ts` pins the TypeScript bytes against the crate's, as it does for jobs |
+| `job.rs` | The two contexts; `Probe` and `ProbeOrigin` as in §9.1; `open_probe` (signature and structure) and `JobVerifier::admit_probe`, with **the same rules as `admit`**: signature under `PROBE_CONTEXT` against the pinned dispatch keys, version, executor id, a lifetime of at most 300 s, not dated more than `CLOCK_LEEWAY_S` ahead, not expired, issued after this process started, and neither its id nor its nonce accepted before. Probe ids and nonces share the replay memory of jobs, so a probe id can never collide with a job id |
+| `probe.rs` | `ProbeFacts { answered, matched, address, failure }`, `ProbeFailure` (snake_case, as the table), `carry_out` (§9.3), and the `run-probe` process |
+| `guard.rs` | Nothing in the checks. One addition: the guard records the peer address its connection check approved and exposes it as `last_peer()`. The probe takes the address from there and from nowhere else |
+| `destination.rs` | Plain http is refused in `parse_target` unless a `test-hooks` build asks for it (§3). Not needed by the probe, whose origin is `https` by type; it is the crate's half of "plain http is not supported" |
+| `main.rs` | The `run-probe` sub-command, the probe's analogue of `run-job` |
+| `supervisor.rs` | `execute_probe`: verifies the envelope, starts one probe process, and builds the result. At most `PARITY_EXECUTOR_MAX_PROBES` (default 4) probe processes at once, outside the run slots (`free_slots` does not count them); a hard kill at `timeout_ms` + 5 s, reported as `failure: "executor"`; the result's `probe_id`, `tenant_id`, `nonce`, `origin` and `challenge_id` are **copied from the verified probe by the supervisor**, never taken from what the probe process printed (as `tenant_id` is for a run). Output that is not exactly four mutually consistent facts is `executor` |
+| `control.rs` | `capabilities: ["probe"]` in the poll; `probes` in the poll response; each probe envelope goes to `execute_probe`, a refusal to the existing rejection path; `/v1/executor/probe-results`, queued and retried like a run's result; log lines `probe_finished` and `probe_rejected` with the probe id, tenant and failure class, and **never** the digest or anything of the response |
+| `settings.rs`, `.env.example` | `PARITY_EXECUTOR_MAX_PROBES` |
+| `apps/web/tests/fixtures/executor/generator` | Emits a probe payload, its signature, two signed probe results and the probe-result request into `vectors.json`, so that `managed-wire.test.ts` pins the TypeScript bytes against the crate's, as it does for jobs |
 
-### D3. What the probe process does, and the checks it must pass through
+### 9.3 What the probe process does, and the checks it passes through
 
-The probe is sent through **`GuardedTransport`, unmodified, constructed exactly as for a run**, so
-that verification and comparison requests cannot diverge:
+The probe process is started by the supervisor with an **empty environment**. On standard input it
+is given the signed envelope and the pinned dispatch public keys, and **it verifies the envelope
+again** before doing anything (it holds no private key, no sealing key and no credential); on
+standard output it prints one JSON line, the four facts. In a `test-hooks` build it reads the same
+test variables as `run-job`; a production build ignores them (the production-build check, §6).
+
+The request is sent through **`GuardedTransport`, unmodified, constructed exactly as for a run**,
+so that verification and comparison requests cannot diverge:
 
 1. **Authorisation.** `Authorisation::new` with one destination, `{ scheme: https, host, port,
-   verified_until: probe.expires_at }`, for one side. The probe is its own authorisation: one
-   origin, until the probe expires. Everything `Authorisation::check` does therefore applies:
-   scheme, no credentials in the URL, no address literal in any spelling, the name deny-list
-   (`HostRules`, including the control plane's own host and the operator's additions), exact
-   scheme + host + port, expiry on the request.
+   verified_until: probe.expires_at }`. The probe is its own authorisation: one origin, until the
+   probe expires. Everything `Authorisation::check` does therefore applies: scheme, no credentials
+   in the URL, no address literal in any spelling, the name deny-list (`HostRules`, including the
+   control plane's own host and the operator's additions), exact scheme + host + port, expiry on
+   the request.
 2. **URL.** Built here, not received: `https://{host}[:{port}]/.well-known/parity-challenge/{challenge_id}`,
    then passed through `parse_target` like any URL; what is sent is the parser's normalised form.
    `challenge_id` was checked to be 32 hex digits, so it cannot carry a path, a query or a dot.
-3. **Limits.** `Limits { max_requests: 1, max_response_bytes: max_body_bytes, max_total_response_bytes:
-   max_body_bytes, concurrency: 1, request_timeout_ms: timeout_ms, max_duration_ms: timeout_ms, … }`
-   and `allow_mutations: false`. One request: no retry, no second attempt on another address.
+3. **Limits.** One request (`max_requests: 1`), `max_response_bytes` and
+   `max_total_response_bytes` of `max_body_bytes`, `concurrency: 1`, the request timeout and the
+   duration both `timeout_ms`, `allow_mutations: false`, no connection retry. One request: no
+   second attempt, on this address or another.
 4. **Request.** `GET`, no body. Headers: `User-Agent: parity-verification/1 (+https://parity.x1991labs.com; destination ownership check)`,
    `Accept: text/plain`, `x-parity-run: probe:<probe_id>`. No `Authorization`, no cookie, no
    header from the probe (it has none). `Host` is the URL's host (the guard refuses anything else).
@@ -546,57 +633,111 @@ that verification and comparison requests cannot diverge:
    the host name for SNI and certificate verification against the public roots; when the response
    headers arrive the peer address is checked against the validated set. No proxy from the
    environment. **No redirect is followed.**
-6. **Response.** Read at most `max_body_bytes` + 1 bytes of body while streaming (the engine
-   transport's cap). Status 3xx → `redirect`; not 200 → `http_status`; `Content-Type` not
-   `text/plain` (case-insensitive, parameters allowed) → `content_type`; body over the cap →
-   `body_too_large`.
-7. **Comparison.** Strip ASCII whitespace (TAB, LF, FF, CR, SPACE) from both ends of the body;
-   SHA-256 of what is left; decode `expected_body_sha256` to 32 bytes; compare the two digests with
-   `subtle::ConstantTimeEq` (the crate is already in the lock file as a transitive dependency;
-   it becomes a direct one). Equal → `matched: true`. The body, its length and its digest are then
-   dropped and are not logged.
+6. **Response.** The body is read up to the cap while streaming (the engine transport's cap).
+   Status 3xx → `redirect`; not 200 → `http_status`; `Content-Type` not `text/plain`
+   (case-insensitive, parameters allowed) → `content_type`; body over the cap → `body_too_large`.
+7. **Comparison.** ASCII whitespace (TAB, LF, FF, CR, SPACE) is stripped from both ends of the
+   body; SHA-256 of what is left is compared with the 32 bytes of `expected_body_sha256` by
+   `subtle::ConstantTimeEq`. Equal → `matched: true`. The body, its length and its digest end
+   there and are not returned or logged.
 8. **Report.** The four facts. `address` is `GuardedTransport::last_peer()`.
 
-### D4. Tests it needs
+### 9.4 Tests
 
-In `crates/parity-executor/tests/` unless stated, with the scripted resolver and loopback TLS
-servers the existing tests use:
+All in `crates/parity-executor`, with the scripted resolver and loopback TLS servers the other
+tests use. Executed on 29 November 2026 (§6 for the counts).
 
-- `probe::a_probe_reaches_the_validated_address_and_reports_it` (the address in the result is the
-  peer the server saw the connection from; SNI and `Host` are the name).
-- `probe::dns_rebinding_public_first_then_private_never_reaches_the_private_address`, over IPv4,
-  IPv6 and HTTPS, mirroring `guard::dns_rebinding_*`: the canary records no connection.
-- `probe::a_name_resolving_to_each_forbidden_range_sends_nothing` (every block of
-  `netpolicy.rs`'s test lists, and a mixed answer) → `address_not_public`, no connection.
-- `probe::an_address_literal_or_denied_name_is_refused` → `destination_refused`, no lookup.
-- `probe::a_redirect_is_reported_and_never_followed`, including a redirect to a server that would
-  answer with the token, and to the metadata address.
-- `probe::only_200_text_plain_with_exactly_the_token_matches`: 404, 206, 500, `text/html`, no
-  content type, an echo of the request path, the token with a suffix, a prefix, another case, an
-  empty body, a body over the cap, a body that never ends; and the token with a trailing newline,
-  which matches.
-- `probe::one_request_and_no_more` (a server that fails the first connection is not asked twice).
-- `probe::a_slow_or_silent_server_times_out` → `timeout`; `probe::a_bad_certificate_is_tls`.
-- `probe::the_request_carries_no_credentials` (no `Authorization`, no cookie; the process
-  environment is empty; proxy variables are ignored).
-- `probe::nothing_of_the_response_is_in_the_result_or_the_log` (a body holding a marker string:
-  the marker is in no output of the executor).
-- `lib job::a_probe_is_not_a_job`: the same bytes signed under `JOB_CONTEXT`, `CANCEL_CONTEXT` or
-  `PROBE_CONTEXT` are accepted only as what they were signed as; a probe with an unknown field
-  (`sealed_credentials`, `path`, `headers`) is refused; forged, expired, future-dated, replayed
-  (same id, same nonce) and misaddressed probes start nothing.
-- `polling::a_probe_arrives_in_a_poll_and_its_result_leaves_signed`, and
-  `polling::a_probe_takes_no_run_slot` (a probe is carried out while every run slot is busy).
-- `executor::nothing_a_probe_process_prints_can_change_the_tenant_origin_or_challenge_of_its_result`.
-- In `apps/web`: regenerate `tests/fixtures/executor/vectors.json`; `managed-wire.test.ts` then
-  pins `probePayload` and the result's signature against the crate; add to `managed-e2e.test.ts`
-  a verification by the HTTP method carried out by the real binary against a local TLS server
-  (the certificates for it are already made there), and turn the test "the executor of today is
-  offered no verification probe" into its opposite.
-- The production-build check (§6): a build without `test-hooks` ignores the three test variables
-  in `run-probe` too.
+| What | Test |
+|---|---|
+| The address in the result is the peer the server saw; SNI and `Host` are the name | `probe::a_probe_reaches_the_validated_address_and_reports_it` |
+| DNS rebinding: the canary records no connection | `probe::dns_rebinding_public_first_then_private_never_reaches_the_private_address`, `probe::dns_rebinding_over_ipv6_never_reaches_the_private_ipv4_address`, `probe::dns_rebinding_private_first_is_refused_and_proves_nothing_about_the_token`; over TLS in all of them, since a probe is `https` only |
+| Every forbidden range, and a mixed answer → `address_not_public`, no connection | `probe::a_name_resolving_to_each_forbidden_range_sends_nothing` |
+| An address literal or a denied name → `destination_refused`, no lookup | `probe::an_address_literal_or_denied_name_is_refused` |
+| A redirect is reported and never followed, including to a server that would answer with the token and to the metadata address | `probe::a_redirect_is_reported_and_never_followed` |
+| Only `200`, `text/plain`, exactly the token (a trailing newline allowed) matches: other statuses, other content types, an echo of the path, a prefix, a suffix, another case, an empty body, a body over the cap, a body that never ends | `probe::only_200_text_plain_with_exactly_the_token_matches`; `lib probe::the_body_is_trimmed_of_ascii_whitespace_only_and_compared_by_digest`, `lib probe::only_text_plain_is_text_plain` |
+| One request, never a second | `probe::one_request_and_no_more` |
+| Slow or silent → `timeout`; a bad certificate → `tls` | `probe::a_slow_or_silent_server_times_out`, `probe::a_bad_certificate_is_tls` |
+| No credential, no cookie, no proxy | `probe::the_request_carries_no_credentials`; `executor::the_probe_process_starts_with_an_empty_environment_and_is_given_no_key` |
+| An expired probe sends nothing | `probe::a_probe_that_has_expired_sends_nothing_and_blames_nobody` |
+| The URL is built from the origin and the challenge and nothing else | `lib probe::the_url_is_built_from_the_origin_and_the_challenge_and_nothing_else` |
+| A probe is not a job; no field for a credential, a header or a path; forged, expired, future-dated, replayed and misaddressed probes start nothing; one replay memory with jobs | `lib job::a_probe_is_not_a_job`, `lib job::a_probe_has_no_field_for_a_credential_a_header_or_a_path`, `lib job::a_probe_must_be_https_with_a_hex_challenge_and_digest`, `lib job::forged_expired_future_replayed_and_misaddressed_probes_are_refused`, `lib job::probes_and_jobs_share_one_replay_memory`; through the supervisor, `executor::forged_replayed_expired_and_misdirected_probes_start_nothing` |
+| The result has exactly the twelve fields, and nothing of the response | `executor::a_signed_probe_runs_in_its_own_process_and_returns_exactly_the_specified_fields`; `lib probe::the_facts_have_exactly_four_fields` |
+| Nothing a probe process prints can change the tenant, origin or challenge of its result; contradictory facts are `executor` | `executor::nothing_a_probe_process_prints_can_change_the_tenant_origin_or_challenge_of_its_result`; `lib probe::facts_that_contradict_each_other_are_not_consistent` |
+| A probe process that hangs is killed | `executor::a_probe_process_that_hangs_is_killed_and_the_failure_is_the_executors` |
+| Through the real process: forbidden addresses, redirects, wrong tokens | `executor::probes_through_the_real_process_refuse_forbidden_addresses_redirects_and_wrong_tokens` |
+| A probe arrives in a poll and its result leaves signed; nothing of the response is in the result or the log | `polling::a_probe_arrives_in_a_poll_and_its_result_leaves_signed` |
+| A probe takes no run slot | `polling::a_probe_takes_no_run_slot` |
+| A production build ignores the test variables in `run-probe` too | `executor::a_production_build_has_no_test_hooks` (ignored by default; §6) |
+| The bytes, against the control plane's | `apps/web/tests/managed-wire.test.ts`, "a verification probe" (5 tests) |
+| With the real binary and the control plane's routes: two destinations verified by the token it fetched, then a run to them; a wrong token, a redirect, a private address and IPv6 loopback verify nothing; the control plane's own examination of the reported address; a probe signed by a key the binary does not trust | `apps/web/tests/managed-e2e.test.ts`, "verification probes carried out by the real executor" (4 tests) |
 
-### D5. Not part of this change
+Two of these were unreliable or wrong when first written and were corrected on 29 November: the
+two `executor::` tests that examine a serialised result searched its text for the digits of a
+status code (`"404"`, `"418"`), which a random hexadecimal nonce or an ephemeral port number
+contains by chance (three failures in sixty runs, each a nonce containing `404`). They now compare
+the whole result with the value it must have, member by member, which is also the stronger
+assertion (fifty runs, no failure).
 
-Discovery as a job kind; a DNS-TXT probe (only if the owner wants the control plane's resolver
-lookup moved here too: specification §14, row 24); any change to how runs are dispatched.
+### 9.5 Where what was built differs from what was specified on 28 November
+
+All small; none changes the wire format.
+
+1. The supervisor's function is `execute_probe`, not `start_probe`.
+2. The probe process is given the **signed envelope and the dispatch public keys and verifies the
+   envelope again**, instead of "the verified probe as JSON". Stricter: a supervisor defect cannot
+   hand the process a probe nobody signed. It still holds no private key.
+3. There is no `probe_started` log line; `probe_finished` and `probe_rejected` only.
+4. `connect` and `timeout` can carry the approved peer address with `answered: false` (the
+   specification said `null` whenever no response was received). A connection was approved and
+   then failed. The control plane accepts it: it checks `answered` against the failure class.
+5. A body over the cap is detected by the transport before the status is examined, so an oversize
+   answer with a status other than 200 is `body_too_large`, not `http_status`. Both are definite
+   failures and mean the same to the control plane.
+6. The specification's `probe::nothing_of_the_response_is_in_the_result_or_the_log` is not a test
+   of its own name; the check is inside
+   `polling::a_probe_arrives_in_a_poll_and_its_result_leaves_signed` and the two `executor::`
+   tests named above.
+7. **The owner has not reviewed the probe protocol as such.** The decision was to implement it
+   ("Approve implementing the executor-side verification probe now."); the specification's own
+   row 26 had asked for a review before both sides were pinned to it. Both sides are now pinned to
+   it by the vector test. Recorded as open in `MANAGED_EXECUTION.md` §14.
+
+### 9.6 Not part of it
+
+Discovery as a job kind. A DNS-TXT probe: the owner decided on 29 November 2026 that the TXT
+lookup stays in the control plane (§10). Any change to how runs are dispatched. A `share` field in
+the job (§8, point 6): still not built.
+
+## 10. The owner's decisions of 29 November 2026, and where each is in the crate
+
+Quoted from the owner's message of 29 November 2026, 00:05 UTC ("Acceptance round 1 — decisions
+and next steps", sections "Managed execution" and "Managed execution billing"). The control
+plane's half of each is in `MANAGED_EXECUTION.md` §14 and §16.
+
+| The owner's words | In this crate | Proven locally by | Not verified |
+|---|---|---|---|
+| "Approve implementing the executor-side verification probe now." | §9 | §9.4 | A real host, real DNS, a deployed executor |
+| "Approve eight-hour authorization for exact-origin HTTPS token verification on shared-platform hostnames." "Reverification and expiration must be enforced. Authorization must never extend to parent domains, sibling deployments or subdomains." | The number is the control plane's. The crate enforces the `verified_until` it is given, for the exact scheme, host and port | `lib destination::*` (exact scope); the tests of the next row | — |
+| "Check authorization expiry before admitting a run and enforce it during execution." | Before: `Authorisation::new` refuses the job (`verification_expired`). During: `Authorisation::check` on every request, `guard.rs::refuse` ends the run on the first such refusal, and a watchdog in `child.rs` ends it at the moment itself (`destination.rs::authorised_until`, the earliest of the destinations), whether or not a request is being made. The result is `limit_exceeded` with `limit: "verification_expired"`, a partial report, `fault: none`, billable for the time used | `executor::an_expired_verification_refuses_the_job`; `executor::a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bills_the_time_used`; `lib destination::the_authorisation_ends_with_the_first_destination_to_expire`, `lib destination::an_expired_verification_refuses_the_job_and_later_requests`; with the real binary, `managed-e2e.test.ts`, "an eight-hour authorisation that runs out during a run…" | Clock agreement between a deployed control plane and executor beyond the 60 s the protocol tolerates |
+| "Destination ownership verification does not replace connection-time destination safety checks." | A probe passes every connection-time check a run's request does (§9.3), and a verified destination's requests pass them again on every connection (§3). Verification adds an entry to the signed list; it removes no check | `probe::dns_rebinding_*`, `probe::a_name_resolving_to_each_forbidden_range_sends_nothing`; `executor::a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing` | From a real network |
+| "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver, validates query inputs and never connects to addresses returned by DNS." | Nothing: there is no DNS-TXT probe (§9.6). The conditions are the control plane's | `apps/web/tests/managed-dns.test.ts` (10 tests) | Against a real resolver: no DNS query has ever been sent to one |
+| "All customer-directed HTTP requests, including discovery and verification, must pass through the hardened executor boundary." | §3, "One boundary": a run's requests and a probe's go through `GuardedTransport`, which is constructed in two places in the crate (`child.rs` for a run, `probe.rs` for a probe) and is the crate's only `Transport`. Discovery does not exist | The tests of §6.1 and §9.4; on the control plane's side `managed-boundary.test.ts` (8 tests) | A deployed Worker; a dependency that opens a connection of its own |
+| "Credential preflight is mandatory for managed comparisons." | `child.rs::prepare` refuses a plan with `execution.preflight: false` (`preflight_disabled`), after parsing it with the engine's own parser; nothing is sent | The "Mandatory credential preflight" row of §6.1 | — |
+| "Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." | The preflight runs inside the run process, whose life is `usage.runner_ms`. A result has no price and no per-request quantity that is priced: `usage.requests` is a count | `executor::the_time_limit_covers_the_preflight_too`, `executor::credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | — |
+| "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." | A probe result has no usage and no `billable`. `usage.queued_ms` is separate from `usage.runner_ms`. `fault: executor` is never `billable` | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `executor::a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `polling::losing_the_control_plane_cancels_the_run_and_the_result_is_delivered_when_it_returns` | — |
+| "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." | Rejected credentials: the engine stops after its check; the run is `completed`, billable, with the engine's report. A plan the executor cannot run (`preflight_disabled`, an unauthorised host, an invalid plan): refused before anything is sent, not billable, with the reason. An authorisation that ends: the row above | The tests named in the rows above | The engine's diagnostic for real APIs |
+| "Enforce spending reservations and hard spending limits across preflight and execution." | Reservations and spending limits are the control plane's. The crate's part: `max_duration_ms`, from which the reservation is sized, starts with the run process and so covers the preflight | `executor::the_time_limit_covers_the_preflight_too` | — |
+
+**What a managed run does when the check establishes nothing** (credentials neither accepted nor
+rejected). The owner's words on the engine's check, same message: "A successful public request
+must not be treated as proof that configured credentials work." "Do not introduce false
+authentication failures for mixed public/private APIs." "If credential validity cannot be
+established within the six-request limit, communicate the uncertainty rather than fabricating a
+successful preflight." So: the run is **not stopped** (stopping would be a false authentication
+failure for an API whose operations answer anyone), it is **billed like any run**, and it is
+**not shown as a successful check**: the control plane records `not_established` for that
+environment, with the engine's message, on the run (`credential_check`), and records nothing at
+all when the engine's report states nothing. The executor's part is to pass the report through
+unchanged, which it does. That this is the right behaviour for a mandatory preflight (rather than
+stopping the run) is a choice made while implementing; it is listed for the owner in
+`MANAGED_EXECUTION.md` §14.

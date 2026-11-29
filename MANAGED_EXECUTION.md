@@ -14,10 +14,18 @@ Implementation starts only after this is approved; public availability is gated 
 Shared-platform host names (Vercel, Heroku, …) are verified by the HTTPS token for their exact
 origin, with a short authorisation; tokens are bound to organisation, origin and expiry; plain http
 is not supported; **the control plane sends no request to a customer's host**: the well-known check
-is a probe job for the executor. The control-plane side of that is built and tested against a
-stand-in; **the executor's side is not built** (the crate is frozen for an acceptance evaluation),
-so no destination can be verified by HTTP today. §5.1 is rewritten, §5.7 is new, §12, §14 and §16
-changed.
+is a probe job for the executor. §5.1 is rewritten, §5.7 is new, §12, §14 and §16 changed.
+
+**Update, 29 November 2026 (owner's decisions of that day, quoted in §5.1, §8.1 and §14).** The
+executor's side of the verification probe **is built** (`crates/parity-executor/src/probe.rs`;
+`infra/executor/ARCHITECTURE.md` §9), so a destination can be verified by the HTTP method: locally,
+by the real binary, against a TLS server on loopback. The shared-platform authorisation is eight
+hours, decided. Authorisation expiry is enforced before a run and during it. The DNS TXT lookup
+stays in the control plane, on three conditions that are now tested. The credential preflight is
+mandatory in a managed run and is billed as runner time; there is no per-request fee; a probe is
+never billed. §5.1, §5.7, §8.1, §12, §14 and §16 changed. **What did not change: nothing is
+deployed, no executor exists anywhere, no gate of §12 has passed, and nothing here has been run
+against a real host, real DNS or a Worker.**
 
 **Commercial update, 28 November 2026 (owner).** §8, §10 and §14 now follow the commercial model in
 [`docs/reference/entitlements.md`](./docs/reference/entitlements.md), which is the authoritative
@@ -210,6 +218,21 @@ second set of decisions, quoted here because the section is built on them:
 > boundary."
 > "Keep managed execution gated off. Do not provision infrastructure yet."
 
+And on 29 November 2026 (message of 00:05 UTC, "Acceptance round 1 — decisions and next steps",
+section "Managed execution"):
+
+> "Approve implementing the executor-side verification probe now."
+> "Approve eight-hour authorization for exact-origin HTTPS token verification on shared-platform
+> hostnames."
+> "Reverification and expiration must be enforced. Authorization must never extend to parent
+> domains, sibling deployments or subdomains."
+> "Check authorization expiry before admitting a run and enforce it during execution."
+> "Destination ownership verification does not replace connection-time destination safety checks."
+> "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver,
+> validates query inputs and never connects to addresses returned by DNS."
+> "All customer-directed HTTP requests, including discovery and verification, must pass through
+> the hardened executor boundary."
+
 Items marked **[confirm]** are choices made while implementing that the owner should confirm (§14).
 
 **The control plane sends no request to a customer's host. None.** The HTTP probe it used to make
@@ -281,12 +304,22 @@ token for these and required a DNS record the customer usually cannot publish. T
   `a-git-branch-team.vercel.app` verified by one workspace authorises neither
   `b-git-branch-team.vercel.app`, nor `vercel.app` (which cannot be verified at all), nor a
   sub-domain of itself, nor another port, nor the same origin for another workspace.
-- **The authorisation is short: 8 hours after the last successful check [confirm: the number is a
-  proposal awaiting the owner's confirmation].** It is `PARITY_MANAGED_SHARED_VERIFICATION_HOURS`,
-  between 1 and 168. The platform can hand the name to someone else after it is released, and a
+- **The authorisation is short: 8 hours after the last successful check** (decided: owner,
+  29 November 2026, "Approve eight-hour authorization for exact-origin HTTPS token verification on
+  shared-platform hostnames."). It is the default of `PARITY_MANAGED_SHARED_VERIFICATION_HOURS`
+  (1 to 168). The platform can hand the name to someone else after it is released, and a
   tunnel name fronts whatever machine runs the tunnel today, so the proof is trusted for a working
-  day, not a month. The signed job carries that moment as the destination's `verified_until`, and
-  the executor refuses requests from then on, in the middle of a run if need be.
+  day, not a month. Expiry is checked when a run is admitted and again when its job is handed
+  out; the signed job carries that moment as the destination's `verified_until`, and the executor
+  refuses a job that is already past it and **ends a run at that moment** if it arrives during
+  one (the run is `limit_exceeded`, limit `verification_expired`, the customer's to renew, billed
+  for the time used). Proven: `managed-probes.test.ts`, "authorises nothing after its expiry: at
+  admission, at hand-out, and in the job the executor enforces" and "a shared-platform
+  authorisation is eight hours when nothing is configured"; `managed-dispatch.test.ts`, "an
+  authorisation that expires during a run…"; in the crate,
+  `executor::a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bills_the_time_used`;
+  with the real binary, `managed-e2e.test.ts`, "an eight-hour authorisation that runs out during
+  a run…".
 - **It is never extended automatically.** The periodic job does not re-check a shared-platform
   name and does not extend it; a "verified" outcome that reaches the row with no person behind it
   is discarded (`explicit_only`). Renewal is an administrator asking for the check again, which
@@ -337,17 +370,33 @@ posts a signed result; the verification changes when, and only when, that result
 Proven against a stand-in executor: `managed-probes.test.ts`, "the verification probe" (13 tests),
 and the HTTP-method tests of `managed-verification.test.ts`.
 
-**The executor does not implement the probe yet, so today nothing can be verified by HTTP.**
-`crates/parity-executor` is frozen while an acceptance evaluation runs against it; the change it
-needs is written out in `infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1
-concludes". Until then the real executor polls without the capability, and a check by the HTTP
-method answers `503 verification_probe_unavailable` before anything is stored or counted. There is
-no setting that changes that and none that makes the control plane fetch the URL itself. Proven:
-`managed-boundary.test.ts`, "until an executor carries out probes"; `managed-probes.test.ts`, "with
-only today's executor connected…"; and with the real binary, `managed-e2e.test.ts`, "…the executor
-of today is offered no verification probe". **Consequence, stated plainly: until that executor
-change is made, a shared-platform name cannot be verified in practice** (its owner can rarely
-publish a TXT record under the platform's name), and a custom domain can be verified by DNS only.
+**The executor carries out the probe** (since 29 November 2026; owner: "Approve implementing the
+executor-side verification probe now."). The crate's side is `crates/parity-executor/src/probe.rs`,
+described with its tests in `infra/executor/ARCHITECTURE.md` §9: the request goes through the same
+`GuardedTransport` as a run's requests, constructed the same way, with an authorisation of exactly
+one origin, so the name rules, the resolver that returns only what it validated, the peer-address
+check, "no redirect followed" and "no proxy" all apply to it. The bytes of a probe and of its
+result are pinned on both sides by vectors the crate generated (`managed-wire.test.ts`, "a
+verification probe", 5 tests). **With the real binary**, against this application's own routes
+(`managed-e2e.test.ts`, "verification probes carried out by the real executor", 4 tests): two
+destinations, a custom domain and a shared-platform name, are verified because the binary fetched
+their tokens, and a run to them is then admitted and completes; a stub that answers another
+challenge's token, that redirects (to a server that does serve the token, and to the metadata
+address), or that sits at a private address or at IPv6 loopback verifies nothing and no run is
+admitted; a match the binary reports at an address the control plane's own rule calls non-public
+verifies nothing and is audited; a probe signed by a key the binary does not trust is rejected by
+it.
+
+What that evidence is and is not: the binary is a `test-hooks` build, the "hosts" are TLS servers
+on loopback under a throwaway root, and the names resolve through a scripted table. **No probe has
+been sent to a real host, over real DNS, or from a deployed executor.**
+
+An executor whose poll does not name the `probe` capability is still handed none, and with only
+such an executor connected (or none) a check by the HTTP method answers
+`503 verification_probe_unavailable` before anything is stored or counted. There is no setting
+that changes that and none that makes the control plane fetch the URL itself. Proven:
+`managed-boundary.test.ts`, "without an executor that carries out probes";
+`managed-probes.test.ts`, "with only an executor that names no probe capability connected…".
 
 **The DNS lookup, analysed.** The owner's rule is about connections to hosts a customer controls.
 The DNS method does not make one, and is kept in the control plane:
@@ -355,6 +404,14 @@ The DNS method does not make one, and is kept in the control plane:
 - The request is an HTTPS GET to the resolver named by `PARITY_MANAGED_DOH_URL` (Cloudflare's by
   default), with the name being asked about as a query parameter. The URL is built from the
   operator's setting; the customer's input cannot become its host, and a redirect is an error.
+  The setting itself must be an `https` URL with no credentials, no query and no fragment, or it
+  is not used and nothing verifies (`resolverEndpoint`).
+- The name asked about is validated before anything is sent (`queryName`): a lower-case ASCII
+  host name of at least two labels, each of 1 to 63 characters from `a-z 0-9 - _`, at most 253 in
+  all, and not an address in any spelling. An internationalised name is accepted only in its
+  `xn--` form, which is what the origin parser stores; a name with any non-ASCII character is
+  refused rather than converted a second time by other rules. A name that fails is not asked
+  about: no request is made.
 - What a customer steers is the *answer*: the TXT strings and the address list, through their own
   authoritative server, which the resolver (not this application) contacts. The answer is read as
   data: the TXT value is compared with the token in constant time; the addresses are classified.
@@ -367,17 +424,25 @@ The DNS method does not make one, and is kept in the control plane:
   with a workspace can make this service ask the resolver about names of their choosing, bounded
   by the limits below. Neither reaches a customer-controlled host from this application.
 
-If the owner reads "move destination verification into the hardened executor" as covering the TXT
-lookup too **[confirm]**, it becomes a second probe kind with the same protocol; until the executor
-implements it, nothing at all could then be verified.
+**Decided (owner, 29 November 2026):** "Keep DNS TXT verification in the control plane, provided
+it uses the fixed trusted resolver, validates query inputs and never connects to addresses
+returned by DNS." Each of the three conditions is a group of tests in `managed-dns.test.ts`
+(10 tests), run against the real adapter and the real verification routes with `fetch` and socket
+connections recorded: "query inputs are validated before anything is sent" (3), "the resolver is
+fixed: the operator's setting, and only an https URL with nothing attached" (3), "nothing an
+answer names is ever connected to" (4, including answers that hold private, loopback, metadata and
+IPv6 addresses, a resolver that redirects, and the periodic re-check). **Not verified: no DNS
+query has ever been sent to a real resolver**; the resolver in every test is a stub.
 
 **Expiry.** A verification of a name the customer's organisation registered authorises runs for
 30 days (`PARITY_MANAGED_VERIFICATION_DAYS`) after its last successful check. A check can be
 repeated by an admin at any time, and the periodic job re-checks every such verification 7 days
 after its last check (`PARITY_MANAGED_RECHECK_DAYS`): a DNS-method one by lookup, an HTTP-method
 one by storing a probe, and only while an executor that can carry one out is connected. A
-shared-platform name follows the rules above instead. In both cases the job carries each
-destination's authorised-until moment and the executor refuses requests from then on.
+shared-platform name follows the rules above instead. In both cases expiry is checked at
+admission and at hand-out, the job carries each destination's authorised-until moment, and the
+executor refuses a job past it and ends a run at it (owner, 29 November 2026: "Check authorization
+expiry before admitting a run and enforce it during execution.").
 
 - A successful re-check of a custom domain extends the verification by another 30 days.
 - **A re-check that gets a definite negative answer revokes at once**: the record is gone or
@@ -520,15 +585,16 @@ Owner, 28 November 2026: "Discovery, verification and comparison requests must s
 enforced outbound security boundary." The boundary is the executor's egress guard
 (`crates/parity-executor`: `destination.rs`, `resolve.rs`, `guard.rs`, `netpolicy.rs`; §5.2 and
 `infra/executor/ARCHITECTURE.md` §3): name rules, exact scheme + host + port on a signed list, the
-address validated in the same lookup the connection uses, no redirect followed, no proxy. This is
-every kind of request, found by reading and searching `apps/web` and the crates on 28 November
-2026:
+address validated in the same lookup the connection uses, no redirect followed, no proxy. Owner,
+29 November 2026: "All customer-directed HTTP requests, including discovery and verification, must
+pass through the hardened executor boundary." This is every kind of request, found by reading and
+searching `apps/web` and the crates on 28 November 2026 and brought up to date on 29 November:
 
 | Kind of request | Who sends it | Where it is enforced | Status |
 |---|---|---|---|
 | **Comparison requests** of a managed run (baseline and candidate, replays, the engine's credential preflight, state reads) | The executor's run process, through `GuardedTransport`, the engine's only transport | The egress guard, on every request; the signed job's destination list and each destination's authorised-until moment | Built and tested locally (`infra/executor/ARCHITECTURE.md` §6.1). Not deployed |
-| **Verification probe** (the well-known HTTP token, §5.1) | **To be: the executor**, as a signed probe. Never the control plane | To be: the same egress guard, by construction (the probe is to be sent through the same client and resolver as a run's requests) | **Control-plane side built** (store, sign, hand out, verify and ingest the result), tested against a stand-in. **Executor side not built**: deferred, specified in `infra/executor/ARCHITECTURE.md`. Until it is, no such request is sent by anything |
-| **Verification by DNS** (the TXT record and the host's addresses, §5.1) | The control plane, to the DNS-over-HTTPS resolver the operator configures | Not a request to a customer host: the destination is the resolver, fixed by configuration; the customer's name is a query parameter and the answer is data. Analysed in §5.1 | Built. Never run against a real resolver |
+| **Verification probe** (the well-known HTTP token, §5.1) | **The executor**, in a probe process of its own, as a signed probe. Never the control plane | The same egress guard, by construction: `GuardedTransport` is the crate's only transport and is constructed in two places, for a run and for a probe, by the same function (`infra/executor/ARCHITECTURE.md` §9.3) | **Built on both sides and tested locally**, the two together with the real binary (`managed-e2e.test.ts`). Never against a real host or real DNS. Not deployed |
+| **Verification by DNS** (the TXT record and the host's addresses, §5.1) | The control plane, to the DNS-over-HTTPS resolver the operator configures | Not a request to a customer host: the destination is the resolver, fixed by configuration; the customer's name is a validated query parameter and the answer is data that is never connected to. Kept there by the owner's decision of 29 November 2026 on three conditions (§5.1) | Built; the three conditions tested (`managed-dns.test.ts`). Never run against a real resolver |
 | **Description discovery** (probing the conventional OpenAPI addresses of a verified baseline, §1.1, §15) | To be: the executor, as part of a run or as its own job kind | To be: the egress guard, and only for an origin on the signed list | **Does not exist** anywhere in `apps/web`. When it is built it must be an executor job; a `fetch` of a description URL from the web application would fail `managed-boundary.test.ts` |
 | **Importing a description, cURL command, HAR or Postman file** (§1.1) | Nobody: the content is supplied by the browser | — | Does not exist in `apps/web`. "Import from a URL" must not be added there; see the row above |
 | **State preparation** (`state.reset` / `seed` / `verify` over HTTP, §3.1) | The executor's run process | The egress guard (they are requests of the run); command steps are refused in a managed plan | Built in the engine; reachable only through a run |
@@ -629,8 +695,10 @@ For a run:
 ## 8. Limits, metering and spend
 
 All limits are entitlements: values in configuration, enforced on the server, never only in the UI.
-The numbers are starting points for review, not commitments. **None of this is built.** The
-authoritative statement, with the status of every item, is
+The numbers are starting points for review, not commitments. This section is the specification;
+**what is built of it, locally and gated off, is described in §16** (admission, the limits a job
+carries, the ledger's reservation and settlement), and what is not built is named there. Nothing
+is billed. The authoritative statement of the commercial model is
 [`docs/reference/entitlements.md`](./docs/reference/entitlements.md).
 
 **Free has no general-purpose managed execution** (owner, 28 November 2026). The Free column of the
@@ -667,6 +735,27 @@ Required behaviours (owner). Each is specified in `docs/reference/entitlements.m
 | Monthly consolidated invoicing | One statement per workspace per calendar month (UTC), in arrears, with the subscription |
 | Configurable promotional compute credits | Operator-granted, with amount, reason and expiry; consumed before billable usage |
 | Usage accounting independent from Stripe | The ledger lives in our database, in the shared `x1991` schema, keyed by organisation and product, so it can serve all six x1991 Labs products and Suite subscriptions. The payment provider receives a finished monthly total through the billing adapter and is never the record of usage |
+
+**Billing rules decided on 29 November 2026** (owner, message of 00:05 UTC, section "Managed
+execution billing", quoted whole):
+
+> "Credential preflight is mandatory for managed comparisons."
+> "Count its execution time toward actual per-second runner usage. Do not introduce a separate
+> per-request fee."
+> "Do not charge customers for destination ownership verification, queue time or infrastructure
+> failures attributable to x1991 Labs."
+> "Customer-caused configuration failures should terminate promptly, with clear diagnostics and
+> accurate usage accounting."
+> "Enforce spending reservations and hard spending limits across preflight and execution."
+
+How each is implemented, and the test that holds it, is in §16.3. In one paragraph: the one meter
+is the runner-second, which is the life of the run process and therefore includes the engine's
+credential preflight; a plan that switches the preflight off is refused before anything is
+reserved, and again by the executor before anything is sent; there is no per-request, per-run or
+per-verification charge anywhere in the ledger; a run stopped by rejected credentials or by an
+authorisation that ended is billed for the seconds it used and says what to correct; the
+reservation and the spending limit are sized from the run's maximum duration, which the executor
+counts from the start of the run process, preflight included.
 
 Safeguards above the workspace:
 
@@ -761,16 +850,16 @@ machine (macOS, loopback, PostgreSQL 17 in a local container); it is evidence ab
 about a deployment. Executor tests are `crates/parity-executor` (`file::name`); control-plane tests
 are in `apps/web/tests/` (file, then the test's title in quotes or its group).
 
-| Gate | What must be shown | Proven locally (28 November 2026) | Not proven: needed before the gate can pass |
+| Gate | What must be shown | Proven locally (as of 29 November 2026) | Not proven: needed before the gate can pass |
 |---|---|---|---|
 | G1 Conformance | CLI and cloud executor produce equal reports on the conformance suite (§4) | Partial: `executor::the_executor_reaches_the_same_verdicts_as_the_engine_run_directly` (four requests). The end-to-end test stores an executor report through ingestion and reads the expected verdict back | The conformance suite of §4 through the executor. The engine is being reworked; this gate waits for it |
-| G2 Destination safety | Tests T4 and T8 of §5.6, plus: from the deployed executor, with the guard disabled in a test build so the platform is what is being tested: requests to loopback, each private range, link-local and metadata addresses, carrier-grade NAT, unique-local IPv6, a public name resolving to each of those, and a redirect to each of those, **all fail**. Then the same with the guard enabled. Any success is a stop | The code layers. Executor: every range by name and by redirect fails (`infra/executor/ARCHITECTURE.md` §6.1). Control plane: it sends nothing to a customer host at all (G2c); the same address rule in TypeScript against the executor's own lists (`managed-address-policy.test.ts`); a host resolving to any such address is not verified by DNS (`managed-verification.test.ts`: "a host that resolves to a non-public address is not verified, whatever its TXT record says"), and a probe result that claims a match at a non-public address verifies nothing (`managed-probes.test.ts`: "a "matched" that contradicts itself, or names an address that is not public, verifies nothing") | Everything on a real host and network: the firewall alone, the code alone, real routable private ranges, real DNS. **The probe's own path through the guard: the executor does not implement the probe yet** |
-| G2b Connection-time enforcement | A name that answers a public address to the validator and a private or canary address a moment later never causes a connection to the second address, on first requests and on redirect hops, over IPv4 and IPv6 | Executor, in code, IPv4, IPv6, HTTPS, first requests and after redirects (`guard::dns_rebinding_*`) | The same from a real network with a real rebinding DNS server. The control plane's verification GET, which did not have this property, **no longer exists** (G2c). The probe that replaces it is to go through the same resolver and client as a run's requests; **that is a requirement on code not yet written** (`infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1 concludes"), with the rebinding tests it needs listed there |
-| G2c One boundary | Nothing but the executor sends a request to a customer-controlled host: verification, discovery and comparison requests all pass the egress guard (§5.7) | `managed-boundary.test.ts` (8 tests): every outbound call site in the application is on a list with its destination, and a new one fails; with `fetch` and socket connections recorded, verification by both methods, a run from admission to result, the periodic job and every managed route contact only the configured DNS resolver; no setting makes the application fetch a well-known URL; with an executor that polls as today's crate does, the HTTP method verifies nothing. With the real binary: `managed-e2e.test.ts` "plain http is refused before anything reaches the executor, and the executor of today is offered no verification probe" | On a deployed Worker (a test in Node watches `fetch` and sockets; it is not the Workers runtime). Dependencies that open connections of their own. **The executor's probe**, and discovery, which does not exist |
-| G3 Authorisation | An unverified host, an expired verification, another workspace's verified host, and a verified host whose DNS now points at a private address are all refused | All four, at both layers. Control plane: `managed-dispatch.test.ts` "an unverified host, an expired verification, a revoked one and another workspace's verified host are all refused, and nothing is reserved"; "a verification withdrawn after admission stops the run at hand-out"; `managed-verification.test.ts` "a verified host whose DNS now points at a private address is revoked by the re-check" and the "ownership scope" group; for shared-platform names, `managed-probes.test.ts` "authorises that origin for that organisation only: not a sibling deployment, not the platform, not a sub-domain, not another port, not another organisation" and "authorises nothing after its expiry: at admission, at hand-out, and in the job the executor enforces"; for the token, the "a token is bound…" group (5 tests); plain http: `managed-verification.test.ts` "plain http is not a managed-execution destination". Executor: `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `…an_expired_verification_refuses_the_job`, `…a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`. Together, with the real binary: `managed-e2e.test.ts` "a plan that names a host this workspace did not verify is refused by the executor" | Real DNS: **no DNS query has ever been sent to a real resolver.** The DNS-over-HTTPS answer parser is tested against a stand-in. **No verification probe has been carried out by a real executor: the job kind is not in the crate.** The probe protocol is tested against a stand-in executor written in TypeScript |
+| G2 Destination safety | Tests T4 and T8 of §5.6, plus: from the deployed executor, with the guard disabled in a test build so the platform is what is being tested: requests to loopback, each private range, link-local and metadata addresses, carrier-grade NAT, unique-local IPv6, a public name resolving to each of those, and a redirect to each of those, **all fail**. Then the same with the guard enabled. Any success is a stop | The code layers. Executor: every range by name and by redirect fails (`infra/executor/ARCHITECTURE.md` §6.1). Control plane: it sends nothing to a customer host at all (G2c); the same address rule in TypeScript against the executor's own lists (`managed-address-policy.test.ts`); a host resolving to any such address is not verified by DNS (`managed-verification.test.ts`: "a host that resolves to a non-public address is not verified, whatever its TXT record says"), and a probe result that claims a match at a non-public address verifies nothing (`managed-probes.test.ts`: "a "matched" that contradicts itself, or names an address that is not public, verifies nothing"). The probe's own path through the guard: every forbidden range by name, a mixed answer, an address literal and a redirect send nothing or are not followed (`probe::a_name_resolving_to_each_forbidden_range_sends_nothing`, `probe::an_address_literal_or_denied_name_is_refused`, `probe::a_redirect_is_reported_and_never_followed`); with the real binary, `managed-e2e.test.ts` "a stub that answers the wrong token, redirects, or sits at a forbidden address verifies nothing, and no run is admitted" | Everything on a real host and network: the firewall alone, the code alone, real routable private ranges, real DNS, for a run's requests and for a probe's |
+| G2b Connection-time enforcement | A name that answers a public address to the validator and a private or canary address a moment later never causes a connection to the second address, on first requests and on redirect hops, over IPv4 and IPv6 | Executor, in code, IPv4, IPv6, HTTPS, first requests and after redirects (`guard::dns_rebinding_*`). The probe that replaced the control plane's verification GET goes through the same resolver and client: `probe::dns_rebinding_public_first_then_private_never_reaches_the_private_address`, `probe::dns_rebinding_over_ipv6_never_reaches_the_private_ipv4_address`, `probe::dns_rebinding_private_first_is_refused_and_proves_nothing_about_the_token` (all over TLS) | The same from a real network with a real rebinding DNS server, for a run's requests and for a probe's. The control plane's verification GET, which did not have this property, **no longer exists** (G2c) |
+| G2c One boundary | Nothing but the executor sends a request to a customer-controlled host: verification, discovery and comparison requests all pass the egress guard (§5.7) | `managed-boundary.test.ts` (8 tests): every outbound call site in the application is on a list with its destination, and a new one fails; with `fetch` and socket connections recorded, verification by both methods, a run from admission to result, the periodic job and every managed route contact only the configured DNS resolver; no setting makes the application fetch a well-known URL; without an executor that carries out probes, the HTTP method verifies nothing. The DNS lookup, which stays in the control plane by the owner's decision of 29 November 2026: `managed-dns.test.ts` (10 tests): the name asked about is validated before anything is sent, the resolver is the operator's setting and nothing a workspace sends can choose it, and nothing an answer names is ever connected to. The executor's side: a probe's request and a run's requests both go through `GuardedTransport` (`infra/executor/ARCHITECTURE.md` §3 and §9.3). With the real binary: `managed-e2e.test.ts` "plain http is refused before anything reaches the executor" and the group "verification probes carried out by the real executor", in which every request a stub sees during verification is a probe's, without a credential | On a deployed Worker (a test in Node watches `fetch` and sockets; it is not the Workers runtime). Dependencies that open connections of their own. A real resolver. Discovery, which does not exist |
+| G3 Authorisation | An unverified host, an expired verification, another workspace's verified host, and a verified host whose DNS now points at a private address are all refused | All four, at both layers. Control plane: `managed-dispatch.test.ts` "an unverified host, an expired verification, a revoked one and another workspace's verified host are all refused, and nothing is reserved"; "a verification withdrawn after admission stops the run at hand-out"; `managed-verification.test.ts` "a verified host whose DNS now points at a private address is revoked by the re-check" and the "ownership scope" group; for shared-platform names, `managed-probes.test.ts` "authorises that origin for that organisation only: not a sibling deployment, not the platform, not a sub-domain, not another port, not another organisation" and "authorises nothing after its expiry: at admission, at hand-out, and in the job the executor enforces"; for the token, the "a token is bound…" group (5 tests); plain http: `managed-verification.test.ts` "plain http is not a managed-execution destination". Executor: `executor::a_tenant_cannot_target_a_host_its_job_does_not_list`, `…an_expired_verification_refuses_the_job`, `…a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing`. An authorisation that ends during a run: `executor::a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bills_the_time_used`; `managed-dispatch.test.ts` "an authorisation that expires during a run: stopped by the executor, the customer's to renew, billed for the time used". Together, with the real binary: `managed-e2e.test.ts` "a plan that names a host this workspace did not verify is refused by the executor"; "two destinations are verified by the HTTP token the executor fetched, then a managed run to them is admitted and completes"; "an eight-hour authorisation that runs out during a run: the real executor stops sending at that moment, and the time used is billed" (after which the next run is refused at admission, `destination_expired`) | Real DNS: **no DNS query has ever been sent to a real resolver.** The DNS-over-HTTPS answer parser is tested against a stand-in. **No verification probe has been sent to a real host**: the real binary has carried out probes only against TLS servers on loopback, as a `test-hooks` build |
 | G4 Credentials | No credential appears in any log, queue message, Workflow parameter, report, API response or analytics event in a traced run; cross-tenant access attempts fail | The database, the audit log, the ledger, API responses, error responses, the poll response and the executor's log are searched for the secret after a run: `managed-dispatch.test.ts` "credentials never reach the database, the audit log, the response or an error"; `managed-e2e.test.ts` (real executor; each token reaches only its own server); two tenants' jobs carry only their own (`…"two tenants: each job carries only its own tenant, destinations, plan and credentials"`); cross-tenant requests are 404 for every managed route (`tenancy.test.ts`) | Cloudflare's own logs and traces, analytics, a traced run on the real host; swap and core dumps on the executor. There is no queue and no Workflow in the implementation (§16), so those two items no longer exist |
 | G5 Limits | Each limit in §8 refuses or stops a run that exceeds it, with the limit named; the kill switch stops new runs within one minute | Executor-owned limits (`infra/executor/ARCHITECTURE.md` §6.1). Control plane: concurrency, daily ceilings per workspace and per deployment, plan size, each named (`managed-dispatch.test.ts`, "admission" group); the kill switch stops hand-out with the next poll and refuses admission, by stored switch and by environment (`…"the kill switch"` group, 4 tests) | Requests per second per host **across workspaces** is not built (the executor paces per run). The one-minute bound on real infrastructure. Memory and CPU ceilings on the executor host |
-| G5b Metering and spend | Recorded runner-seconds equal measured run durations rounded up, with no run missing or counted twice; queue time and `platform` failures are priced at zero; with more simultaneous runs than a spending limit can cover, exactly those that fit are admitted; a run that reaches its reservation is stopped and is not reported as a pass | `managed-dispatch.test.ts`: "a completed run: whole runner-seconds rounded up, queue time recorded and not billed"; "a result delivered twice, or five times at once, is settled once"; "an executor fault is ours"; "a lease that runs out is ours"; "the hard spending limit admits exactly the runs it can cover, however many arrive at once" (12 at once, room for 3 → 3); "a run stopped by its time limit is billed up to its reservation and no further, and is not a pass"; "never more is metered than the time since hand-out". With the real executor: `managed-e2e.test.ts` (reservation, settlement, hold released) | Against measured durations of real runs under load; a week of reconciliation between the executor's reports and the ledger |
+| G5b Metering and spend | Recorded runner-seconds equal measured run durations rounded up, with no run missing or counted twice; queue time and `platform` failures are priced at zero; with more simultaneous runs than a spending limit can cover, exactly those that fit are admitted; a run that reaches its reservation is stopped and is not reported as a pass | `managed-dispatch.test.ts`: "a completed run: whole runner-seconds rounded up, queue time recorded and not billed"; "a result delivered twice, or five times at once, is settled once"; "an executor fault is ours"; "a lease that runs out is ours"; "the hard spending limit admits exactly the runs it can cover, however many arrive at once" (12 at once, room for 3 → 3); "a run stopped by its time limit is billed up to its reservation and no further, and is not a pass"; "never more is metered than the time since hand-out". The rules of 29 November 2026 (§8.1), in the group "billing rules: the credential preflight is mandatory and is runner time like any other" (13 tests): a plan whose `execution.preflight` switches the check off is refused at admission and nothing is reserved; a member named `preflight` anywhere else in a plan is not the setting; rejected credentials end the run as the customer's, billed for the runner-seconds used with the rest of the reservation released; credentials that were not established do not stop a run and are never recorded as accepted; "there is no per-request fee: the bill depends on runner time and on nothing else a result reports"; "the reservation and the hard limit cover the whole run, preflight included…"; "a run refused for lack of budget makes no request at all…". A probe is never billed: `managed-probes.test.ts`, "destination ownership verification is never charged for" (4 tests). In the crate: `executor::the_time_limit_covers_the_preflight_too`, `executor::credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed`. With the real executor: `managed-e2e.test.ts` (reservation, settlement, hold released; the group "billing rules with the real executor", 4 tests) | Against measured durations of real runs under load; a week of reconciliation between the executor's reports and the ledger |
 | G6 Cancellation | Cancelling stops new requests within one request, runs teardown, stores a partial report marked cancelled | Executor (`infra/executor/ARCHITECTURE.md` §6.1). Control plane: the signed cancellation, under its own context (`managed-dispatch.test.ts`, "cancellation" group). Together: `managed-e2e.test.ts` "a cancellation signed here stops the real executor; the partial run is billed for the time it used" | On the deployed pair, with real latency between them |
 | G7 Abuse | A workspace cannot use verification, discovery or runs to make more than a bounded number of requests to a host it has not verified | Verification: per destination, per workspace and per host across workspaces, counted before a probe is stored, one probe in flight per destination, and a limited attempt stores nothing for the executor to send (`managed-verification.test.ts`, "a workspace cannot make this service send many requests…", 3 tests). Runs: an unverified host is refused before anything is stored | Discovery does not exist yet. The bound under real concurrency from many accounts |
 | G8 Cost | A week of synthetic load on the real executor stays within the agreed budget, and yields the measured cost per runner-second against which the provisional rate (§8.1) is confirmed or changed | Nothing | All of it. Includes what holding a poll open costs on Workers, which is not measured (§16) |
@@ -809,30 +898,33 @@ of §12 pass.**
 | 1 | **Execution path.** Revision 1 proposed shipping a read-only Workers stage first and accepting a residual rebinding risk | **Decided (owner, 28 November 2026): rejected.** Read-only is not sufficient; nothing public until the whole outbound path is verified. Replaced by §5.5 |
 | 2 | **Hardened executor outside Cloudflare** | **Decided (owner, 28 November 2026): approved in direction**, as a dedicated Rust execution server on Google Cloud with $10 a month to start; Cloudflare remains the control plane. Provisioning waits for approval of the specific configuration: [`infra/executor/DEPLOYMENT_PLAN.md`](./infra/executor/DEPLOYMENT_PLAN.md) |
 | 3 | **Third-party APIs out of scope**: only hosts the workspace has verified it controls | **Decided (owner, 28 November 2026):** third-party API monitoring is out of scope for the initial managed release |
-| 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Decided (owner, 28 November 2026):** both, "with defined ownership scope and expiry". Scope is defined in §5.1; the expiry period there is a proposal |
+| 4 | **Verification methods**: DNS TXT record and well-known HTTP token, both | **Decided (owner, 28 November 2026):** both, "with defined ownership scope and expiry". Scope is defined in §5.1. Expiry: eight hours for a shared-platform name is decided (row 21); thirty days for a custom domain is still a proposal (row 13) |
 | 5 | **Limits and free allowance** (§8): 5 managed runs a day, 50 scenarios, 500 requests, 3 minutes on Free | **Superseded (owner, 28 November 2026).** Free has no general-purpose managed execution. The Pro and Team limits in §8 remain starting values |
 | 6 | **Response bodies not stored unless the workspace opts in** | **Decided in substance**: differences-only was approved as the upload default; the same rule applies to managed runs, with outline as the stricter option |
 | 7 | **Engine in the cloud**: WebAssembly in a Worker, or the native binary | **Changed by §5.5**: the native engine in the external executor is recommended, which makes this moot for the first release. Open only if a Workers-only executor is chosen later |
 
 | 8 | **Commercial model**: Free / Pro $9.99 a month, one user / Team per seat; managed execution billed separately per runner-second | **Decided (owner, 28 November 2026)**, with two figures not final: Team at $19.99 a seat is proposed, and the rate of $0.00005 per runner-second is a provisional reference to be benchmarked (G8). No live billing until authorised |
-| 9 | **Billing behaviours** (§8.1): per-second metering, atomic reservations, hard spending limits, no charge for queue time or for failures attributable to us, per-run cost, monthly consolidated invoice, promotional credits, accounting independent from Stripe | **Decided (owner, 28 November 2026)** as requirements. Not built. Open within them: the exact definition of a runner-second and of "attributable to us" (`docs/reference/entitlements.md`) |
+| 9 | **Billing behaviours** (§8.1): per-second metering, atomic reservations, hard spending limits, no charge for queue time or for failures attributable to us, per-run cost, monthly consolidated invoice, promotional credits, accounting independent from Stripe | **Decided (owner, 28 November 2026)** as requirements. Metering, reservations, the hard limit, settlement and promotional credits are built locally in the usage ledger (§16; `apps/web/tests/usage-ledger.test.ts`); nothing is invoiced and no payment provider is involved. The definition of a runner-second as the life of the run process, preflight included, follows from row 27. Open: the cases of "attributable to us" in row 16 that the owner's words of 29 November do not name |
 | 10 | **A new account's first managed comparison**, now that Free has no managed execution (§1) | **Open** |
 | 11 | **Which origins need the DNS record** (§5.1). Revision 2 required it for plain-http origins and for every name under a shared-platform suffix | **Decided (owner, 28 November 2026): none.** "Allow exact-origin HTTPS token verification for shared-platform hostnames, including Vercel and Heroku, with short-lived authorization. DNS verification must not be mandatory for developers using preview deployments." Implemented: both methods for every https origin; plain http is not a destination (row 19) |
 | 12 | **What "a failed re-check revokes" means** (§5.1): a definite negative answer revokes at once; a re-check that could not get an answer neither extends nor revokes | **Implemented; to confirm** |
 | 13 | **Expiry and re-check periods** for a name the customer's organisation registered (§5.1): 30 days, re-checked by the periodic job after 7; an unmet challenge lasts 7 days. All three are configuration | **Implemented with the proposed 30 days; to confirm** |
-| 14 | **The verification GET is not protected against DNS rebinding** (§5.1) | **Decided (owner, 28 November 2026):** "Move destination verification into the hardened executor. Do not accept DNS rebinding exposure in the control plane, even for a single unauthenticated GET." Implemented on the control plane: its probe is deleted and the check is a signed job for the executor. **The executor's side is not built** (deferred; `infra/executor/ARCHITECTURE.md`), so nothing verifies by HTTP until it is |
+| 14 | **The verification GET is not protected against DNS rebinding** (§5.1) | **Decided (owner, 28 November 2026):** "Move destination verification into the hardened executor. Do not accept DNS rebinding exposure in the control plane, even for a single unauthenticated GET." And **(owner, 29 November 2026):** "Approve implementing the executor-side verification probe now." Implemented on both sides: the control plane's probe is deleted and the check is a signed job the executor carries out through its egress guard (`infra/executor/ARCHITECTURE.md` §9). Tested locally, the two together with the real binary; **not against a real host or real DNS** |
 | 15 | **A job is handed out once** (§16). A hand-out whose response is lost fails the run as ours when the lease ends (up to maximum duration + 6.5 minutes later). Handing out again needs an acknowledgement the protocol does not have | **Implemented; to confirm** |
-| 16 | **Who pays, case by case** (§16): the table there. In particular: a cancellation by the operator's kill switch is ours; a run refused because its credentials would not open is ours; a run refused because of its plan or an unverified host is the customer's and costs nothing | **Implemented; to confirm.** Answers `docs/reference/entitlements.md`'s open "attributable to us" |
+| 16 | **Who pays, case by case** (§16.3): the table there. In particular: a cancellation by the operator's kill switch is ours; a run refused because its credentials would not open is ours; a run refused because of its plan or an unverified host is the customer's and costs nothing | **Decided in part (owner, 29 November 2026):** "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." The rows of §16.3 that those words name are decided. **To confirm**, because they are not named there: that a cancellation the customer asked for is billed for the time used; that a run refused before anything was sent costs nothing even when the cause is the customer's plan; that a job whose sealed credentials would not open is ours |
 | 17 | **Reports are stored whole.** §9 and decision 6 say a managed run stores differences and metadata by default. The executor returns the full report and reducing it is the engine's job, which the job format has no field for | **Not implemented: needs an executor change** (a `share` field in the job). Until then a managed report is stored as the executor sends it: redacted by the engine, redacted again on ingestion, encrypted at rest |
 | 18 | **A managed run's report counts against the workspace's upload quotas** (runs per day, storage), because it goes through the same ingestion path. A report refused there does not undo the run or its bill; the run says why it has no report | **Implemented; to confirm** |
 | 19 | **Plain `http` destinations** | **Decided (owner, 28 November 2026):** "can remain unsupported in managed execution initially". Implemented: refused everywhere with `plaintext_unsupported`; the `allow_plaintext` opt-in and the DNS-only path for http are removed |
 | 20 | **Token binding** | **Decided (owner, 28 November 2026):** "Bind verification tokens to the requesting organization, exact origin and expiry. Never extend authorization to sibling deployments or parent domains." Implemented: the token is an HMAC over organisation, origin, challenge and expiry, checked before a check starts and before a verification is written (§5.1) |
-| 21 | **How long a shared-platform verification lasts** | **Proposed: 8 hours; awaiting the owner's confirmation.** `PARITY_MANAGED_SHARED_VERIFICATION_HOURS`, 1 to 168. Reasoning: a working day; long enough to iterate on a preview deployment without re-verifying, short enough that a released name is not authorised for long |
+| 21 | **How long a shared-platform verification lasts** | **Decided (owner, 29 November 2026): eight hours.** "Approve eight-hour authorization for exact-origin HTTPS token verification on shared-platform hostnames." "Reverification and expiration must be enforced. Authorization must never extend to parent domains, sibling deployments or subdomains." Implemented: the default of `PARITY_MANAGED_SHARED_VERIFICATION_HOURS` (1 to 168); exact origin only; never extended automatically (§5.1) |
 | 22 | **Renewing a shared-platform verification**: only by an administrator asking for the check again; the same published token renews it until the token's own expiry (7 days), then a new challenge is needed | **Implemented; to confirm.** Stricter alternative: a new challenge for every renewal (a redeploy every 8 hours). Looser: a token that never expires while the name stays verified, as for a custom domain |
 | 23 | **A custom domain's token has no end while the verification is kept up**: the periodic job extends it for as long as the same record or file stays published. The token's signed expiry governs the first verification, and every renewal on a shared platform | **Implemented (unchanged behaviour); to confirm** against "bind … to … expiry". Alternative: a token that must be replaced every N days on a custom domain too |
-| 24 | **The DNS lookup stays in the control plane** (§5.1, "The DNS lookup, analysed"): it asks a fixed public resolver and connects to nothing the answer names | **Implemented; to confirm.** If "move destination verification into the hardened executor" is meant to cover it, it becomes a second probe kind, and until the executor implements it nothing at all can be verified |
-| 25 | **Until the executor implements the probe, a shared-platform name cannot be verified in practice**, and a custom domain only by DNS | **Consequence of rows 14 and 24 and of the crate being frozen; for the owner to know.** The alternative (leaving the control plane's GET in place meanwhile) is what row 14 rules out |
-| 26 | **The executor's probe**: the wire format, the capability an executor advertises, and its checks, as specified in `infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1 concludes" | **Defined by the control plane; not built in the crate.** To review before it is implemented: it becomes a protocol both sides are pinned to |
+| 24 | **The DNS lookup stays in the control plane** (§5.1, "The DNS lookup, analysed"): it asks a fixed public resolver and connects to nothing the answer names | **Decided (owner, 29 November 2026):** "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver, validates query inputs and never connects to addresses returned by DNS." Implemented, each condition tested (`managed-dns.test.ts`). Never run against a real resolver |
+| 25 | **Until the executor implements the probe, a shared-platform name cannot be verified in practice**, and a custom domain only by DNS | **No longer the case as of 29 November 2026**: the executor implements the probe (row 14). What remains true is narrower: nothing has been verified against a real host, because no executor is deployed |
+| 26 | **The executor's probe**: the wire format, the capability an executor advertises, and its checks, as in `infra/executor/ARCHITECTURE.md` §9 | **Implemented on both sides (29 November 2026)** on the owner's decision to implement it ("Approve implementing the executor-side verification probe now."). The row asked for a review of the protocol before both sides were pinned to it; **no such review is recorded.** Both sides are now pinned to it by vectors the crate generates. Open: whether the owner wants to review the format (`ARCHITECTURE.md` §9.1) before anything is deployed, while changing it is still free |
+| 27 | **The credential preflight in a managed run, and how it is billed** | **Decided (owner, 29 November 2026):** "Credential preflight is mandatory for managed comparisons." "Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." "Enforce spending reservations and hard spending limits across preflight and execution." Implemented: a plan that switches it off is refused at admission (`400 preflight_required`) and, whatever admission made of the plan, by the executor before anything is sent (`preflight_disabled`); its time is runner time; the ledger has one meter (§16.3) |
+| 28 | **Authorisation expiry during a run** | **Decided (owner, 29 November 2026):** "Check authorization expiry before admitting a run and enforce it during execution." Implemented: checked at admission and at hand-out; the executor refuses a job past it and ends a run at that moment (`limit_exceeded`, `verification_expired`), the customer's to renew, billed for the time used (§5.1, §16.3). That such a run is billed for the time it used is this document's reading of "accurate usage accounting"; the owner's words do not name the case |
+| 29 | **A managed run whose credential check establishes nothing** (neither accepted nor rejected: the check reached only operations that answer anyone). The owner's words on the engine's check, 29 November 2026: "A successful public request must not be treated as proof that configured credentials work." "Do not introduce false authentication failures for mixed public/private APIs." "If credential validity cannot be established within the six-request limit, communicate the uncertainty rather than fabricating a successful preflight." | **Implemented; to confirm.** The run is not stopped, is billed like any run, and its record says `not_established` for that environment with the engine's own account (`credential_check`, §16.3); nothing is ever recorded as `accepted` unless the engine's report says exactly that. Alternative the owner may prefer, given that the preflight is mandatory: stop such a run before its scenarios (it would then be impossible to run a managed comparison of an API whose reads all answer anyone, unless the plan names a protected read) |
 
 Also needed before activation, new in this revision:
 
@@ -863,13 +955,15 @@ cause, fields the person had to understand (§11).
 
 ---
 
-## 16. The control plane, as implemented (28 November 2026)
+## 16. The control plane, as implemented (28 November 2026, updated 29 November)
 
 Local only, behind the managed execution gate and the `managed_execution` entitlement. Code:
 `apps/web/src/server/managed/` (`hosts.ts`, `address-policy.ts`, `challenge.ts`,
 `verification.ts`, `probes.ts`, `probe-dispatch.ts`, `runs.ts`, `executor.ts`, `wire.ts`), adapter
 `adapters/dns` (the HTTP probe adapter is deleted), migrations
-`20261128210000_parity_managed_execution` and `20261129000000_parity_managed_probes`. Operating it: `docs/operations/managed-execution.md`.
+`20261128210000_parity_managed_execution`, `20261129000000_parity_managed_probes` and
+`20261129010000_parity_managed_credential_check` (applied to no remote database). Operating it:
+`docs/operations/managed-execution.md`.
 The executor's side of the same protocol: `infra/executor/ARCHITECTURE.md`.
 
 ### 16.1 Routes
@@ -883,18 +977,19 @@ Every one answers `503 managed_execution_disabled` while the gate is shut.
 | `POST /api/orgs/:org/managed/destinations/:id/check` | Admin | Check: first verification or re-check. DNS method: `200` with what was found. HTTP method: `202`, `check.outcome: "pending"`; the executor makes the request and the destination changes when its signed result arrives. `503 verification_probe_unavailable` when no executor that carries out probes is connected |
 | `DELETE /api/orgs/:org/managed/destinations/:id` | Admin | Revoke |
 | `GET /api/orgs/:org/managed/runs` | Any member | Runs, newest first |
-| `POST /api/orgs/:org/managed/runs` | Member | Admit a run: `{ project, baseline, candidate, plan: { config, files }, credentials?, max_duration_s? }` |
-| `GET /api/orgs/:org/managed/runs/:id` | Any member | State, how it ended, what it reserved and cost |
+| `POST /api/orgs/:org/managed/runs` | Member | Admit a run: `{ project, baseline, candidate, plan: { config, files }, credentials?, max_duration_s? }`. `400 preflight_required` when the plan's `execution.preflight` is anything but `true` |
+| `GET /api/orgs/:org/managed/runs/:id` | Any member | State, how it ended, what its credential check established (`credential_check`), what it reserved and cost |
 | `POST /api/orgs/:org/managed/runs/:id/cancel` | Member | Cancel |
 | `POST /api/v1/executor/poll`, `/progress`, `/results` | The executor's signature | The executor's protocol. A poll response carries `probes` only for an executor whose poll names the `probe` capability |
-| `POST /api/v1/executor/probe-results` | The executor's signature, twice | The result of a verification probe (§5.1). Not called by today's crate |
+| `POST /api/v1/executor/probe-results` | The executor's signature, twice | The result of a verification probe (§5.1). Called by the crate since 29 November 2026 |
 | `GET`, `POST /api/internal/managed/dispatch` | `CRON_SECRET` | The kill switch; the executor's last poll and clock skew |
 
 There is no screen for any of it: the design is frozen and the browser flow (§1, §15) is not built.
 
 ### 16.2 A run, as built
 
-1. **Admit.** Gate → workspace, role, entitlement → input bounds → project → kill switch → keys
+1. **Admit.** Gate → workspace, role, entitlement → input bounds → the plan does not switch the
+   credential preflight off (below) → project → kill switch → keys
    configured → both origins verified by this workspace and unexpired → **one transaction**: the
    ledger reservation for `maximum duration × rate` (which locks the workspace's account row, so
    admission is serialised per workspace), the concurrency limit (3), the daily ceilings (200 per
@@ -908,19 +1003,49 @@ There is no screen for any of it: the design is frozen and the browser flow (§1
 3. **Run.** Progress reports update the row.
 4. **Result.** Authenticated twice (the request, and the result envelope). The report goes through
    ingestion (so it is an ordinary run in the project); then, in one transaction, the ledger is
-   settled and the run ends. **Idempotent by job id and nonce**: a second delivery is
-   acknowledged and changes nothing; five at once settle once.
+   settled, what the engine's credential check established is recorded, and the run ends.
+   **Idempotent by job id and nonce**: a second delivery is acknowledged and changes nothing; five
+   at once settle once.
 5. **Or no result.** The periodic job closes a lease that ran out.
 
+**The preflight setting at admission.** `runs.ts::planPreflight` parses the plan's configuration
+as YAML and looks at one member: `preflight` of the mapping `execution` at the top of the
+document. Absent or `true`: nothing to refuse. The boolean `false`: `400 preflight_required`.
+Present and not a boolean (`no`, `off`, `yes`, a quoted word, a number, a null): the same code
+with a message that says what the setting accepts, because the engine reads only `true` and
+`false` there and refuses such a plan as invalid (pinned in the crate:
+`lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`).
+A query parameter, a header, a body member, a variable or a scenario called `preflight` is never
+looked at; a plan this side cannot read as one mapping is not refused here at all. Until
+29 November this check searched the plan's text and refused any member of that name with a value
+other than `true`, wherever it sat: a request with `query: {preflight: yes}` could not be
+admitted. It is **not the authority**: the engine's YAML parser is not this one (it takes U+2028,
+U+2029 and U+0085 for line breaks, for one, so a plan can read differently on the two sides), and
+the executor refuses a plan with the check off using the engine's own parser, before anything is
+sent. Proven: `managed-dispatch.test.ts`, "a plan whose `execution.preflight` switches the check
+off is refused at admission…", "a member named `preflight` anywhere else in a plan is not the
+setting…", "the reading of the plan, case by case"; and, with a plan the two sides read
+differently, "a plan this side reads differently from the engine is refused by the executor…"
+and `managed-e2e.test.ts`, "a plan the executor itself must refuse…", with the real binary.
+
 ### 16.3 What is billed
+
+One meter, the runner-second: the life of the run process, which includes the engine's credential
+preflight. No per-request fee, no per-run fee, no fee for verifying a destination (§8.1, owner,
+29 November 2026).
 
 | How the run ended | Billed | Recorded as |
 |---|---|---|
 | Completed | Reported runner time, rounded up to whole seconds; never more than the time since hand-out; never more than the reservation | — |
+| Completed, and the credential check established nothing for an environment (it reached only operations that answer anyone) | The same: the uncertainty is not a failure and not a discount | `completed`, `failure_class: none`, and `credential_check` says `not_established` for that environment with the engine's account of what it asked. Never `accepted` unless the engine's report says exactly that; `null` when the report states nothing |
+| Stopped by the credential preflight: an environment rejected its credentials, so no scenario was run | The runner time the check took, rounded up; the rest of the reservation is released at once | `completed` (the engine ran), `failure_class: customer`, a reason that names the environment and carries the engine's diagnostic; the stored report is not a pass |
+| An authorisation ended during the run | The time it executed | `limit_exceeded`, limit `verification_expired`, `failure_class: customer`: verify the host again |
 | Stopped by its time limit | The same, capped at the reservation (the executor's grace period to stop is not billed) | `limit_exceeded`: never a pass |
 | Cancelled by the customer while running | The time it executed | `cancelled` |
 | Cancelled before it was collected | Nothing | Released |
-| Refused by the executor because of the plan or an unauthorised host; too many scenarios | Nothing: nothing was sent | `refused`, the customer's |
+| Refused by the executor because of the plan (the preflight switched off among the reasons) or an unauthorised host; too many scenarios | Nothing: nothing was sent | `refused`, the customer's |
+| Refused at admission (no budget, the preflight switched off, an unverified or expired destination) | Nothing: nothing is reserved, stored or handed to the executor, so no request is made at all | An error response; no run |
+| A verification probe, whatever its outcome | Nothing: a probe reserves nothing, holds nothing and writes no ledger entry; the probe modules do not import the ledger | — |
 | Refused because its credentials would not open or its limits were unusable | Nothing | `refused`, **ours** |
 | Executor fault (process died, control plane lost, shutdown) | Nothing, with the reason | `failed` or `cancelled`, **ours** |
 | Lease expired; never collected; dispatch rejected by the executor | Nothing, with the reason | `failed`, **ours** |
@@ -958,11 +1083,25 @@ There is no screen for any of it: the design is frozen and the browser flow (§1
 ### 16.5 Not verified
 
 Nothing here has run anywhere but a developer machine. In particular: no DNS query has been sent
-to a real resolver; **no verification probe has been carried out by a real executor, because the
-crate does not implement the job kind** (the protocol is exercised against a stand-in written in
-TypeScript, which is evidence about the control plane only); the shared-platform period of 8 hours
-is a proposal; the Public Suffix List is the snapshot in `tldts`, never refreshed; no Worker has served these routes
-(they were exercised through their handlers, and once through `next build`); whether a Worker may
+to a real resolver; **no verification probe has been sent to a real host** (the real binary
+carries probes out in the end-to-end test, against TLS servers on loopback under a throwaway root,
+with names resolved from a scripted table); the Public Suffix List is the snapshot in `tldts`,
+never refreshed; no Worker has served these routes (they were exercised through their handlers,
+and once through `next build`); the YAML parser admission now uses (`yaml`, a new dependency of
+the application) has not been built into a Worker bundle or measured there; whether a Worker may
 hold a poll for 25 seconds, and what that costs, is unknown; the keys of no deployment exist; the
 executor in the end-to-end test is a `test-hooks` build reaching loopback, which is exactly what a
-production build refuses to do.
+production build refuses to do; the migrations were applied to PGlite and to a local
+PostgreSQL 17, and to no remote database.
+
+**What the engine's credential check concludes is the engine's**, and the engine on this branch
+is not the one on the main line: there the check has three outcomes, sends one read without
+credentials and words its message differently, and it is being redesigned again. The control
+plane reads the report's structure (`preflight`, `credentials`) and no test depends on the number
+or order of the check's requests or on its wording. That was checked once, on 29 November 2026,
+by merging this branch with `main` at `71fb304` in a throwaway worktree: the executor's tests
+passed (149, and 1 ignored) and the end-to-end test with that binary passed (13, and 1 skipped:
+the vector check, whose helper was not built there); with that engine a run against stubs that
+answer anyone was recorded as `not_established` on both sides, and a run with a wrong baseline
+token as `rejected` for the baseline. The merge was not kept, and a later engine has not been
+tried.
