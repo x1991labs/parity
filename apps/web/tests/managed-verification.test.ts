@@ -1,18 +1,23 @@
 /**
  * Destination verification (MANAGED_EXECUTION.md §5.1), through the real
- * route handlers, with the local DNS zone and the local HTTP probe: no
- * network. These are destination-security tests: all of them must pass before
- * managed execution is exposed to anyone.
+ * route handlers, with the local DNS zone and a stand-in executor that
+ * carries out the well-known HTTP check as a signed probe: no network. These
+ * are destination-security tests: all of them must pass before managed
+ * execution is exposed to anyone.
+ *
+ * The probe protocol itself, shared-platform names and the proof that this
+ * application contacts no customer host are in managed-probes.test.ts and
+ * managed-boundary.test.ts.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { createDohResolver, localDnsZone, parseTxtData, readDohAnswer, setDnsResolverForTests, type DnsResolver } from '../src/server/adapters/dns/index.ts';
-import { PROBE_MAX_BYTES, createFetchProbe, localProbeWeb } from '../src/server/adapters/probe/index.ts';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
-import { recheckDueDestinations, requireVerifiedDestination } from '../src/server/managed/verification.ts';
+import { authorisedUntil, effectiveStatus, recheckDueDestinations, requireVerifiedDestination, standing } from '../src/server/managed/verification.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { actor, auditActions, call, colleague, resetDb, setPlan, shutdown, type Actor } from './helpers.ts';
-import { challenge, check, destinationsPath, enableManaged, newKeys, publish, serveToken, verified } from './managed-helpers.ts';
+import { PROBE_MAX_BODY_BYTES } from '../src/server/managed/wire.ts';
+import { challenge, check, connectProbeExecutor, destinationOf, destinationsPath, enableManaged, executorRound, httpCheck, newKeys, probeRows, publish, serveToken, standInWeb, verified } from './managed-helpers.ts';
 
 const KEYS = newKeys();
 const DAY = 24 * 60 * 60 * 1000;
@@ -41,12 +46,12 @@ describe('a challenge', () => {
     expect(d).toMatchObject({ origin: `${API}:8443`, scheme: 'https', host: 'api.acme-shop.com', port: 8443, status: 'pending', method: 'http', methods_allowed: ['dns', 'http'], verified_until: null });
     expect(d.challenge.dns).toEqual({ name: '_parity-challenge.api.acme-shop.com', type: 'TXT', value: `parity-challenge=${d.challenge.http.body}` });
     expect(d.challenge.http.url).toMatch(/^https:\/\/api\.acme-shop\.com:8443\/\.well-known\/parity-challenge\/[0-9a-f]{32}$/);
-    expect(d.challenge.http.body).toMatch(/^pc_[0-9a-f]{64}$/);
+    expect(d.challenge.http.body).toMatch(/^pc1_[0-9a-f]{32}_[0-9a-f]{64}$/);
     expect(d.challenge.http.url).not.toContain(d.challenge.http.body);
     expect(await auditActions(admin.orgId)).toContain('managed.destination.challenge_created');
     // Nothing was sent anywhere to issue it.
     expect(localDnsZone().queries).toEqual([]);
-    expect(localProbeWeb().requests).toEqual([]);
+    expect(await probeRows()).toEqual([]);
   });
 
   test('asking again returns the same challenge; another port is another destination with another token', async () => {
@@ -61,6 +66,7 @@ describe('a challenge', () => {
     const list = await call('GET', destinationsPath(admin), { cookie: admin.cookie });
     expect(list.body.destinations).toHaveLength(2);
     expect(list.body.verification_days).toBe(30);
+    expect(list.body.shared_platform_verification_hours).toBe(8);
   });
 
   test('is refused for anything that cannot be a destination, and nothing is stored', async () => {
@@ -78,6 +84,7 @@ describe('a challenge', () => {
       ['https://api.acme-shop.com/v1', 'not_an_origin'],
       ['https://user:pw@api.acme-shop.com', 'userinfo'],
       ['ftp://api.acme-shop.com', 'scheme'],
+      ['http://api.acme-shop.com', 'plaintext_unsupported'],
     ];
     for (const [url, reason] of cases) {
       const res = await call('POST', destinationsPath(admin), { cookie: admin.cookie, body: { url } });
@@ -109,40 +116,41 @@ describe('a challenge', () => {
   });
 });
 
-describe('stronger verification where the threat model warrants it', () => {
-  test('a name under a shared platform cannot use the HTTP token', async () => {
+describe('plain http is not a managed-execution destination', () => {
+  test('an http origin is refused with the reason, whatever the caller adds, and nothing is stored', async () => {
     const admin = await proAdmin();
-    for (const url of ['https://acme-api.herokuapp.com', 'https://acme.vercel.app', 'https://acme.github.io', 'https://abc.ngrok-free.app']) {
-      const res = await call('POST', destinationsPath(admin), { cookie: admin.cookie, body: { url, method: 'http' } });
-      expect(res.status, url).toBe(400);
-      expect(res.body.error, url).toMatchObject({ code: 'verification_method_refused', methods_allowed: ['dns'] });
+    for (const body of [
+      { url: 'http://api.acme-shop.com' },
+      { url: 'http://api.acme-shop.com', method: 'dns' },
+      { url: 'http://api.acme-shop.com', method: 'http' },
+      // The opt-in that used to exist is not an opt-in any more.
+      { url: 'http://api.acme-shop.com:8080', method: 'dns', allow_plaintext: true },
+      { url: 'HTTP://api.acme-shop.com', allow_plaintext: true },
+    ]) {
+      const res = await call('POST', destinationsPath(admin), { cookie: admin.cookie, body });
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(res.body.error, JSON.stringify(body)).toMatchObject({ code: 'destination_refused', reason: 'plaintext_unsupported' });
+      expect(res.body.error.message).toMatch(/Plain http destinations are not supported in managed execution/);
     }
-    const dns = await challenge(admin, 'https://acme.vercel.app', 'dns');
-    expect(dns).toMatchObject({ methods_allowed: ['dns'], http_refusal: expect.stringMatching(/shared platform/) });
-    expect(dns.challenge.http).toBeNull();
+    expect(await query('SELECT id FROM parity.managed_destinations')).toEqual([]);
+    expect(localDnsZone().queries).toEqual([]);
   });
 
-  test('a plain-http origin needs an explicit opt-in and the DNS record', async () => {
+  test('an http row cannot be stored, and one that somehow exists authorises nothing and has no standing', async () => {
     const admin = await proAdmin();
-    const silent = await call('POST', destinationsPath(admin), { cookie: admin.cookie, body: { url: 'http://api.acme-shop.com' } });
-    expect(silent.body.error).toMatchObject({ code: 'destination_refused', reason: 'plaintext_not_confirmed' });
-    const http = await call('POST', destinationsPath(admin), { cookie: admin.cookie, body: { url: 'http://api.acme-shop.com', method: 'http', allow_plaintext: true } });
-    expect(http.body.error.code).toBe('verification_method_refused');
-    const dns = await challenge(admin, 'http://api.acme-shop.com', 'dns', { allow_plaintext: true });
-    expect(dns).toMatchObject({ scheme: 'http', port: 80, methods_allowed: ['dns'] });
-    expect(dns.challenge.http).toBeNull();
-  });
-
-  test('a verification by HTTP token stops being accepted when the operator declares the suffix a shared platform', async () => {
-    const admin = await proAdmin();
-    const d = await challenge(admin, 'https://tenant.apps.bigcorp.com', 'http');
-    publish(d, { txt: false });
-    serveToken(d);
-    expect((await check(admin, d.id)).body.destination.status).toBe('verified');
-    process.env.PARITY_MANAGED_SHARED_PLATFORM_SUFFIXES = 'apps.bigcorp.com';
-    const again = await check(admin, d.id);
-    expect(again.body.check).toMatchObject({ outcome: 'mismatch', code: 'method_not_accepted' });
-    expect(again.body.destination.status).toBe('revoked');
+    const d = await verified(admin, API);
+    // The database refuses the row an earlier build could have written.
+    await expect(exec(`UPDATE parity.managed_destinations SET scheme = 'http', port = 80 WHERE id = $1`, [d.id])).rejects.toThrow(/managed_destinations_https_only/);
+    // And the application does not rely on that: the same row, as data, authorises nothing.
+    const row = { ...(await rowOf(d.id)), scheme: 'http', port: 80 };
+    expect(row.status).toBe('verified');
+    expect(authorisedUntil(row)).toBeNull();
+    expect(effectiveStatus(row, Date.now())).toBe('expired');
+    expect(standing(row)).toMatchObject({ outcome: 'mismatch', code: 'host_refused', detail: expect.stringMatching(/Plain http/) });
+    // Asking for the origin is refused before any row is looked at.
+    for (const port of [80, 443]) {
+      await expect(requireVerifiedDestination(admin.orgId, { scheme: 'http', host: 'api.acme-shop.com', port }, Date.now())).rejects.toMatchObject({ status: 403, code: 'destination_refused' });
+    }
   });
 });
 
@@ -161,9 +169,10 @@ describe('the DNS method', () => {
     expect(until).toBeLessThanOrEqual(Date.now() + 30 * DAY);
     expect((await rowOf(d.id)).verified_by).toBe(admin.userId);
     expect((await auditActions(admin.orgId)).slice(-2)).toEqual(['managed.destination.challenge_created', 'managed.destination.verified']);
-    // The resolver was asked; the host itself was sent nothing.
+    // The resolver was asked; the host itself was sent nothing, by anyone.
     expect(localDnsZone().queries).toEqual(['TXT _parity-challenge.api.acme-shop.com', 'ADDR api.acme-shop.com']);
-    expect(localProbeWeb().requests).toEqual([]);
+    expect(await probeRows()).toEqual([]);
+    expect(standInWeb().requests).toEqual([]);
   });
 
   test('other TXT records beside the right one do not matter', async () => {
@@ -217,43 +226,56 @@ describe('the DNS method', () => {
   });
 });
 
-describe('the well-known HTTP method', () => {
-  async function httpChallenge(admin: Actor, url = API): Promise<any> {
-    const d = await challenge(admin, url, 'http');
-    publish(d, { txt: false });
-    return d;
-  }
+describe('the well-known HTTP method (carried out by the executor, never by this application)', () => {
+  const httpChallenge = (admin: Actor, url = API): Promise<any> => challenge(admin, url, 'http');
 
-  test('verifies when the exact URL answers 200 text/plain with the token; one request, to that URL', async () => {
+  test('verifies when the exact URL answers 200 text/plain with the token; one request, to that URL, by the executor', async () => {
     const admin = await proAdmin();
     const d = await httpChallenge(admin, `${API}:8443`);
     serveToken(d);
-    const res = await check(admin, d.id);
-    expect(res.body.check).toEqual({ outcome: 'verified' });
-    expect(res.body.destination).toMatchObject({ status: 'verified', method: 'http' });
-    expect(localProbeWeb().requests).toEqual([d.challenge.http.url]);
-    expect(localDnsZone().queries).toEqual(['ADDR api.acme-shop.com']);
+    await connectProbeExecutor(KEYS);
+    const accepted = await check(admin, d.id);
+    // Accepted, not answered: this application has asked nobody anything.
+    expect(accepted.status).toBe(202);
+    expect(accepted.body.check).toEqual({ outcome: 'pending', probe_id: expect.stringMatching(/^prb_/) });
+    expect(accepted.body.destination).toMatchObject({ status: 'pending', pending_check: { probe_id: accepted.body.check.probe_id } });
+    expect(standInWeb().requests).toEqual([]);
+    expect(localDnsZone().queries).toEqual([]);
+
+    const [round] = await executorRound(KEYS);
+    expect(round!.facts).toEqual({ answered: true, matched: true, address: '93.184.216.34', failure: 'none' });
+    expect(round!.ack.body).toEqual({ accepted: true, duplicate: false });
+    expect(standInWeb().requests).toEqual([{ url: d.challenge.http.url, address: '93.184.216.34' }]);
+    const after = await destinationOf(admin, d.id);
+    expect(after).toMatchObject({ status: 'verified', method: 'http', pending_check: null, last_check: { outcome: 'verified' } });
+    expect((await rowOf(d.id)).verified_by).toBe(admin.userId);
+    expect((await auditActions(admin.orgId)).slice(-4)).toEqual(['managed.destination.challenge_created', 'managed.destination.probe_requested', 'managed.destination.probe_dispatched', 'managed.destination.verified']);
+    // Still no DNS question from this side: the address was the executor's business.
+    expect(localDnsZone().queries).toEqual([]);
   });
 
   test('a redirect is never followed, to anywhere', async () => {
     const admin = await proAdmin();
     const d = await httpChallenge(admin);
+    serveToken(d);
+    process.env.PARITY_MANAGED_CHECKS_PER_DESTINATION_PER_HOUR = '100';
     for (const status of [301, 302, 303, 307, 308]) {
       // Even a redirect to a place that would answer with the token.
-      localProbeWeb().responses.set(d.challenge.http.url, { status, headers: { location: 'https://evil.example.org/token' }, body: d.challenge.http.body });
-      localProbeWeb().responses.set('https://evil.example.org/token', { status: 200, body: d.challenge.http.body });
-      process.env.PARITY_MANAGED_CHECKS_PER_DESTINATION_PER_HOUR = '100';
-      const res = await check(admin, d.id);
-      expect(res.body.check, String(status)).toMatchObject({ outcome: 'mismatch', code: 'redirect' });
+      standInWeb().responses.set(d.challenge.http.url, { status, headers: { location: 'https://evil.example.org/token' }, body: d.challenge.http.body });
+      standInWeb().responses.set('https://evil.example.org/token', { status: 200, body: d.challenge.http.body });
+      const { destination } = await httpCheck(KEYS, admin, d.id);
+      expect(destination.last_check, String(status)).toMatchObject({ outcome: 'mismatch', detail: expect.stringMatching(/redirect/) });
     }
-    expect(localProbeWeb().requests.every((url) => url === d.challenge.http.url)).toBe(true);
+    expect(standInWeb().requests.every((r) => r.url === d.challenge.http.url)).toBe(true);
     expect((await rowOf(d.id)).status).toBe('pending');
+    expect((await probeRows()).map((p) => p.outcome_code)).toEqual(['redirect', 'redirect', 'redirect', 'redirect', 'redirect']);
   });
 
   test('anything but 200 text/plain with exactly the token is refused: an echo of the URL, HTML, a longer body', async () => {
     const admin = await proAdmin();
     process.env.PARITY_MANAGED_CHECKS_PER_DESTINATION_PER_HOUR = '100';
     const d = await httpChallenge(admin);
+    serveToken(d);
     const token = d.challenge.http.body as string;
     const cases: [any, string][] = [
       [{ status: 404, body: token }, 'http_status'],
@@ -268,70 +290,65 @@ describe('the well-known HTTP method', () => {
       [{ status: 200, body: token.slice(0, -1) }, 'token_mismatch'],
       [{ status: 200, body: token.toUpperCase() }, 'token_mismatch'],
       [{ status: 200, body: '' }, 'token_mismatch'],
-      [{ status: 200, body: `${token}\n${'x'.repeat(PROBE_MAX_BYTES)}` }, 'token_mismatch'],
+      [{ status: 200, body: `${token}\n${'x'.repeat(PROBE_MAX_BODY_BYTES)}` }, 'token_mismatch'],
     ];
     for (const [response, code] of cases) {
-      localProbeWeb().responses.set(d.challenge.http.url, response);
-      expect((await check(admin, d.id)).body.check, JSON.stringify(response).slice(0, 80)).toMatchObject({ outcome: 'mismatch', code });
+      standInWeb().responses.set(d.challenge.http.url, response);
+      const { accepted, destination } = await httpCheck(KEYS, admin, d.id);
+      expect(accepted.status).toBe(202);
+      expect(destination.last_check.outcome, JSON.stringify(response).slice(0, 80)).toBe('mismatch');
+      expect((await probeRows()).at(-1).outcome_code, JSON.stringify(response).slice(0, 80)).toBe(code);
     }
     expect((await rowOf(d.id)).status).toBe('pending');
   });
 
-  test('no request is sent to a host that resolves to a non-public address', async () => {
+  test('a host that resolves to a non-public address is sent nothing by the executor and is not verified', async () => {
     const admin = await proAdmin();
     for (const [index, address] of ['10.0.0.5', '169.254.169.254', '::ffff:127.0.0.1', '64:ff9b::a9fe:a9fe', 'fd00:ec2::254'].entries()) {
       const d = await challenge(admin, `https://p${index}.acme-shop.com`, 'http');
-      publish(d, { txt: false, address });
-      serveToken(d);
-      expect((await check(admin, d.id)).body.check, address).toMatchObject({ outcome: 'mismatch', code: 'address_not_public' });
+      serveToken(d, { address });
+      const { destination } = await httpCheck(KEYS, admin, d.id);
+      expect(destination.status, address).toBe('pending');
+      expect(destination.last_check, address).toMatchObject({ outcome: 'mismatch', detail: expect.stringMatching(/not on the public internet/) });
     }
-    expect(localProbeWeb().requests).toEqual([]);
+    // One private address among public ones refuses the name, as for a run.
+    const mixed = await challenge(admin, 'https://mixed.acme-shop.com', 'http');
+    serveToken(mixed, { address: ['93.184.216.34', '10.0.0.5'] });
+    expect((await httpCheck(KEYS, admin, mixed.id)).destination.status).toBe('pending');
+    expect(standInWeb().requests).toEqual([]);
   });
 
-  test('no request is sent when the addresses cannot be looked up; that proves nothing and verifies nothing', async () => {
+  test('when the executor could not look the host up or reach it, that proves nothing and verifies nothing', async () => {
     const admin = await proAdmin();
+    process.env.PARITY_MANAGED_CHECKS_PER_DESTINATION_PER_HOUR = '100';
     const d = await httpChallenge(admin);
     serveToken(d);
-    localDnsZone().unavailable.add('api.acme-shop.com');
-    const res = await check(admin, d.id);
-    expect(res.body.check.outcome).toBe('unavailable');
-    expect(res.body.destination.status).toBe('pending');
-    expect(localProbeWeb().requests).toEqual([]);
+    standInWeb().dnsDown.add('api.acme-shop.com');
+    expect((await httpCheck(KEYS, admin, d.id)).destination).toMatchObject({ status: 'pending', last_check: { outcome: 'unavailable' } });
+    expect(standInWeb().requests).toEqual([]);
+    standInWeb().dnsDown.clear();
+    for (const down of ['unreachable', 'tls'] as const) {
+      standInWeb().responses.set(d.challenge.http.url, down);
+      expect((await httpCheck(KEYS, admin, d.id)).destination, down).toMatchObject({ status: 'pending', last_check: { outcome: 'unavailable' } });
+    }
   });
 
-  test('the real probe: https only, redirect not followed, credentials omitted, body capped while streaming', async () => {
-    const seen: { url: string; init: RequestInit }[] = [];
-    const big = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(700).fill(120));
-      },
-    });
-    const responses: Record<string, () => Response> = {
-      'https://a.example.org/ok': () => new Response('pc_token\n', { status: 200, headers: { 'content-type': 'text/plain' } }),
-      'https://a.example.org/moved': () => new Response(null, { status: 302, headers: { location: 'https://b.example.org/' } }),
-      'https://a.example.org/endless': () => new Response(big, { status: 200, headers: { 'content-type': 'text/plain' } }),
-    };
-    const probe = createFetchProbe((async (url: string, init: RequestInit) => {
-      seen.push({ url, init });
-      const make = responses[url];
-      if (!make) throw new TypeError(`fetch failed for ${url} with secret detail`);
-      return make();
-    }) as unknown as typeof fetch);
-    expect(await probe.get('https://a.example.org/ok')).toEqual({ status: 'response', httpStatus: 200, contentType: 'text/plain', body: 'pc_token\n', truncated: false });
-    expect(seen[0]!.init).toMatchObject({ method: 'GET', redirect: 'manual', credentials: 'omit' });
-    expect(new Headers(seen[0]!.init.headers).get('user-agent')).toMatch(/^parity-verification\//);
-    expect(new Headers(seen[0]!.init.headers).has('authorization')).toBe(false);
-    expect(await probe.get('https://a.example.org/moved')).toMatchObject({ status: 'response', httpStatus: 302 });
-    expect(seen.map((s) => s.url)).not.toContain('https://b.example.org/');
-    const endless = await probe.get('https://a.example.org/endless');
-    expect(endless).toMatchObject({ status: 'response', truncated: true });
-    expect((endless as { body: string }).body.length).toBeLessThanOrEqual(PROBE_MAX_BYTES);
-    // Plain http is never fetched, and an error says nothing about the URL.
-    expect(await probe.get('http://a.example.org/ok')).toMatchObject({ status: 'unreachable' });
-    const failed = await probe.get('https://a.example.org/down');
-    expect(failed.status).toBe('unreachable');
-    expect(JSON.stringify(failed)).not.toMatch(/example\.org|secret/);
-    expect(seen.map((s) => s.url)).not.toContain('http://a.example.org/ok');
+  test('a suffix the operator declares a shared platform cuts an existing verification to the short period, and it is no longer renewed by itself', async () => {
+    const admin = await proAdmin();
+    const d = await challenge(admin, 'https://tenant.apps.bigcorp.com', 'http');
+    serveToken(d);
+    const verifiedD = (await httpCheck(KEYS, admin, d.id)).destination;
+    expect(verifiedD).toMatchObject({ status: 'verified', shared_platform: false });
+    expect(Date.parse(verifiedD.verified_until)).toBeGreaterThan(Date.now() + 29 * DAY);
+
+    process.env.PARITY_MANAGED_SHARED_PLATFORM_SUFFIXES = 'apps.bigcorp.com';
+    const cut = await destinationOf(admin, d.id);
+    expect(cut).toMatchObject({ status: 'verified', shared_platform: true });
+    expect(Date.parse(cut.verified_until)).toBeLessThanOrEqual(Date.now() + 8 * 60 * 60 * 1000);
+    const origin = { scheme: 'https' as const, host: 'tenant.apps.bigcorp.com', port: 443 };
+    const last = (await rowOf(d.id)).last_verified_at as number;
+    await expect(requireVerifiedDestination(admin.orgId, origin, last + 8 * 60 * 60 * 1000 - 1000)).resolves.toBeTruthy();
+    await expect(requireVerifiedDestination(admin.orgId, origin, last + 8 * 60 * 60 * 1000 + 1)).rejects.toMatchObject({ code: 'destination_expired' });
   });
 });
 
@@ -343,8 +360,6 @@ describe('ownership scope', () => {
     await expect(requireVerifiedDestination(admin.orgId, { scheme: 'https', host: 'api.acme-shop.com', port: 443 }, now)).resolves.toMatchObject({ status: 'verified' });
     const near: [string, string, number][] = [
       ['https', 'api.acme-shop.com', 8443],
-      ['http', 'api.acme-shop.com', 443],
-      ['http', 'api.acme-shop.com', 80],
       ['https', 'v2.api.acme-shop.com', 443],
       ['https', 'acme-shop.com', 443],
       ['https', 'staging.acme-shop.com', 443],
@@ -352,6 +367,10 @@ describe('ownership scope', () => {
     ];
     for (const [scheme, host, port] of near) {
       await expect(requireVerifiedDestination(admin.orgId, { scheme: scheme as 'https', host, port }, now), `${scheme}://${host}:${port}`).rejects.toMatchObject({ status: 403, code: 'destination_not_verified' });
+    }
+    // The other scheme is not a narrower or wider scope: it is not a destination.
+    for (const port of [80, 443]) {
+      await expect(requireVerifiedDestination(admin.orgId, { scheme: 'http', host: 'api.acme-shop.com', port }, now)).rejects.toMatchObject({ status: 403, code: 'destination_refused' });
     }
   });
 
@@ -498,7 +517,7 @@ describe('expiry and re-checks', () => {
     localDnsZone().unavailable.add(down.challenge.dns.name);
     localDnsZone().queries.length = 0;
 
-    expect(await recheckDueDestinations()).toEqual({ checked: 3, extended: 1, revoked: 1, unavailable: 1 });
+    expect(await recheckDueDestinations()).toEqual({ checked: 3, extended: 1, revoked: 1, unavailable: 1, probes_queued: 0 });
     expect((await rowOf(holds.id)).verified_until).toBeGreaterThan(Date.now() + 29 * DAY);
     expect((await rowOf(gone.id)).status).toBe('revoked');
     expect((await rowOf(down.id))).toMatchObject({ status: 'verified', verified_until: old + 30 * DAY });
@@ -530,9 +549,9 @@ describe('a workspace cannot make this service send many requests to a host it h
   test('checks are limited per destination per hour, and a limited check sends nothing', async () => {
     const admin = await proAdmin();
     const d = await challenge(admin, API, 'http');
-    publish(d, { txt: false });
-    for (let i = 0; i < 6; i++) expect((await check(admin, d.id)).status, `attempt ${i + 1}`).toBe(200);
-    const sent = localProbeWeb().requests.length;
+    standInWeb().addresses.set('api.acme-shop.com', ['93.184.216.34']);
+    for (let i = 0; i < 6; i++) expect((await httpCheck(KEYS, admin, d.id)).accepted.status, `attempt ${i + 1}`).toBe(202);
+    const sent = standInWeb().requests.length;
     expect(sent).toBe(6);
     for (let i = 0; i < 5; i++) {
       const limited = await check(admin, d.id);
@@ -540,35 +559,59 @@ describe('a workspace cannot make this service send many requests to a host it h
       expect(limited.body.error.code).toBe('verification_rate_limited');
       expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
     }
-    expect(localProbeWeb().requests.length).toBe(sent);
+    // Nothing more was stored for the executor, so nothing more can be sent.
+    expect(await executorRound(KEYS)).toEqual([]);
+    expect(standInWeb().requests.length).toBe(sent);
+    expect(await probeRows()).toHaveLength(6);
     // The next hour allows it again.
     await exec('UPDATE parity.managed_check_counters SET window_start = window_start - 3600000');
-    expect((await check(admin, d.id)).status).toBe(200);
+    expect((await check(admin, d.id)).status).toBe(202);
+  });
+
+  test('one probe in flight per destination: asking again while it is open adds nothing and counts nothing', async () => {
+    const admin = await proAdmin();
+    const d = await challenge(admin, API, 'http');
+    serveToken(d);
+    await connectProbeExecutor(KEYS);
+    const first = await check(admin, d.id);
+    for (let i = 0; i < 20; i++) {
+      const again = await check(admin, d.id);
+      expect(again.status).toBe(202);
+      expect(again.body.check.probe_id).toBe(first.body.check.probe_id);
+    }
+    expect(await probeRows()).toHaveLength(1);
+    expect(await query(`SELECT count FROM parity.managed_check_counters WHERE scope = 'destination'`)).toEqual([{ count: 1 }]);
+    expect(await executorRound(KEYS)).toHaveLength(1);
+    expect(standInWeb().requests).toHaveLength(1);
   });
 
   test('checks are limited per workspace, and per host name across all workspaces', async () => {
     process.env.PARITY_MANAGED_CHECKS_PER_ORG_PER_HOUR = '3';
     const admin = await proAdmin();
+    await connectProbeExecutor(KEYS);
     const many = [];
     for (let i = 0; i < 4; i++) many.push(await challenge(admin, `https://h${i}.acme-shop.com`, 'http'));
-    for (const d of many.slice(0, 3)) expect((await check(admin, d.id)).status).toBe(200);
+    for (const d of many.slice(0, 3)) expect((await check(admin, d.id)).status).toBe(202);
     expect((await check(admin, many[3].id)).status).toBe(429);
 
     // Many accounts, one victim host: the host's own limit holds across them.
     process.env.PARITY_MANAGED_CHECKS_PER_ORG_PER_HOUR = '60';
     process.env.PARITY_MANAGED_CHECKS_PER_HOST_PER_HOUR = '4';
-    localProbeWeb().requests.length = 0;
+    standInWeb().addresses.set('victim.example.org', ['93.184.216.34']);
+    await executorRound(KEYS);
+    standInWeb().requests.length = 0;
     let allowed = 0;
     for (let i = 0; i < 7; i++) {
       const other = await proAdmin();
       const d = await challenge(other, 'https://victim.example.org', 'http');
-      localDnsZone().addresses.set('victim.example.org', ['93.184.216.34']);
       const res = await check(other, d.id);
-      if (res.status === 200) allowed++;
+      if (res.status === 202) allowed++;
       else expect(res.status).toBe(429);
     }
     expect(allowed).toBe(4);
-    expect(localProbeWeb().requests.length).toBe(4);
+    await executorRound(KEYS);
+    await executorRound(KEYS);
+    expect(standInWeb().requests.filter((r) => r.url.startsWith('https://victim.example.org/')).length).toBe(4);
   });
 });
 

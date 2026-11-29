@@ -31,6 +31,7 @@ import {
   pollBody,
   postResult,
   postResultMessage,
+  probeResultMessage,
   publish,
   resultMessage,
   runRow,
@@ -110,6 +111,7 @@ describe('managed execution stays off', () => {
       '/api/orgs/[org]/managed/runs/[run]',
       '/api/orgs/[org]/managed/runs/[run]/cancel',
       '/api/v1/executor/poll',
+      '/api/v1/executor/probe-results',
       '/api/v1/executor/progress',
       '/api/v1/executor/results',
     ]);
@@ -137,7 +139,13 @@ describe('managed execution stays off', () => {
           let res: Result;
           if (pattern.startsWith('/api/v1/executor/')) {
             const protocolPath = pattern.replace('/api', '');
-            const body = protocolPath === EXECUTOR_PATH.results ? JSON.stringify(signEnvelope('result', utf8(JSON.stringify(resultMessage({ job_id: run.id, tenant_id: s.admin.orgId, nonce: 'n'.repeat(32) }))), KEYS.executorSeed)) : pollBody();
+            const body =
+              protocolPath === EXECUTOR_PATH.results
+                ? JSON.stringify(signEnvelope('result', utf8(JSON.stringify(resultMessage({ job_id: run.id, tenant_id: s.admin.orgId, nonce: 'n'.repeat(32) }))), KEYS.executorSeed))
+                : protocolPath === EXECUTOR_PATH.probeResults
+                  ? // A well-formed, correctly signed probe result: the gate answers before it is even opened.
+                    JSON.stringify(signEnvelope('probe_result', utf8(JSON.stringify(probeResultMessage({ version: 1, probe_id: 'prb_x', tenant_id: s.admin.orgId, executor_id: EXECUTOR_ID, issued_at: 0, expires_at: 0, nonce: 'n'.repeat(32), origin: { scheme: 'https', host: 'api.acme-shop.com', port: 443 }, challenge_id: '0'.repeat(32), expected_body_sha256: '0'.repeat(64), timeout_ms: 5000, max_body_bytes: 1024 }, { answered: true, matched: true, address: '93.184.216.34', failure: 'none' }))), KEYS.executorSeed))
+                  : pollBody({ capabilities: ['probe'] });
             res = await executorPost(KEYS, protocolPath, body);
           } else if (pattern.startsWith('/api/internal/')) {
             res = await call(method, path, { headers: { authorization: `Bearer ${INTERNAL}` }, origin: null, ...(method === 'POST' ? { body: { paused: true } } : {}) });
@@ -148,7 +156,7 @@ describe('managed execution stays off', () => {
           expect(res.body.error.code, `${method} ${pattern}`).toBe('managed_execution_disabled');
         }
       }
-      expect(handlers).toBe(13);
+      expect(handlers).toBe(14);
     }
     // Also without any credentials at all: the same answer, so the gate says nothing about who is asking.
     expect((await call('GET', s.runs)).status).toBe(503);
@@ -159,6 +167,7 @@ describe('managed execution stays off', () => {
     expect((await auditActions(s.admin.orgId)).length).toBe(beforeAudit);
     expect(await query('SELECT * FROM parity.managed_settings')).toEqual([]);
     expect(await query('SELECT * FROM parity.managed_executors')).toEqual([]);
+    expect(await query('SELECT * FROM parity.managed_probes')).toEqual([]);
   });
 
   test('Free has no managed execution, whatever the gate says', async () => {
@@ -281,7 +290,6 @@ describe('admission', () => {
       [{ candidate: 'https://unverified.acme-shop.com' }, 'destination_not_verified'],
       [{ baseline: 'https://partner.example.org' }, 'destination_not_verified'],
       [{ candidate: 'https://staging.acme-shop.com' }, 'destination_not_verified'], // the verified origin is :8443
-      [{ baseline: 'http://api.acme-shop.com' }, 'destination_not_verified'],
       [{ baseline: 'https://v2.api.acme-shop.com' }, 'destination_not_verified'],
     ];
     for (const [extra, code] of cases) {
@@ -300,6 +308,12 @@ describe('admission', () => {
     await call('DELETE', `${destinationsPath(s.admin)}/${list.find((d: any) => d.host === 'api.acme-shop.com').id}`, { cookie: s.admin.cookie });
     expect((await admit(s)).body.error.code).toBe('destination_revoked');
     for (const bad of ['https://10.0.0.1', 'https://localhost', 'https://api.acme-shop.com/v1']) expect((await admit(s, { baseline: bad })).status).toBe(400);
+    // Plain http is not a managed-execution destination, even for a host this workspace verified over https.
+    for (const side of ['baseline', 'candidate']) {
+      const plain = await admit(s, { [side]: 'http://api.acme-shop.com' });
+      expect(plain.status).toBe(400);
+      expect(plain.body.error).toMatchObject({ code: 'destination_refused', reason: 'plaintext_unsupported' });
+    }
 
     expect(await query('SELECT id FROM parity.managed_runs WHERE org_id = $1', [s.admin.orgId])).toEqual([]);
     expect(await kinds(s.admin.orgId)).toEqual([]);

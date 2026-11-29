@@ -24,6 +24,10 @@ export const CONTEXT = {
   cancel: 'parity-executor/cancel/v1\n',
   result: 'parity-executor/result/v1\n',
   request: 'parity-executor/request/v1\n',
+  // NOT IN THE CRATE YET (infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1 concludes").
+  // Their own contexts: a signed probe is never a job, and a probe result is never a run's result.
+  probe: 'parity-executor/probe/v1\n',
+  probe_result: 'parity-executor/probe-result/v1\n',
 } as const;
 export type ContextKind = keyof typeof CONTEXT;
 
@@ -32,7 +36,12 @@ export const EXECUTOR_PATH = {
   poll: '/v1/executor/poll',
   progress: '/v1/executor/progress',
   results: '/v1/executor/results',
+  /** Not in the crate yet: where a probe's signed result is delivered. */
+  probeResults: '/v1/executor/probe-results',
 } as const;
+
+/** What an executor that can carry out verification probes names in the `capabilities` of its poll. */
+export const PROBE_CAPABILITY = 'probe';
 
 /** `job.rs`: longest time between a job being issued and expiring, and the tolerated clock difference. */
 export const MAX_JOB_LIFETIME_S = 15 * 60;
@@ -339,3 +348,112 @@ export function credentialsPlaintext(input: { jobId: string; tenantId: string; n
 export const validWireId = (id: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test(id);
 /** A credential name the executor accepts (`job.rs::unseal`). */
 export const validCredentialName = (name: string): boolean => /^[A-Za-z0-9_]{1,64}$/.test(name);
+
+// ---- verification probes (defined here first; the crate's side is deferred) ---------------------
+//
+// A probe asks the executor for ONE request: `GET https://<host>[:<port>]/.well-known/parity-challenge/<challenge_id>`,
+// through the same egress guard as every request of a run (name rules, the address validated in the
+// lookup the connection uses, no redirect followed, no proxy). The executor builds the URL itself from
+// the origin and the challenge id: a probe carries no URL, no path, no header and NO CREDENTIAL, and has
+// no field that could hold one. It carries the SHA-256 of the token, not the token: the executor hashes
+// the body it read and compares the two digests in constant time.
+//
+// The result says four things and nothing else about the response: whether anything answered, whether
+// the body was the token, the address that was validated and connected to, and a failure class. No
+// status code, no header, no byte of the body. It repeats the probe's identifiers so that it can be
+// matched to exactly one probe.
+
+export const PROBE_VERSION = 1;
+export const PROBE_TIMEOUT_MS = 5_000;
+/** A token is about a hundred characters; a body longer than this is not one. */
+export const PROBE_MAX_BODY_BYTES = 1024;
+
+export interface WireProbeOrigin {
+  scheme: 'https';
+  host: string;
+  port: number;
+}
+
+/** The signed probe (context `parity-executor/probe/v1`). */
+export interface WireProbe {
+  version: number;
+  probe_id: string;
+  /** The organisation the probe is for. */
+  tenant_id: string;
+  executor_id: string;
+  /** Unix seconds. */
+  issued_at: number;
+  expires_at: number;
+  nonce: string;
+  origin: WireProbeOrigin;
+  challenge_id: string;
+  /** Lower-case hex SHA-256 of the token, which the body must equal once surrounding ASCII whitespace is removed. */
+  expected_body_sha256: string;
+  timeout_ms: number;
+  max_body_bytes: number;
+}
+
+/** The bytes of a probe, keys in this order (the order the crate's struct is to declare them in). */
+export function probePayload(probe: WireProbe): Uint8Array {
+  return utf8(
+    JSON.stringify({
+      version: probe.version,
+      probe_id: probe.probe_id,
+      tenant_id: probe.tenant_id,
+      executor_id: probe.executor_id,
+      issued_at: probe.issued_at,
+      expires_at: probe.expires_at,
+      nonce: probe.nonce,
+      origin: { scheme: probe.origin.scheme, host: probe.origin.host, port: probe.origin.port },
+      challenge_id: probe.challenge_id,
+      expected_body_sha256: probe.expected_body_sha256,
+      timeout_ms: probe.timeout_ms,
+      max_body_bytes: probe.max_body_bytes,
+    }),
+  );
+}
+
+/**
+ * Why a probe did not match. `none` only with `matched: true`.
+ *
+ *   before anything was sent     destination_refused · no_address · address_not_public · dns_unavailable
+ *   nothing answered             connect · tls · timeout
+ *   something answered           redirect · http_status · content_type · body_too_large · token_mismatch
+ *   the executor's own failure   executor
+ */
+export const PROBE_FAILURES = [
+  'none',
+  'destination_refused',
+  'no_address',
+  'address_not_public',
+  'dns_unavailable',
+  'connect',
+  'tls',
+  'timeout',
+  'redirect',
+  'http_status',
+  'content_type',
+  'body_too_large',
+  'token_mismatch',
+  'executor',
+] as const;
+export type ProbeFailure = (typeof PROBE_FAILURES)[number];
+
+/** The signed result (context `parity-executor/probe-result/v1`). Every field is listed; there are no others. */
+export interface WireProbeResult {
+  kind: 'probe_result';
+  version: number;
+  probe_id: string;
+  tenant_id: string;
+  executor_id: string;
+  nonce: string;
+  origin: WireProbeOrigin;
+  challenge_id: string;
+  /** An HTTP response was received from the origin (whatever it was). */
+  answered: boolean;
+  /** The body, less surrounding ASCII whitespace, had the expected SHA-256; compared in constant time by the executor. */
+  matched: boolean;
+  /** The address that was validated and connected to, in its plain text form. Null when no connection was made. */
+  address: string | null;
+  failure: ProbeFailure;
+}

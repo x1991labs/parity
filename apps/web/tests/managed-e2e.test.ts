@@ -14,8 +14,15 @@
  * Worker; the two APIs are stubs on loopback; and the executor is a
  * `test-hooks` build, the same kind its own test-suite uses, because only
  * such a build may treat a loopback address as public
- * (PARITY_EXECUTOR_TEST_RESOLVE / PARITY_EXECUTOR_TEST_PUBLIC). A production
- * build refuses loopback, by design.
+ * (PARITY_EXECUTOR_TEST_RESOLVE / PARITY_EXECUTOR_TEST_PUBLIC) and trust a
+ * test root certificate (PARITY_EXECUTOR_TEST_ROOT_CA). A production build
+ * refuses loopback and trusts only the public roots, by design.
+ *
+ * The two APIs speak TLS: plain http is not a managed-execution destination,
+ * so the control plane would not admit a run to an http origin. The
+ * certificates are made here with the `openssl` command for each run of this
+ * file (a throwaway root and one leaf for the two names); no key is stored in
+ * the repository. Without `openssl` these tests are SKIPPED and say so.
  *
  * Needs the binary:
  *   cargo build -p parity-executor --features test-hooks
@@ -24,8 +31,9 @@
  * so; they are not counted as passing.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,7 +43,7 @@ import { query } from '../src/server/db.ts';
 import { b64, cancelPayload, credentialsPlaintext, jobPayload, randomHex, seal, signEnvelope } from '../src/server/managed/wire.ts';
 import { heldOpen, spentInPeriod, periodOf } from '../src/server/usage-ledger.ts';
 import { actor, call, createProject, resetDb, setPlan, shutdown, type Actor } from './helpers.ts';
-import { EXECUTOR_ID, enableManaged, newKeys, runRow, verified, type TestKeys } from './managed-helpers.ts';
+import { EXECUTOR_ID, challenge, check, enableManaged, newKeys, probeRows, runRow, verified, type TestKeys } from './managed-helpers.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const BIN = process.env.MANAGED_E2E_EXECUTOR_BIN ?? path.join(ROOT, 'target/debug/parity-executor');
@@ -54,6 +62,34 @@ if (!HAVE_EXECUTOR) {
 
 const BASE_HOST = 'api.acme-shop.com';
 const CAND_HOST = 'staging.acme-shop.com';
+
+interface TestTls {
+  key: Buffer;
+  cert: Buffer;
+  /** The throwaway root, DER: what the test-hooks executor is told to trust (and nothing else). */
+  rootFile: string;
+  dir: string;
+}
+
+/** A throwaway root and a leaf for the two stub names, made with `openssl`. Null when that cannot be done. */
+function makeTls(): TestTls | null {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-e2e-tls-'));
+  const openssl = (...args: string[]): boolean => spawnSync('openssl', args, { cwd: dir, encoding: 'utf8' }).status === 0;
+  const key = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes'];
+  writeFileSync(path.join(dir, 'leaf.ext'), `subjectAltName=DNS:${BASE_HOST},DNS:${CAND_HOST}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n`);
+  const made =
+    openssl('req', '-x509', ...key, '-keyout', 'root.key', '-out', 'root.pem', '-days', '2', '-subj', '/CN=Parity e2e throwaway root', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign') &&
+    openssl('req', '-new', ...key, '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', `/CN=${BASE_HOST}`) &&
+    openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'root.pem', '-CAkey', 'root.key', '-CAcreateserial', '-out', 'leaf.pem', '-days', '2', '-extfile', 'leaf.ext') &&
+    openssl('x509', '-in', 'root.pem', '-outform', 'DER', '-out', 'root.der');
+  if (!made) {
+    rmSync(dir, { recursive: true, force: true });
+    return null;
+  }
+  return { key: readFileSync(path.join(dir, 'leaf.key')), cert: readFileSync(path.join(dir, 'leaf.pem')), rootFile: path.join(dir, 'root.der'), dir };
+}
+const TLS = HAVE_EXECUTOR ? makeTls() : null;
+if (HAVE_EXECUTOR && !TLS) console.warn('[managed-e2e] SKIPPED: could not make test certificates (is the `openssl` command installed?).');
 const BASE_TOKEN = 'tok_e2e_SECRET_baseline_7f3a';
 const CAND_TOKEN = 'tok_e2e_SECRET_candidate_91bc';
 
@@ -71,10 +107,10 @@ interface Stub {
   hits: Hit[];
 }
 
-/** A stub API. `respond` gets the path and returns the JSON body; `delayMs` slows every answer. */
+/** A stub API over TLS. `respond` gets the path and returns the JSON body; `delayMs` slows every answer. */
 function stub(respond: (path: string) => unknown, delayMs = 0): Promise<Stub> {
   const hits: Hit[] = [];
-  const server = createServer((req, res) => {
+  const server = createTlsServer({ key: TLS!.key, cert: TLS!.cert }, (req, res) => {
     hits.push({ method: req.method ?? '', path: req.url ?? '', host: req.headers.host ?? '', authorization: req.headers.authorization ?? null, userAgent: req.headers['user-agent'] ?? null });
     const body = JSON.stringify(respond(req.url ?? ''));
     setTimeout(() => {
@@ -165,9 +201,11 @@ function startExecutor(keys: TestKeys, controlUrl: string, options: { dispatchPu
       PARITY_EXECUTOR_DENY_CIDRS: '203.0.114.7',
       PARITY_EXECUTOR_POLL_WAIT_S: '1',
       PARITY_EXECUTOR_CANCEL_GRACE_MS: '3000',
-      // TEST BUILDS ONLY: the two names resolve to loopback, and loopback counts as public.
+      // TEST BUILDS ONLY: the two names resolve to loopback, loopback counts as public, and the
+      // only trusted root is the throwaway one made above.
       PARITY_EXECUTOR_TEST_RESOLVE: `${BASE_HOST}=127.0.0.1;${CAND_HOST}=127.0.0.1`,
       PARITY_EXECUTOR_TEST_PUBLIC: '127.0.0.1',
+      PARITY_EXECUTOR_TEST_ROOT_CA: TLS!.rootFile,
   };
   const child: ChildProcess = spawn(BIN, ['serve'], { env: environment as NodeJS.ProcessEnv, stdio: ['ignore', 'ignore', 'pipe'] });
   let log = '';
@@ -186,12 +224,14 @@ async function until<T>(what: string, probe: () => Promise<T | null | undefined 
 }
 
 function planFor(base: Stub, cand: Stub, paths: string[], auth = true): { config: string } {
-  const env = (label: string, host: string, port: number, token: string): string => `  ${label}:\n    url: http://${host}:${port}\n${auth ? `    auth:\n      bearer: \${${token}}\n` : ''}`;
+  const env = (label: string, host: string, port: number, token: string): string => `  ${label}:\n    url: https://${host}:${port}\n${auth ? `    auth:\n      bearer: \${${token}}\n` : ''}`;
   return {
     config:
       `version: 1\nenvironments:\n${env('baseline', BASE_HOST, base.port, 'BASELINE_TOKEN')}${env('candidate', CAND_HOST, cand.port, 'CANDIDATE_TOKEN')}` +
-      // As in the executor's own tests: no replays and no identity reads, so the requests sent are exactly the ones listed.
-      `identity:\n  discover: 0\nexecution:\n  nondeterminism_check: "off"\n  concurrency: 1\nsources:\n  - requests:\n${paths.map((p, i) => `      - {name: request-${i}, path: ${p}}\n`).join('')}`,
+      // No replays, no identity reads and no credential preflight, so the requests sent are exactly the ones listed.
+      // (The engine's preflight, on by default since the engine revision merged with this work, sends up to three
+      // reads to each environment first; with it on, this plan's six requests are twelve.)
+      `identity:\n  discover: 0\nexecution:\n  nondeterminism_check: "off"\n  preflight: false\n  concurrency: 1\nsources:\n  - requests:\n${paths.map((p, i) => `      - {name: request-${i}, path: ${p}}\n`).join('')}`,
   };
 }
 
@@ -208,7 +248,10 @@ afterEach(async () => {
   for (const close of closers.reverse()) await close();
   closers = [];
 });
-afterAll(shutdown);
+afterAll(async () => {
+  if (TLS) rmSync(TLS.dir, { recursive: true, force: true });
+  await shutdown();
+});
 
 interface World {
   admin: Actor;
@@ -227,11 +270,11 @@ async function world(options: { delayMs?: number; candidateTotal?: number; dispa
   const project = await createProject(admin);
   const base = await stub((p) => (p.startsWith('/orders') ? { id: 1, total: 10, currency: 'EUR' } : { ok: true }), options.delayMs);
   const cand = await stub((p) => (p.startsWith('/orders') ? { id: 1, total: options.candidateTotal ?? 12, currency: 'EUR' } : { ok: true }), options.delayMs);
-  const baseline = `http://${BASE_HOST}:${base.port}`;
-  const candidate = `http://${CAND_HOST}:${cand.port}`;
-  // The workspace proves control of both origins (DNS method; plain http is an explicit opt-in).
-  await verified(admin, baseline, { allow_plaintext: true });
-  await verified(admin, candidate, { allow_plaintext: true });
+  const baseline = `https://${BASE_HOST}:${base.port}`;
+  const candidate = `https://${CAND_HOST}:${cand.port}`;
+  // The workspace proves control of both origins (DNS method, against the local zone).
+  await verified(admin, baseline);
+  await verified(admin, candidate);
   const control = await controlPlane();
   const executor = startExecutor(KEYS, control.url, { dispatchPublic: options.dispatchPublic });
   closers.push(
@@ -254,7 +297,7 @@ const finished = (id: string): Promise<any> => until(`run ${id} to finish`, asyn
   return row.finished_at !== null ? row : null;
 });
 
-describe.skipIf(!HAVE_EXECUTOR)('the real executor against the real control-plane routes', () => {
+describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real control-plane routes', () => {
   test('a job is collected, verified, run against two servers, and the result is stored and settled', async () => {
     const w = await world();
     const admitted = await call('POST', runs(w), {
@@ -343,12 +386,32 @@ describe.skipIf(!HAVE_EXECUTOR)('the real executor against the real control-plan
   test('a plan that names a host this workspace did not verify is refused by the executor: nothing is sent', async () => {
     const w = await world();
     // The signed list holds the two verified origins; the plan asks for a third name on the same port.
-    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace(`http://${CAND_HOST}:`, 'http://internal.acme-shop.com:') };
+    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace(`https://${CAND_HOST}:`, 'https://internal.acme-shop.com:') };
     const admitted = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, max_duration_s: 30 } });
     const row = await finished(admitted.body.run.id);
     expect(row).toMatchObject({ status: 'refused', fault: 'job', refusal: 'not_authorised', failure_class: 'customer' });
     expect(w.base.hits.length + w.cand.hits.length).toBe(0);
     expect((await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie })).body.cost).toMatchObject({ billed_units: 0, billable_micro_usd: 0 });
+  }, 90_000);
+
+  test('plain http is refused before anything reaches the executor, and the executor of today is offered no verification probe', async () => {
+    const w = await world();
+    // The same two servers, asked for over plain http: not a destination.
+    const plain = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline.replace('https://', 'http://'), candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders'], false), max_duration_s: 30 } });
+    expect(plain.status).toBe(400);
+    expect(plain.body.error).toMatchObject({ code: 'destination_refused', reason: 'plaintext_unsupported' });
+    // The real binary polls without naming the `probe` capability (the job kind is not in the crate yet), so the
+    // well-known HTTP method cannot verify anything: 503, no probe stored, and it never sees one.
+    expect(await query('SELECT capabilities FROM parity.managed_executors')).toEqual([{ capabilities: [] }]);
+    const d = await challenge(w.admin, 'https://preview-git-main-acme.vercel.app', 'http');
+    const res = await check(w.admin, d.id);
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('verification_probe_unavailable');
+    expect(await probeRows()).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(w.base.hits.length + w.cand.hits.length).toBe(0);
+    expect(w.control.answers.filter((a) => a.status >= 400)).toEqual([]);
+    expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll']));
   }, 90_000);
 });
 

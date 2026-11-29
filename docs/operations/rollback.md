@@ -60,9 +60,11 @@ schema from the table below, without hurry.
 | `20261128190000_parity_run_coverage` | **No**, once a run has been stored. | One nullable column. Dropping it destroys the coverage facts of every run uploaded since; they are not in any other column. The previous Worker ignores the column, so there is nothing to gain. |
 | `20261128200000_x1991_usage_ledger` | **Yes, while the ledger is empty.** After the first entry, **no.** | New tables only; nothing existing changes. `supabase/rollbacks/20261128200000_x1991_usage_ledger.down.sql` drops them and refuses, changing nothing, if the ledger holds an entry, a workspace has set a limit, or a rate was added. A ledger entry is a financial record. |
 | `20261128210000_parity_managed_execution` | **Yes, while no managed run exists.** After the first run, **no.** | New tables only; nothing existing changes. `supabase/rollbacks/20261128210000_parity_managed_execution.down.sql` drops them and refuses, changing nothing, if `parity.managed_runs` holds a row: a managed run is the subject of a reservation in the ledger. Destinations, challenges and the kill switch are configuration and go with the tables. Roll back in reverse order: this one before the ledger. |
+| `20261129000000_parity_managed_probes` | **Yes.** | One new table (`parity.managed_probes`), two nullable-or-defaulted columns (`managed_executors.capabilities`, `managed_destinations.last_verified_at`) and one constraint (https-only destinations, not validated against old rows). `supabase/rollbacks/20261129000000_parity_managed_probes.down.sql` drops them. A probe is not a financial record: nothing is billed for one, and a destination verified through one stays verified. It must be reversed before `…_parity_managed_execution` can be (newest first). Roll the Worker back first: the build that introduced it reads the columns. |
 
-So: **four of six are not reversible, and the other two stop being reversible the first time
-they are used.** The procedure that always exists is the forward fix.
+So: **four of seven are not reversible, two stop being reversible the first time they are used,
+and one (verification probes) stays reversible.** The procedure that always exists is the forward
+fix.
 
 Running a down script, where one exists:
 

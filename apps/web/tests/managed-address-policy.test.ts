@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { classifyAddress, classifyAnswer, parseAddress, parseBlocks, parseIpv4, parseIpv6 } from '../src/server/managed/address-policy.ts';
-import { DENIED_HOST_SUFFIXES, OriginRefusal, checkHostName, dnsChallenge, httpChallengeUrl, methodPolicy, nameFacts, originUrl, parseOrigin, type Origin } from '../src/server/managed/hosts.ts';
+import { DENIED_HOST_SUFFIXES, OriginRefusal, assertSupportedScheme, checkHostName, dnsChallenge, httpChallengeUrl, methodPolicy, nameFacts, originUrl, parseOrigin, type Origin } from '../src/server/managed/hosts.ts';
 
 const denied = (address: string): boolean => !classifyAddress(address).public;
 
@@ -151,7 +151,6 @@ describe('an origin is a scheme, a host name and a port, and nothing else', () =
   test('accepted forms', () => {
     expect(parseOrigin('https://api.acme-shop.com')).toEqual({ scheme: 'https', host: 'api.acme-shop.com', port: 443 });
     expect(parseOrigin('https://API.Acme-Shop.com:8443/')).toEqual({ scheme: 'https', host: 'api.acme-shop.com', port: 8443 });
-    expect(parseOrigin('http://api.acme-shop.com')).toEqual({ scheme: 'http', host: 'api.acme-shop.com', port: 80 });
     expect(parseOrigin('https://café.fr')).toEqual({ scheme: 'https', host: 'xn--caf-dma.fr', port: 443 });
     expect(originUrl({ scheme: 'https', host: 'a.example.org', port: 443 })).toBe('https://a.example.org');
     expect(originUrl({ scheme: 'https', host: 'a.example.org', port: 8443 })).toBe('https://a.example.org:8443');
@@ -170,6 +169,10 @@ describe('an origin is a scheme, a host name and a port, and nothing else', () =
   test('everything that is not a bare https/http origin is refused', () => {
     const cases: [string, string][] = [
       ['ftp://api.acme-shop.com', 'scheme'],
+      // Plain http is not a managed-execution destination, on any port, in any spelling.
+      ['http://api.acme-shop.com', 'plaintext_unsupported'],
+      ['http://api.acme-shop.com:443', 'plaintext_unsupported'],
+      ['HTTP://api.acme-shop.com:8080', 'plaintext_unsupported'],
       ['file:///etc/passwd', 'scheme'],
       ['javascript:alert(1)', 'scheme'],
       ['https://user:pw@api.acme-shop.com', 'userinfo'],
@@ -200,28 +203,34 @@ describe('an origin is a scheme, a host name and a port, and nothing else', () =
   });
 });
 
-describe('which origins need the stronger verification', () => {
+describe('which methods verify an origin, and which names are shared-platform names', () => {
   const origin = (scheme: 'https' | 'http', host: string, port = scheme === 'https' ? 443 : 80): Origin => ({ scheme, host, port });
 
-  test('a name the customer\'s organisation registers, over TLS: either method', () => {
-    expect(methodPolicy(origin('https', 'api.acme-shop.com'))).toEqual({ allowed: ['dns', 'http'], httpRefusal: null, sharedPlatform: false });
-    expect(methodPolicy(origin('https', 'api.acme-shop.co.uk', 8443)).allowed).toEqual(['dns', 'http']);
+  test('a name the customer\'s organisation registers, over TLS: either method, the long period', () => {
+    expect(methodPolicy(origin('https', 'api.acme-shop.com'))).toEqual({ allowed: ['dns', 'http'], sharedPlatform: false });
+    expect(methodPolicy(origin('https', 'api.acme-shop.co.uk', 8443))).toEqual({ allowed: ['dns', 'http'], sharedPlatform: false });
   });
 
-  test('plain http: DNS only (anyone on the path could answer the well-known request)', () => {
-    const policy = methodPolicy(origin('http', 'api.acme-shop.com'));
-    expect(policy.allowed).toEqual(['dns']);
-    expect(policy.httpRefusal).toMatch(/TLS/);
+  test('plain http: no method at all', () => {
+    expect(refusal(() => methodPolicy(origin('http', 'api.acme-shop.com')))).toBe('plaintext_unsupported');
+    expect(refusal(() => methodPolicy(origin('http', 'acme.vercel.app', 443)))).toBe('plaintext_unsupported');
+    expect(refusal(() => assertSupportedScheme({ scheme: 'http' }))).toBe('plaintext_unsupported');
+    expect(() => assertSupportedScheme({ scheme: 'https' })).not.toThrow();
   });
 
-  test('a name under a shared platform: DNS only (the platform can hand the name to someone else)', () => {
-    for (const host of ['acme.github.io', 'acme-api.herokuapp.com', 'acme.vercel.app', 'acme.pages.dev', 'acme.workers.dev', 'acme.netlify.app', 'acme.azurewebsites.net',
+  test('a name under a shared platform: either method (DNS is not mandatory), and it is marked as shared', () => {
+    for (const host of ['acme.github.io', 'acme-api.herokuapp.com', 'acme.vercel.app', 'acme-git-main-team.vercel.app', 'acme.pages.dev', 'acme.workers.dev', 'acme.netlify.app', 'acme.azurewebsites.net',
       'abc123.execute-api.us-east-1.amazonaws.com', 'acme.ngrok-free.app', 'acme.trycloudflare.com', 'acme.fly.dev', 'acme.onrender.com', 'acme.web.app']) {
-      const policy = methodPolicy(origin('https', host));
-      expect(policy.allowed, host).toEqual(['dns']);
-      expect(policy.sharedPlatform, host).toBe(true);
-      expect(policy.httpRefusal, host).toMatch(/shared platform/);
+      expect(methodPolicy(origin('https', host)), host).toEqual({ allowed: ['dns', 'http'], sharedPlatform: true });
     }
+    // The operator's additions count the same.
+    expect(methodPolicy(origin('https', 'tenant.apps.bigcorp.com'), { sharedSuffixes: ['apps.bigcorp.com'] }).sharedPlatform).toBe(true);
+    expect(methodPolicy(origin('https', 'tenant.apps.bigcorp.com')).sharedPlatform).toBe(false);
+  });
+
+  test('the platform\'s own name is never a destination: it is a public suffix, not a host anyone controls as a whole', () => {
+    for (const url of ['https://vercel.app', 'https://herokuapp.com', 'https://github.io', 'https://pages.dev', 'https://ngrok-free.app']) expect(refusal(() => parseOrigin(url)), url).toBe('public_suffix');
+    expect(refusal(() => parseOrigin('https://apps.bigcorp.com', { sharedSuffixes: ['apps.bigcorp.com'] }))).toBe('public_suffix');
   });
 
   test('the challenge: a TXT record under the host, and a URL that does not contain what must be served', () => {

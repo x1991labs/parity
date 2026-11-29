@@ -22,6 +22,7 @@ import {
   keyId,
   openEnvelope,
   openSealed,
+  probePayload,
   seal,
   sha256Hex,
   signEnvelope,
@@ -44,8 +45,26 @@ const sealingPublic = keyBytes(V.keys.sealing.public, 'sealing public');
 
 describe('constants are the crate\'s', () => {
   test('signing contexts and protocol paths', () => {
-    expect(CONTEXT).toEqual(V.contexts);
-    expect(EXECUTOR_PATH).toEqual(V.paths);
+    // What the crate defines today is pinned against its own vectors, exactly.
+    const { probe, probe_result, ...crateContexts } = CONTEXT;
+    const { probeResults, ...cratePaths } = EXECUTOR_PATH;
+    expect(crateContexts).toEqual(V.contexts);
+    expect(cratePaths).toEqual(V.paths);
+    // What it does not define yet (the verification probe: infra/executor/ARCHITECTURE.md, "Deferred until
+    // acceptance round 1 concludes") is defined here first, and collides with nothing the crate signs.
+    expect({ probe, probe_result, probeResults }).toEqual({ probe: 'parity-executor/probe/v1\n', probe_result: 'parity-executor/probe-result/v1\n', probeResults: '/v1/executor/probe-results' });
+    expect(new Set(Object.values(CONTEXT)).size).toBe(6);
+    for (const context of Object.values(crateContexts)) expect([probe, probe_result]).not.toContain(context);
+  });
+
+  test('the probe payload: keys in declared order, no field for a credential, a URL or a path', () => {
+    const payload = probePayload({ version: 1, probe_id: 'prb_1', tenant_id: 'org_1', executor_id: 'exec-1', issued_at: 10, expires_at: 70, nonce: 'n'.repeat(32), origin: { scheme: 'https', host: 'a.vercel.app', port: 443 }, challenge_id: 'c'.repeat(32), expected_body_sha256: 'e'.repeat(64), timeout_ms: 5000, max_body_bytes: 1024 });
+    expect(fromUtf8(payload)).toBe(
+      `{"version":1,"probe_id":"prb_1","tenant_id":"org_1","executor_id":"exec-1","issued_at":10,"expires_at":70,"nonce":"${'n'.repeat(32)}","origin":{"scheme":"https","host":"a.vercel.app","port":443},"challenge_id":"${'c'.repeat(32)}","expected_body_sha256":"${'e'.repeat(64)}","timeout_ms":5000,"max_body_bytes":1024}`,
+    );
+    // Anything else put on the object does not reach the signed bytes.
+    const smuggled = probePayload({ ...JSON.parse(fromUtf8(payload)), sealed_credentials: 'x', path: '/admin', headers: { authorization: 'Bearer x' } } as never);
+    expect(fromUtf8(smuggled)).toBe(fromUtf8(payload));
   });
 });
 

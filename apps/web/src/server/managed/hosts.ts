@@ -7,15 +7,22 @@
  * Scope of a destination is EXACT: one scheme, one host name, one port. No
  * wildcards, no sub-domains, no parent domain, no address literals.
  *
+ * Only `https`. A plain-http origin is not a managed-execution destination at
+ * all (owner, 28 November 2026): there is no opt-in and no verification method
+ * for one.
+ *
  * The name rules are the executor's (`destination.rs::HostRules`) plus three
  * that only make sense before verification:
  *
  *   - the name must sit under a suffix on the Public Suffix List (a name that
  *     cannot exist in the public DNS cannot be a public API);
- *   - the name must not itself be a public suffix (`co.uk`, `github.io`);
+ *   - the name must not itself be a public suffix (`co.uk`, `vercel.app`);
  *   - a name under a PRIVATE-section suffix of that list (a platform that
  *     hands out sub-domains to its customers: `*.github.io`, `*.vercel.app`,
- *     `*.herokuapp.com`, tunnel services) can only be verified by DNS.
+ *     `*.herokuapp.com`, tunnel services) is a SHARED-PLATFORM name. It can be
+ *     verified, by either method, for its exact origin; what differs is how
+ *     long the verification lasts (hours, not days) and that it is never
+ *     renewed automatically. See verification.ts.
  *
  * The list is the snapshot bundled with the `tldts` package; an operator adds
  * to both lists by configuration.
@@ -43,6 +50,7 @@ export function originUrl(o: Origin): string {
 export type OriginRefusalCode =
   | 'malformed_url'
   | 'scheme'
+  | 'plaintext_unsupported'
   | 'userinfo'
   | 'not_an_origin'
   | 'address_literal'
@@ -156,7 +164,8 @@ export function parseOrigin(raw: string, policy: HostPolicy = {}): Origin {
   } catch {
     throw new OriginRefusal('malformed_url', 'That is not a valid URL.');
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new OriginRefusal('scheme', 'Only https origins can be verified (http only for a host that explicitly opts in).');
+  if (url.protocol === 'http:') throw new OriginRefusal('plaintext_unsupported', PLAINTEXT_REFUSAL);
+  if (url.protocol !== 'https:') throw new OriginRefusal('scheme', 'Only https origins can be verified.');
   const authority = raw.slice(raw.indexOf('://') + 3).split(/[/?#]/)[0] ?? '';
   if (url.username !== '' || url.password !== '' || authority.includes('@')) throw new OriginRefusal('userinfo', 'The URL carries credentials before the host. Remove them.');
   if ((url.pathname !== '/' && url.pathname !== '') || url.search !== '' || url.hash !== '' || /[?#]/.test(raw)) {
@@ -167,50 +176,49 @@ export function parseOrigin(raw: string, policy: HostPolicy = {}): Origin {
   if (host.startsWith('[') || parseAddress(host) !== null) throw new OriginRefusal('address_literal', 'An address cannot be verified; give the host name.');
   checkHostName(host, policy);
   nameFacts(host, policy);
-  const scheme: Scheme = url.protocol === 'https:' ? 'https' : 'http';
-  const port = url.port === '' ? (scheme === 'https' ? 443 : 80) : Number(url.port);
+  const scheme: Scheme = 'https';
+  const port = url.port === '' ? 443 : Number(url.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new OriginRefusal('malformed_url', 'The port is not valid.');
   return { scheme, host, port };
 }
 
+export const PLAINTEXT_REFUSAL =
+  'Plain http destinations are not supported in managed execution: requests and credentials would travel unencrypted, and anyone on the network path could answer for the host. Use an https origin.';
+
+/** Throws for an origin whose scheme managed execution does not serve. Stored rows are checked too, not only input. */
+export function assertSupportedScheme(origin: Pick<Origin, 'scheme'>): void {
+  if (origin.scheme !== 'https') throw new OriginRefusal('plaintext_unsupported', PLAINTEXT_REFUSAL);
+}
+
 export interface MethodPolicy {
-  /** Methods that can verify this origin. Never empty: DNS always can. */
+  /** Methods that can verify this origin. */
   allowed: VerificationMethod[];
-  /** Why the HTTP method is not offered, when it is not. */
-  httpRefusal: string | null;
+  /**
+   * The name is under a shared-platform suffix: its verification lasts hours,
+   * covers nothing but this exact origin, and is renewed only by a person.
+   */
   sharedPlatform: boolean;
 }
 
 /**
- * Which methods may verify an origin.
+ * Which methods may verify an origin, and which kind of name it is.
  *
- * The well-known HTTP token proves that whoever answers on that origin today
- * cooperates. That is enough for a name whose DNS the customer's organisation
- * controls, over TLS. It is NOT accepted where a third party could be the one
- * answering:
+ * Both methods are accepted for every https origin, shared-platform names
+ * included (owner, 28 November 2026: DNS must not be mandatory for a preview
+ * deployment, where the customer cannot publish a record under the platform's
+ * name). What a shared-platform name changes is not the method but the
+ * AUTHORISATION: the platform can hand the same name to someone else after it
+ * is released, and a tunnel name fronts whatever machine runs the tunnel
+ * today, so the proof is trusted for hours and never extended without a new,
+ * explicit check.
  *
- *   - plain `http`: anyone on the network path can answer;
- *   - a name under a shared-platform suffix: names are handed out first come,
- *     first served, and re-issued to someone else after they are released, and
- *     tunnel names front whatever machine runs the tunnel today.
- *
- * Those need the DNS record. On most shared platforms a customer cannot
- * publish one, which means such a name cannot be a managed destination until
- * the customer puts a domain of their own in front of it. That is deliberate.
+ * The well-known HTTP token is fetched by the executor, never by this
+ * application (probes.ts).
  */
 export function methodPolicy(origin: Origin, policy: HostPolicy = {}): MethodPolicy {
+  assertSupportedScheme(origin);
   const facts = nameFacts(origin.host, policy);
-  if (origin.scheme !== 'https') {
-    return { allowed: ['dns'], httpRefusal: 'The well-known HTTP token is only accepted over TLS. An http origin needs the DNS record.', sharedPlatform: facts.sharedPlatform };
-  }
-  if (facts.sharedPlatform) {
-    return {
-      allowed: ['dns'],
-      httpRefusal: `\`${origin.host}\` is a name under a shared platform (\`${facts.publicSuffix}\`), which can hand the same name to someone else. It needs the DNS record; use a domain of your own.`,
-      sharedPlatform: true,
-    };
-  }
-  return { allowed: ['dns', 'http'], httpRefusal: null, sharedPlatform: false };
+  return { allowed: ['dns', 'http'], sharedPlatform: facts.sharedPlatform };
 }
 
 export const CHALLENGE_DNS_LABEL = '_parity-challenge';
