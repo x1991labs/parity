@@ -1,0 +1,44 @@
+{
+ "id": "F33",
+ "title": "Values settled inside lists of two or more, and numeric created pairs, are not tallied: the scenario is `observed`, the rule or pair shows applied 0 and removal is advised",
+ "severity": "high",
+ "criterion": "ENGINE_QUALITY section 1 (four classes per value and scenario); owner item 7",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds as stated; three of the four scripts demonstrate it, and the fourth (cli-usability/17) shows a different cause of the same warning.\n\nWhat is true at HEAD (71fb304; no change under crates/ since 781b38c; binary built 00:28, no source newer):\n\n1. In the default ordered list mode, a value that differs and is settled inside a list of two or more elements is never tallied when every element pair ends equal. This applies to every settling mechanism: an approved clock rule, `normalize: [clock]`, `normalize: [secrets]`, the environment's own address, a created string pair, and a derived identity pair. The scenario is `unchanged` with equivalence `observed`, `step.normalized` is absent, and `rules[].applied` and `identity.mappings[].applied` are 0. The run warns \"approved rule X decided nothing in this run ... (`parity rules remove X`)\". Following that advice returns the scenario to `inconclusive:rule_needed`.\n2. The same rule on one object, on a list of one, or on a list compared as `arrays: unordered` is tallied (`approved`, applied 1 or 2).\n3. The count depends on an unrelated difference. The same list of two with one renamed sibling gives `changed` and applied 2.\n4. Two further paths lose the count and were reproduced. Lists of different length (LCS-matched pairs) give `element_added` with applied 0 and the removal warning. A reordered list (pairs matched by `is_permutation`, a site the claim's fix direction does not name) gives `order_changed` with applied 0 and the removal warning.\n5. A numeric created pair (17 / 42) is never tallied, even on a single object: `observed`, where the string pair is `verified`. The mixed-type return at diff.rs:811-813 was traced, not reproduced.\n6. Consequences the claim does not state, all reproduced:\n   - The warning \"the candidate's answers contain the baseline's address\" is given for one object and lost for a list of two.\n   - The terminal and markdown reports say \"2 resources paired ..., 0 of them applied\" for pairs that decided two scenarios, and the markdown table of pairs is omitted.\n   - When every scenario is `observed`, no equivalence line is printed at all.\n7. No verdict, exit code or reason code is altered. Faults at the rule's own location inside the list (18 minutes apart, null, type change) and beside it are still reported as changes. This is misattribution plus unsound advice, not concealment.\n8. cli-usability/17 does not exercise this mechanism. Its \"decided nothing\" warnings are for rules at `$.created_at` on single objects whose two clocks coincided in that run (diff.rs:718 counts only when b != c). The proposed fix does not address that second cause.\n9. The mechanism predates round 2: it is in engine-freeze-1 (95de69f, diff.rs:1192-1204).",
+ "mechanism": "diff.rs:1221-1233: equal-length lists are compared in probe mode, which never tallies, and the function returns when all are equal; the LCS path skips matched pairs (:1273-1316); `scalars_paired` returns before any tally (:811-813, :853-855; strings counted at :756-758). The class comes from tallies only (runner.rs:1416-1430).",
+ "rig_exposure": "No criterion; the per-application `equivalence` and `rules_in_force[].applied` figures will be wrong.",
+ "fix_direction": "After the probe finds all pairs equal, walk them in counting mode (as `array_unordered` does at diff.rs:1378-1382), also for LCS matches; tally numeric pairs. Test: same class and positive count on an object, a list of one and a list of three.",
+ "lenses": [
+  "h1-rules",
+  "h1-default",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "08-settled-values-not-attributed.mjs",
+   "origin": "h1-rules/08-settled-values-not-attributed.mjs"
+  },
+  {
+   "path": "06-differing-values-reported-as-observed.mjs",
+   "origin": "h1-default/06-differing-values-reported-as-observed.mjs"
+  },
+  {
+   "path": "06-rule-inside-list-not-counted.mjs",
+   "origin": "cli-usability/06-rule-inside-list-not-counted.mjs"
+  },
+  {
+   "path": "../F31-rule-promised-none-proposed/17-accept-everything-three-times.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 14,
+    "of": "comparisons of the bundled example at most, until everything proposed has been accepted three times",
+    "chance": "which rules are proposed in which run depends on real clocks; the facts the exit code asserts did not vary"
+   },
+   "note": "Its exit code asserts F31 (no rule is ever offered for `$.api_key`). It shows another cause of the same removal warning; for this finding only its printed rows count.",
+   "origin": "cli-usability/17-accept-everything-three-times.mjs"
+  }
+ ]
+}

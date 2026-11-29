@@ -1,0 +1,29 @@
+{
+ "id": "F16",
+ "title": "The same web page (200 text/html) from both environments passes for every non-OpenAPI source",
+ "severity": "high",
+ "claimed_severity": "blocker",
+ "criterion": "H2 in substance; RULES 'never a pass'",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds, with four qualifications. When both environments answer with the same request-invariant web page (2xx, text/html), every scenario whose step carries no JSON-schema promise is reported `unchanged`, `matched: success`, `equivalence: observed`; a run made only of such scenarios prints the green headline \"No behavioural changes across N scenarios\" and exits 0.\n\nAffected:\n- Every step from a HAR recording, cURL commands, a Postman collection, a request file and a workflow.\n- OpenAPI operations whose success response declares no JSON schema: no content at all, or `application/json: {}` without `schema`. `promises_json` means \"declares a JSON schema\", not \"declares JSON\".\n- All non-first steps of generated OpenAPI scenarios.\n- With the bundled Shop description: 43 of 83 unchanged on success, 40 inconclusive (`extraction_failed`), exit 0.\n\nOnly an OpenAPI operation with a JSON schema gets `inconclusive: not_the_operation` (exit 4 when nothing else matched).\n\nThe HAR importer reads the recorded mimeType (used only to select API calls) and status (stored in `Imported.status`, never read again) and writes neither.\n\nQualifications:\n1. \"No warning\" is true only when no `auth` is configured and the scenarios are reads. With `auth` configured the run still exits 0 but carries \"whether the credentials work was not established\"; nothing mentions a page.\n2. A page that differs per request (a CSRF token or nonce, as many real sign-in pages have) is `inconclusive: nondeterministic`, exit 4. The pass needs a static page: an SPA index, a landing page, a static sign-in page.\n3. Both sides answering 302 to /login also pass as `matched: success`. This is the same class, wider than claimed, and the proposed fix does not cover it.\n4. H2 as written and as scripted is not breached: with only the candidate replaced by the page the result is `changed`, exit 1. The RULES line \"a run that compared nothing is never a pass\" is not literally triggered, because two pages were compared.\n\nThis is the residual of the \"Fabricated success (Vikunja)\" of EVALUATION.md and ledger E-014, for the steps E-015 did not cover. It was already in engine-freeze-1 and is not round 2 code.",
+ "mechanism": "`promises_json` gates the page check (runner.rs:2490) and is false for workflows and request files (scenario.rs:560, :672), Postman (sources/postman.rs:163) and HAR/cURL (sources/mod.rs:292-310). import.rs:231-236, :246, :261-265, :282 read the recorded mimeType/status; `request_yaml` (:683-712) writes neither. Parity sends `Accept: application/json` (runner.rs:1949). Not round 2 code.",
+ "rig_exposure": "No: the rig replaces only the candidate. A wrong URL on both sides is a common first-run mistake.",
+ "fix_direction": "Make the promise source-independent: a 2xx text/html page from both sides for a step that asked for JSON and declared no page is not the API, never success; exit 4 when nothing else matched; a run-level guard when every step got the same page. Keep the recorded status and content type at import. Tests: one per source.",
+ "lenses": [
+  "h2-fabricated",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "03-sign-in-page-imported-sources.mjs",
+   "origin": "h2-fabricated/03-sign-in-page-imported-sources.mjs"
+  },
+  {
+   "path": "09-html-on-both-sides-passes.mjs",
+   "origin": "cli-usability/09-html-on-both-sides-passes.mjs"
+  }
+ ]
+}

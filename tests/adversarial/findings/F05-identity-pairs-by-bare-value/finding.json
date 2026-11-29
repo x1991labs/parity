@@ -1,0 +1,42 @@
+{
+ "id": "F05",
+ "title": "Identity pairs are stored and applied by bare value, with no resource scope: requests are redirected and unrelated values are judged equal",
+ "severity": "blocker",
+ "criterion": "H1 after rules and in default (via derived pairs); H3; S1/S2; owner item 4",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed on the engine sources of 781b38c (HEAD 71fb304 changes documents only; no engine source is newer than target/debug/parity).\n\nEvery identity pair, whatever its evidence (accepted or declared natural key, `identity.map`, variable, derived), is stored under its bare value (`n:17`, `s:...`) with no resource, and is looked up that way in five places, one more than the claim lists:\n\n1. Request resolution (new in round 2 item 4, 7e6d6e9). Every whole path segment at any position, and every query value written as a string under `query:` (which is how `parity import` writes them), of every step, any method, hand-written or generated. Not touched: a query value written as a YAML number, a query inside the path, part of a segment, headers, bodies.\n2. Scalar judgement in the diff (predates round 2: 923fe0f, already in engine-freeze-0 and -1). Numbers under any identifier-named member; strings under any member and piece by piece inside longer strings.\n3. List alignment through `counterpart()` (diff.rs:1077-1139). Not in the claim. After a users key is accepted, an identical `GET /boards` list is aligned board 1 against board 2.\n4. The item-read binding (`existing`, `existing_items`, item 6).\n5. The `only_*`, `blocked_*`, `generated_*` and `common_numbers` sets.\n\nObserved, after accepting the one key the engine itself proposed for users and nothing else:\n- `/users/17` correctly becomes `/users/23`.\n- `GET /boards/17`, `?limit=17`, `PUT /boards/17`, `DELETE /boards/2` and `POST /boards/17/cards` reach the candidate as 23, 23, 23, 3 and 23.\n- 11 of 19 generated requests differ between the sides.\n- A fault in the candidate's board 17 is `unchanged (verified)` with exit 0 when the board it was redirected to looks alike; when it does not, it is a false change that masks the fault.\n- `board_id` 1 against 2 is `unchanged (verified)`.\n- The item-6 binding asks the baseline for board 1 and the candidate for board 2.\n\nThe same happens under a stated `identity.map`.\n\nThree qualifications to the claim:\n- The harm needs the pair's value to recur as another resource's identifier or as an unrelated value. That is near-certain for integer identifiers that differ between installations and practically impossible for UUID-like ones.\n- The default-configuration case first needs a wrong derived pair, which is a separate defect; F05 only spreads it to `actor`, a sentence in `note` and a hand-written request.\n- The credential case needs a credential whose value is itself a paired identifier. Credentials configured on the environment are not touched.\n\nThe report does show `written` and `resolved` for a rewritten request, but `written` omits the query.",
+ "mechanism": "identity.rs:236-242 `key_of`, :885-921 forward/backward keyed by `s:`/`n:` value (confirmed). `resolve` (:670-696) is called for every path segment and string query value of every step (runner.rs:1855-1898, :1915-1917), mutating and generated included. `judge`/`whole`/`judge_text` (:486-516, :563-618, piecewise :626-664; diff.rs:790) equate by value. `existing_items` (:1437-1446, :1473-1477) uses the same lookup. Derived pairs qualify like declared ones. Predates round 2; item 6 copied the lookup.",
+ "rig_exposure": "With-rules blocks, if an application has short numeric or word identifiers that differ per installation, a key is accepted, and another scenario names another resource by that value: H1 when the redirected answer looks alike or a +1/swap fault equals a recorded pair; otherwise S2 and masked faults. H3 as scripted does not see it (the mapping itself is correct).",
+ "fix_direction": "Key the maps by (resource, value); resolve only a parameter structurally tied to that resource; judge only that resource's identifier and references to it; rewrite only from declared or accepted correspondence, never inferred pairs; skip credential-named parameters. Tests: `/boards/17` reaches the candidate as written and its fault is changed before and after the key; `/users/17` still resolves; unrelated member and sentence still reported.",
+ "lenses": [
+  "h3-identity",
+  "r4-r6-requests",
+  "h1-default",
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "01-cross-kind-rewrite.mjs",
+   "origin": "h3-identity/01-cross-kind-rewrite.mjs"
+  },
+  {
+   "path": "02-accepted-key-conceals-fault-on-other-resource.mjs",
+   "origin": "h3-identity/02-accepted-key-conceals-fault-on-other-resource.mjs"
+  },
+  {
+   "path": "08-pair-of-one-resource-applied-to-another-item-read.mjs",
+   "origin": "r4-r6-requests/08-pair-of-one-resource-applied-to-another-item-read.mjs"
+  },
+  {
+   "path": "02-derived-pair-spreads.mjs",
+   "origin": "h1-default/02-derived-pair-spreads.mjs"
+  },
+  {
+   "path": "11-resolved-prints-and-rewrites-a-query-credential.mjs",
+   "origin": "h5-secrets/11-resolved-prints-and-rewrites-a-query-credential.mjs"
+  }
+ ]
+}

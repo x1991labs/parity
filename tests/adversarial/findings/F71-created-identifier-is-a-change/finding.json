@@ -1,0 +1,22 @@
+{
+ "id": "F71",
+ "title": "A created identifier in the answer to a stand-alone POST from a requests file, cURL, HAR or Postman is a behavioural change with no proposal",
+ "severity": "medium",
+ "criterion": "S1; D1",
+ "area": "identity",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`POST /orders` imported from calls.sh against identical code is `changed` at `$.id`, exit 1, 0 proposals; generated from OpenAPI it is `unchanged (verified)`.",
+ "mechanism": "Pairing needs an `extract` (runner.rs:2513-2522); generated steps get one (openapi.rs:868, :903, :1150); manual and imported requests have none (scenario.rs:664, postman.rs:158, import.rs:737-779).",
+ "rig_exposure": "Possibly S1 on a target onboarded with calls.sh that creates a resource.",
+ "fix_direction": "Correlate identifier-named members of a creating answer for every source; this pulls against F01, so apply F01's constraints first.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "11-created-identifier-is-a-change.mjs",
+   "origin": "cli-usability/11-created-identifier-is-a-change.mjs"
+  }
+ ]
+}

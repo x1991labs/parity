@@ -1,0 +1,29 @@
+{
+ "id": "F24",
+ "title": "Every clock rule's semantics read 'a valid RFC 3339 timestamp', also on epoch numbers and the other formats item 2 made eligible",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "Owner item 1 (invariants that remain enforced); D4",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Every `clock` proposal and every accepted clock rule prints the fixed sentence \"Both sides must have a valid RFC 3339 timestamp here, no more than N seconds apart. Anything else is still a difference.\" It appears in `report.json` `suggestions[].semantics`, in `parity rules show` (before and after acceptance), and as the only descriptive line `parity rules accept` prints.\n\nThe values are not RFC 3339 in four of the five format classes the engine recognises: zone-less date-time, RFC 2822, epoch seconds and epoch milliseconds (as numbers, and epoch digits in a string).\n\nWhat is actually enforced is: both values are scalars of the same JSON type, both are readable as a time in the same one of the five classes, and they are at most N seconds apart.\n\nTwo corrections to the claim:\n- **The sentence is also loose for RFC 3339.** The rule is not tied to the class it was proposed for. A rule accepted on RFC 3339 strings settles two epoch numbers 3 s apart, and a rule accepted on epoch numbers settles two RFC 3339 strings. So \"wrong for four of five\" is right about the observed values, but as a statement of the invariant the sentence overstates in all five.\n- **Severity is medium, not high.** It is a false statement of the invariant the owner requires each rule to state. No verdict changes and no candidate-only fault is concealed by it: with the rule in force, a candidate that alone changes class, exceeds the allowance, changes JSON type or becomes null is still reported as changed. The neighbouring \"sets aside\" line (\"Two timestamps in the same format ... no more than 60 seconds apart\") is correct.\n\nThe same fixed RFC 3339 wording is on `recorded_time` (`rules.rs:64`, experimental kind). No round 2 criterion measures any of this.\n\nThe repository HEAD is 71fb304, not 781b38c; the difference is records only and no engine source is newer than the binary.",
+ "mechanism": "`RuleKind::Clock.semantics` is fixed text (rules.rs:60-64), unchanged by item 2.",
+ "rig_exposure": "No.",
+ "fix_direction": "Derive the sentence from the format class observed. Test per format.",
+ "lenses": [
+  "h1-rules",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "../F23-clock-evidence-claims-replay/09-proposal-statements-false.mjs",
+   "origin": "h1-rules/09-proposal-statements-false.mjs"
+  },
+  {
+   "path": "../F23-clock-evidence-claims-replay/18-rule-evidence-and-semantics-misstated.mjs",
+   "origin": "cli-usability/18-rule-evidence-and-semantics-misstated.mjs"
+  }
+ ]
+}

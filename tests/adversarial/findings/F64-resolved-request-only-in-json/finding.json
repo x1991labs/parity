@@ -1,0 +1,34 @@
+{
+ "id": "F64",
+ "title": "The original and resolved request are shown only in the JSON report, and `written` omits the query",
+ "severity": "medium",
+ "criterion": "Owner item 4",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Terminal (also `-v`), Markdown, JUnit and the HTML viewer show the baseline's address for a step the candidate was sent another; for a query rewrite `written` is the bare path, so the original value appears nowhere as a request.",
+ "mechanism": "`written`/`resolved` exist on the candidate's record only (report.rs:103-109); ui.rs:203-207 and report.html:136-137 print one request per step; render.rs references neither; `written` is built from the path (runner.rs:2009-2013).",
+ "rig_exposure": "No.",
+ "fix_direction": "Render both in every renderer; build `written` from path and query, redacted like `url`.",
+ "lenses": [
+  "h3-identity",
+  "cli-usability",
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "../F37-resolved-request-raw-values/09-report-surfaces-for-a-rewritten-request.mjs",
+   "origin": "h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
+  },
+  {
+   "path": "16-resolved-request-shown-only-in-json.mjs",
+   "origin": "cli-usability/16-resolved-request-shown-only-in-json.mjs"
+  },
+  {
+   "path": "../F05-identity-pairs-by-bare-value/11-resolved-prints-and-rewrites-a-query-credential.mjs",
+   "decides": false,
+   "note": "Its exit code asserts that the credential was rewritten (F05) and printed by `resolved` (F37). That `written` lacks the query is printed and decides nothing.",
+   "origin": "h5-secrets/11-resolved-prints-and-rewrites-a-query-credential.mjs"
+  }
+ ]
+}

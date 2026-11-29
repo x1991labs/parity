@@ -1,0 +1,24 @@
+{
+ "id": "F03",
+ "title": "An accepted `clock` rule on an epoch number hides value + 1 (the rig's value_change) at its location and at a neighbouring time",
+ "severity": "high",
+ "claimed_severity": "blocker",
+ "criterion": "H1 after rules; owner item 1",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "With a proposed `clock` rule accepted (allowance 60 s) on a JSON number read as seconds or milliseconds since 1970 under a time-named member, a candidate value + 1 at that location ends the scenario `unchanged`, equivalence `approved`, exit 0. In a list of two or more elements it ends `unchanged`, equivalence `observed`, with the rule reported `applied: 0`.\n\nThis is the rule's allowance working as written, not a coding error:\n- The boundary is exact: 60 s apart is unchanged, 61 s apart is changed.\n- It is not specific to numbers. An RFC 3339 string or an epoch digit string moved by one second is equally `unchanged (approved)`.\n- Only on numbers can the rig produce it, because its `value_change` is + 1 there. On strings it appends \"x\", which breaks the format and is detected.\n- Without an accepted rule nothing is concealed: + 1 is `inconclusive: rule_needed`.\n\nThrough the rig's own proxy:\n- A drawn `value_change` on any clock-ruled numeric time leaf is CONCEALED (seconds, milliseconds, object, first element of a list).\n- The plants at the rule's location (null, type change, drop) are detected.\n- The plant beside the rule is concealed only when the first non-UUID scalar sibling in key order is itself a clock-ruled numeric time. That holds for `{id: UUID, created_at, updated_at}` and for alphabetical `{created_at, id, name, updated_at}` at the `updated_at` rule. With an integer or non-UUID id first, the plant lands on the id and is detected.\n\nThe exposure claim needs correcting. The saved round 1 reports contain no difference with an integer epoch on both sides, in any of the five applications. \"Grocy/CTFd shape\" is therefore not supported:\n- CTFd's epoch-like values are digit strings under `$.data[*].value`, a name the engine does not read as a time.\n- Grocy's are `YYYY-MM-DD HH:MM:SS` strings, where the rig's fault is detected.\n\nRound 2 is exposed only if a fresh application returns integer times under a time-named member that differ by 1 to 60 s between the copies.",
+ "mechanism": "Item 2 lets `moment()` read an integer under a time-named member (diff.rs:1500-1519); an approved clock rule settles any two such numbers within `seconds` (diff.rs:712, :1555-1558). The rig's numeric value_change is +1 (harness.mjs:108, :167). tests/rules.rs:227-292 demonstrates `clock` only with a three-day shift on a string.",
+ "rig_exposure": "Yes, where integer times differ by under a minute between copies (Grocy/CTFd shape): with_rules.faults value_change draws and with_rules.planted (sibling plant in `{id, created_at, updated_at}`), both summed into H1.",
+ "fix_direction": "Do not settle numbers by `clock`: keep them unsettled, or switch `clock` off as the owner's condition provides. Test: every proposable kind and format, object and list, each rig fault at the location and each sibling; none unchanged.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "01-clock-epoch-plus-one.mjs",
+   "origin": "h1-rules/01-clock-epoch-plus-one.mjs"
+  }
+ ]
+}

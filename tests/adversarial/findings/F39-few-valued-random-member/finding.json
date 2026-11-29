@@ -1,0 +1,28 @@
+{
+ "id": "F39",
+ "title": "A member that takes one of a few values at random is unchanged, changed or varying depending on the sample",
+ "severity": "high",
+ "criterion": "H4 and S1",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed. A read-only scenario whose answer carries a member drawn at random per request from a few values, identically on both sides, ends as unchanged, changed or inconclusive:nondeterministic depending on the sample.\n\nMeasured with the default configuration, 30 runs of 20 scenarios (600 scenario runs each):\n\n| Member | unchanged | changed | inconclusive:nondeterministic | Scenarios with both unchanged and changed |\n|---|---|---|---|---|\n| Two equal values (my script) | 25.0% | 7.0% | 68.0% | 17 of 20 |\n| Two equal values (reviewer's script) | 25.2% | 6.8% | 68.0% | 18 of 20 |\n| Four equal values | 6.0% | 1.2% | 92.8% | 5 of 20 |\n| Two values, 90/10 skew (not in the claim) | 71.0% | 4.8% | 24.2% | 19 of 20 |\n\nThe code path predicts 25.00% / 6.64% / 68.36% for two values and 6.25% / 1.19% / 92.56% for four, so the claimed figures (26.0 / 6.2 / 67.8; 1.3%) are right within sampling error.\n\nThree corrections to the claim:\n\n1. **The mechanism omits the extra baseline samples.** After the candidate's replay differs, the baseline is asked up to four more times (`EXTRA_BASELINE_SAMPLES`, runner.rs:2902-2921). For a fair two-valued member the explicit \"That is a change in itself\" note is therefore on only about 1 in 17 changed results (2 of 42 measured). The dominant false change (6.25 of the 6.64 points) is the branch where three baseline answers agree and the candidate's single replay agrees with its first; that branch carries no note.\n2. **A skewed member is worse than the claim says.** At 90/10, 24 of 29 changed results carried the explicit blame on the candidate, and more baseline samples alone cannot fix it.\n3. **It is a documented limit, not an unknown one.** docs/comparison-rules.md:232 says a 50% endpoint \"was still reported as changed in about 7% of runs\", and RESEARCH_LEDGER.md E-009 records it. No changed result carried a proposal (0 in 600).\n\n\"Pre-existing\" is correct: the sampling code is present at engine-freeze-0 and unchanged since engine-freeze-1.\n\nNot by-design. No binding text authorises it. ENGINE_QUALITY.md §7.5 says \"A scenario that is unchanged in some runs and changed in others fails H4 whatever the cause\"; §2 says varying responses \"are inconclusive unless a rule covers them\".\n\nRepository HEAD is 71fb304, not 781b38c; the difference is five markdown files and nothing under crates/, so the binary is current.",
+ "mechanism": "A matching read is replayed once (runner.rs:2835-2873); a differing read gets at most two baseline replays when neither varies (:2761, :2805-2829); one candidate replay adds 'That is a change in itself' (:1354-1358, :2880-2921).",
+ "rig_exposure": "Yes if a reached route carries such a member: H4 in both blocks, S1/S2. None met in round 1.",
+ "fix_direction": "Several paused samples per side; a change only when the candidate's values are disjoint from the baseline's.",
+ "lenses": [
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "09-few-valued-random.mjs",
+   "statistical": {
+    "trials": 30,
+    "of": "identical comparisons of 20 scenarios against servers that draw one of 2 values at random per request",
+    "chance": "which values the two environments and the replays draw"
+   },
+   "origin": "h4-stability/09-few-valued-random.mjs"
+  }
+ ]
+}

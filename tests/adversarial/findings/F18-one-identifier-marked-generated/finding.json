@@ -1,0 +1,35 @@
+{
+ "id": "F18",
+ "title": "One differing identifier-named string seen in one request is marked 'generated' for the whole run by bare value",
+ "severity": "high",
+ "criterion": "S3; owner item 4",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The defect is real; several details of the claim need correcting.\n\nWhat holds (default configuration, and also with `identity.environments: shared` stated by the user): when a resource has the same primary identifier on both sides, and one of its other members named as an identifier (`owner_id`, `team_id`, `uuid`, `*Id`) holds a different non-empty string on the candidate in the answer to one discovery read, both strings go into the run-wide `generated_b`/`generated_c` sets, keyed by bare value. Three consequences, each reproduced:\n\n1. The differing value is `inconclusive:identity_unresolved` instead of `changed`. This happens for the rig's swap_reference, fresh_identifier and value_change, on list routes and item routes, even when every other item of the list is equal. Exit code is 0 when any other scenario was compared, and 4 when none was (script 07 exits 4).\n2. Every other scenario with a path segment equal to the baseline value is not sent to either side in the comparison. The reason given is that the baseline \"generated [it] for itself\", in a report that itself says `environments: shared`.\n3. Any other difference whose baseline string equals that value is also inconclusive, whatever its member is called (`default_layer`, `default_owner`).\n\nLimits the claim did not state:\n- It does not happen when the value is itself the string identifier of a resource in a list that discovery read; then it is reported as changed.\n- It applies only to strings, only to identifier-named members other than the primary one, and only on routes among the discovery reads (60 by default).\n- A query written inside the path is not withheld, and the withheld address is still requested during discovery and preflight.\n\nCorrections to the claim:\n- **Attribution:** the insertion into the sets is new in item 3 (7bfbc5a). Withholding requests on it arrived with item 4 (7e6d6e9).\n- **Sweep figure:** \"16 of 196\" was not reproduced. The same script gave 26 of 327 distinct faults (22 of 272 with LEAVES=6), all `identity_unresolved`, none concealed. The rate is about the same, 8%.\n- **Exposure:** \"two thirds of identity-aimed draws\" is an upper bound, not a measurement. The round 2 applications are not in the repository.\n- **Partly intended:** a further identifier that differs on every item of a list (the `stock_id` case) being unsettled after one sighting is what R3 asked for, and a unit test asserts it. Nothing authorises applying that to one differing item among equal ones, run-wide, by bare value, or withholding requests on it.\n\nAdjacent, not F18: the same wrong reference seen consistently on two routes takes the other branch and becomes a `derived` pair, reported unchanged.",
+ "mechanism": "identity.rs:1357-1361 (confirmed): a pair seen once or inconsistently goes into `generated_b`/`generated_c`, global and by value; `judge_text` returns Unresolved (:596-599, :619-624; diff.rs:790/:800); `resolve` returns Unresolved (:677-679); abort at runner.rs:2319-2345.",
+ "rig_exposure": "Yes, S3 default block: two thirds of identity-aimed draws plus value_change on such leaves. Not H1.",
+ "fix_direction": "One sighting establishes nothing: no run-wide sets from it. Leave the difference to the ordinary judgement, or scope 'unsettled' to the operation and path; do not withhold requests on it. Test: three rig faults on one route of a shared API are changed and nothing else is withheld.",
+ "lenses": [
+  "h1-default",
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "05-reference-fault-becomes-inconclusive.mjs",
+   "origin": "h1-default/05-reference-fault-becomes-inconclusive.mjs"
+  },
+  {
+   "path": "07-one-differing-reference-poisons-the-generated-set.mjs",
+   "origin": "h3-identity/07-one-differing-reference-poisons-the-generated-set.mjs"
+  }
+ ],
+ "explorations": [
+  {
+   "path": "sweep-shared.mjs",
+   "note": "The rig's identity faults over a synthetic API whose two environments are identical copies. LEAVES and EXTRA_CONFIG in the environment. No verdict.",
+   "origin": "h1-default/sweep-shared.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F85",
+ "title": "The candidate's identifier is spliced into the address unescaped and rendered as a template",
+ "severity": "low",
+ "criterion": "Owner item 4",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Counterparts containing `?`, `#`, `/` or `{{region}}` change the request's shape or are evaluated; two false changes.",
+ "mechanism": "`settle` returns raw text (runner.rs:1863), joined at :1879-1883, then `render_text` (:1919).",
+ "rig_exposure": "Unlikely.",
+ "fix_direction": "Resolve after rendering or insert through the encoder.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "12-counterpart-spliced-into-the-address-unescaped.mjs",
+   "origin": "h3-identity/12-counterpart-spliced-into-the-address-unescaped.mjs"
+  }
+ ]
+}

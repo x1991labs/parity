@@ -1,0 +1,54 @@
+{
+ "id": "F02",
+ "title": "A request-time stamp decides the outcome by whether the two requests fell in the same clock tick: unchanged <-> inconclusive:rule_needed (or <-> changed)",
+ "severity": "blocker",
+ "criterion": "H4; S1/S2 for the changed variant",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed at HEAD (71fb304; engine code identical to 781b38c; debug and release binaries behave the same). With nothing changed between runs, a scenario whose compared answer carries a time each environment stamps from its own clock gets a different `outcome:reason_code` depending only on whether the two readings fell in the same tick:\n\n- Recognised times (RFC 3339 at ms or s, `YYYY-MM-DD HH:MM:SS`, epoch seconds under `created`, epoch ms under `createdAt`): equal gives `unchanged`; one tick apart gives `inconclusive:rule_needed` with a clock proposal. This holds for writes and for reads.\n- Epoch numbers under a name the engine does not read as a time (`created_on`, `iat`): equal gives `unchanged` (exit 0); one tick apart gives `changed` (exit 1) with no proposal, so nothing can be accepted.\n- The proposal set varies from run to run for the same reason.\n\nOn the bundled Shop API after `parity init`, by the rig's own H4 rule over 20 runs per block, I measured:\n\n| Binary | Default block | After the accept passes |\n|---|---|---|\n| debug | 2 of 83 unstable | 5 of 83 unstable (1 rule accepted, for another operation) |\n| release | 3 of 83 unstable | 4 of 83 unstable (the accept pass saw no proposal, 0 rules accepted) |\n\nThe counts are timing-dependent; the claim's 6, 2, 3-4 and 8 are of the same kind.\n\nCorrections to the claim:\n1. **Item 2 did not widen the instability.** At engine-freeze-1 (95de69f) the same flip existed for RFC 3339, and for the other formats it was `unchanged` <-> `changed`. Item 2 turned that into `unchanged` <-> `rule_needed` for the formats and names it recognises. The instability is pre-existing in every format.\n2. **\"Never replayed\" is the default, not absolute.** `execution.replay_mutating` switches the replay on; the rig runs the default.\n3. **Accepting does close it for one operation and path** once that proposal has been seen: the outcome is then a stable `unchanged`, with the equivalence class alternating observed/approved. It does not close it in practice because a proposal exists only in a run where the tick fell between, and because each step label is its own scope.\n4. **Round 1's \"0 in 200 runs\" was measured on read-only comparisons only.** All five completed applications were compared read-only; the one compared with writes (Unleash) produced no result. Round 1 never measured this on writes.\n5. **The read variant is three-way and rare under natural timing.** With whole-second stamps I saw `unchanged`, `inconclusive:nondeterministic` and `inconclusive:rule_needed`: 4 of 20 scenarios unstable in 100 runs, 0 in a first sample of 30.\n\nNot verified: the label \"F21\". I verified the behaviour it refers to.",
+ "mechanism": "The two requests of a step are sent once and compared once (runner.rs:2348-2351); diff.rs:773-780 (strings) and :862-868 (numbers, item 2) unsettle when a tick intervenes; runner.rs:1380-1388 gives rule_needed. Mutating scenarios are never replayed (runner.rs:1241-1242); a matching read gets one immediate replay (:2835-2873). Item 2 widened it to second-resolution formats and epoch numbers. Accepting does not close it: the read-back step has another rule scope (F21) and a proposal absent during the accept passes is never accepted. Pre-existing for RFC 3339.",
+ "rig_exposure": "Yes, H4 in both blocks (acceptance.mjs:147-156 exempts only alternation with inconclusive:nondeterministic), wherever a compared answer carries a request-time stamp, most of all create answers on the application with writes. Round 1 measured 0 in 200 runs.",
+ "fix_direction": "Classify the location by what it holds, from evidence present in every run (distance from the response's own Date header), identically whether the samples coincide; take the baseline's second sample at least a clock second later; make one acceptance cover the read-back step. Test: controllable clock, tick before/between/after, reads and writes, each format: identical outcome and proposal set.",
+ "lenses": [
+  "h4-stability",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "02-shop-api-after-init.mjs",
+   "statistical": {
+    "trials": 30,
+    "of": "identical comparisons of the bundled example per block, in two blocks (default configuration; after accepting what is proposed); both servers restarted before each",
+    "chance": "whether the two requests of a step straddle a tick of the clock"
+   },
+   "origin": "h4-stability/02-shop-api-after-init.mjs"
+  },
+  {
+   "path": "03-clock-boundary.mjs",
+   "statistical": {
+    "trials": 30,
+    "of": "identical comparisons of 20 scenarios for each of its cases, servers created anew each time",
+    "chance": "whether the two requests of a step straddle a tick of the clock; a fixed lag of 25 ms on one side makes that frequent in the cases that have one"
+   },
+   "origin": "h4-stability/03-clock-boundary.mjs"
+  },
+  {
+   "path": "05-identical-runs-differ-on-a-clock.mjs",
+   "note": "Part 1 sets the clocks itself and decides the exit code (4 comparisons). Part 2, 20 comparisons of the bundled example with real clocks, is printed and decides nothing.",
+   "origin": "cli-usability/05-identical-runs-differ-on-a-clock.mjs"
+  },
+  {
+   "path": "../F31-rule-promised-none-proposed/17-accept-everything-three-times.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 14,
+    "of": "comparisons of the bundled example at most, until everything proposed has been accepted three times",
+    "chance": "which rules are proposed in which run depends on real clocks; the facts the exit code asserts did not vary"
+   },
+   "note": "Its exit code asserts F31 (no rule is ever offered for `$.api_key`). For this finding only its printed rows count.",
+   "origin": "cli-usability/17-accept-everything-three-times.mjs"
+  }
+ ]
+}

@@ -1,0 +1,32 @@
+{
+ "id": "F22",
+ "title": "The 'Add ignore rules for: <paths>' advice names `$` for a whole answer, names no operation or file, and following it hides other operations",
+ "severity": "high",
+ "criterion": "Owner round 1 decision; round 2 item 1; narrowly scoped rules",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "All three parts of the claim hold on the binary at target/debug/parity. Actual HEAD is 71fb304, not 781b38c, but the two differ only in records (no change under crates/), and no crates/*/src file is newer than the binary.\n\n1. Whole answers. For any answer that varies as a whole, the scenario is `inconclusive:nondeterministic` and the reason, printed on the terminal and stored in the report, ends \"Add ignore rules for: $.\" This covers an HTML page with a nonce, a binary body, a root-level JSON scalar, and an answer that alternates between JSON and text. The second branch says \"(at $) ... Add ignore rules for those locations, or exclude the request.\"\n\n2. Following it. `comparison.ignore: [\"$\"]` passes `parity validate` with no warning. It does nothing for the page, which stays inconclusive because text, binary and mixed-format bodies never consult the ignore list. It stops every JSON answer in the project from being compared: a price of 9999, `{}`, `[]` and `\"gone\"` in place of the object are all `unchanged`, `matched: success`, `equivalence: observed`, exit 0.\n\n3. Member paths. The advice lists paths only (\"$.items[*].score, $.items[*].sku\"), with no operation, file or key. Put in the global `comparison.ignore`, they hide a wrong SKU on `GET /products` (unchanged, exit 0; control without the lines: changed, exit 1). The global list is the one `init` writes, and docs/troubleshooting.md:171 says in so many words \"Add the suggested paths to `comparison.ignore`\".\n\nCorrections and additions to the claim:\n\n- **\"since `volatile` is switched off\" is only part of the cause.** By default `parity rules` proposes nothing. With `experimental_rules: [volatile]` it still proposes nothing for the page, for `$.items[*].sku`/`score` or for `$.uptime_ms`; only a value with a shared recognised format got a proposal (a UUID at `$.request_id`). For most varying members the ignore advice is the only remedy named in any configuration.\n- **A scoped place exists for some sources, and the message never names it.** `compare: { ignore: [...] }` on a requests-file entry (or a workflow or step) settles the varying request and leaves the `/products` fault reported (changed, exit 1). For OpenAPI-generated scenarios there is no operation-level ignore; the narrowest is the source-wide `compare`, or `exclude`.\n- **The advice also names non-body locations.** A flaky HTTP status gives \"Add ignore rules for: $, status.\" and a compared header gives \"etag\". `comparison.ignore: [status]` is accepted, read as `$.status`, and hides `status: paid -> cancelled` in a JSON body (unchanged, observed, exit 0) while doing nothing about the HTTP status.\n- **It is the common case on real applications.** In the saved round 1 default reports, every scenario carrying this advice named `$`: CTFd 6 of 6, Grocy 2 of 2, so on 2 of 5 applications. All were OpenAPI-generated scenarios, where no operation-scoped ignore exists.\n- **The global, subtree-skipping semantics of `comparison.ignore` are documented and user-authored.** The defect is the engine's advice (and the troubleshooting page), not that setting.",
+ "mechanism": "runner.rs:1391-1405 (confirmed) prints paths only; diff.rs:546-559 ignores the list for text; the only place a first user knows is the global `comparison.ignore` that `init` writes (init.rs:142-144).",
+ "rig_exposure": "Not observed: the rig never edits `ignore`.",
+ "fix_direction": "Never name `$`; say an answer that varies as a whole cannot be compared and offer exclusion; print the scoped remedy (file, key, operation) or offer it through `parity rules`. Tests: no advice contains `$`; following the remedy mechanically leaves a fault on another operation reported.",
+ "lenses": [
+  "h1-rules",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "05-advised-whole-answer-ignore.mjs",
+   "origin": "h1-rules/05-advised-whole-answer-ignore.mjs"
+  },
+  {
+   "path": "19-advised-ignore-hides-another-operation.mjs",
+   "origin": "cli-usability/19-advised-ignore-hides-another-operation.mjs"
+  },
+  {
+   "path": "03-rule-promised-never-proposed.mjs",
+   "origin": "cli-usability/03-rule-promised-never-proposed.mjs"
+  }
+ ]
+}

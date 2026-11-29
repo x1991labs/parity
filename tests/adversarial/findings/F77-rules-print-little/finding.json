@@ -1,0 +1,22 @@
+{
+ "id": "F77",
+ "title": "`parity rules` and `rules accept` print only kind, scope and the semantics line",
+ "severity": "medium",
+ "criterion": "Owner item 1; D4",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "At acceptance, evidence, what is set aside and what could be hidden are not shown; they appear only in `rules show` and the interactive review.",
+ "mechanism": "crates/parity-cli/src/rules.rs:203-233, :303-305.",
+ "rig_exposure": "No.",
+ "fix_direction": "Have `accept` print all five items.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "../F23-clock-evidence-claims-replay/09-proposal-statements-false.mjs",
+   "origin": "h1-rules/09-proposal-statements-false.mjs"
+  }
+ ]
+}

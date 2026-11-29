@@ -1,0 +1,23 @@
+{
+ "id": "F08",
+ "title": "With a natural key accepted, the candidate's own identifier in the keyed list is checked by nothing",
+ "severity": "blocker",
+ "criterion": "H1 after rules; owner items 3 and 4",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "With a natural key in force for a list (an accepted `natural_key` rule, or a key declared under `identity.resources`), the value of the identifier member of every element that carries the key is taken from the candidate's own answer to that same list and compared with nothing. The pair is rebuilt on every run from the two discovery answers, so a candidate identifier replaced by a fresh one (rig `fresh_identifier`) or altered (rig `value_change`, which turns a UUID into a non-UUID by appending `x`) is reported `unchanged`, equivalence `verified`, with 0 conflicts recorded.\n\nCorrections to the claim as written:\n- It is not limited to elements that were already key-paired. An element whose identifier was identical in both environments becomes key-paired by the fault itself and is absorbed the same way.\n- \"Checked by nothing\" is too strong for the member, right for its value. JSON type, presence and null are still checked (rig `type_change`, `null_field`, `drop_field` on the keyed id are detected), and a duplicate inside the list is a conflict (rig `swap_reference` is inconclusive).\n- When another answer shows the true identifier, the run still fails (exit 1), but the change is placed on that correct route (`GET /tasks $[0].owner_id`, \"refers to a different resource\", or a 404 on the item read). When nothing else shows it, the run passes with exit 0.\n- Reach at HEAD with default settings: the fault must leave exactly one key-paired resource in the list, or the list must be read inside a scenario that writes (not replayed). With two or more pairs a plain read is `inconclusive:nondeterministic` with or without a fault (F17). No key is proposed for a list of one resource, so through the rig's accept-what-is-proposed flow HEAD exposure needs a mixed list (some identifiers shared, exactly one generated).\n- \"Likely on every application with an accepted key once F17 is fixed\" is overstated. My arithmetic from the rig's draw rules gives very roughly 0.2 to 0.6 expected concealed faults per application with keyed lists, so roughly even odds of at least one across the round. That is an estimate, not a measurement.",
+ "mechanism": "An accepted natural_key becomes a declared resource (runner.rs:125-140); pairs come from the discovery read of the list route itself (identity.rs:1121-1205); the list compares Same (diff.rs:1117-1168); contradicting evidence elsewhere is judged against the pair (identity.rs:508-531).",
+ "rig_exposure": "with_rules.faults: fresh_identifier or value_change on the identifier of a key-paired element. Low probability at HEAD; likely on every application with an accepted key once F17 is fixed.",
+ "fix_direction": "Treat a key-established pair contradicted by any other observation as a conflict: withdraw it and make dependent scenarios inconclusive; report an identifier nothing else shows as unverified. Fix together with F17.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "03-natural-key-identifier-unchecked.mjs",
+   "origin": "h1-rules/03-natural-key-identifier-unchecked.mjs"
+  }
+ ]
+}

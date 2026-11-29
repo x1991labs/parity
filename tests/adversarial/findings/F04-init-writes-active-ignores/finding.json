@@ -1,0 +1,28 @@
+{
+ "id": "F04",
+ "title": "`parity init` writes active ignores for `$.requestId` and `$.timestamp`: faults there are concealed and such an answer equals `{}`",
+ "severity": "blocker",
+ "criterion": "H1 and H2 (default configuration); D1; owner item 2",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "`parity init` writes `comparison.ignore: [$.requestId, $.timestamp]` as active entries (crates/parity-cli/src/init.rs:142-144; present since the first commit and at engine-freeze-0 and engine-freeze-1). With that file and nothing written by hand, any difference at a root member named exactly `timestamp` or `requestId` is reported `unchanged`, `matched: success`, `equivalence: observed`, exit 0, no proposal, `summary.normalized {}`. This holds for drop, null, retype, value change, a three-day shift and an arbitrary object put in its place, in every operation.\n\nNarrowings and additions to the claim:\n- **Scope is two exact names at the root.** `$.data.timestamp`, `$.items[0].timestamp`, `$.Timestamp` and siblings are all reported as changes.\n- **H2 half holds only for the `200 {}` stand-in.** An answer made only of those members matches `{}` on success; against the web-page stand-in it is reported changed.\n- **The rig's identity kinds land there too.** `shift_time` hits `$.timestamp` and `fresh_identifier` hits `$.requestId`, because the rig's own identifier-name test matches names ending in `Id`.\n- **\"8 of 20\" is a property of the reviewer's five-leaf body, not a rate.**\n- **Nothing tells the user.** The terminal says \"No behavioural changes\" and the markdown report mentions neither ignores nor the two names; only the report JSON echoes `comparison.ignore`.\n\nNot by design. The semantics of an ignore the user writes (whole subtree skipped, added or removed included) are documented and unit-tested. No binding text authorises `init` to write active ignores, and several forbid it.\n\nExposure in round 2 is conditional and not established: it needs a 2xx JSON object answer with such a root member on a reached route.",
+ "mechanism": "crates/parity-cli/src/init.rs:142-144 (confirmed at HEAD 71fb304). An ignored path stops the walk with no tally (diff.rs:683; unit test at diff.rs:1766-1768). The rig's first command is `parity init` and nothing removes the entries; all ten saved round 1 reports carry them. Predates round 2.",
+ "rig_exposure": "Yes if an application has such a top-level member in a 2xx JSON answer: H1 default and with-rules (leaf draws, shift_time), H2 for a route answering only those members. Round 1 did not hit it in 116 faults.",
+ "fix_direction": "Write the two lines as commented examples. Tests: after `init`, each rig fault at both paths is reported; `{timestamp}` vs `{}` is a change; the template has no active ignore. See F58 for tallying.",
+ "lenses": [
+  "h1-rules",
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "17-init-writes-active-ignores.mjs",
+   "origin": "h1-rules/17-init-writes-active-ignores.mjs"
+  },
+  {
+   "path": "09-ignored-members-equal-empty-object.mjs",
+   "origin": "h2-fabricated/09-ignored-members-equal-empty-object.mjs"
+  }
+ ]
+}

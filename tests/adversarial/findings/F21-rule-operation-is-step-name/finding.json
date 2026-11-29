@@ -1,0 +1,61 @@
+{
+ "id": "F21",
+ "title": "For workflow and chained steps a rule's operation is the step's name",
+ "severity": "high",
+ "criterion": "Owner item 1 ('exact operation and response path'); H1 blind spot of the rig",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The defect is real; three details of the claim need narrowing.\n\nWhat holds (engine source at 781b38c, identical under `crates/` to HEAD 71fb304):\n\n1. Rule key. A rule is keyed to the scenario's `source.operation` only for the step with id `request` (OpenAPI, Postman, request files). Every other compared step is keyed to `step.name`, at proposal and at application, and matched by string equality.\n\n2. Cross-endpoint spill for hand-written workflow steps that carry `name:`.\n   - Clock: a rule proposed on `workflow:invoice` alone (`Create`, `$.created_at`) settles a 45 s shift on `POST /refunds`, reported `unchanged (approved)`. Without any rule that shift is `inconclusive:rule_needed` (exit 4), not `changed`.\n   - Unordered (stronger than the claim's example): a rule accepted on `GET /tags` (step `List`, `$.items`) turns a reorder of `GET /ranking` from `changed` (exit 1) into `unchanged (approved)` (exit 0).\n   - `rules show`, `rules` and the rules file give the scope as \"in the answer to `Create`\", with no method, address or workflow.\n\n3. One operation under several names. Generated read-back steps are named `GET <collection>/{{var}}`, so `GET /orders/{id}` is proposed under three rule ids: `GET /orders/{id}`, `GET /orders/{{created_order_id}}`, `GET /orders/{{order_id}}`. With the `GET /orders/{id}` rule in force (applied 2), two scenarios stay `inconclusive:rule_needed` at their read-back step.\n\n4. Renaming a step detaches its rule: the rule decides nothing, a warning is printed, the scenario is inconclusive again and the same rule is proposed under a new id. This fails safe.\n\nWhat needs correcting:\n\n- \"The proposal shows no method or address\" is true only for workflow steps with a `name:`. Generated chained steps show method and address template; a workflow step without `name:` is keyed to `METHOD path-as-written`.\n- \"h4-stability: applied 0\" is not evidence of the missed read-back. There it only means no clock difference occurred in that run. The deterministic evidence is item 3.\n- \"Lengthens the accept loop\" holds only when the clock evidence is intermittent (F02). With a stable skew every name is proposed in one pass (5 rules for 3 operations, 1 pass). What always grows is the number of rules.\n\nNot by design: no binding text or user document supports step-name scope, and no test pins it.",
+ "mechanism": "`operation_of` (runner.rs:656-659) and `rule_operation` (:1055-1060) use the step name unless the step is a generated `request`; `compiled_for` (:1076-1084) matches on that string.",
+ "rig_exposure": "The spill needs hand-written workflows (none in the round), and `routesOf` (acceptance.mjs:55-64) cannot plant at such rules. The multiplication of scopes on generated chained steps lengthens the accept loop and feeds F02.",
+ "fix_direction": "Key rules to method plus address template with variables normalised, for every source; step name is display only. Tests: same-named steps on different addresses are not cross-settled; one rule settles an operation as own request and as chained step.",
+ "lenses": [
+  "h1-rules",
+  "cli-usability",
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "06-rule-scope-is-step-name.mjs",
+   "origin": "h1-rules/06-rule-scope-is-step-name.mjs"
+  },
+  {
+   "path": "07-rule-scope-is-a-step-name.mjs",
+   "origin": "cli-usability/07-rule-scope-is-a-step-name.mjs"
+  },
+  {
+   "path": "../F31-rule-promised-none-proposed/17-accept-everything-three-times.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 14,
+    "of": "comparisons of the bundled example at most, until everything proposed has been accepted three times",
+    "chance": "which rules are proposed in which run depends on real clocks; the facts the exit code asserts did not vary"
+   },
+   "note": "Its exit code asserts F31 (no rule is ever offered for `$.api_key`). For this finding only its printed rows count.",
+   "origin": "cli-usability/17-accept-everything-three-times.mjs"
+  },
+  {
+   "path": "../F02-request-time-stamp-decides-outcome/02-shop-api-after-init.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 30,
+    "of": "identical comparisons of the bundled example per block, in two blocks (default configuration; after accepting what is proposed); both servers restarted before each",
+    "chance": "whether the two requests of a step straddle a tick of the clock"
+   },
+   "note": "Its exit code asserts F02 (outcomes differ between identical runs). A rule reported as applied 0 there is not evidence of this finding; the deterministic evidence is v1-one-operation-many-names.mjs.",
+   "origin": "h4-stability/02-shop-api-after-init.mjs"
+  },
+  {
+   "path": "v1-one-operation-many-names.mjs",
+   "note": "Written during verification: one operation proposed under several rule names, with a stable 1 s skew. The deterministic evidence for the generated read-back steps.",
+   "origin": "verify-F21/v1-one-operation-many-names.mjs"
+  },
+  {
+   "path": "v2-spill-unordered-rename-counterfactual.mjs",
+   "note": "Written during verification: an `unordered` rule accepted on one address settling a reorder on another, and what renaming a step does.",
+   "origin": "verify-F21/v2-spill-unordered-rename-counterfactual.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F86",
+ "title": "Capitals ambiguity (`id` and `ID`) is not reported for a single object",
+ "severity": "low",
+ "criterion": "Owner item 3",
+ "area": "identity",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Lists get an identity problem line; an item read and a nested object get none. The comparison stays conservative.",
+ "mechanism": "`collect` discards the Err with `.ok().flatten()` in the object arm (identity.rs:1649-1652; arrays :1628-1633).",
+ "rig_exposure": "No.",
+ "fix_direction": "Push the same problem in the object arm.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "14-capitals-ambiguity-not-reported-for-one-object.mjs",
+   "origin": "h3-identity/14-capitals-ambiguity-not-reported-for-one-object.mjs"
+  }
+ ]
+}

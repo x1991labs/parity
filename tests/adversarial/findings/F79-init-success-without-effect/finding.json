@@ -1,0 +1,22 @@
+{
+ "id": "F79",
+ "title": "`parity init` reports success or a next step that does not hold",
+ "severity": "medium",
+ "criterion": "S5; usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "(a) a missing `--openapi` file is 'Found'; (b) 'Next: parity compare' with no source (exit 4); (c) an earlier import under tests/parity/requests/ is not registered; (d) its own `--force` hint rewrites parity.yaml, dropping imported sources and hand edits.",
+ "mechanism": "init.rs:209, :348; :366-371 with :349-363; :195-201 against import.rs:217; :277-279 with :322-325.",
+ "rig_exposure": "No.",
+ "fix_direction": "Check the file; choose 'Next' from the sources written; scan recursively; non-destructive re-read.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "02-init-success-without-effect.mjs",
+   "origin": "cli-usability/02-init-success-without-effect.mjs"
+  }
+ ]
+}

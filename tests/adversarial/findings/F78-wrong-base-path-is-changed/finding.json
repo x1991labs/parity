@@ -1,0 +1,22 @@
+{
+ "id": "F78",
+ "title": "A wrong base path on one environment is 'Behaviour changed in N of N scenarios', exit 1",
+ "severity": "medium",
+ "criterion": "Outcome classes; usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "When the candidate answers every request with the same 404, each scenario is `changed` and nothing suggests the URL may be wrong.",
+ "mechanism": "No run-level check for one environment answering everything with the same error (only runner.rs:288-297); each status difference is a change (report.rs:523-529).",
+ "rig_exposure": "No.",
+ "fix_direction": "Run-level diagnosis naming the environment; classify as environment or inconclusive.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "10-wrong-base-path-is-changed-behaviour.mjs",
+   "origin": "cli-usability/10-wrong-base-path-is-changed-behaviour.mjs"
+  }
+ ]
+}

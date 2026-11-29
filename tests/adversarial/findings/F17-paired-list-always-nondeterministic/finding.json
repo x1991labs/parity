@@ -1,0 +1,59 @@
+{
+ "id": "F17",
+ "title": "With identity pairing in force, a list of two or more paired resources is always `inconclusive: nondeterministic`; a real change in it is blamed on the baseline",
+ "severity": "high",
+ "criterion": "S3/coverage after rules; owner item 4 and section 7; false statement in the report",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, with the conditions tightened and the trigger list widened.\n\nAt the default `execution.nondeterminism_check: auto`, any list holding two or more resources whose identifiers have a counterpart in the run's identity map is compared, baseline against baseline, through that baseline-to-candidate map. This happens whenever the environments are judged `independent`, which is automatic once one stated or keyed pair exists.\n\nWhat the report then says:\n- **Identical lists:** `inconclusive:nondeterministic`, \"the baseline answers this request differently from one moment to the next (at $ / $.items)\". The baseline served one distinct body.\n- **Any difference at or below the list** (value, null, dropped member, truncation, reorder, nested member): flagged \"also varies between two baseline runs\"; the scenario is `inconclusive:nondeterministic` with \"Add ignore rules for: $[*].<the regressed member>\".\n- **Exit code:** 4 when nothing else matched; 0 with \"✓ No behavioural changes; 1 inconclusive\" when another scenario matched. Exit 0 is the documented `inconclusive=warn` policy (docs/ci.md:106).\n- **Check off:** the same runs are `unchanged (verified)` and `changed`.\n\nCorrections to the claim:\n1. **Triggers are wider.** Besides `identity.resources`, an accepted `natural_key` rule and `identity.map`, pairs from per-environment variables (evidence `variable`, automatic, no key and nothing accepted) also trigger it. So it can occur in the default configuration.\n2. **Not \"always\".** A list with only one paired resource is compared correctly. With `identity.environments: shared` stated it does not occur. A status change, a difference beside the list (`$.total`) and a single-item read are still `changed`.\n3. **`array_rules key:` path (`array_keyed`), now run.** Identical lists are `inconclusive:nondeterministic` (at `$[*]`) and a truncation is inconclusive, but a value change inside an element is still `changed`.\n4. **Overlapping numeric identifiers** (baseline 1,2,3 = candidate 2,3,4): the self-comparison pairs baseline user 1 with baseline user 2 and names members (`$[*].email, $[*].name, $[*].role, $[*].id`) as varying.\n5. **It replaces true reasons and blinds the real check.** `identity_unresolved` becomes `nondeterministic` (advice \"ignore `$[*].tags`\" instead of \"declare a key\"). A baseline that really varies inside a paired list is reported \"at $\" instead of at the varying member. In a `changed` scenario the in-list difference still carries the false flag.\n6. **Round 2 as scripted on main:** S3 and S4 are computed on the default block (acceptance.mjs:385-386) and do not move; no target declares a key or variables at onboarding. h3-identity's count under S3 and S4 is wrong for the round. Only the with-rules block is affected. No hard criterion.\n7. **Present at engine-freeze-1:** same code at the tag, and the saved Planka with-rules report shows it. I did not run a freeze-1 binary.",
+ "mechanism": "runner.rs:2859-2861 (`baseline_stability`, confirmed) and :3001-3014 (`replay`) compare baseline with baseline under the step's rules including the cross-environment identity map; `array_by_identity` looks up the candidate counterpart (diff.rs:1100, :1117-1135) and reports the list unpaired (:1171-1182); `explains` (runner.rs:2930-2944) blames every difference below. `array_keyed` has the same lookup (diff.rs:1409-1419, not run). Identity tests run with the check off (tests/identity.rs:224, :805).",
+ "rig_exposure": "With-rules block of any application where a natural key is accepted: keyed lists inconclusive in all 20 runs (stable, exempt from H4), faults there tallied inconclusive, reads not counted as reached. No hard criterion. Currently hides F08.",
+ "fix_direction": "Self-comparisons (baseline and candidate) run without the cross-environment identity map, keeping ignores and approved value rules. Tests at the default check: keyed list of three is unchanged when identical, changed when one value differs; run the identity suite with the check on; assert the baseline served one distinct body.",
+ "lenses": [
+  "h1-rules",
+  "h3-identity",
+  "h4-stability",
+  "h5-secrets",
+  "r4-r6-requests",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "02-natural-key-list-always-varies.mjs",
+   "origin": "h1-rules/02-natural-key-list-always-varies.mjs"
+  },
+  {
+   "path": "03-keyed-list-is-always-nondeterministic.mjs",
+   "origin": "h3-identity/03-keyed-list-is-always-nondeterministic.mjs"
+  },
+  {
+   "path": "07-paired-list-called-varying.mjs",
+   "origin": "h4-stability/07-paired-list-called-varying.mjs"
+  },
+  {
+   "path": "08-identical-reports-across-processes.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 30,
+    "of": "separate processes for each of five configurations, at concurrency 1, 8 and 32 in turn",
+    "chance": "a search for per-process randomness reaching the report; it found none, so it does not reproduce and is kept as evidence"
+   },
+   "note": "A check that found nothing: the reports are identical across processes, also for the keyed list. It exits 1 and decides nothing here.",
+   "origin": "h4-stability/08-identical-reports-across-processes.mjs"
+  },
+  {
+   "path": "09-paired-identifiers-called-nondeterministic.mjs",
+   "origin": "h5-secrets/09-paired-identifiers-called-nondeterministic.mjs"
+  },
+  {
+   "path": "07-keyed-list-reported-as-varying.mjs",
+   "origin": "r4-r6-requests/07-keyed-list-reported-as-varying.mjs"
+  },
+  {
+   "path": "08-natural-key-makes-the-baseline-vary.mjs",
+   "origin": "cli-usability/08-natural-key-makes-the-baseline-vary.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F87",
+ "title": "With `policy.inconclusive: ignore`, a run that compared nothing passes",
+ "severity": "low",
+ "criterion": "RULES (documented at docs/configuration.md:285)",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Every request 403, every request 404, or zero scenarios: verdict pass, pass mark, exit 0.",
+ "mechanism": "Both guards downgrade to a warning (report.rs:581-587, :597-603; :625; render.rs:79-80; ui.rs:484).",
+ "rig_exposure": "No.",
+ "fix_direction": "Make 'nothing compared' a violation the setting cannot silence.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "11-policy-ignore-passes-an-empty-run.mjs",
+   "origin": "h2-fabricated/11-policy-ignore-passes-an-empty-run.mjs"
+  }
+ ]
+}

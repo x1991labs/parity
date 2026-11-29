@@ -1,0 +1,30 @@
+{
+ "id": "F01",
+ "title": "Every generated write pairs `$.id` of its answer as a created identifier; a wrong, retyped or fresh identifier in a write answer is unchanged",
+ "severity": "blocker",
+ "criterion": "H1 (default configuration, unchanged by rules); D1",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed in part",
+ "fix_before_freeze": true,
+ "statement": "The core of F01 holds; one sentence over-states it and one sub-case is authorised.\n\n**What is true (reproduced, default configuration, nothing accepted).** In scenarios generated from a description, every POST/PUT/PATCH request, in every variation, extracts one member of its answer with `correlate: true`. That is any method other than GET/HEAD/OPTIONS/TRACE/DELETE. The member is the one `id_pointer` picks (path-parameter name first, then `id`) for a collection POST that has an item GET, otherwise `$.id`. When both sides hold a scalar there and the two differ, the pair is recorded for the rest of that scenario. Any two values equal to that exact pair are then equal at any location, across JSON types. Number and mixed-type pairs are not counted, so the scenario is reported `unchanged` / `observed`.\n\nConcealed:\n- **Type change of a created identifier** (100 → \"100\"): on every create, with or without a read-back.\n- **Any different identifier at `$.id` of a create that no later step uses** (no item route): wrong, 0, +1 or fresh.\n- **Any different `$.id` in a write that creates nothing**: PUT /things/{id} answering another row's id, POST /session answering another user's id, PUT /settings.\n- **A caller-supplied key echoed differently** (`/flags/{key}` upper-cased): the candidate is then read and deleted under the altered key and the scenario is `unchanged (verified)`.\n\n**What the claim over-states.**\n- \"fresh_identifier, value_change and type_change at `$.id` of a write answer are concealed in every scenario that sent it\" is false for a create with a read-back. There fresh_identifier and value_change are detected (the candidate's read-back answers 404; 17 of 28 scenarios changed). Only type_change is concealed on every write route.\n- The by-value case (quantity 3 → 4 with ids 3 and 4) was shown only on a hand-written workflow, where it is the documented and tested semantic of `extract`. Generated scenarios share the code path but need a coincidence.\n- The saved sweep output has 31 seeds, not 35; 7 of them had a concealed fault.\n\n**What is authorised.** Treating a genuinely created, same-typed identifier that differs between the environments as equal is decision D1. Nothing authorises the rest.\n\nThe mechanism predates round 2: it is present at engine-freeze-0 and engine-freeze-1.",
+ "mechanism": "sources/openapi.rs:894-907 and :862-870 add the extraction to every write; :1088-1095 picks the member (path parameter name first, so `/flags/{key}` pairs a caller-chosen value); runner.rs:2516-2523 records the pair before comparing; diff.rs:217-235 accepts any two scalars, :269-271 `scalars_paired` equates by value (:811-813, :853-855, :753-758; substring replacement for strings of 6+ at :252-254). Numeric pairs are not tallied, so the scenario is also classed observed (see F33).",
+ "rig_exposure": "Yes, H1 default block, on the application compared with writes from a description. Simulated draws: 7 of 35 seeds had at least one concealed fault in 30 draws. Round 1 never measured writes.",
+ "fix_direction": "Require the same JSON type for a pair; honour a pair only at the extraction location and where an identifier is expected; extract only from a creating request; compare a caller-supplied value with what was sent; leave an identifier no later step confirms unsettled (owner decision: D1 allows equal, H1 as counted does not); tally numeric pairs. Tests: cases A, B, C, E, F and the four rig faults. Note: F71's fix (correlate for every source) would extend this concealment unless fixed first.",
+ "lenses": [
+  "h1-default"
+ ],
+ "scripts": [
+  {
+   "path": "04-created-pair-conceals.mjs",
+   "origin": "h1-default/04-created-pair-conceals.mjs"
+  }
+ ],
+ "explorations": [
+  {
+   "path": "sweep-writes-draws.mjs",
+   "note": "The rig's fault draws over a synthetic API with writes: prints how many of 30 draws per seed are detected, inconclusive, masked or concealed. SEEDS and CONCURRENCY in the environment. No verdict.",
+   "origin": "h1-default/sweep-writes-draws.mjs"
+  }
+ ]
+}

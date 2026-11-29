@@ -1,0 +1,23 @@
+{
+ "id": "F20",
+ "title": "A changed spelling of a timestamp is not a change: rule_needed with a clock proposal by default, unchanged under an accepted clock rule",
+ "severity": "high",
+ "criterion": "Owner item 1; plan R2 'same format on both sides'",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds as stated. Two timestamps of the same class (RFC 3339, zone-less date-time, RFC 2822, epoch digits) are treated as a clock pair whatever their spelling.\n\n- **Default configuration:** each of the nine respellings is `inconclusive` (exit 4) with a `clock` rule proposed and the message \"two timestamps 0 s apart … Two servers stamping the same request with their own clocks look like this\". The reason code is `rule_needed` when the baseline value is stable and `nondeterministic` when it is a live clock. This is a missed detection and a wrong description, not a concealment.\n- **With the proposed clock rule accepted through `parity rules accept`:** every respelling is `unchanged (equivalence: approved)`, exit 0, 0 differences, \"No behavioural changes\". The report holds neither value, only `rules[].applied = 1`.\n- **Same result under `comparison.normalize: [clock]`.**\n- **Controls:** dropping the zone, a date only, seconds to milliseconds, and string to number are all `changed`, with and without the rule.\n\nPrecisions to the claim:\n- \"0 s distance\" is the displayed figure; two of the nine variants are 0.123 s and 0.5 s apart.\n- The class is wider than the nine. Also settled: a trimmed trailing zero (`.120Z` to `.12Z`), nanoseconds to milliseconds, `-00:00` for `Z`, RFC 2822 with the weekday dropped or written in another zone, and digit-string epochs with leading zeros or padding.\n- For a persistent two-year-old time with the identical instant (`.000Z` to `+00:00`), the default run proposes a clock rule whose evidence reads \"a time each environment recorded once, a moment apart\". That is false, and it steers the user to accept the rule that then hides the change.\n\nNot by design. Acceptance round 2 as scripted will not observe it. The fix direction is right in kind, but its stated test (\"each variant changed by default and under the rule\") is wrong on two points; see fix_notes.\n\nHEAD is 71fb304, not 781b38c; the difference is five record files and nothing under `crates/`. The binary (00:28:33) is newer than every file under `crates/*/src`.",
+ "mechanism": "`apart()` compares only the class (diff.rs:1466-1480, :1555-1558); `moment()` trims and accepts any precision, offset, separator and case (:1521-1548); unsettled at :773-780, settled at :712. The proposal says 'in the same format' (rules.rs:100-103).",
+ "rig_exposure": "Not observed: no fault kind rewrites a time within its class.",
+ "fix_direction": "Compare a format signature before two values are read as a clock pair, when unsettling and when settling. Test: each variant changed by default and under the rule.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "04-clock-hides-format-change.mjs",
+   "origin": "h1-rules/04-clock-hides-format-change.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F73",
+ "title": "The generator's 'valid request' violates 12 of 27 stated schema features",
+ "severity": "medium",
+ "criterion": "S4",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`pattern`, `maximum` alone, `format` without `type`, a parameter under `content`, `examples` maps, `maxLength` after format, `minItems` above 3, `uniqueItems`, `oneOf` beside `properties` produce a request the server rejects; each is `unchanged`, unexpected_error. Empty enum value: F30.",
+ "mechanism": "openapi.rs `sample_resolved` :295-374, `sample_string` :394-430, :348-353, `schema_type` :233-250, :1490-1505, :424-428, :343-344, :218-228.",
+ "rig_exposure": "S4 only.",
+ "fix_direction": "Read the missed keywords; do not label a request valid when an unimplemented keyword is present.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "../F30-empty-path-parameter-value/09-generated-valid-request-ignores-stated-constraints.mjs",
+   "origin": "r4-r6-requests/09-generated-valid-request-ignores-stated-constraints.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F63",
+ "title": "Postman requests never carry the credentials mark",
+ "severity": "medium",
+ "criterion": "H6; plan R5",
+ "area": "preflight",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Every imported Postman request has `secured: false` whatever `auth` the request, folder or collection declares; wrong token in both was not stopped (0 secured probes). Split from the h6-preflight composite (F11).",
+ "mechanism": "sources/postman.rs:14 drops Authorization and Cookie; :170 sets `secured: false`.",
+ "rig_exposure": "No: no target uses Postman.",
+ "fix_direction": "Derive the mark from request, folder and collection `auth` and dropped headers.",
+ "lenses": [
+  "h6-preflight"
+ ],
+ "scripts": [
+  {
+   "path": "../F11-import-keeps-credentials/09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs",
+   "origin": "h6-preflight/09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs"
+  }
+ ]
+}

@@ -1,0 +1,27 @@
+{
+ "id": "F46",
+ "title": "By default, two time-named numbers (or digit strings) up to 60 apart are unsettled as a clock without evidence",
+ "severity": "medium",
+ "criterion": "S3; owner item 2",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A value identical in both environments and faulted by +1, or stored times constant per environment (`expires_at`, `due_date`, `last_update`), are `inconclusive:rule_needed` with a clock proposal instead of changed; 3 of 6 rig value_change faults inconclusive in the repro. At engine-freeze-1 this was a change. Nothing is made equal by default.",
+ "mechanism": "diff.rs:862-868 (numbers) and :773-780 (strings) unsettle before anything else, with no check that the value moves between two answers of one environment or is near the run's time; range at :1500-1517.",
+ "rig_exposure": "Yes, default.faults: every value_change draw on an integer time is inconclusive and lowers S3.",
+ "fix_direction": "Unsettle only on evidence of a clock. Reconcile with F02, whose fix also requires evidence present in every run.",
+ "lenses": [
+  "h1-rules",
+  "h1-default"
+ ],
+ "scripts": [
+  {
+   "path": "14-default-epoch-fault-inconclusive.mjs",
+   "origin": "h1-rules/14-default-epoch-fault-inconclusive.mjs"
+  },
+  {
+   "path": "09-number-under-time-name-inconclusive.mjs",
+   "origin": "h1-default/09-number-under-time-name-inconclusive.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F82",
+ "title": "Time forms item 2 does not read are a plain false change with no proposal",
+ "severity": "low",
+ "criterion": "S1; owner item 2",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Fractional seconds, microseconds, nanoseconds, `YYYY-MM-DD HH:MM:SS UTC` and ISO basic, a moment apart, are `changed` with nothing proposed (6 of 6).",
+ "mechanism": "Numbers are read only as whole `i64` in range (diff.rs:1502-1519); the no-zone form accepts only a fraction after seconds (:1535-1536).",
+ "rig_exposure": "S1 and S2 where an application writes times this way.",
+ "fix_direction": "Read them or name them as a stated limitation; recognising is not settling (F03).",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "15-time-forms-not-read.mjs",
+   "origin": "h1-rules/15-time-forms-not-read.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F50",
+ "title": "`comparison.normalize: [secrets]` and `resource_times` are not behind the `experimental_rules` gate",
+ "severity": "medium",
+ "criterion": "Owner item 1",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A `secret` rule for one location is refused (exit 3) while `normalize: [address, secrets]` validates and conceals a changed value under every secret-named member of every operation. `resource_times` has the same structure (read, not run).",
+ "mechanism": "config.rs:558-560 compiles the switches unconditionally; diff.rs:726-731, :768-772.",
+ "rig_exposure": "Not observed: `normalize` stays at its default.",
+ "fix_direction": "Gate or refuse them for the beta, with the same explanation.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "12-normalize-secrets-ungated.mjs",
+   "origin": "h1-rules/12-normalize-secrets-ungated.mjs"
+  }
+ ]
+}

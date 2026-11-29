@@ -1,0 +1,22 @@
+{
+ "id": "F49",
+ "title": "`comparison.ignore` accepts a whole-answer path (`$`) unchecked",
+ "severity": "medium",
+ "criterion": "Round 2 item 1 (loader enforcement)",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`ignore: [\"$\"]` validates with exit 0; a price change, `{}`, a list or a string in place of the object are then `unchanged (observed)`, `matched: success`, no warning. Split from the h1-rules composite rated high with F22.",
+ "mechanism": "config.rs:552 has nothing like `Rule::check`; the walk returns at the root (diff.rs:683).",
+ "rig_exposure": "Not observed.",
+ "fix_direction": "Refuse or warn on every run about ignore paths covering a whole answer (`$`, `$.*`, `$..*`).",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "../F22-ignore-advice-names-whole-answer/05-advised-whole-answer-ignore.mjs",
+   "origin": "h1-rules/05-advised-whole-answer-ignore.mjs"
+  }
+ ]
+}

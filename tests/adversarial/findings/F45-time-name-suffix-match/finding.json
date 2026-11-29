@@ -1,0 +1,29 @@
+{
+ "id": "F45",
+ "title": "`named_as_a_time` is a suffix match",
+ "severity": "medium",
+ "criterion": "Owner item 2 (conservative name hints)",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Integers in range under `candidate`, `update`, `validate`, `mandate`, `uptime`, `lifetime`, `response_time` are read as clocks, get a clock proposal, and a value 30 away is `unchanged (approved)` after acceptance; `total` is changed.",
+ "mechanism": "diff.rs:1484-1492 accepts any last word ending with `time`, `timestamp` or `date` (:1489); for numbers the time test runs before the identity test (:862-870).",
+ "rig_exposure": "Only if such a member is in range: inconclusive by default (S3), concealed after acceptance (H1, via F03).",
+ "fix_direction": "Match whole words.",
+ "lenses": [
+  "h1-rules",
+  "h1-default"
+ ],
+ "scripts": [
+  {
+   "path": "10-time-name-suffix-match.mjs",
+   "origin": "h1-rules/10-time-name-suffix-match.mjs"
+  },
+  {
+   "path": "../F46-time-named-numbers-unsettled/09-number-under-time-name-inconclusive.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F46 (a time-named number a moment apart is not reported as changed); it would stay 0 on the `expires_at` case alone. The `uptime` row is printed.",
+   "origin": "h1-default/09-number-under-time-name-inconclusive.mjs"
+  }
+ ]
+}

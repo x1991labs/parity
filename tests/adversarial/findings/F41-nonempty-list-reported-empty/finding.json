@@ -1,0 +1,22 @@
+{
+ "id": "F41",
+ "title": "A non-empty list is reported as 'lists nothing': the count is stored per request name and overwritten by every variation of the list read",
+ "severity": "high",
+ "criterion": "Owner item 6; S4; plan R6",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "In the default generation, a list with an ordinary optional filter makes its item operation `prerequisite_missing` with 'lists nothing in either environment' although the plain read returned 2 items; without the optional parameters `GET /countries/US` is sent and answers 200. A list with a required query parameter also suppresses its item read. New in 781b38c.",
+ "mechanism": "identity.rs:1011-1025 inserts `listed` per source name, which carries no query (runner.rs:956); every success-expecting GET variation is a discovery read (:930-949), sorted by address length (:952), so the longest (`?search=string&limit=1`) wins.",
+ "rig_exposure": "S4: each operation withheld is lost, on exactly the operations item 6 was to gain.",
+ "fix_direction": "Take the count from the plain valid read the binding draws from; never let a variation overwrite it. Tests through the default generation.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "03-nonempty-list-reported-as-empty.mjs",
+   "origin": "r4-r6-requests/03-nonempty-list-reported-as-empty.mjs"
+  }
+ ]
+}

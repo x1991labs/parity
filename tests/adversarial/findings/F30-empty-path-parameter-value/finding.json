@@ -1,0 +1,29 @@
+{
+ "id": "F30",
+ "title": "An empty string is used as a path parameter value in a 'valid' request",
+ "severity": "high",
+ "criterion": "S4; owner item 6; fabricated coverage",
+ "area": "requests",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, with one condition the claim leaves out and several cases it does not list.\n\nA generated OpenAPI request gives a path parameter the empty string when:\n- the first value the description offers is empty: `example` on the parameter or the schema, the first of `examples`, `default`, `const`, or the first `enum` value;\n- the seeded `valid:random-N` sample picks an empty `enum` member;\n- the first paired item of the list has an empty string in the member named like the parameter (new in round 2 item 6, 781b38c).\n\nThe request then goes to the address with a trailing slash (`/objects/`; with two parameters `/objects//1`), which no operation describes. A value of `.` does the same, because the URL library drops the segment, and `..` sends the request to the parent address. Variations of other parameters inherit the empty value.\n\nWhat is reported depends on how both servers answer that address:\n- **Below 400 and identical on both sides:** the item operation is `unchanged`, `matched: success`, exit 0, no warning, and its handler never ran. I saw this with the collection served at the trailing slash as real JSON, with a 301 or 307 to the collection, and with an empty 200.\n- **404 on both sides (a strict router):** `unchanged`, `matched: unexpected_error`. That is honest; only coverage is lost.\n\nSo the defect does not depend on F15, and \"the collection's address\" is only one of the things the server may make of it. In round 1 Grocy answered it with a zero-byte `text/html` 200.\n\nThree consequences I reproduced:\n- **A hidden regression.** With the candidate answering a different body for every valid item, the run ends \"No behavioural changes across 22 scenarios\", exit 0, and all six item operations are counted as reached on success.\n- **Wrong credentials called accepted.** When such an address is one of the preflight's three probes and answers anyone, the run is not stopped and reports \"both environments accepted the credentials on an operation that needs them\". Without the empty enum value the same run stops with exit 2.\n- **A false change.** When the member is empty on one side only, the baseline is asked for `/mixed/` and the candidate for `/mixed/X1`, and the scenario is `changed`.\n\nIn the saved round 1 evidence, 2 of Grocy's 21 reads \"reached on success\" (of 41) were reached only through such addresses. The honest figure is 19 of 41, which is below the S4 threshold that 21 of 41 met.",
+ "mechanism": "`Sampler::sample_resolved` returns example, default, const or enum[0] with no emptiness check (openapi.rs:296-314, :1516-1535; rendered :815-817); the empty-string filter exists only for variations (:1609). `existing_for` accepts '' (identity.rs:448-461; `scalar` :232-234; runner.rs:1795-1803).",
+ "rig_exposure": "S4: adds operations to reads reached on success that were never reached (round 1 Grocy).",
+ "fix_direction": "Never render an empty or whitespace path segment: take the first non-empty value, otherwise withhold naming the parameter; `existing_for` rejects empty strings.",
+ "lenses": [
+  "h2-fabricated",
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "../F15-empty-or-non-json-is-success/02-empty-200-and-empty-path-parameter.mjs",
+   "note": "Every check of this finding here rests on F15 as well (the trailing-slash addresses answer 200 with zero bytes): the script stops reproducing once F15 is fixed even if this finding remains.",
+   "origin": "h2-fabricated/02-empty-200-and-empty-path-parameter.mjs"
+  },
+  {
+   "path": "09-generated-valid-request-ignores-stated-constraints.mjs",
+   "origin": "r4-r6-requests/09-generated-valid-request-ignores-stated-constraints.mjs"
+  }
+ ]
+}

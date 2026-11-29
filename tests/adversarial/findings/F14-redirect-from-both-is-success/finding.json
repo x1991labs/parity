@@ -1,0 +1,28 @@
+{
+ "id": "F14",
+ "title": "A 3xx from both environments is `matched: success` (and `verified` when Location differs only by address)",
+ "severity": "blocker",
+ "criterion": "H2 in substance; RULES 'a run that compared nothing is never a pass'; inflates S4",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed on target/debug/parity, with four qualifications.\n\nWhat holds: when both environments answer a compared step with a 3xx whose Location is equal, or differs only by each environment's own address, the scenario is `unchanged`, `matched: success`. This is so:\n- whatever the scenario was built to provoke (27 of 37 deliberately invalid or edge-case requests were \"success\" on 302/302, e.g. `POST /users · name omitted`);\n- although the description promises a 200 with JSON;\n- for every source: OpenAPI, HAR, cURL, request file, and a workflow step without `expect`.\n\nA run made only of such answers ends \"No behavioural changes across N scenarios\", verdict pass, exit 0, warnings []. With a bearer token neither side knows, the credential check says \"both environments accepted the credentials on an operation that needs them\".\n\nQualifications to the claim as written:\n1. **Not literally all scenarios.** Scenarios that need a value extracted from an earlier answer are `inconclusive: extraction_failed`: 17 of 49 on an API with create/read chains. That run carries \"17 scenarios were inconclusive\" and still exits 0 with verdict pass.\n2. **\"No warning\" is not universal.** It holds for description-driven runs and imports without credentials. Imports marked as carrying credentials get a \"not established\" warning, which does not mention the redirect.\n3. **`verified` is not a separate defect.** It is the authorised own-address rule applied to Location.\n4. **The trigger is any equal 3xx pair, not only a sign-in wall.** A 301 for a trailing slash in front of a working, correctly configured API gave 9 of 9 \"success\" with no operation reached.\n\nWhat stays correct: 200 against 302 is `changed` (exit 1); different targets are `changed`; `expect: {status: 200}` gives `inconclusive: expectation_unmet` and exit 4.\n\nIt is not H2 as defined or scripted, and not the letter of \"a run that compared nothing\" (status and Location were compared). It is the same class as the Vikunja fabricated success.",
+ "mechanism": "Redirects are not followed (transport.rs:86); the 'responses that say nothing' block (runner.rs:2391-2505) has no 3xx case; `classify_match` counts any status under 400 as success (runner.rs:1485); an absolute Location is address-normalised (diff.rs:474), so equivalence is `verified` (runner.rs:1423-1429); policy sees success (report.rs:579, :589-590).",
+ "rig_exposure": "Not H2 as scripted (the stand-in answers 200). S4 counts every read both copies answer with a redirect; the wrong-credentials runs on such an application are not stopped (F07).",
+ "fix_direction": "Give 3xx its own match class: success only when the step declares it or the description lists a 3xx; otherwise 'redirected: not exercised', never contributing to a pass. Tests: 302/302 is not success and such a run exits 4; 200 vs 302 still a change.",
+ "lenses": [
+  "h2-fabricated",
+  "h6-preflight"
+ ],
+ "scripts": [
+  {
+   "path": "01-redirect-to-sign-in.mjs",
+   "origin": "h2-fabricated/01-redirect-to-sign-in.mjs"
+  },
+  {
+   "path": "../F07-credential-check-accepts-under-400/03-expired-session-redirect-accepted-and-all-unchanged.mjs",
+   "origin": "h6-preflight/03-expired-session-redirect-accepted-and-all-unchanged.mjs"
+  }
+ ]
+}

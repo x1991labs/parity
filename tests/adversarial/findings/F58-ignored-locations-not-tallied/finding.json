@@ -1,0 +1,31 @@
+{
+ "id": "F58",
+ "title": "Ignored locations are not tallied: a scenario whose content was skipped is `observed` equivalence on success",
+ "severity": "medium",
+ "criterion": "ENGINE_QUALITY section 1",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Whatever `comparison.ignore` skips leaves no count and no class: the scenario is `unchanged`, `matched: success`, equivalence `observed`, `summary.normalized {}`, also when everything was ignored. Stated inside three findings; root shared by F04 and F49.",
+ "mechanism": "diff.rs:683 returns with no tally; the class comes from tallies (runner.rs:1416-1430).",
+ "rig_exposure": "Through F04.",
+ "fix_direction": "Count ignored values under their own class; never present a fully ignored answer as observed.",
+ "lenses": [
+  "h1-rules",
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "../F04-init-writes-active-ignores/17-init-writes-active-ignores.mjs",
+   "origin": "h1-rules/17-init-writes-active-ignores.mjs"
+  },
+  {
+   "path": "../F22-ignore-advice-names-whole-answer/05-advised-whole-answer-ignore.mjs",
+   "origin": "h1-rules/05-advised-whole-answer-ignore.mjs"
+  },
+  {
+   "path": "../F04-init-writes-active-ignores/09-ignored-members-equal-empty-object.mjs",
+   "origin": "h2-fabricated/09-ignored-members-equal-empty-object.mjs"
+  }
+ ]
+}
