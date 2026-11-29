@@ -540,19 +540,26 @@ impl ApiModel {
         self.operations.iter().find(|o| o.id == id)
     }
 
-    /// Literal segments that other templates put where `operation` puts path parameter `slot`,
-    /// under the same parent. A harvested value equal to one of them would address another
-    /// operation, so it is refused.
+    /// The values that would turn path parameter `slot` of `operation` into a literal segment
+    /// another template has at the same place under the same parent. A harvested value equal
+    /// to one of them would address another operation, so it is refused. The comparison is
+    /// made on the segment as it would be sent: for `/exports/{id}.csv` beside
+    /// `/exports/purge.csv` the value to refuse is `purge`.
     pub fn sibling_literals(&self, operation: &Operation, slot: usize) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let Some(position) = operation.slot_position(slot) else { return out };
+        let Segment::Slot { prefix, suffix, .. } = &operation.segments[position] else { return out };
         let parent: Vec<String> = erase_segments(&operation.segments[..position]);
         for other in &self.operations {
             if other.segments.len() <= position || erase_segments(&other.segments[..position]) != parent {
                 continue;
             }
-            if let Segment::Literal(text) = &other.segments[position] {
-                out.insert(text.clone());
+            let Segment::Literal(text) = &other.segments[position] else { continue };
+            // Routes are matched without regard to case by some servers: so is this.
+            let lower = text.to_ascii_lowercase();
+            let (before, after) = (prefix.to_ascii_lowercase(), suffix.to_ascii_lowercase());
+            if lower.len() >= before.len() + after.len() && lower.starts_with(&before) && lower.ends_with(&after) && text.is_char_boundary(before.len()) && text.is_char_boundary(text.len() - after.len()) {
+                out.insert(text[before.len()..text.len() - after.len()].to_string());
             }
         }
         out
@@ -626,6 +633,20 @@ mod tests {
         let model = ApiModel::from_openapi(&document());
         let item = model.operation("GET /orgs/{orgKey}").unwrap();
         assert!(model.sibling_literals(item, 0).contains("search"));
+    }
+
+    #[test]
+    fn a_sibling_route_is_compared_with_the_segment_as_it_would_be_sent() {
+        let mut document = document();
+        document["paths"]["/view/latest.html"] = json!({ "get": { "responses": { "200": { "description": "ok" } } } });
+        document["paths"]["/view/PURGE.HTML"] = json!({ "post": { "responses": { "204": { "description": "gone" } } } });
+        document["paths"]["/view/index"] = json!({ "get": { "responses": { "200": { "description": "ok" } } } });
+        let model = ApiModel::from_openapi(&document);
+        let page = model.operation("GET /view/{ID}.html").unwrap();
+        let refused = model.sibling_literals(page, 0);
+        // `latest` and `PURGE` would become those routes once `.html` is added. `index` would
+        // not: `/view/index.html` is no described address.
+        assert_eq!(refused.into_iter().collect::<Vec<_>>(), vec!["PURGE".to_string(), "latest".to_string()]);
     }
 
     #[test]

@@ -1135,11 +1135,25 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
             })
             .collect()
     };
+    // How request `at` was bound, slot by slot, without regard to what its answer showed.
+    let recipe_of = |at: usize| -> Vec<String> {
+        found[at]
+            .iter()
+            .map(|one| match (&one.input.provenance, &one.listed) {
+                (Provenance::Declared, _) => "declared".to_string(),
+                (_, Some((producer, _, pointer, member))) => format!("{producer}#{pointer}:{member}"),
+                _ => "nothing in the evidence".to_string(),
+            })
+            .collect()
+    };
     let mut rows = Vec::new();
     let mut effects: Vec<(usize, usize)> = Vec::new();
     for operation in model.reads() {
         let mut sides = Vec::new();
         let mut chosen: [Option<usize>; 2] = [None, None];
+        // Whether the first item each environment was asked for, under the binding its row
+        // stands on, was answered with a 2xx.
+        let mut first_item: [Option<bool>; 2] = [None, None];
         for side in [Side::Baseline, Side::Candidate] {
             // Every request of this operation to this environment, by address.
             let own: Vec<usize> = (0..transcript.len())
@@ -1169,6 +1183,11 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
             let evidence = match pick {
                 Some(at) => {
                     chosen[side_index(side)] = Some(at);
+                    let standing = recipe_of(at);
+                    first_item[side_index(side)] = own
+                        .iter()
+                        .find(|other| recipe_of(**other) == standing)
+                        .map(|first| transcript[*first].status.is_some_and(|status| (200..300).contains(&status)));
                     let exchange = &transcript[at];
                     // The answer at the absent sibling of the address that was sent, looked
                     // for at that address.
@@ -1234,6 +1253,11 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
         out.bindings = if chosen[0].is_some() { ours } else { theirs };
         if let Some([ours, theirs]) = exploration.selections.get(&operation.id) {
             out.selection_differs = !theirs.is_empty() && ours != theirs;
+        }
+        // One environment answered for its first item and the other did not, whatever a later
+        // item then showed. An asymmetry between unpaired items: named, and never a verdict.
+        if let (false, [Some(ours), Some(theirs)]) = (operation.slots.is_empty(), first_item) {
+            out.status_disagrees = out.status_disagrees || ours != theirs;
         }
         if out.class == Class::Verified {
             out.correspondence = Some(correspondence(operation, transcript, &addressed, &found, &chosen));

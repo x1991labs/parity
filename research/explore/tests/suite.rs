@@ -74,15 +74,19 @@ fn an_empty_list_is_a_missing_prerequisite_and_an_unlisted_resource_has_no_value
 }
 
 #[test]
-fn a_read_that_exists_for_one_sides_item_only_is_baseline_only_and_never_a_verdict() {
+fn a_read_that_exists_for_one_sides_first_item_only_is_named_and_is_never_a_verdict() {
     let (run, _) = scored(PerEnv::new(0));
+    // The first device of the stable order has a display on the baseline and not on the
+    // candidate. The candidate's second device has one, so the read is reached on both sides,
+    // on different items; the asymmetry of the first items stays on the row.
     let render = run.ledger.row("GET /devices/{uid}/render").unwrap();
-    assert_eq!(render.class, Class::BaselineOnly);
-    assert!(render.status_disagrees);
+    assert_eq!(render.class, Class::Verified, "{render:?}");
+    assert!(render.status_disagrees, "the first items were answered differently");
+    assert!(render.selection_differs, "the two environments used items at different places of the stable order");
     assert!(!render.compared, "a probe answer is never a compared answer");
     let lifecycle = run.ledger.row("GET /lifecycle/{deviceUid}").unwrap();
     assert!(lifecycle.baseline.absent_like_real, "an operation that answers an absent value like a real one is flagged");
-    assert_eq!(lifecycle.tier.as_deref(), Some("C"), "and a name-only binding is counted apart");
+    assert_eq!(lifecycle.tier.as_deref(), Some("C"), "and its binding is one nothing corroborates");
 }
 
 #[test]

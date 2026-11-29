@@ -216,7 +216,8 @@ pub const SAME_NAME: u8 = 0;
 pub const NAME_ENDING: u8 = 1;
 /// The member is the identifier: `id` or `uuid`. A keyed map's keys rank here.
 pub const IDENTIFIER: u8 = 2;
-/// The member's values are present on every item and pairwise distinct.
+/// The member's values are present on every one of at least two items, pairwise distinct,
+/// and each a single token.
 pub const DISTINCT: u8 = 3;
 
 /// Which members of a producer's items may fill the slot, each with the class of its tie to
@@ -259,11 +260,13 @@ pub fn members(slot_name: &str, items: &[RawItem], keyed: bool, rungs: Rungs) ->
             push(IDENTIFIER, name, &mut out);
         }
     }
-    if rungs.b {
+    // Distinct values need two items to be seen distinct, and an identifier is one token: a
+    // text with a space in it is a name, a title or a sentence, and is not sent as one.
+    if rungs.b && items.len() >= 2 {
         for name in &names {
             let mut seen = std::collections::BTreeSet::new();
             let distinct = items.iter().all(|item| match item.members.get(*name) {
-                Some(Value::String(text)) => !text.is_empty() && seen.insert(text.clone()),
+                Some(Value::String(text)) => !text.is_empty() && !text.chars().any(char::is_whitespace) && seen.insert(text.clone()),
                 Some(Value::Number(number)) => (number.is_i64() || number.is_u64()) && seen.insert(number.to_string()),
                 _ => false,
             });
@@ -380,6 +383,19 @@ mod tests {
         let posts = items(&[json!({ "postId": 2, "text": "second" }), json!({ "postId": 1, "text": "first" })]);
         assert_eq!(members("postId", &posts, false, Rungs::ALL)[0], (SAME_NAME, "postId".to_string()));
         assert!(members("postId", &posts, false, Rungs::ALL)[0].0 < members("postId", &labels, false, Rungs::ALL)[0].0);
+    }
+
+    #[test]
+    fn free_text_and_the_members_of_a_single_item_are_not_offered_as_identifiers() {
+        // People: distinct names with a space in them, and addresses that are one token.
+        let people = items(&[json!({ "Name": "Ada Lovelace", "Address": "ada@example.org" }), json!({ "Name": "Grace Hopper", "Address": "grace@example.org" })]);
+        assert_eq!(members("PartID", &people, false, Rungs::ALL), vec![(DISTINCT, "Address".to_string())]);
+        // One item shows nothing distinct.
+        let one = items(&[json!({ "Name": "Alan", "Address": "alan@example.org" })]);
+        assert!(members("PartID", &one, false, Rungs::ALL).is_empty());
+        // A member named like the parameter is offered whatever it holds: the description names it.
+        let named = items(&[json!({ "title": "A first note" })]);
+        assert_eq!(members("title", &named, false, Rungs::ALL), vec![(SAME_NAME, "title".to_string())]);
     }
 
     #[test]

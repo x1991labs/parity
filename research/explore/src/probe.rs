@@ -31,6 +31,9 @@ pub const ABSENT_TEXT: &str = "parity-absent-0";
 pub const ABSENT_NUMBER: &str = "2147483000";
 /// At most this many requests of an operation's own are tried on the baseline.
 pub const ATTEMPTS: usize = 6;
+/// At most this many values of one member are tried, in stable order, for the last path
+/// parameter: one item that is stale or not this caller's does not hide the operation.
+pub const VALUES: usize = 3;
 
 /// The address that should name nothing beside `sent`, an address of `operation` given as its
 /// segments below the base path: the last path parameter replaced by a value no environment
@@ -498,7 +501,8 @@ impl<S> Clone for Bound<S> {
 }
 
 enum Found<S> {
-    /// The operation answered, and its last binding is corroborated or needs no corroboration.
+    /// The operation answered, and its last binding is corroborated, needs no corroboration,
+    /// or was answered by something no binding could be corroborated against.
     Accepted(Vec<Bound<S>>),
     /// The operation answered and the item's answer does not speak for its last binding. Kept
     /// only if nothing else is corroborated.
@@ -760,8 +764,12 @@ impl<'a, T: Transport> Explorer<'a, T> {
                             None => self.member_choices::<S>(seq, &name),
                         };
                         let mut held = false;
+                        // A parameter declared a number takes whole numbers only: a text that
+                        // happens to be distinct from item to item is not offered for it.
+                        let numeric = matches!(operation.slots[slot].json_type.as_str(), "integer" | "number");
                         for (pointer, member) in picks {
-                            let values: Vec<Val<S>> = S::pool(&mut self.pools).values(seq, &pointer, &member, &siblings);
+                            let mut values: Vec<Val<S>> = S::pool(&mut self.pools).values(seq, &pointer, &member, &siblings);
+                            values.retain(|value| !numeric || value.text.parse::<i128>().is_ok());
                             if values.is_empty() {
                                 continue;
                             }
@@ -775,7 +783,7 @@ impl<'a, T: Transport> Explorer<'a, T> {
                                     .map(|c| c.items.clone())
                                     .unwrap_or_default(),
                             );
-                            let limit = if last { 1 } else { self.guard.limits().parents };
+                            let limit = if last { VALUES } else { self.guard.limits().parents };
                             for (ordinal, value) in values.into_iter().take(limit).enumerate() {
                                 let mut next = bound.clone();
                                 // A binding is uncorroborated until the answer of the item at
@@ -817,6 +825,9 @@ impl<'a, T: Transport> Explorer<'a, T> {
                                     Found::Contradicted => break,
                                     // Nothing exists under this parent now: the next parent.
                                     Found::NoValue => continue,
+                                    // The operation did not answer with this item: the next
+                                    // item of the list, up to the limit.
+                                    Found::Rejected if last => continue,
                                     // Something existed below and the operation did not answer
                                     // with it, or nothing below can ever be named. Another
                                     // parent is not tried.
@@ -885,7 +896,9 @@ impl<'a, T: Transport> Explorer<'a, T> {
                     Corroboration::Uncorroborated(_) => {
                         value.recipe.corroborated = false;
                         value.recipe.tier = Tier::C;
-                        spoken_for = false;
+                        // An answer that is not JSON can speak for no binding at all: looking
+                        // further would only send more values. The binding is kept as it is.
+                        spoken_for = answer.is_none();
                     }
                 }
             }
