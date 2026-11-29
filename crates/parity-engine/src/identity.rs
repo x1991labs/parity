@@ -1681,12 +1681,11 @@ impl IdentityMap {
         // kind. What is sent to a word under it (`/cards/search`) is a question about them,
         // or an instruction, and its members are not thereby members of one.
         let address = pathname(request).trim_end_matches('/');
-        let a_resource = self.collections.contains(address)
-            || segments(address)
-                .last()
-                .is_some_and(|last| parameter(last) || identifier_like(last));
+        let one_item = segments(address)
+            .last()
+            .is_some_and(|last| parameter(last) || identifier_like(last));
         let place = self.place(&Site {
-            request: a_resource.then_some(address),
+            request: (one_item || self.collections.contains(address)).then_some(address),
             envelope: None,
             path,
             own,
@@ -1695,6 +1694,10 @@ impl IdentityMap {
         match place.tie {
             Tie::Declared => Some(place.kind),
             Tie::Named if own => Some(place.kind),
+            // The identifier of the item the address names, repeated in what is sent to it:
+            // the same resource as the address, and resolved with it. (What is sent to the
+            // list itself is a resource that does not exist yet.)
+            Tie::Answered if own && one_item => Some(place.kind),
             _ => self.parameter_place(member, value),
         }
     }
@@ -5692,6 +5695,10 @@ mod tests {
         assert_eq!(body("/shares", "$.user_id", false, "1"), Some(user));
         assert_eq!(body("/shares", "$.position", false, "1"), None);
         assert_eq!(body("/shares", "$.id", true, "1"), None);
+        // The identifier of the item an address names, repeated in what is sent to it, is that
+        // item's; in what is sent to the list it is a resource that does not exist yet.
+        assert_eq!(body("/users/1", "$.id", true, "1"), Some(user));
+        assert_eq!(body("/users", "$.id", true, "1"), None);
         // A value that cannot recur by accident is looked up under any name; in a header only
         // where the name says what it holds.
         assert_eq!(map.parameter_place("like", A1), Some(None));
