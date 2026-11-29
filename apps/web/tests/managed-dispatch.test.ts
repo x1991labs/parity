@@ -730,7 +730,8 @@ describe('how much of the responses a managed report carries', () => {
       expect(after.run, name).toMatchObject({ status: 'completed', report_status: 'rejected', run_id: null });
       expect(after.run.report_detail, name).toMatch(/^disclosure: the report carries more of what the APIs returned \((full|differences)\) than the run asked for \((differences|outline)\); it was not stored$/);
       expect(await stored(), name).toBe(before);
-      expect(after.cost, name).toMatchObject({ status: 'settled' });
+      // Billed like a run whose report is refused for any other reason (above): 4.2 s of runner time, five units.
+      expect(after.cost, name).toMatchObject({ status: 'settled', billed_units: 5 });
     }
     // As much as was asked for, or less: stored.
     const within: [string | undefined, unknown][] = [
@@ -1356,8 +1357,9 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     //   - collections nested on one line and followed by lines without content (found by the independent
     //     review: 24 to 35 s of processor time for sequences nested some 65,000 deep and then empty lines;
     //     40 s in this test);
-    //   - blank lines followed by comments indented under a list or a mapping, with no nesting at all, in a
-    //     plan that is valid and switches the check off: 9 to 14 s, and then refused for the setting;
+    //   - blank lines followed by comments indented under a list or a mapping, with no nesting at all: 14 s
+    //     for a plan that is valid and switches the check off (and is then refused for the setting), 9 s for
+    //     the same lines in a list;
     //   - a list tagged `!!omap`, with or without a `%YAML 1.1` line: about 3 s.
     // Each shape is as large as a plan may be. Processor time is measured, not the clock.
     const LIMIT_S = 5;

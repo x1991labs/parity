@@ -1393,10 +1393,11 @@ async fn a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing() {
 async fn a_plan_that_cannot_be_read_promptly_is_refused_promptly_and_sends_nothing() {
     // The engine's YAML parser takes time quadratic in the depth of nested flow sequences before
     // it says "recursion limit exceeded": for the nesting below, inside the 256 KiB a plan's
-    // configuration may be, about a minute in this unoptimised build and tens of seconds in an
-    // optimised one. A refused plan is not billed, so without a limit of its own on reading,
-    // such a plan held a run process's processor until the parser was done, or until the run's
-    // whole time limit, at nobody's expense. The run process now gives reading ten seconds.
+    // configuration may be, 101 seconds in this unoptimised build when it was measured (the
+    // independent review measured 31 for the parser alone, optimised, on a little more nesting).
+    // A refused plan is not billed, so without a limit of its own on reading, such a plan held
+    // a run process's processor until the parser was done, or until the run's whole time
+    // limit, at nobody's expense. The run process now gives reading ten seconds.
     let world = World::new();
     let (baseline, candidate) = pair(Duration::ZERO).await;
     let supervisor = world.supervisor(&resolve_all());
@@ -1428,7 +1429,7 @@ async fn a_plan_that_cannot_be_read_promptly_is_refused_promptly_and_sends_nothi
     assert!(!result.billable);
     assert_eq!(result.usage.requests, 0);
     assert_eq!(baseline.connections() + candidate.connections(), 0);
-    // Promptly: the limit, and neither the minute the parser wanted nor the run's five.
+    // Promptly: the limit, and neither the hundred seconds the parser wanted nor the run's five minutes.
     assert!(
         elapsed >= PLAN_READ_LIMIT && elapsed < PLAN_READ_LIMIT + Duration::from_secs(20),
         "{elapsed:?}"
