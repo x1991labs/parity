@@ -313,10 +313,14 @@ pub struct Uses {
 ///
 /// One with no variable is the reading of a lone `201 Created`: each environment issued an
 /// identifier that no later request can confirm. It settles nothing, and says only that the
-/// difference is neither equal nor a change. Where one environment answered with an
-/// identifier its own request carried and the other did not, even that reading is in doubt
-/// (the request may have created nothing, and the other environment answers with another
-/// resource), and the difference says so.
+/// difference is neither equal nor a change.
+///
+/// Either kind can be in doubt as a whole ([`Correlation::doubted`]): one environment
+/// answered with a number its own request carried, and the other did not. That is an
+/// identifier that was the request's to give (a resource it named, a key it chose), which the
+/// other environment answers differently, or an identifier each environment issued, one of
+/// which happens to be the number that was sent. Nothing says which, so such a pair is never
+/// equal, whatever confirms it, and never a change: the difference says what is in doubt.
 ///
 /// Both of these open questions ([`Correlation::open_at`]) come after a pair that is
 /// established for that very identifier (stated, declared by a key, recorded in the identity
@@ -348,14 +352,14 @@ struct Created {
     names: Vec<String>,
     /// A later request built from it was answered by both environments with success.
     confirmed: bool,
-    /// Of what a lone request is taken to have created: one environment (the baseline when
-    /// `true`) answered with an identifier its own request carried, and the other did not.
-    /// Whether anything was created is then itself in doubt.
+    /// One environment (the baseline when `true`) answered with a number its own request
+    /// carried, and the other did not. Whether either environment issued this identifier is
+    /// then itself in doubt, and so is everything that rests on it.
     carried: Option<bool>,
 }
 
 /// A created identifier found where it is expected: which one, whether a later request has
-/// confirmed it, and whether it is in doubt that anything was created (see [`Created`]).
+/// confirmed it, and whether it is in doubt that it was issued at all (see [`Created`]).
 #[derive(Debug, Clone, Copy)]
 struct Held {
     id: usize,
@@ -375,8 +379,8 @@ pub struct Met {
     /// The two identifiers stand at a member nothing ties to the created resource. No
     /// confirmation settles that.
     pub reference: bool,
-    /// It is in doubt that the request created anything: one environment answered with an
-    /// identifier its own request carried, and the other did not.
+    /// It is in doubt that either environment issued the identifier: one answered with a
+    /// number its own request carried, and the other did not. No confirmation settles that.
     pub doubted: bool,
 }
 
@@ -604,19 +608,27 @@ impl Correlation {
         self.record(name, baseline, candidate, pointer, kind, address, None)
     }
 
-    /// Records what a lone request answered `201 Created` with, where it is in doubt that it
-    /// created anything: one environment (the baseline when `by_baseline`) answered with an
-    /// identifier its own request carried, and the other did not. Like what a lone request
-    /// created, it settles nothing; what is said of it is that doubt.
-    pub fn answered(
+    /// Records what the request of the current step was answered with where an identifier is
+    /// expected, when it is in doubt that either environment issued it: one of them (the
+    /// baseline when `by_baseline`) answered with a number its own request carried, and the
+    /// other did not. `name` is the variable later requests use it by, empty when there is
+    /// none. It is recognised where a created identifier would be, and reported there as
+    /// that doubt: never equal, never a change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn doubted(
         &mut self,
+        name: &str,
         baseline: &Value,
         candidate: &Value,
         pointer: Vec<PathElem>,
+        kind: Option<&str>,
         address: Option<(String, String)>,
         by_baseline: bool,
     ) -> bool {
-        self.record("", baseline, candidate, pointer, None, address, Some(by_baseline))
+        if !name.is_empty() {
+            self.taken(name);
+        }
+        self.record(name, baseline, candidate, pointer, kind, address, Some(by_baseline))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1274,17 +1286,16 @@ fn created_quote(
     }
 }
 
-/// What is said where both environments answered a lone request `201 Created` with a
-/// different identifier, and one of them (`by_baseline`: the baseline) with an identifier its
-/// own request carried.
-fn doubted(by_baseline: bool) -> String {
+/// What is said of an identifier where one environment (`by_baseline`: the baseline) answered
+/// with a number its own request carried, and the other did not.
+fn doubt(by_baseline: bool) -> String {
     let (one, other) = if by_baseline {
         ("baseline", "candidate")
     } else {
         ("candidate", "baseline")
     };
     format!(
-        "The {one}'s is an identifier its own request carried, and the {other}'s is not one its request carried: either nothing was created and the {other} answers with another resource, or each environment created a resource and the {one}'s identifier happens to be the one it was sent. Nothing in this run says which."
+        "The {one}'s is an identifier the request it comes from carried itself, and the {other}'s is not one its request carried: either the identifier was the request's to give (a resource it named, a key it chose) and the {other} answers with another, or each environment issued an identifier of its own and the {one}'s happens to be the one it was sent. Nothing in this run says which."
     )
 }
 
@@ -1304,7 +1315,7 @@ fn created_address(
     candidate: &str,
     out: &mut Vec<Difference>,
 ) {
-    if held.confirmed {
+    if held.confirmed && held.carried.is_none() {
         tally(|t| t.created += 1);
         return;
     }
@@ -1320,10 +1331,10 @@ fn created_address(
         Some(Value::String(candidate.to_string())),
         match held.carried {
             Some(by_baseline) => format!(
-                "{what} holds the address of what both environments answered `201 Created` with, under a different identifier each ({} / {}). {}",
+                "{what} differs only by an identifier a request of this scenario was answered with, a different one in each environment ({} / {}). {}",
                 quote(baseline),
                 quote(candidate),
-                doubted(by_baseline)
+                doubt(by_baseline)
             ),
             None => format!(
                 "{what} names a resource this scenario created, under the identifier each environment issued ({} / {}). {UNCONFIRMED}",
@@ -1816,9 +1827,10 @@ impl Walker<'_> {
     }
 
     /// A created identifier where it is expected: equal once a later request has confirmed
-    /// it, and until then neither equal nor a change.
+    /// it, and until then neither equal nor a change. One that is in doubt as a whole is
+    /// neither, whatever has confirmed it.
     fn held(&mut self, held: Held, path: &[PathElem], b: &Value, c: &Value) {
-        if held.confirmed {
+        if held.confirmed && held.carried.is_none() {
             if !self.probe {
                 tally(|t| t.created += 1);
             }
@@ -1826,11 +1838,11 @@ impl Walker<'_> {
         }
         let message = match held.carried {
             Some(by_baseline) => format!(
-                "`{}`: both environments answered `201 Created`, with a different value each ({} / {}). {}",
+                "`{}` holds an identifier a request of this scenario was answered with, a different one in each environment ({} / {}). {}",
                 render(path),
                 preview(b),
                 preview(c),
-                doubted(by_baseline)
+                doubt(by_baseline)
             ),
             None => format!(
                 "`{}` holds the identifier of a resource this scenario created, and each environment issued its own ({} / {}). {UNCONFIRMED}",
@@ -4002,18 +4014,20 @@ mod tests {
         assert!(corr.met().iter().all(|met| !met.confirmed));
     }
 
-    /// F71: where one environment answered a lone `201 Created` with an identifier its own
-    /// request carried and the other did not, it is in doubt that anything was created. The
-    /// difference is neither equal nor a change, says which environment, and is remembered
-    /// as that doubt; what differs beside it is still a change.
+    /// F01, F71: where one environment answered with a number its own request carried and
+    /// the other did not, it is in doubt that either issued the identifier. The difference
+    /// is neither equal nor a change, says which environment, and is remembered as that
+    /// doubt; what differs beside it is still a change. A later request that confirms such
+    /// an identifier does not make it equal.
     #[test]
-    fn a_lone_answer_with_an_identifier_its_request_carried_is_in_doubt() {
+    fn an_answer_with_a_number_its_request_carried_is_in_doubt() {
         let r = rules(Comparison::default());
         for by_baseline in [true, false] {
             let mut corr = Correlation::default();
             corr.begin_step(0, Uses::default());
-            assert!(corr.answered(&json!(106), &json!(1), vec![PathElem::Key("id".into())], None, by_baseline));
-            assert!(!corr.answered(&json!(106), &json!(106), vec![PathElem::Key("id".into())], None, by_baseline));
+            let id = || vec![PathElem::Key("id".into())];
+            assert!(corr.doubted("", &json!(106), &json!(1), id(), None, None, by_baseline));
+            assert!(!corr.doubted("", &json!(106), &json!(106), id(), None, None, by_baseline));
             let observed = |body: Value| Observed {
                 status: 201,
                 headers: Vec::new(),
@@ -4036,8 +4050,8 @@ mod tests {
             };
             assert!(
                 d[0].message
-                    .contains(&format!("The {one}'s is an identifier its own request carried"))
-                    && d[0].message.contains(&format!("the {other} answers with another resource")),
+                    .contains(&format!("The {one}'s is an identifier the request it comes from carried itself"))
+                    && d[0].message.contains(&format!("and the {other} answers with another")),
                 "{}",
                 d[0].message
             );
@@ -4053,6 +4067,46 @@ mod tests {
             let d = compare_json(&json!({"id": 106}), &json!({"id": 1}), &r, &corr);
             assert_eq!(d[0].unsettled, None);
         }
+        // The same of an identifier later requests use: read back under each environment's
+        // own number by both, and still not the same thing.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        let id = || vec![PathElem::Key("id".into())];
+        assert!(corr.doubted("created_thing_id", &json!(1), &json!(2), id(), Some("thing"), None, true));
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("created_thing_id".to_string()),
+                all: vec!["created_thing_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let observed = |body: Value| Observed {
+            status: 200,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"id": 1, "name": "a"})),
+            &observed(json!({"id": 2, "name": "a"})),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+            vec![("$.id", Some(Unsettled::Identity))]
+        );
+        assert!(d[0].message.contains("happens to be the one it was sent"), "{}", d[0].message);
+        assert_eq!(counts.created, 0);
+        assert!(
+            corr.met().iter().all(|met| met.doubted && met.confirmed),
+            "confirmed, and no less in doubt"
+        );
+        // An environment that answers the read with another number than its own has changed.
+        let d = compare_json(&json!({"id": 1}), &json!({"id": 7}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+
         // What a lone request created with nothing of the kind is not in doubt.
         let mut corr = Correlation::default();
         corr.begin_step(0, Uses::default());
