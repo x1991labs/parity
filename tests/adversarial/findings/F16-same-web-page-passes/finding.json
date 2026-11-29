@@ -5,7 +5,16 @@
  "claimed_severity": "blocker",
  "criterion": "H2 in substance; RULES 'never a pass'",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "the_same_web_page_from_both_sides_is_never_a_success_whatever_the_source",
+   "an_accept_header_that_names_no_page_does_not_ask_for_one",
+   "a_status_named_with_expect_says_nothing_about_the_content",
+   "a_curl_commands_accept_header_is_neither_sent_nor_taken_as_asking_for_a_page"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "The claim holds, with four qualifications. When both environments answer with the same request-invariant web page (2xx, text/html), every scenario whose step carries no JSON-schema promise is reported `unchanged`, `matched: success`, `equivalence: observed`; a run made only of such scenarios prints the green headline \"No behavioural changes across N scenarios\" and exits 0.\n\nAffected:\n- Every step from a HAR recording, cURL commands, a Postman collection, a request file and a workflow.\n- OpenAPI operations whose success response declares no JSON schema: no content at all, or `application/json: {}` without `schema`. `promises_json` means \"declares a JSON schema\", not \"declares JSON\".\n- All non-first steps of generated OpenAPI scenarios.\n- With the bundled Shop description: 43 of 83 unchanged on success, 40 inconclusive (`extraction_failed`), exit 0.\n\nOnly an OpenAPI operation with a JSON schema gets `inconclusive: not_the_operation` (exit 4 when nothing else matched).\n\nThe HAR importer reads the recorded mimeType (used only to select API calls) and status (stored in `Imported.status`, never read again) and writes neither.\n\nQualifications:\n1. \"No warning\" is true only when no `auth` is configured and the scenarios are reads. With `auth` configured the run still exits 0 but carries \"whether the credentials work was not established\"; nothing mentions a page.\n2. A page that differs per request (a CSRF token or nonce, as many real sign-in pages have) is `inconclusive: nondeterministic`, exit 4. The pass needs a static page: an SPA index, a landing page, a static sign-in page.\n3. Both sides answering 302 to /login also pass as `matched: success`. This is the same class, wider than claimed, and the proposed fix does not cover it.\n4. H2 as written and as scripted is not breached: with only the candidate replaced by the page the result is `changed`, exit 1. The RULES line \"a run that compared nothing is never a pass\" is not literally triggered, because two pages were compared.\n\nThis is the residual of the \"Fabricated success (Vikunja)\" of EVALUATION.md and ledger E-014, for the steps E-015 did not cover. It was already in engine-freeze-1 and is not round 2 code.",

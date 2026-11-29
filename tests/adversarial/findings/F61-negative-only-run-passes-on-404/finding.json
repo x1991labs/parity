@@ -4,7 +4,15 @@
  "severity": "medium",
  "criterion": "RULES; report.rs:578",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors",
+   "an_error_the_author_declared_is_what_lets_a_run_without_successes_pass",
+   "a run in which nothing matched on a successful response is not a pass under any policy"
+  ]
+ },
  "verification": "unverified",
  "statement": "With no valid scenario selected, two servers answering an nginx 404 to everything give verdict pass, exit 0 (3 selections); the default selection exits 4.",
  "mechanism": "`classify_match` accepts any 4xx as the expected client error (runner.rs:1487) or unsettled (:1489-1490); the guard needs `unexpected_error > 0` (report.rs:579; render.rs:81).",
@@ -16,6 +24,7 @@
  "scripts": [
   {
    "path": "06-only-negative-scenarios-pass-on-404.mjs",
+   "note": "Stopped on what the finding states: each of the three selections ends with exit code 4 and \"Nothing was verified\". The rule that stops it is wider than the script's case: a selection of nothing but negative scenarios also exits 4 against two working environments that reject them alike, unless a step names the status it expects (`expect`), which is what lets such a run pass (`an_error_the_author_declared_is_what_lets_a_run_without_successes_pass`).",
    "origin": "h2-fabricated/06-only-negative-scenarios-pass-on-404.mjs"
   }
  ]

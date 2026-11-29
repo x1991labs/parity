@@ -4,7 +4,11 @@
  "severity": "medium",
  "criterion": "H2 as the rig counts it; H1 blind spot",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "test": "a_head_request_is_a_success_only_when_a_header_is_compared"
+ },
  "verification": "unverified",
  "statement": "HEAD scenarios from a description or `curl -I` are `unchanged`, `matched: success` against both stand-ins (2 of 3), whatever content type or length.",
  "mechanism": "No response header is compared by default (config.rs:342-344; `headers: []`); (Empty, Empty) is equal (diff.rs:519); the generator emits `head`/`options` (openapi.rs:22).",

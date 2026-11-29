@@ -4,7 +4,14 @@
  "severity": "low",
  "criterion": "Usability; RULES",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "one_environment_under_both_names_is_never_a_pass",
+   "baseline and candidate at one address are never a pass, and the report says why"
+  ]
+ },
  "verification": "unverified",
  "statement": "Exit 0, verdict pass, `policy.warnings: []`; the Markdown summary does not mention it.",
  "mechanism": "crates/parity-cli/src/main.rs:581-583 prints and continues.",

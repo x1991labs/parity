@@ -4,7 +4,11 @@
  "severity": "low",
  "criterion": "RULES (documented at docs/configuration.md:285)",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "test": "no_policy_makes_an_empty_run_a_pass"
+ },
  "verification": "unverified",
  "statement": "Every request 403, every request 404, or zero scenarios: verdict pass, pass mark, exit 0.",
  "mechanism": "Both guards downgrade to a warning (report.rs:581-587, :597-603; :625; render.rs:79-80; ui.rs:484).",

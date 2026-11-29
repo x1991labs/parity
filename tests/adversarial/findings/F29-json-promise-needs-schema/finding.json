@@ -4,7 +4,15 @@
  "severity": "high",
  "criterion": "H2 in substance; RULES 'never a pass'",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "every_way_a_description_says_json_is_a_promise_of_json",
+   "where_no_json_is_named_only_equal_pages_are_held_against_the_operation",
+   "swagger_produces_is_a_promise_for_content_and_not_of_content"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "Confirmed as stated, with bounds the claim does not give.\n\nAn OpenAPI-generated step carries the \"promises JSON\" flag only when the response chosen by `success_schema` has `content`, a media type containing \"json\", and a `schema`. The response chosen is the first present of 201, 200, 202, 2XX, default, otherwise the first code starting with 2. Every operation outside that is `unchanged`, `matched: success`, `equivalence: observed` when both environments answer the same static `text/html` page with 200.\n\n- **The claim's five cases all reproduce:** `application/json: {}`, example only, schema under `*/*`, no content, and JSON under 200 beside a bodiless 201.\n- **The class is wider than listed.** Also passing: JSON under 202 beside a bodiless 200, a JSON `default` beside a bodiless 200, `examples` only, `application/vnd.api+json` without a schema, a POST with a JSON request body and a bodiless 200, and a Swagger 2 operation with `produces: [application/json]` whose response has no schema (the converter drops `produces`).\n- **Mixed run:** exit 0, verdict pass, headline \"✓ No behavioural changes; 1 inconclusive\", with the \"1 of 6 … were not reached\" warning.\n- **No operation carries the flag:** exit 0, \"✓ No behavioural changes across 5 scenarios\", no warning, and neither \"html\" nor \"page\" anywhere in the output. The bundled `examples/shop-api/openapi.yaml` declares no response content: 83 scenarios, 43 unchanged on success, 40 inconclusive (`extraction_failed`), none `not_the_operation`, exit 0.\n\nBounds:\n- **Only byte-identical pages on both sides pass.** A page with a per-request token gives `inconclusive: nondeterministic` and exit 4, \"Nothing was compared\".\n- **A candidate-only page is not concealed.** It is reported `changed`, exit 1.\n- **Two of the five are not a broken promise.** With no content declared, or `*/*`, the description does not say JSON, so the behaviour matches the literal wording of `docs/openapi.md:85`. Declared JSON without a schema, and JSON under a later 2xx, contradict that wording.\n\nNot by design: no binding text authorises requiring a schema. Acceptance round 2 as scripted does not observe it under H2; if it occurred in the default block it would silently inflate S4's numerator.",

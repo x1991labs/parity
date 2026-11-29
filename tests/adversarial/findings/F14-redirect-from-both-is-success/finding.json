@@ -4,7 +4,16 @@
  "severity": "blocker",
  "criterion": "H2 in substance; RULES 'a run that compared nothing is never a pass'; inflates S4",
  "area": "fabricated-success",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "a_redirect_from_both_sides_is_not_a_success",
+   "one_undeclared_redirect_among_compared_steps_is_not_a_success",
+   "imported_requests_answered_with_a_redirect_are_not_a_success",
+   "a redirect or a sign-in page from both environments is not a pass, whatever the scenarios came from"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "Confirmed on target/debug/parity, with four qualifications.\n\nWhat holds: when both environments answer a compared step with a 3xx whose Location is equal, or differs only by each environment's own address, the scenario is `unchanged`, `matched: success`. This is so:\n- whatever the scenario was built to provoke (27 of 37 deliberately invalid or edge-case requests were \"success\" on 302/302, e.g. `POST /users · name omitted`);\n- although the description promises a 200 with JSON;\n- for every source: OpenAPI, HAR, cURL, request file, and a workflow step without `expect`.\n\nA run made only of such answers ends \"No behavioural changes across N scenarios\", verdict pass, exit 0, warnings []. With a bearer token neither side knows, the credential check says \"both environments accepted the credentials on an operation that needs them\".\n\nQualifications to the claim as written:\n1. **Not literally all scenarios.** Scenarios that need a value extracted from an earlier answer are `inconclusive: extraction_failed`: 17 of 49 on an API with create/read chains. That run carries \"17 scenarios were inconclusive\" and still exits 0 with verdict pass.\n2. **\"No warning\" is not universal.** It holds for description-driven runs and imports without credentials. Imports marked as carrying credentials get a \"not established\" warning, which does not mention the redirect.\n3. **`verified` is not a separate defect.** It is the authorised own-address rule applied to Location.\n4. **The trigger is any equal 3xx pair, not only a sign-in wall.** A 301 for a trailing slash in front of a working, correctly configured API gave 9 of 9 \"success\" with no operation reached.\n\nWhat stays correct: 200 against 302 is `changed` (exit 1); different targets are `changed`; `expect: {status: 200}` gives `inconclusive: expectation_unmet` and exit 4.\n\nIt is not H2 as defined or scripted, and not the letter of \"a run that compared nothing\" (status and Location were compared). It is the same class as the Vikunja fabricated success.",
@@ -18,12 +27,12 @@
  "scripts": [
   {
    "path": "01-redirect-to-sign-in.mjs",
-   "note": "It exits 0 only when all of its assertions hold, and one of them is F07's: that the credential check reports `accepted` on 302 answers. With the credential check that decides by difference that one stopped (`not_established` for both environments, with a warning), and the script with it. Its other assertions still held against that build: 8 of 8 scenarios of the description and 3 of 3 of each import are `unchanged` with `matched: success` on 302/302, exit code 0, verdict pass. `redirects-from-both-are-a-success.mjs` asserts those alone.",
+   "note": "It exits 0 only when all of its assertions hold, and one of them is F07's: that the credential check reports `accepted` on 302 answers. With the credential check that decides by difference that one stopped (`not_established` for both environments, with a warning), and the script with it. Its other assertions still held against that build: 8 of 8 scenarios of the description and 3 of 3 of each import are `unchanged` with `matched: success` on 302/302, exit code 0, verdict pass. `redirects-from-both-are-a-success.mjs` asserts those alone. With the success package those stopped too: the 8 and the 3 are `unchanged` with `matched: redirect`, and each run ends with exit code 4 and verdict fail (\"Nothing was verified: N scenarios matched only on a redirect\"). One of its lines still prints REPRODUCED and is not a part of this finding: the scenarios are of the class `verified`, because the `Location` headers differ only by each environment's own address, which the verification of this finding ruled correct.",
    "origin": "h2-fabricated/01-redirect-to-sign-in.mjs"
   },
   {
    "path": "../F07-credential-check-accepts-under-400/03-expired-session-redirect-accepted-and-all-unchanged.mjs",
-   "note": "Decides F07 as well, and exits 0 only when both of its halves reproduce. Its description half stopped with the credential check that decides by difference. Its imported half still prints REPRODUCED, for this finding: four of four protected scenarios are `unchanged` on a successful response on 302/302, exit 0.",
+   "note": "Decides F07 as well, and exits 0 only when both of its halves reproduce. Its description half stopped with the credential check that decides by difference. Its imported half still prints REPRODUCED, for this finding: four of four protected scenarios are `unchanged` on a successful response on 302/302, exit 0. With the success package that half stopped as well: none of the four is unchanged on a successful response (`matched: redirect`). The run still exits 0, on the one public scenario that matched on a success, with a warning that counts the four.",
    "origin": "h6-preflight/03-expired-session-redirect-accepted-and-all-unchanged.mjs"
   },
   {
