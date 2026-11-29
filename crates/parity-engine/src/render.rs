@@ -7,7 +7,7 @@
 //! renderer escapes for its target format.
 
 use crate::diff::Difference;
-use crate::report::{Matched, Outcome, Report, ScenarioResult, StateStatus, Verdict};
+use crate::report::{Hollow, Matched, Outcome, Report, ScenarioResult, StateStatus, Verdict};
 
 const MAX_SCENARIOS_PER_SECTION: usize = 25;
 const MAX_DIFFERENCES_PER_SCENARIO: usize = 12;
@@ -78,18 +78,15 @@ pub fn headline(report: &Report) -> String {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
-    } else if misaddressed(report) > 0 {
-        // One environment gave every request one and the same "not found" or page, and the
-        // scenarios that differed for it were not compared. Whatever else matched, "no
-        // behavioural changes" is not what such a run showed.
-        format!(
-            "{} of {} were not compared: one environment answered every request alike",
-            misaddressed(report),
-            plural(s.total, "scenario", "scenarios")
-        )
-    } else if s.matched.success == 0 && s.declared == 0 {
+    } else if s.hollow() == Some(Hollow::SameErrorToEverything) {
+        // Errors their steps expect, from two environments that gave every request of the run
+        // one and the same error: that is what a pair of servers that do not serve the API
+        // looks like, and not a result worth the words "no changes".
+        "Nothing was verified: both environments answered every request with the same error".to_string()
+    } else if s.hollow().is_some() {
         // Equal errors, equal redirects and equal statuses with nothing behind them are not a
-        // result worth the words "no changes".
+        // result worth the words "no changes", whatever matched on a status its author named
+        // beside them.
         let m = &s.matched;
         let only = |n: usize| n == s.unchanged;
         let what = if only(m.unexpected_error) || (m.unexpected_error > 0 && m.redirect + m.status_only == 0) {
@@ -97,7 +94,7 @@ pub fn headline(report: &Report) -> String {
                 "{} matched only on error responses",
                 plural(m.unexpected_error, "scenario", "scenarios")
             )
-        } else if only(m.redirect) {
+        } else if only(m.redirect) || (m.redirect > 0 && m.unexpected_error + m.status_only == 0) {
             format!("{} matched only on a redirect", plural(m.redirect, "scenario", "scenarios"))
         } else if only(m.status_only) {
             format!("{} matched on a status alone", plural(m.status_only, "scenario", "scenarios"))
@@ -129,16 +126,6 @@ pub fn headline(report: &Report) -> String {
         }
         text
     }
-}
-
-/// Scenarios not compared because one environment answered every request of the run with
-/// one and the same "not found" or web page (the run's first violation names it).
-fn misaddressed(report: &Report) -> usize {
-    report
-        .scenarios
-        .iter()
-        .filter(|scenario| scenario.reason_code == Some(crate::report::ReasonCode::SameAnswerToEverything))
-        .count()
 }
 
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.

@@ -1352,6 +1352,7 @@ fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
     Promise {
         origin: if answers.is_empty() { Origin::Nothing } else { Origin::Description },
         answers,
+        schema_of_first_success: success_schema(spec, operation).is_some(),
     }
 }
 

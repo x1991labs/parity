@@ -1257,25 +1257,36 @@ test('a run in which nothing matched on a successful response is not a pass unde
 });
 
 // F78
-test('an environment that answers every request with the same "not found" is reported as misaddressed, not as changed behaviour', async () => {
+test('an environment that answers every request with the same "not found" is named, and every difference is reported as the change it is', async () => {
   const [b, c] = [await serve(answering(things)), await serve(answering(things))];
   const dir = project(b, `${c}/v2`, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
-  const run = await parity(['compare'], { cwd: dir });
-  assert.equal(run.code, 4, run.stdout);
-  assert.doesNotMatch(run.stdout, /Behaviour changed/);
-  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
-  assert.match(run.stdout, /the candidate environment answered all 3 requests, to 3 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong/);
-  const report = readReport(dir);
-  assert.equal(report.summary.changed, 0);
-  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_answer_to_everything'));
-  assert.match(report.scenarios[0].reason, /Check `environments\.candidate\.url`/);
+  let run = await parity(['compare'], { cwd: dir });
+  // One environment answers and the other does not: a difference between them, whatever its cause.
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 3 of 3 scenarios');
+  // What was missing is said, before anything else the run warns about: which environment, what it answered
+  // every request with, and what to check.
+  const said = /the candidate environment answered all 3 requests, to 3 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong, or it serves none of what this run asks for\. The differences are reported as they compared\. Check `environments\.candidate\.url` \(and `base_path` on the source\) before reading them as a change in behaviour/;
+  assert.match(run.stdout, said);
+  let report = readReport(dir);
+  assert.equal(report.summary.changed, 3);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'changed' && !s.reason_code));
+  assert.deepEqual(report.policy.violations, ['3 scenarios with behavioural changes']);
+  assert.match(report.policy.warnings[0], said);
   assert.equal(report.policy.verdict, 'fail');
+
+  // A project that lets changes through exits as its policy says, with the same statement.
+  run = await parity(['compare', '--policy', 'unexpected_changes=warn'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, said);
+  assert.equal(readReport(dir).summary.changed, 3);
 
   // The right address again: a clean pass.
   const right = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
   const clean = await parity(['compare'], { cwd: right });
   assert.equal(clean.code, 0, clean.stdout);
   assert.equal(lastMarked(clean.stdout), '✓ No behavioural changes across 3 scenarios');
+  assert.doesNotMatch(clean.stdout, /answered all/);
 });
 
 // F89
@@ -1404,7 +1415,7 @@ test('a description whose response key is not a status is read, not crashed on',
 });
 
 // F78
-test('a wrong base path is named whatever its "not found" looks like: not compared where it is one response, a change with a hint where it repeats the path', async () => {
+test('a wrong base path is named whatever its "not found" looks like: as one and the same response, or as nothing but "not found" where it repeats the path', async () => {
   const api = (echo) => answering((req) => {
     const known = { '/a': { id: 'a' }, '/b': { id: 'b' }, '/c': [1, 2, 3] }[req.url];
     if (known) return [200, { 'content-type': 'application/json' }, req.method === 'HEAD' ? '' : JSON.stringify(known)];
@@ -1416,18 +1427,18 @@ test('a wrong base path is named whatever its "not found" looks like: not compar
   const json = { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } } };
   const spec = JSON.stringify({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/a': { get: { responses: json }, head: { responses: { 200: { description: 'exists' } } } }, '/b': { get: { responses: json } }, '/c': { get: { responses: json } } } });
 
-  // One document for every address, and nothing to HEAD: one and the same response.
+  // One document for every address, and nothing to HEAD: one and the same response. Every difference is
+  // reported as it compared, and the run names the environment first.
   let [b, c] = [await serve(api(false)), await serve(api(false))];
   let dir = project(b, `${c}/v2`, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
   let run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
-  assert.equal(run.code, 4, run.stdout);
-  assert.doesNotMatch(run.stdout, /Behaviour changed/);
-  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 4 of 4 scenarios');
   assert.match(run.stdout, /the candidate environment answered all 4 requests, to 4 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong/);
   let report = readReport(dir);
-  assert.equal(report.summary.changed, 0);
-  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_answer_to_everything'));
-  assert.ok(report.summary.differences > 0, 'what differed stays in the report');
+  assert.equal(report.summary.changed, 4);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'changed'));
+  assert.deepEqual(report.policy.violations, ['4 scenarios with behavioural changes']);
 
   // The path repeated in each answer: the candidate told the requests apart, as an API that lost its records
   // does. Every difference is reported, and the run says what it saw and where to look.
@@ -1502,7 +1513,7 @@ test('an answer that is asked for is not held against an environment: two copies
 });
 
 // H2
-test('a body left out of the comparison is matched on the status alone, unless the status is what the step names', async () => {
+test('a body left out of the comparison is matched on the status alone, and a status the step names is still a status alone', async () => {
   // A real baseline, and a candidate that answers every request with `200 {}`.
   const [b, c] = [await serve(answering(things)), await serve(answering(() => [200, { 'content-type': 'application/json' }, '{}']))];
   const calls = (expect) => `requests:\n  - { name: things, path: /things${expect}, compare: { body: ignore } }\n`;
@@ -1515,12 +1526,16 @@ test('a body left out of the comparison is matched on the status alone, unless t
   assert.match(report.scenarios[0].reason, /leave the body out of the comparison/);
   assert.equal(report.summary.matched.success, 0);
 
-  // Naming the status says that the status is the behaviour under test, and the report records it.
+  // Naming the status says that the status is the behaviour under test. The report records that, and the run
+  // may pass on it; what matched is still the status, and it is never counted as a success: the stand-in
+  // answers with that status as well.
   dir = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': calls(', expect: { status: 200 }') });
   run = await parity(['compare'], { cwd: dir });
   assert.equal(run.code, 0, run.stdout);
   report = readReport(dir);
-  assert.equal(report.scenarios[0].matched, 'success');
+  assert.equal(report.scenarios[0].matched, 'status_only');
+  assert.equal(report.summary.matched.success, 0);
   assert.equal(report.summary.declared, 1);
   assert.deepEqual(report.scenarios[0].steps[0].expected_status, [200]);
+  assert.match(report.scenarios[0].reason, /The status is the one the step names/);
 });

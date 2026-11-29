@@ -74,11 +74,6 @@ pub enum ReasonCode {
     PrerequisiteMissing,
     /// No step of the scenario is compared, so it says nothing about the two environments.
     NothingCompared,
-    /// One environment answered every request of the run with one and the same "not found"
-    /// or web page, none of them an answer anything names, while the other told the requests
-    /// apart: the address is wrong or the API is not served there, and no single difference
-    /// says anything about its operation.
-    SameAnswerToEverything,
     /// Baseline and candidate are one and the same environment: the answer was compared
     /// with another answer from the same place.
     SameEnvironment,
@@ -275,7 +270,8 @@ pub enum Matched {
     /// Both answered with the same status and nothing else was compared: a `HEAD` request
     /// with no header compared, a read answered without content where nothing says it has
     /// none, content the step's own `compare` rules leave out, a write acknowledged without
-    /// the document promised for it, 304.
+    /// the document promised for it, 304. Never a success, and not where the step names the
+    /// status either: a server that knows nothing of the operation matches a status as well.
     StatusOnly,
 }
 
@@ -392,12 +388,19 @@ pub struct Summary {
     #[serde(default)]
     pub matched: MatchedCounts,
     /// Unchanged scenarios in which every compared step answered with a status its `expect`
-    /// names, matched on a success or on an expected error. A run in which nothing matched on
-    /// a success passes only on these: the author said what the behaviour under test is, and
-    /// that is what both environments did. Naming a status says nothing about content: a
-    /// scenario answered with a page under a named status is inconclusive, and not counted.
+    /// names: matched on a success, on an expected error, or on that status alone. A run in
+    /// which nothing matched on a success can pass only on these (`Summary::hollow`): the
+    /// author said what the behaviour under test is, and that is what both environments did.
+    /// Naming a status says nothing about content: a scenario answered with a page under a
+    /// named status is inconclusive, and not counted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub declared: usize,
+    /// Each environment gave every request of the run one and the same response, an error,
+    /// across at least two addresses: nothing in the run shows that either of them tells one
+    /// request from another. That is what two servers that do not serve the API look like, so
+    /// errors their steps expect do not make such a run a pass.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub same_error_to_everything: bool,
     /// The unchanged scenarios again, by what their equivalence rests on.
     #[serde(default)]
     pub equivalence: EquivalenceCounts,
@@ -520,7 +523,12 @@ impl Summary {
                     }
                     // Declared, and matched on what was declared: an answer that is not the
                     // operation's under a named status is not what its author named.
-                    if scenario.as_declared() && matches!(scenario.matched, Some(Matched::Success | Matched::ExpectedError) | None) {
+                    if scenario.as_declared()
+                        && matches!(
+                            scenario.matched,
+                            Some(Matched::Success | Matched::ExpectedError | Matched::StatusOnly) | None
+                        )
+                    {
                         s.declared += 1;
                     }
                 }
@@ -581,6 +589,90 @@ fn warn() -> PolicyAction {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Why a run that no policy fails is still not a pass: what its scenarios add up to is not a
+/// comparison of the two environments' behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hollow {
+    /// There were no scenarios.
+    NoScenarios,
+    /// No scenario was compared: every one was inconclusive, an error or skipped.
+    NothingCompared,
+    /// Nothing matched on a success, and requests that were meant to work were answered by
+    /// both environments with the same error, or the same redirect that nothing names.
+    NotExercised,
+    /// Nothing matched on a success or on a status its author named: only errors the
+    /// scenarios were generated to provoke, or statuses with nothing behind them.
+    NothingVerified,
+    /// What matched are errors their steps expect, and both environments gave every request
+    /// of the run one and the same error.
+    SameErrorToEverything,
+}
+
+impl Hollow {
+    fn said(self, summary: &Summary) -> String {
+        const NOTHING: &str = "no scenario matched on a successful response; nothing about working behaviour was verified";
+        match self {
+            Hollow::NoScenarios => "no scenarios were found — nothing was compared".to_string(),
+            Hollow::NothingCompared => "no scenario produced a comparison — nothing was verified".to_string(),
+            Hollow::NotExercised if summary.declared > 0 => format!(
+                "{NOTHING}. {} matched on a status {} (`expect`), and {} that {} meant to work got the same error or redirect from both environments: what was expected of the first does not show that the API is served",
+                plural(summary.declared, "scenario", "scenarios"),
+                if summary.declared == 1 { "its step names" } else { "their steps name" },
+                plural(summary.matched.not_exercised(), "request", "requests"),
+                if summary.matched.not_exercised() == 1 { "was" } else { "were" },
+            ),
+            Hollow::NotExercised | Hollow::NothingVerified => NOTHING.to_string(),
+            Hollow::SameErrorToEverything => format!(
+                "{NOTHING}. {} matched on an error {} (`expect`), and both environments answered every request of the run with one and the same error, which is also what two servers that do not serve the API do. Check the environment URLs, or add a request that both environments answer successfully",
+                plural(summary.declared, "scenario", "scenarios"),
+                if summary.declared == 1 { "its step names" } else { "their steps name" },
+            ),
+        }
+    }
+}
+
+impl Summary {
+    /// The pass rule: whether what the scenarios add up to may be called a pass, once no
+    /// policy has failed the run. A run passes only when something substantive was compared
+    /// and matched, and nothing says that the comparison is hollow.
+    ///
+    /// Read from the top; the first line that applies decides.
+    ///
+    /// | What the run holds | May it pass |
+    /// |---|---|
+    /// | scenarios reported as changed | yes: the run compared something and reported it, and whether changes fail a run is what `policy.unexpected_changes` says |
+    /// | no scenarios | no |
+    /// | no scenario unchanged (all inconclusive, errors or skipped) | no: nothing was compared |
+    /// | a scenario unchanged on a success | yes |
+    /// | a scenario unchanged on an error, or a redirect, that nothing declares, where the request was meant to work | no: equal errors never add up to a pass, whatever else matched on a status its author named |
+    /// | no scenario unchanged on a status its author named (`expect`) | no: errors the scenarios were generated to provoke, and statuses with nothing behind them, verify nothing on their own |
+    /// | both environments answered every request with one and the same error | no: the errors that were expected are what a server gives where the API is not served |
+    /// | otherwise: scenarios unchanged on errors their steps expect, told apart by both environments | yes |
+    ///
+    /// No policy changes any "no": `inconclusive: ignore` is about scenarios, not about a run
+    /// with nothing in it. Inconclusive scenarios and environment errors beside a pass are
+    /// what `policy.inconclusive` and `policy.environment_errors` are for.
+    pub fn hollow(&self) -> Option<Hollow> {
+        if self.changed > 0 {
+            None
+        } else if self.total == 0 {
+            Some(Hollow::NoScenarios)
+        } else if self.unchanged == 0 {
+            Some(Hollow::NothingCompared)
+        } else if self.matched.success > 0 {
+            None
+        } else if self.matched.not_exercised() > 0 {
+            Some(Hollow::NotExercised)
+        } else if self.declared == 0 {
+            Some(Hollow::NothingVerified)
+        } else if self.same_error_to_everything {
+            Some(Hollow::SameErrorToEverything)
+        } else {
+            None
+        }
+    }
 }
 
 impl PolicyResult {
@@ -679,30 +771,13 @@ impl PolicyResult {
         }
         let state_stopped = state.is_some_and(|s| matches!(s.status, StateStatus::Differs | StateStatus::Failed));
         if !dry_run && !state_stopped {
-            // A run passes only if a scenario was unchanged on the answer its operation
-            // promises, or on a status its author named as the behaviour under test. Equal
-            // errors, equal redirects, equal statuses with nothing behind them and edge cases
-            // nobody settled never add up to a pass on their own, and no policy makes them:
-            // `inconclusive: ignore` is about scenarios, not about a run with nothing in it.
-            if summary.changed == 0
-                && summary.unchanged > 0
-                && summary.matched.success == 0
-                && summary.declared == 0
-                && exit_code == exit::PASS
-            {
-                violations.push("no scenario matched on a successful response; nothing about working behaviour was verified".to_string());
+            // What no policy decides: whether the run compared anything a pass can rest on.
+            let hollow = if exit_code == exit::PASS { summary.hollow() } else { None };
+            if let Some(hollow) = hollow {
+                violations.push(hollow.said(summary));
                 exit_code = exit::INCONCLUSIVE;
             }
-            let compared = summary.unchanged + summary.changed;
-            if compared == 0 && exit_code == exit::PASS {
-                // "0 changes" from a run that compared nothing must never look like a pass.
-                violations.push(if summary.total == 0 {
-                    "no scenarios were found — nothing was compared".to_string()
-                } else {
-                    "no scenario produced a comparison — nothing was verified".to_string()
-                });
-                exit_code = exit::INCONCLUSIVE;
-            } else if summary.skipped > 0 {
+            if summary.skipped > 0 && !matches!(hollow, Some(Hollow::NoScenarios | Hollow::NothingCompared)) {
                 warnings.push(format!("{} skipped", plural(summary.skipped, "scenario was", "scenarios were")));
             }
         }
@@ -934,6 +1009,7 @@ mod tests {
             differences: changed,
             requests: 0,
             declared: 0,
+            same_error_to_everything: false,
             matched: MatchedCounts {
                 success: unchanged,
                 ..Default::default()

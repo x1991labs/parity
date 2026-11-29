@@ -148,12 +148,6 @@ export type ReasonCode =
   | 'not_the_operation'
   /** No step of the scenario is compared. */
   | 'nothing_compared'
-  /**
-   * One environment answered every request of the run with one and the same "not found" or web
-   * page, none of them an answer anything names, while the other told the requests apart: its
-   * address is wrong, or it serves none of what the run asks for.
-   */
-  | 'same_answer_to_everything'
   /** Baseline and candidate are one and the same environment. */
   | 'same_environment';
 
@@ -202,7 +196,11 @@ export type Matched =
   | 'unexpected_error'
   /** Both redirected to the same place, and nothing names a redirect as the operation's answer: not exercised. */
   | 'redirect'
-  /** Both answered with the same status and nothing else was compared (`HEAD`, an empty answer nothing declares, a body the step's `compare` rules leave out, 304). */
+  /**
+   * Both answered with the same status and nothing else was compared (`HEAD`, an empty answer
+   * nothing declares, a body the step's `compare` rules leave out, 304). Never a success, whether
+   * or not the step names the status.
+   */
   | 'status_only';
 
 export type NoiseCheck = 'checked' | 'not_run_mutating' | 'failed' | 'off';
@@ -266,11 +264,19 @@ export interface Summary {
   matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number; redirect?: number; status_only?: number };
   /**
    * Unchanged scenarios in which every compared step answered with a status its `expect` names,
-   * matched on a success or on an expected error. A run in which nothing matched on a success
-   * passes only on these. Naming a status says nothing about content: a page under a named status
-   * is `not_the_operation`, and is not counted here. Written when not zero.
+   * matched on a success, on an expected error or on that status alone. A run in which nothing
+   * matched on a success can pass only on these, and does not when a request that was meant to
+   * work got the same error or redirect from both environments, or when
+   * `same_error_to_everything` is set. Naming a status says nothing about content: a page under a
+   * named status is `not_the_operation`, and is not counted here. Written when not zero.
    */
   declared?: number;
+  /**
+   * Each environment gave every request of the run one and the same response, an error, across at
+   * least two addresses: nothing shows that either tells one request from another. Errors their
+   * steps expect do not make such a run a pass. Written when true.
+   */
+  same_error_to_everything?: boolean;
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';

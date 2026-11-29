@@ -98,7 +98,11 @@ struct Unreached {
     differ: bool,
 }
 
-/// What one environment answered the scenarios' requests with.
+/// What one environment answered the scenarios' requests with: every answer it gave to a
+/// request of a scenario, whatever became of the step afterwards. A step that ends early
+/// (the other environment refused it or did not answer, a status that says nothing about
+/// behaviour, a request made to clean up) was answered all the same, and what is said of
+/// "every request" counts it.
 #[derive(Default)]
 struct SideSeen {
     answers: usize,
@@ -107,7 +111,8 @@ struct SideSeen {
     /// The status of every answer.
     statuses: std::collections::BTreeSet<u16>,
     /// Status, media type and content of every answer that could have content: every answer
-    /// but those to `HEAD`, which have none whatever the server would have sent.
+    /// but those to `HEAD`, which have none whatever the server would have sent. For a
+    /// redirect, where it leads as well.
     responses: std::collections::BTreeSet<(u16, String, String)>,
     /// The addresses of requests meant to work that were given their operation's own answer
     /// (content as promised, or none where none is).
@@ -118,8 +123,10 @@ struct SideSeen {
     /// How many answers were of each kind a server gives a request it has no operation for
     /// (`answer::unserved`), whether or not something names that answer.
     unserved: std::collections::BTreeMap<answer::Unserved, usize>,
-    /// Of those, the addresses of the ones held against the environment: a request meant to
-    /// work, and nothing names the answer it got as its operation's own.
+    /// Of those, the addresses of the ones nothing names as the operation's own answer, given
+    /// to a request of a scenario's own steps (not one made to clean up after it).
+    unnamed: std::collections::BTreeSet<String>,
+    /// Of those again, the ones held against the environment: the request was meant to work.
     held: std::collections::BTreeSet<String>,
 }
 
@@ -361,10 +368,6 @@ pub async fn run<T: Transport>(
     let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
     let seen = std::mem::take(&mut *ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-    // An environment that gave no request of the run its operation's answer is not answering
-    // as the API. Where it gave them all one and the same "not found" or page, no difference
-    // with it says anything about an operation; otherwise the run says what was seen.
-    let lopsided = one_answer_for_everything(&seen, &mut scenarios);
     // One environment under both names: every answer was compared with another answer from
     // the same place. Whatever the two showed, it says nothing about a candidate.
     let same = !options.dry_run && same_environment(&config.environments.baseline, &config.environments.candidate);
@@ -436,7 +439,10 @@ pub async fn run<T: Transport>(
             }
         }
     }
-    let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
+    let mut summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
+    // What only the run as a whole shows, and the pass rule asks: whether anything in it tells
+    // the two environments from two servers that answer every request with one error.
+    summary.same_error_to_everything = seen.sides.iter().all(SideSeen::one_and_the_same_error);
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
     if !unwritable.is_empty() {
@@ -446,32 +452,25 @@ pub async fn run<T: Transport>(
             if count == 1 { "rule was" } else { "rules were" }
         ));
     }
-    // A run stopped for one of these reasons says so first, and never passes. It is stopped
-    // for a misaddressed environment only when a scenario was left uncompared for it:
-    // otherwise what was seen is a hint, and changes nothing.
-    let (stopped_for_address, hint) = match lopsided {
-        Some(found) if found.not_compared > 0 => (Some(found.said), None),
-        Some(found) => (None, Some(found.said)),
-        None => (None, None),
-    };
-    for stop in [
-        same.then(|| same_environment_message(&ctx.redactor, &config.environments.baseline)),
-        stopped_for_address,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        policy.violations.insert(0, stop);
+    // One environment under both names: said first, and never a pass.
+    if same {
+        policy
+            .violations
+            .insert(0, same_environment_message(&ctx.redactor, &config.environments.baseline));
         if policy.exit_code == exit::PASS {
             policy.exit_code = exit::INCONCLUSIVE;
         }
         policy.verdict = crate::report::Verdict::Fail;
     }
-    policy.warnings.extend(hint);
+    // An environment that gave no request of the run its operation's answer, beside one that
+    // did: said before anything else the run warns about, and nothing more. The differences
+    // are what was observed between the two, and stay as they compared.
+    if let Some(said) = one_environment_serves_nothing(&seen, summary.changed) {
+        policy.warnings.insert(0, said);
+    }
     policy.warnings.extend(not_reached_warnings(&seen.not_reached, scenarios.len()));
-    // Where to look, for a run that verified nothing. A run that passed on what its author
-    // asked for (a page) or declared (an error) is not second-guessed.
-    if summary.matched.success == 0 && summary.declared == 0 {
+    // Where to look, for a run in which nothing matched on a success.
+    if summary.matched.success == 0 {
         policy.warnings.extend(same_answer_from_both(&seen));
     }
     for rule in applied_rules.iter().filter(|r| r.applied == 0) {
@@ -605,16 +604,7 @@ fn same_environment_message(redactor: &Redactor, environment: &Environment) -> S
     )
 }
 
-/// What the run-level look at one environment's answers found.
-struct Lopsided {
-    /// What was seen, and what to check.
-    said: String,
-    /// How many scenarios were left uncompared for it. Zero: what was seen is said as a
-    /// hint, and no outcome was touched.
-    not_compared: usize,
-}
-
-/// The run-level diagnosis of a wrong address on one side.
+/// What a look across the run says of one environment at a wrong address.
 ///
 /// **What is seen.** One environment gave no request of the run its operation's answer. Every
 /// one of its answers was of a kind a server gives a request it has no operation for ("not
@@ -625,34 +615,26 @@ struct Lopsided {
 /// wrong, or it serves none of what the run asks for (it lost its routes, or holds none of the
 /// resources the requests name). Which of these cannot be told from the answers.
 ///
+/// Every answer the environment gave to a request of a scenario is counted, whatever became of
+/// the step: one that the other environment refused or did not answer, one that ended on a
+/// status that says nothing about behaviour, one made to clean up. An environment that
+/// answered any of them otherwise (it refused one, it accepted a deletion) told requests
+/// apart, and nothing is said of it.
+///
 /// An answer that something names is the operation's own, whatever its kind: a page the
 /// request asks for or the description names, a "not found" the step expects. It is never
 /// held against the environment (two copies of a site whose pages are asked for are two
 /// copies of a site), and it does not show that the environment serves the API either. The
 /// same goes for a "not found" given to a request that was built to be refused.
 ///
-/// **What it changes.** An outcome is touched only where the answers show why a difference
-/// cannot be attributed to an operation: the environment answered every request of the run
-/// with one and the same response, a "not found" or a page, so its answer to this request
-/// is not about this request. (An answer to `HEAD` has no content, and is the same response
-/// when its status is.) Each scenario reported as changed then becomes inconclusive (not an
-/// environment error: the environment did answer), its differences are kept, and the run is
-/// stopped. A scenario with a compared step that names the status it expects (`expect`) is
-/// left as it compared: its author said what the behaviour under test is, and a difference
-/// from it is a change, as a refusal on one side is once the step names its status.
-///
-/// Everywhere else the differences are reported as they compared, as changes, and the run
-/// carries a hint that names the environment. That is so where the answers were not one
-/// response (a "not found" that repeats the path, an error document of its own for each
-/// resource): the environment told the requests apart. And where they were a refused method
-/// or redirects: such answers are worth a hint, and no more is concluded from them.
-///
-/// **What the answers cannot settle.** A filtered run on a route the candidate lost,
-/// answered with the API's one "not found" document, looks exactly like a wrong base path,
-/// and is inconclusive too. The run still fails under every policy and says "or it serves
-/// none of what this run asks for"; one request the environment does answer, or a step that
-/// names its status, makes it a change.
-fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> Option<Lopsided> {
+/// **What it changes: nothing.** One environment answering a request and the other answering
+/// "not found" is a difference between the two, whatever its cause, and it is reported as it
+/// compared: as a change. A candidate that lost every route the run asks for and a candidate
+/// at a mistyped address give the same answers, and the first is a regression that must be
+/// reported as one. So no outcome and no exit code depends on this look. The run says, before
+/// anything else it warns about, which environment answered every request alike, with what,
+/// and what to check.
+fn one_environment_serves_nothing(seen: &Seen, changed: usize) -> Option<String> {
     let names = ["baseline", "candidate"];
     let side = (0..2).find(|&side| {
         let (one, other) = (&seen.sides[side], &seen.sides[1 - side]);
@@ -666,59 +648,25 @@ fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> O
         one.answers,
         one.addresses.len()
     );
-    if !one.one_and_the_same_not_found_or_page() {
-        return Some(Lopsided {
-            said: format!(
-                "{seen_first}. The differences are reported as they compared. If they are not the change under test, check `environments.{name}.url` (and `base_path` on the source): this is also what a wrong address looks like"
-            ),
-            not_compared: 0,
-        });
-    }
-    // A compared step that names the status it expects says what the behaviour under test is.
-    let declares = |scenario: &ScenarioResult| {
-        scenario.steps.iter().any(|step| {
-            step.compared
-                && step.phase != Phase::Teardown
-                && !step.expected_status.is_empty()
-                && [&step.baseline, &step.candidate]
-                    .into_iter()
-                    .all(|exchange| exchange.as_ref().is_some_and(|exchange| exchange.response.is_some()))
-        })
-    };
-    let (mut reclassified, mut declared) = (0usize, 0usize);
-    for scenario in scenarios.iter_mut().filter(|scenario| scenario.outcome == Outcome::Changed) {
-        if declares(scenario) {
-            declared += 1;
-            continue;
-        }
-        scenario.outcome = Outcome::Inconclusive;
-        scenario.reason_code = Some(ReasonCode::SameAnswerToEverything);
-        scenario.reason = Some(format!(
-            "The {name} answered this request as it answered every request of the run: with {answer}. The {other} told them apart. That is what a server does at an address where the API is not served, so the difference says nothing about this operation. Check `environments.{name}.url` (and `base_path` on the source); if the address is right, the {name} serves none of what this run asks for. If a difference here is the change under test, name the status the step expects (`expect`): a step that does is reported as it compared."
-        ));
-        scenario.matched = None;
-        scenario.equivalence = None;
-        reclassified += 1;
-    }
-    let cause = format!("{seen_first}: its URL or base path looks wrong, or it serves none of what this run asks for");
-    let kept = match declared {
-        0 => String::new(),
-        1 => "; 1 scenario that names the status it expects (`expect`) is reported as changed".to_string(),
-        n => format!("; {n} scenarios that name the status they expect (`expect`) are reported as changed"),
-    };
-    Some(Lopsided {
-        said: match reclassified {
-            0 => format!("{cause}{kept}"),
-            1 => format!("{cause}. 1 scenario was not compared{kept}"),
-            n => format!("{cause}. {n} scenarios were not compared{kept}"),
-        },
-        not_compared: reclassified,
+    let check = format!("`environments.{name}.url` (and `base_path` on the source)");
+    Some(match (one.one_response(), changed) {
+        (true, 0) => format!("{seen_first}: its URL or base path looks wrong, or it serves none of what this run asks for. Check {check}"),
+        (true, _) => format!(
+            "{seen_first}: its URL or base path looks wrong, or it serves none of what this run asks for. The differences are reported as they compared. Check {check} before reading them as a change in behaviour"
+        ),
+        (false, 0) => format!("{seen_first}. Check {check}: this is also what a wrong address looks like"),
+        (false, _) => format!(
+            "{seen_first}. The differences are reported as they compared. If they are not the change under test, check {check}: this is also what a wrong address looks like"
+        ),
     })
 }
 
 /// Both environments answered every request of the scenarios with "not found" or with a web
-/// page, across at least two addresses. No scenario is reclassified for it (each already says
-/// what it matched on, and such a run is not a pass); the run says what to check.
+/// page, and at least two of those answers, to two addresses, are named by nothing. No
+/// scenario is reclassified for it (each already says what it matched on, and such a run is
+/// not a pass); the run says what to check. A page that is asked for and a "not found" the
+/// step expects are not counted: two copies of a site whose pages are asked for are reaching
+/// what they ask for.
 fn same_answer_from_both(seen: &Seen) -> Option<String> {
     if !seen.sides.iter().all(SideSeen::nothing_but_not_found_or_a_page) {
         return None;
@@ -1834,13 +1782,19 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
         .and_then(|exchange| exchange.request.as_ref())
         .map(|request| request.method.to_ascii_uppercase())
         .unwrap_or_default();
+    // The step names the status both answered with: that is what was checked, and all of it.
+    let named = step.as_declared();
     let why = if answer.status == 304 {
         "304 says the content was not sent again. Send the request without its conditional headers".to_string()
+    } else if method == "HEAD" && named {
+        "the answer to `HEAD` has no content and no header is compared. The status is the one the step names (`expect`), and that both answer with it is all this shows: a server that knows nothing of the operation answers with it too. Name the headers that matter under `comparison.headers`".to_string()
     } else if method == "HEAD" {
         "the answer to `HEAD` has no content and no header is compared. Name the headers that matter under `comparison.headers`".to_string()
+    } else if left_out && named {
+        "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. The status is the one the step names (`expect`), and that both answer with it is all this shows: a server that knows nothing of the operation answers with it too. A header named under `comparison.headers` is compared as well".to_string()
     } else if left_out {
         format!(
-            "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. If the status is what this step is meant to check, name it on the step: `expect: {{ status: {} }}`; a header named under `comparison.headers` is compared as well",
+            "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. If the status is what this step is meant to check, name it on the step (`expect: {{ status: {} }}`): a run can then pass on it, as a status and not as a successful match; a header named under `comparison.headers` is compared as well",
             answer.status
         )
     } else if promised {
@@ -2241,8 +2195,10 @@ impl Judged {
 }
 
 impl SideSeen {
-    /// Takes note of one answer to a scenario's request. `meant_to_work`: the scenario was
-    /// not built to be refused.
+    /// Takes note of one answer to a scenario's request. `own_step`: the request is one of
+    /// the scenario's own steps, not one made to clean up after it. `meant_to_work`: the
+    /// scenario was not built to be refused.
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         request: &PreparedRequest,
@@ -2250,6 +2206,7 @@ impl SideSeen {
         observed: &Observed,
         asked: &Asked<'_>,
         class: Answer,
+        own_step: bool,
         meant_to_work: bool,
     ) {
         let path = url::Url::parse(&request.url)
@@ -2261,19 +2218,31 @@ impl SideSeen {
         // were the same response, beyond its status.
         let head = request.method.eq_ignore_ascii_case("HEAD");
         self.statuses.insert(raw.status);
-        if !head {
-            self.responses
-                .insert((raw.status, kind.clone(), hex::encode(Sha256::digest(&raw.body))));
+        // Where a redirect leads is part of what it is: one that sends each request somewhere
+        // of its own is not one response.
+        let target = match raw.status {
+            300..=399 => observed.header("location").unwrap_or_default(),
+            _ => "",
+        };
+        if !head || !target.is_empty() {
+            self.responses.insert((
+                raw.status,
+                kind.clone(),
+                format!("{} {target}", hex::encode(Sha256::digest(&raw.body))),
+            ));
         }
         let address = format!("{} {path}", request.method);
         match answer::unserved(asked, observed) {
             Some((unserved, named)) => {
                 *self.unserved.entry(unserved).or_default() += 1;
-                if !named && meant_to_work {
-                    self.held.insert(address.clone());
+                if !named && own_step {
+                    self.unnamed.insert(address.clone());
+                    if meant_to_work {
+                        self.held.insert(address.clone());
+                    }
                 }
             }
-            None if meant_to_work && matches!(class, Answer::Substantive | Answer::NoContent) => {
+            None if own_step && meant_to_work && matches!(class, Answer::Substantive | Answer::NoContent) => {
                 self.answered.insert(address.clone());
             }
             None => {}
@@ -2294,11 +2263,12 @@ impl SideSeen {
     }
 
     /// Every request was answered with "not found" or with a web page, across at least two
-    /// addresses: the environment told none of them apart as an API does.
+    /// addresses, and at least two of those answers, to two addresses, are named by nothing:
+    /// the environment told none of them apart as an API does. A page that is asked for and a
+    /// "not found" the step expects are the operation's own answers, and answers of that sort
+    /// alone never add up to this.
     fn nothing_but_not_found_or_a_page(&self) -> bool {
-        self.answers >= 2
-            && self.addresses.len() >= 2
-            && self.of_kinds(&[answer::Unserved::NotFound, answer::Unserved::Page]) == self.answers
+        self.answers >= 2 && self.unnamed.len() >= 2 && self.of_kinds(&[answer::Unserved::NotFound, answer::Unserved::Page]) == self.answers
     }
 
     /// The environment gave no request of the run its operation's answer: every answer was
@@ -2321,10 +2291,11 @@ impl SideSeen {
         !self.one_response()
     }
 
-    /// Every request was answered with one and the same "not found" or web page: nothing in
-    /// the answers shows that the environment told one request from another.
-    fn one_and_the_same_not_found_or_page(&self) -> bool {
-        self.nothing_but_not_found_or_a_page() && self.one_response()
+    /// Every request of the run, to at least two addresses, was answered with one and the
+    /// same error: nothing in the answers shows that the environment told one request from
+    /// another, named or not.
+    fn one_and_the_same_error(&self) -> bool {
+        self.answers >= 2 && self.addresses.len() >= 2 && self.one_response() && self.statuses.iter().all(|status| *status >= 400)
     }
 
     /// What every request was answered with, for an environment that gave them all answers of
@@ -3113,6 +3084,60 @@ async fn execute_step<T: Transport>(
         }
     }
 
+    // What each answer is measured against: what the step's source knows of its operation,
+    // and what the step itself says. The one classification every judgement of "success"
+    // below rests on.
+    let expected = |status: u16| step.expect_status.as_ref().is_some_and(|list| list.contains(&status));
+    let accepts = [
+        own_accept(step, &environments.baseline, &built_b.prepared),
+        own_accept(step, &environments.candidate, &built_c.prepared),
+    ];
+    // A header named for comparison that both answers carry: something of the answer besides
+    // its status was compared.
+    let headers_compared = match (&observed_b, &observed_c) {
+        (Some(b), Some(c)) => rules
+            .headers
+            .iter()
+            .any(|name| b.header(name).is_some() && c.header(name).is_some()),
+        _ => false,
+    };
+    let asked = |side: usize, status: u16| Asked {
+        method: &step.request.method,
+        accept: accepts[side].as_deref(),
+        promise: &step.promise,
+        headers_compared,
+        body_compared: rules.body != crate::config::BodyMode::Ignore,
+        named: expected(status),
+    };
+    // Every answer is taken note of here, for what can only be said of the run as a whole,
+    // before anything decides what becomes of the step. A step that ends below without being
+    // compared (one environment refused it and the check made before the run did not show it
+    // accepting its credentials, one did not answer, a status that says nothing about
+    // behaviour, a request made to clean up) was answered all the same: an environment that
+    // refused one request and gave the rest one "not found" did not give every request one
+    // response.
+    {
+        let meant_to_work = scenario.expects == crate::scenario::Expectation::Success;
+        let mut seen = ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (side, prepared, raw, observed) in [
+            (0, &built_b.prepared, &raw_b, &observed_b),
+            (1, &built_c.prepared, &raw_c, &observed_c),
+        ] {
+            if let (Ok(raw), Some(observed)) = (raw, observed) {
+                let asked = asked(side, observed.status);
+                // What the answer is, whether or not the step compares its content: an
+                // environment that answers with the operation's document serves the
+                // operation, also where the step looks at the status alone.
+                let whole = Asked {
+                    body_compared: true,
+                    ..asked
+                };
+                let class = answer::classify(&whole, observed);
+                seen.sides[side].record(prepared, raw, observed, &asked, class, !teardown, meant_to_work);
+            }
+        }
+    }
+
     let (observed_b, observed_c) = match (observed_b, observed_c) {
         (Some(b), Some(c)) => (b, c),
         _ => {
@@ -3127,7 +3152,6 @@ async fn execute_step<T: Transport>(
     }
 
     // 3. Responses that say nothing about behaviour.
-    let expected = |status: u16| step.expect_status.as_ref().is_some_and(|list| list.contains(&status));
     let infra = |status: u16| ctx.config.execution.infrastructure_statuses.contains(&status) && !expected(status);
     if infra(observed_b.status) || infra(observed_c.status) {
         let which = match (infra(observed_b.status), infra(observed_c.status)) {
@@ -3218,30 +3242,7 @@ async fn execute_step<T: Transport>(
         );
     }
 
-    // What each answer is, measured against what the step's source knows of its operation:
-    // the one classification every judgement of "success" below rests on.
-    let (accept_b, accept_c) = (
-        own_accept(step, &environments.baseline, &built_b.prepared),
-        own_accept(step, &environments.candidate, &built_c.prepared),
-    );
-    let asked_b = Asked {
-        method: &step.request.method,
-        accept: accept_b.as_deref(),
-        promise: &step.promise,
-        // A header named for comparison that both answers carry: something of the answer
-        // besides its status was compared.
-        headers_compared: rules
-            .headers
-            .iter()
-            .any(|name| observed_b.header(name).is_some() && observed_c.header(name).is_some()),
-        body_compared: rules.body != crate::config::BodyMode::Ignore,
-        named: expected(observed_b.status),
-    };
-    let asked_c = Asked {
-        accept: accept_c.as_deref(),
-        named: expected(observed_c.status),
-        ..asked_b
-    };
+    let (asked_b, asked_c) = (asked(0, observed_b.status), asked(1, observed_c.status));
     let judged = Judged {
         baseline: answer::classify(&asked_b, &observed_b),
         candidate: answer::classify(&asked_c, &observed_c),
@@ -3249,32 +3250,33 @@ async fn execute_step<T: Transport>(
         body_left_out: !asked_b.body_compared
             && !(matches!(observed_b.body, ObservedBody::Empty) && matches!(observed_c.body, ObservedBody::Empty)),
     };
-    if let (Ok(raw_b), Ok(raw_c)) = (&raw_b, &raw_c) {
-        let meant_to_work = scenario.expects == crate::scenario::Expectation::Success;
-        let mut seen = ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        seen.sides[0].record(&built_b.prepared, raw_b, &observed_b, &asked_b, judged.baseline, meant_to_work);
-        seen.sides[1].record(&built_c.prepared, raw_c, &observed_c, &asked_c, judged.candidate, meant_to_work);
-    }
 
     // A page from both environments where the description says the operation returns JSON.
     // Servers that also host a web application answer any address they do not know with its
     // front page and a 200, so two pages say that the address is wrong (a base path,
-    // usually), and nothing about the operation: whether or not the two pages are the same
-    // page. Only a description says that of an operation in every environment. A recording
-    // saw one answer from one environment once, and where nothing is known nothing is
-    // promised: there, two answers that differ are reported as differing, and only answers
-    // that compared equal are judged, after the comparison.
-    if judged.baseline == Answer::Page
+    // usually), and nothing about the operation.
+    //
+    // The same page from both is never compared: it is not the operation's answer, whatever
+    // way the description says JSON. Two pages that differ are left uncompared only where
+    // they always were: where the description gives the schema of the document the
+    // operation's first success returns, which is what the engine read of a description
+    // before it read every declared response. There, two pages have always been "not the
+    // operation" and never a change, and a page that carries a token of its own on every
+    // request must not become one. Everywhere else two answers that differ are compared and
+    // reported as differing, as they always were: a recording saw one answer from one
+    // environment once, where nothing is known nothing is promised, and a description that
+    // names JSON in another way was never read as a reason to pass over a difference.
+    let both_pages_where_json_is_described = judged.baseline == Answer::Page
         && judged.candidate == Answer::Page
         && judged.basis == answer::Basis::Description
-        && answer::basis(&asked_c, observed_c.status) == answer::Basis::Description
-    {
+        && answer::basis(&asked_c, observed_c.status) == answer::Basis::Description;
+    let differ = match (&raw_b, &raw_c) {
+        (Ok(raw_b), Ok(raw_c)) => raw_b.body != raw_c.body,
+        _ => false,
+    };
+    if both_pages_where_json_is_described && (!differ || step.promise.schema_of_first_success) {
         let mut message = not_the_operation_message(&step.name, "both environments", Answer::Page, judged.basis, &observed_b);
         // Not compared, and still said: the two pages are not one page.
-        let differ = match (&raw_b, &raw_c) {
-            (Ok(raw_b), Ok(raw_c)) => raw_b.body != raw_c.body,
-            _ => false,
-        };
         if differ {
             message.push_str(" The two pages are not identical; they were not compared, because neither is this operation's answer.");
         }

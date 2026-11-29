@@ -16,15 +16,17 @@
 //!   and no name in an address is looked at.
 //! * A web page is an operation's answer only where something names a page: an HTML media
 //!   type in the description, in the recording, or first in the request's own `Accept`
-//!   header. A range (`*/*`, `text/*`) names none, wherever it is written: it is what a
-//!   generator writes when it does not know the type, and what clients send when they state
-//!   no preference.
+//!   header; or a description that gives the answer as content of any type (`*/*`, `text/*`)
+//!   that is not a document. A range in a request's `Accept` header names none: it is what
+//!   clients send when they state no preference.
 //! * A status the step's author named with `expect` settles what turns on the status alone
 //!   (a redirect, an answer without content). It says nothing about content: a page under a
 //!   named status is still a page.
 //! * What was not compared is not what matched. A `HEAD` answer, and content the step's own
-//!   `compare` rules leave out, matched on the status: a success only where the step names
-//!   that status, or a header was compared as well.
+//!   `compare` rules leave out, matched on the status, and a match on a status is never a
+//!   success: not where the step names that status either. A server that knows nothing of
+//!   the operation and answers with that status matches as well. Only a header that was
+//!   compared makes such a step more than its status.
 //! * The classification never decides whether two answers are equal. It is applied to
 //!   answers that already compared equal, and says what that equality is worth.
 //! * An answer that something names as the operation's own is never evidence that an
@@ -101,11 +103,13 @@ impl Promised {
         })
     }
 
-    /// A web page is named for the answer: an HTML media type, by name. A range (`*/*`,
-    /// `text/*`) names no page: in a description it is what a generator writes when it does
-    /// not know the type, and says nothing about a page being this operation's answer.
+    /// A web page is named for the answer: an HTML media type by name, or a range that
+    /// covers one (`*/*`, `text/*`). Only a description holds a range here, and only where
+    /// its schema is not that of a document: it says the answer is content of any type, and
+    /// a page is that. (What a recording saw is one type, never a range; and a range in a
+    /// request's own `Accept` header is a client's default, which names nothing.)
     fn names_a_page(&self) -> bool {
-        self.other.iter().any(|named| is_html(named))
+        self.other.iter().any(|named| is_html(named) || named == "*/*" || named == "text/*")
     }
 }
 
@@ -114,6 +118,13 @@ impl Promised {
 pub struct Promise {
     pub origin: Origin,
     pub answers: Vec<Promised>,
+    /// A description gives the schema of the JSON document that the first success it declares
+    /// returns (201, 200, 202, `2XX`, `default`, in that order). That was all the engine read
+    /// of a description's answers before it read every declared response, and one decision
+    /// still turns on it so that no outcome it gave is changed: two web pages in answer to
+    /// such an operation are not compared with each other, whether or not they are the same
+    /// page. `false` for every other source.
+    pub schema_of_first_success: bool,
 }
 
 impl Promise {
@@ -140,6 +151,7 @@ impl Promise {
         Promise {
             origin: if answers.is_empty() { Origin::Nothing } else { Origin::Recording },
             answers,
+            schema_of_first_success: false,
         }
     }
 
@@ -218,12 +230,12 @@ pub enum Answer {
     Substantive,
     /// No content, where none is promised: 204 or 205 to a write or where the status is
     /// named, a status the description names without content, a write answered without one.
-    /// Or a status the step itself names, where the status is all there is to compare.
+    /// Or an answer without content under a status the step itself names.
     NoContent,
-    /// Nothing but a status was compared, and nothing names that status: a `HEAD` request
-    /// with no header compared, a read answered without content where nothing says it has
-    /// none, content the step's own comparison leaves out, 304. Or a write acknowledged
-    /// without the document promised for it.
+    /// Nothing but a status was compared: a `HEAD` request with no header compared, content
+    /// the step's own comparison leaves out (both whether or not the step names the status),
+    /// a read answered without content where nothing says it has none, 304 that nothing
+    /// names. Or a write acknowledged without the document promised for it.
     StatusOnly,
     /// A redirect nothing names as the operation's answer: not the description, not the
     /// recording, not the step.
@@ -340,7 +352,7 @@ fn weight(entry: &str) -> f32 {
 /// what a browser's scripts and HTTP libraries send when they state no preference
 /// (`*/*`; `application/json, text/plain, */*`), and says nothing about what the request is
 /// for.
-fn asks_for_a_page(accept: &str) -> bool {
+pub(crate) fn asks_for_a_page(accept: &str) -> bool {
     let (mut page, mut json) = (0.0f32, 0.0f32);
     for entry in accept.split(',') {
         let kind = essence(entry);
@@ -465,8 +477,8 @@ fn is_error_document(promise: &Promise, declared: &Promised, document: &Value) -
 /// Classifies one answer.
 pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
     let status = observed.status;
-    // Where there is nothing but the status, a status the step names is the answer its
-    // author said to expect.
+    // An answer that has no content, under a status the step names, is the answer its author
+    // said to expect: that it has none was observed, and compared.
     let status_alone = if asked.named { Answer::NoContent } else { Answer::StatusOnly };
     match status {
         200..=299 => {}
@@ -485,9 +497,14 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
         _ => return status_alone,
     }
     // A `HEAD` answer never has content, whatever is declared for it: what it promises is
-    // its headers.
+    // its headers. With none of them compared only the status was, and a status the step
+    // names is still only a status: any server that answers with it matches.
     if asked.method.eq_ignore_ascii_case("HEAD") {
-        return if asked.headers_compared { Answer::NoContent } else { status_alone };
+        return if asked.headers_compared {
+            Answer::NoContent
+        } else {
+            Answer::StatusOnly
+        };
     }
     let declared = asked.promise.for_status(status);
     let write = !crate::scenario::is_safe_method(asked.method);
@@ -519,9 +536,10 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
     }
     match of_content(asked, observed, declared) {
         // Content the step's own comparison leaves out was not compared, so it is not what
-        // matched: the status is, unless a header was compared as well. What the content is
-        // (a page, not the JSON promised) does not depend on whether it was compared.
-        Answer::Substantive if !asked.body_compared && !asked.headers_compared => status_alone,
+        // matched: the status is, unless a header was compared as well, and that is so
+        // whether or not the step names the status. What the content is (a page, not the
+        // JSON promised) does not depend on whether it was compared.
+        Answer::Substantive if !asked.body_compared && !asked.headers_compared => Answer::StatusOnly,
         class => class,
     }
 }
@@ -588,6 +606,7 @@ mod tests {
         Promise {
             origin: Origin::Description,
             answers,
+            schema_of_first_success: false,
         }
     }
 
@@ -674,6 +693,8 @@ mod tests {
             ("CSV, where the description names CSV beside JSON", "GET", None, false, &json_and_csv_200, 200, Some("text/csv"), b"id\n1\n", Answer::Substantive),
             ("a stream of documents is not held to be one", "GET", None, false, &stream_200, 200, Some("application/x-ndjson"), b"{\"id\":1}\n{\"id\":2}\n", Answer::Substantive),
             ("a page, where the description names a page", "GET", None, false, &html_200, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the description names any text", "GET", None, false, &any_text_200, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the recording saw a page", "GET", None, false, &recorded_page, 200, Some("text/html; charset=utf-8"), PAGE, Answer::Substantive),
             ("a page, where the request itself asks for one", "GET", Some("text/html"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the request asks as a browser asks for a page", "GET", Some("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
@@ -734,10 +755,8 @@ mod tests {
             ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request itself asks for JSON", "GET", Some("application/json"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request refuses pages", "GET", Some("application/json, text/html;q=0"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
-            // A range names no page. In a description it is what a generator writes when it does
-            // not know the type; in a request, what clients send when they state no preference.
-            ("a page, the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Page),
-            ("a page, the description names any text", "GET", None, false, &any_text_200, 200, Some("text/html"), PAGE, Answer::Page),
+            // A range in a request's `Accept` header names no page: it is what clients send when
+            // they state no preference. Nor does one written where a recording's type belongs.
             ("a page, a recording is said to have seen any type", "GET", None, false, &recorded_anything, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request accepts anything (a browser's script)", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request accepts anything after JSON (an HTTP library)", "GET", Some("application/json, text/plain, */*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
@@ -791,7 +810,9 @@ mod tests {
             ("a document where JSON is described, not compared", false, false, &json_200, 200, Some("application/json"), br#"{"id":1}"#, Answer::StatusOnly),
             ("text, not compared", false, false, &nothing, 200, Some("text/plain"), b"pong", Answer::StatusOnly),
             ("a document, not compared, a header compared", true, false, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
-            ("a document, not compared, the step names the status", false, true, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::NoContent),
+            // A status the step names is still only a status: what was not compared did not match.
+            ("a document, not compared, the step names the status", false, true, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::StatusOnly),
+            ("a document, not compared, the step names the status, a header compared", true, true, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
             // What the answer is does not depend on whether it was compared.
             ("a page, not compared", false, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, not compared, the step names the status", false, true, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
@@ -833,7 +854,8 @@ mod tests {
             ("204 to a read, nothing known", "GET", None, &nothing, 204, None, b"", Answer::StatusOnly, Answer::NoContent),
             ("204 to a read, where 200 is described", "GET", None, &json_200, 204, None, b"", Answer::StatusOnly, Answer::NoContent),
             ("304", "GET", None, &nothing, 304, None, b"", Answer::StatusOnly, Answer::NoContent),
-            ("HEAD, no header compared", "HEAD", None, &nothing, 200, Some("application/pdf"), b"", Answer::StatusOnly, Answer::NoContent),
+            // ── it does not make a status that was all there was to compare into more ──
+            ("HEAD, no header compared", "HEAD", None, &nothing, 200, Some("application/pdf"), b"", Answer::StatusOnly, Answer::StatusOnly),
             // ── it changes nothing where the answer already is one, or is a failure ──
             ("a document", "GET", None, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive, Answer::Substantive),
             ("204 to a write", "DELETE", None, &nothing, 204, None, b"", Answer::NoContent, Answer::NoContent),
@@ -989,7 +1011,7 @@ mod tests {
             // ── the page shown for anything ──
             ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
             ("a page, JSON described", "GET", None, false, &json_200, 200, Some("text/html; charset=utf-8"), PAGE, Some((Unserved::Page, false))),
-            ("a page, the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
+            ("a page, the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Some((Unserved::Page, true))),
             ("a page, the request accepts anything", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),
             // A status the step names says nothing about content.
             ("a page under a status the step names", "GET", None, true, &nothing, 200, Some("text/html"), PAGE, Some((Unserved::Page, false))),

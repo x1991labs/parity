@@ -90,10 +90,21 @@ impl Servers {
     }
 }
 
+/// A reply that never comes: the connection is dropped.
+fn no_answer() -> Reply {
+    reply(0, None, b"")
+}
+
 impl Transport for Servers {
     async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
         self.log.lock().unwrap().push((side, request.clone()));
         let answer = (self.handler)(side, request);
+        if answer.status == 0 {
+            return Err(TransportError::new(
+                parity_engine::report::TransportErrorKind::Connect,
+                "connection closed before a response was received",
+            ));
+        }
         Ok(RawResponse {
             status: answer.status,
             headers: answer.headers,
@@ -691,18 +702,16 @@ async fn an_undeclared_empty_answer_is_matched_on_the_status_alone() {
 
 /// F15, F59, F60 — the candidate replaced by a stand-in that answers every request with
 /// `200 {}`, and again with a web page, as the evaluation measures fabricated success. No
-/// scenario that declares nothing is unchanged on a success: not a read, not a `HEAD` request
-/// (compared on its status alone), not a workflow in which no step is compared. A baseline
-/// whose own answers are hollow differs from both stand-ins and stays a change.
+/// scenario is unchanged on a success: not a read, not a `HEAD` request (compared on its
+/// status alone), not a workflow in which no step is compared. A baseline whose own answers
+/// are hollow differs from both stand-ins and stays a change.
 ///
-/// What is not claimed: a step whose author names the status with `expect` and has nothing
-/// else compared (a `HEAD` request, a body left out with `compare: { body: ignore }`) matches
-/// a stand-in that answers with that status, because the status is what its author said to
-/// check; the report records it as declared. See
-/// `a_body_left_out_of_the_comparison_is_matched_on_the_status_alone` and
-/// `a_named_status_does_not_make_a_stand_ins_page_a_success`.
+/// Never, and not where a step names its status either: a step that has nothing but its
+/// status compared (a `HEAD` request, a body left out with `compare: { body: ignore }`)
+/// matches a stand-in that answers with that status, and what matched is the status. It is
+/// counted as that, and recorded as declared; it is not a success.
 #[tokio::test]
-async fn a_candidate_that_knows_nothing_is_not_unchanged_on_a_success_for_scenarios_that_declare_nothing() {
+async fn a_candidate_that_knows_nothing_is_never_unchanged_on_a_success() {
     let config = config(VALID_ONLY);
     let mut scenarios = generated(
         &format!(
@@ -714,6 +723,14 @@ async fn a_candidate_that_knows_nothing_is_not_unchanged_on_a_success_for_scenar
         "name: Warm the cache\nsteps:\n  - request: GET /users\n    compare: false\n  - request: GET /orders\n    compare: false\n",
     ));
     scenarios.extend(curl("curl -I http://api.example.test/users\n"));
+    // Scenarios whose author names the status, and has nothing else compared.
+    scenarios.extend(written_requests(&[
+        "{ name: \"users, status named, body ignored\", path: /users, expect: { status: 200 }, compare: { body: ignore } }",
+        "{ name: \"users exist, status named\", method: HEAD, path: /users, expect: { status: 200 } }",
+    ]));
+    scenarios.extend(workflow(
+        "name: Orders answer\nsteps:\n  - request: GET /orders\n    expect: { status: [200, 204] }\n    compare: { body: ignore }\n",
+    ));
     let baseline = |path: &str| match path {
         "/users" => document(json!([{"id": 1, "name": "Ada"}])),
         "/orders" => document(json!([{"id": 7}])),
@@ -741,6 +758,7 @@ async fn a_candidate_that_knows_nothing_is_not_unchanged_on_a_success_for_scenar
         });
         let report = execute(&config, &scenarios, &servers).await;
         assert_eq!(unchanged_on_success(&report), 0, "{kind}: {:?}", verdicts(&report));
+        assert_eq!(report.summary.matched.success, 0, "{kind}");
         let by = |name: &str| {
             verdicts(&report)
                 .into_iter()
@@ -757,13 +775,27 @@ async fn a_candidate_that_knows_nothing_is_not_unchanged_on_a_success_for_scenar
             by("GET /hollow").starts_with("changed") || by("GET /hollow").starts_with("inconclusive"),
             "{kind}"
         );
+        // A status the step names is still only a status.
+        assert_eq!(by("users exist, status named"), "unchanged:status_only", "{kind}");
+        for declared in ["users, status named, body ignored", "Orders answer"] {
+            assert_eq!(
+                by(declared),
+                if kind == "json" {
+                    "unchanged:status_only"
+                } else {
+                    "inconclusive:not_the_operation"
+                },
+                "{kind}: {declared}"
+            );
+        }
         assert_ne!(report.policy.exit_code, exit::PASS, "{kind}");
     }
 }
 
 /// F59 — a `HEAD` answer has no content: what it promises is its headers. Compared on the
-/// status alone it is not a success. With a header named for comparison it is, and a
-/// difference in that header is a change.
+/// status alone it is not a success, and naming the status with `expect` does not make it
+/// one. With a header named for comparison it is, and a difference in that header is a
+/// change.
 #[tokio::test]
 async fn a_head_request_is_a_success_only_when_a_header_is_compared() {
     let scenarios = parse_requests(
@@ -786,6 +818,19 @@ async fn a_head_request_is_a_success_only_when_a_header_is_compared() {
         .unwrap_or_default()
         .contains("comparison.headers"));
     assert!(parity_engine::render::junit(&report).contains("matched on a status alone"));
+
+    // A status the step names is what was checked, and all of it: still a status alone. The
+    // report records that its author declared it, and a run may pass on that.
+    let named = written_requests(&["{ name: Exists, method: HEAD, path: /files/report.pdf, expect: { status: 200 } }"]);
+    let report = execute(&config(""), &named, &same).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
+    assert_eq!(as_json(&report)["summary"]["declared"], 1);
+    let said = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(
+        said.contains("The status is the one the step names") && said.contains("comparison.headers"),
+        "{said}"
+    );
+    assert_eq!(report.policy.exit_code, exit::PASS);
 
     let with_headers = config("comparison: { headers: [content-type] }\n");
     let report = execute(&with_headers, &scenarios, &same).await;
@@ -919,7 +964,9 @@ async fn pages_beside_successes_are_not_counted() {
 }
 
 /// F16 — a page is a success where something names a page as the answer: the request's own
-/// `Accept` header, or a recording that saw a page.
+/// `Accept` header, a recording that saw a page, or a cURL command that asks for one. The
+/// command's header is not what is sent (every imported request goes out asking for JSON);
+/// that the command asks for a page is kept, as the kind of answer to expect.
 #[tokio::test]
 async fn a_page_that_is_asked_for_is_a_success() {
     let servers = Servers::both(|_| page());
@@ -931,6 +978,23 @@ async fn a_page_that_is_asked_for_is_a_success() {
     .unwrap();
     let report = execute(&config(""), &own, &servers).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+
+    for command in [
+        "curl -H 'Accept: text/html' http://app.example.test/report\n",
+        // What a browser sends when it opens a page.
+        "curl 'http://app.example.test/report' -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8' --compressed\n",
+    ] {
+        let servers = Servers::both(|_| page());
+        let from_curl = curl(command);
+        let report = execute(&config(""), &from_curl, &servers).await;
+        assert_eq!(verdicts(&report)[0].1, "unchanged:success", "{command}");
+        assert_eq!(report.policy.exit_code, exit::PASS, "{command}");
+        assert_eq!(
+            accepts_sent(&servers),
+            vec!["application/json".to_string()],
+            "the request is sent as every imported request is: {command}"
+        );
+    }
 
     let recorded_page = parse_requests(
         "requests:\n  - { name: Report, path: /report, recorded: { status: 200, type: text/html } }\n",
@@ -1051,15 +1115,18 @@ async fn an_accept_header_that_names_no_page_does_not_ask_for_one() {
 /// more often than a statement (`*/*` from a browser, `application/json, text/plain, */*`
 /// from a library), and sending it would change what every scenario and the credential check
 /// ask for. The request goes out asking for JSON, as every imported request does, and the
-/// same sign-in page from both environments is not a success whatever the command carried.
+/// same sign-in page from both environments is not a success for a command whose header
+/// names no page. One that does ask for a page (an HTML type, liked more than any JSON type)
+/// is written with a page as the kind of answer to expect, and still sent asking for JSON.
 #[tokio::test]
-async fn a_curl_commands_accept_header_is_neither_sent_nor_taken_as_asking_for_a_page() {
-    for accept in [
-        "*/*",
-        "application/json, text/plain, */*",
-        "application/json, text/javascript, */*; q=0.01",
-        "application/json",
-        "text/html",
+async fn a_curl_commands_accept_header_is_not_sent_and_a_range_in_it_asks_for_no_page() {
+    for (accept, asks_for_a_page) in [
+        ("*/*", false),
+        ("application/json, text/plain, */*", false),
+        ("application/json, text/javascript, */*; q=0.01", false),
+        ("application/json", false),
+        ("application/json, text/html", false),
+        ("text/html", true),
     ] {
         let commands = format!(
             "curl 'http://api.example.test/api/users' -H 'accept: {accept}' -H 'user-agent: Mozilla/5.0' --compressed\ncurl 'http://api.example.test/api/users/1' -H 'Accept: {accept}' --compressed\ncurl 'http://api.example.test/api/settings' -H 'accept: {accept}'\n"
@@ -1070,15 +1137,32 @@ async fn a_curl_commands_accept_header_is_neither_sent_nor_taken_as_asking_for_a
             !written_as.to_ascii_lowercase().contains("accept"),
             "{accept}: the imported file carries no Accept header:\n{written_as}"
         );
+        assert_eq!(
+            written_as.contains("text/html"),
+            asks_for_a_page,
+            "{accept}: only a command that asks for a page is written as one:\n{written_as}"
+        );
         let servers = Servers::both(|_| page());
         let report = execute(&config(""), &curl(&commands), &servers).await;
         assert_eq!(report.scenarios.len(), 3, "{accept}");
         for (name, verdict) in verdicts(&report) {
-            assert_eq!(verdict, "inconclusive:not_the_operation", "{accept}: {name}");
+            assert_eq!(
+                verdict,
+                if asks_for_a_page {
+                    "unchanged:success"
+                } else {
+                    "inconclusive:not_the_operation"
+                },
+                "{accept}: {name}"
+            );
         }
         assert_eq!(
             (report.policy.exit_code, report.policy.verdict),
-            (exit::INCONCLUSIVE, Verdict::Fail),
+            if asks_for_a_page {
+                (exit::PASS, Verdict::Pass)
+            } else {
+                (exit::INCONCLUSIVE, Verdict::Fail)
+            },
             "{accept}"
         );
         assert_eq!(accepts_sent(&servers), vec!["application/json".to_string()], "{accept}");
@@ -1301,9 +1385,11 @@ async fn a_named_status_does_not_make_a_stand_ins_page_a_success() {
 
 /// H2, principle D — a step whose `compare` rules leave the body out compared the status and
 /// nothing else. Two answers that compare equal that way are matched on a status alone, not
-/// on a success: a candidate that answers every request with `200 {}` matches any of them.
-/// Naming the status with `expect` says that the status is the behaviour under test, and the
-/// report records it; a header named for comparison is something compared too.
+/// on a success: a candidate that answers every request with `200 {}` matches any of them,
+/// and it does so whether or not the step names the status. Naming it with `expect` says that
+/// the status is the behaviour under test: the report records that, and a run may pass on
+/// it, as on any status its author declared. A header named for comparison is something
+/// compared too.
 #[tokio::test]
 async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
     let scenarios = parse_requests(
@@ -1325,15 +1411,23 @@ async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
     let report = execute(&config(""), &scenarios, &stand_in()).await;
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
     assert_eq!(by["stats, body ignored"], "unchanged:status_only");
-    assert_eq!(by["stats, status named, body ignored"], "unchanged:success");
+    assert_eq!(by["stats, status named, body ignored"], "unchanged:status_only");
+    assert_eq!(unchanged_on_success(&report), 0, "the stand-in is never matched on a success");
     assert_eq!(
         as_json(&report)["summary"]["declared"],
         1,
-        "the one that counts rests on its author's declaration"
+        "what rests on its author's declaration is recorded as that"
     );
     let said = report.scenarios[0].reason.clone().unwrap_or_default();
     assert!(
         said.contains("leave the body out of the comparison") && said.contains("expect: { status: 200 }"),
+        "{said}"
+    );
+    let said = report.scenarios[1].reason.clone().unwrap_or_default();
+    assert!(
+        said.contains("leave the body out of the comparison")
+            && said.contains("The status is the one the step names")
+            && !said.contains("name it on the step"),
         "{said}"
     );
 
@@ -1354,6 +1448,11 @@ async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
         "{:?}",
         report.policy.warnings
     );
+    // The step that names the status: the run passes on what its author declared, and the
+    // match is still on the status alone.
+    let report = execute(&config(""), &scenarios[1..], &stand_in()).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
 
     // The same between two working environments: what was compared is still only the status.
     let working = Servers::both(|_| document(json!({"orders": 12, "customers": 3})));
@@ -1361,8 +1460,10 @@ async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
     assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
     // A header named for comparison, carried by both answers, is something compared.
     let with_headers = config("comparison: { headers: [content-type] }\n");
-    let report = execute(&with_headers, &scenarios[..1], &working).await;
-    assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+    let report = execute(&with_headers, &scenarios, &working).await;
+    for (name, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "unchanged:success", "{name}");
+    }
     assert_eq!(report.policy.exit_code, exit::PASS);
     // And a body that is compared is, of course.
     let report = execute(&config(""), &requests(&["/admin/stats"]), &working).await;
@@ -1535,8 +1636,13 @@ async fn an_imported_request_keeps_the_kind_of_answer_the_recording_saw() {
 /// F29 — every way a description says an operation returns JSON is a promise of JSON: a JSON
 /// media type with or without a schema or an example, under any success status it declares,
 /// through a reference, a media range with the schema of an object, and Swagger 2 `produces`.
-/// Two pages in its place, the same or not, are not the operation; each is counted in the
-/// run's warning, and a run of nothing else exits 4.
+/// The same page from both in its place is not the operation; each is counted in the run's
+/// warning, and a run of nothing else exits 4.
+///
+/// Two pages that differ are a difference between the two environments, and are reported as
+/// one wherever they were before every declared response was read: in every form but the
+/// one the engine already knew (a schema under the first success), where two pages were
+/// never compared and still are not.
 #[tokio::test]
 async fn every_way_a_description_says_json_is_a_promise_of_json() {
     let config = config(VALID_ONLY);
@@ -1552,14 +1658,13 @@ async fn every_way_a_description_says_json_is_a_promise_of_json() {
     scenarios.extend(openapi::generate(&converted, "swagger.json", &config.generation, &openapi::Filter::default(), &[]).unwrap());
     assert_eq!(scenarios.len(), 10);
 
-    // Different pages on the two sides: only a promise of JSON makes that "not the operation".
-    let servers = Servers::new(|side, request| match (path_of(request).as_str(), side) {
+    // The same page from both: not the operation, in every form.
+    let same = Servers::both(|path| match path {
         // The declared 200 of this operation has no content; JSON is what 202 returns.
-        ("/under-202-beside-200", _) => reply(202, Some("text/html"), PAGE.as_bytes()),
-        (_, Side::Baseline) => reply(200, Some("text/html"), PAGE.as_bytes()),
-        _ => reply(200, Some("text/html"), OTHER_PAGE.as_bytes()),
+        "/under-202-beside-200" => reply(202, Some("text/html"), PAGE.as_bytes()),
+        _ => reply(200, Some("text/html"), PAGE.as_bytes()),
     });
-    let report = execute(&config, &scenarios, &servers).await;
+    let report = execute(&config, &scenarios, &same).await;
     for (name, verdict) in verdicts(&report) {
         assert_eq!(verdict, "inconclusive:not_the_operation", "{name}");
     }
@@ -1573,36 +1678,69 @@ async fn every_way_a_description_says_json_is_a_promise_of_json() {
             .policy
             .warnings
             .iter()
-            .any(|w| w.contains("10 of 10 scenarios were answered with a web page")
-                && w.contains("in 9 of them the two pages are not identical")),
+            .any(|w| w.contains("10 of 10 scenarios were answered with a web page") && !w.contains("not identical")),
         "{:?}",
         report.policy.warnings
     );
-    // That the two pages differ is not compared, and is not kept quiet either.
+
+    // Two pages that differ. Where the description gives the schema of its first success,
+    // they are not compared, as they never were, and the run says that they differ. In the
+    // other forms they are compared and reported, as they always were.
+    let different = Servers::new(|side, _| {
+        reply(
+            200,
+            Some("text/html"),
+            if side == Side::Baseline {
+                PAGE.as_bytes()
+            } else {
+                OTHER_PAGE.as_bytes()
+            },
+        )
+    });
+    let report = execute(&config, &scenarios, &different).await;
+    for (name, verdict) in verdicts(&report) {
+        let expected = if name.starts_with("GET /referenced") {
+            "inconclusive:not_the_operation"
+        } else {
+            "changed:-"
+        };
+        assert_eq!(verdict, expected, "{name}");
+    }
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+    assert_eq!(headline(&report), "Behaviour changed in 9 of 10 scenarios");
     let by: std::collections::HashMap<String, String> = report
         .scenarios
         .iter()
         .map(|scenario| (scenario.name.clone(), scenario.reason.clone().unwrap_or_default()))
         .collect();
+    // That the two pages differ is not compared there, and is not kept quiet either.
     assert!(
-        by["GET /no-schema · valid request"].contains("The two pages are not identical"),
+        by["GET /referenced · valid request"].contains("The two pages are not identical"),
         "{}",
-        by["GET /no-schema · valid request"]
+        by["GET /referenced · valid request"]
     );
-    assert!(!by["GET /under-202-beside-200 · valid request"].contains("not identical"));
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 of 10 scenarios were answered with a web page")
+                && w.contains("in 1 of them the two pages are not identical")),
+        "{:?}",
+        report.policy.warnings
+    );
 }
 
-/// F29 — what that rule means for a run in which something else matched, as it is decided.
-/// Two different pages where a description says JSON are not compared: neither is the
-/// operation's answer, so they are inconclusive and not changes, and the run exits as a run
-/// with inconclusive scenarios does (0 under the default policy, 4 under
-/// `inconclusive: fail`). That is what an operation described with a JSON schema under its
-/// first success always did; the other ways of saying JSON now do the same, where they were
-/// changes before. The first line counts them, and the run says in how many the two pages
-/// were not identical. Calling them changes instead would call two builds of one front page,
-/// served where the API is not, a change in the API's behaviour.
+/// F29 — what that means for a run in which something else matched. Two different pages
+/// where a description says JSON are a difference between the two environments. They are
+/// reported as changes, and the run fails on them, in every form of the promise in which the
+/// engine compared them before this package (JSON without a schema, under a later success, a
+/// media range with the schema of an object): a run that failed does not come to pass
+/// because more of the description is read. Only where the description gives the schema of
+/// its first success are two pages left uncompared, as they always were: inconclusive, with
+/// the run saying that the two are not identical.
 #[tokio::test]
-async fn two_different_pages_where_json_is_described_are_inconclusive_beside_a_match_too() {
+async fn two_different_pages_are_a_change_wherever_they_were_one() {
     let description = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /with-a-schema: { get: { responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n  /no-schema: { get: { responses: { '200': { description: ok, content: { application/json: {} } } } } }\n  /any-type-with-an-object: { get: { responses: { '200': { description: ok, content: { '*/*': { schema: { type: object } } } } } } }\n  /under-200-beside-201: { get: { responses: { '201': { description: created }, '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n  /ok: { get: { responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n";
     let servers = || {
         Servers::new(|side, request| match (path_of(request).as_str(), side) {
@@ -1616,43 +1754,48 @@ async fn two_different_pages_where_json_is_described_are_inconclusive_beside_a_m
     assert_eq!(scenarios.len(), 5);
     let report = execute(&default, &scenarios, &servers()).await;
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
-    for path in ["/with-a-schema", "/no-schema", "/any-type-with-an-object", "/under-200-beside-201"] {
-        assert_eq!(
-            by[&format!("GET {path} · valid request")],
-            "inconclusive:not_the_operation",
-            "{path}"
-        );
+    for path in ["/no-schema", "/any-type-with-an-object", "/under-200-beside-201"] {
+        assert_eq!(by[&format!("GET {path} · valid request")], "changed:-", "{path}");
     }
+    assert_eq!(by["GET /with-a-schema · valid request"], "inconclusive:not_the_operation");
     assert_eq!(by["GET /ok · valid request"], "unchanged:success");
-    assert_eq!(report.summary.changed, 0);
-    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
-    assert_eq!(headline(&report), "No behavioural changes; 4 inconclusive");
+    assert_eq!(report.summary.changed, 3);
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+    assert_eq!(headline(&report), "Behaviour changed in 3 of 5 scenarios");
     assert!(
         report
             .policy
             .warnings
             .iter()
-            .any(|w| w.contains("4 of 5 scenarios were answered with a web page")
-                && w.contains("in 4 of them the two pages are not identical")),
+            .any(|w| w.contains("1 of 5 scenarios were answered with a web page")
+                && w.contains("in 1 of them the two pages are not identical")),
         "{:?}",
         report.policy.warnings
     );
 
-    // A project that does not accept inconclusive scenarios fails on them.
+    // The one form in which two pages were never compared, on its own beside a match: the
+    // run exits as a run with an inconclusive scenario does, as it did.
+    let only: Vec<Scenario> = scenarios
+        .iter()
+        .filter(|scenario| scenario.name.contains("/with-a-schema") || scenario.name.contains("/ok"))
+        .cloned()
+        .collect();
+    let report = execute(&default, &only, &servers()).await;
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+    assert_eq!(headline(&report), "No behavioural changes; 1 inconclusive");
     let strict = config_with_policy("inconclusive: fail");
-    let report = execute(&strict, &generated(description, &strict), &servers()).await;
-    assert_eq!(report.summary.inconclusive, 4);
+    let report = execute(&strict, &only, &servers()).await;
     assert_eq!(
         (report.policy.exit_code, report.policy.verdict),
         (exit::INCONCLUSIVE, Verdict::Fail)
     );
 }
 
-/// F29 — where the description names no JSON for the answer (no content at all, or any type
-/// with the schema of a string), nothing is promised. The same page from both is still not an
-/// API answer unless the description names a page, and a media range (`*/*`) names none: it
-/// is what a generator writes when it does not know the type. Two different pages are a
-/// change, as before: a page that changed in the candidate is not lost.
+/// F29 — where the description names no JSON for the answer, nothing is promised. An
+/// operation described without content, answered with the same page by both, is still not an
+/// API answer. One described as content of any type (`*/*` with the schema of a string) or as
+/// a page is answered as described, and stays a success. Two different pages are a change,
+/// as before: a page that changed in the candidate is not lost.
 #[tokio::test]
 async fn where_no_json_is_named_only_equal_pages_are_held_against_the_operation() {
     let config = config(&format!("{VALID_ONLY}execution: {{ nondeterminism_check: off }}\n"));
@@ -1664,21 +1807,15 @@ async fn where_no_json_is_named_only_equal_pages_are_held_against_the_operation(
     let report = execute(&config, &scenarios, &same).await;
     assert_eq!(
         verdicts(&report).into_iter().map(|(_, verdict)| verdict).collect::<Vec<_>>(),
-        vec![
-            "inconclusive:not_the_operation",
-            "inconclusive:not_the_operation",
-            "unchanged:success"
-        ]
+        vec!["inconclusive:not_the_operation", "unchanged:success", "unchanged:success"]
     );
-    for scenario in &report.scenarios[..2] {
-        let said = scenario.reason.clone().unwrap_or_default();
-        assert!(
-            said.contains("which the description does not name among this operation's answers")
-                && said.contains("the description should name `text/html`"),
-            "the way out is said: {said}"
-        );
-    }
-    // Content that is not a page is what "any type" admits, and stays a success.
+    let said = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(
+        said.contains("which the description does not name among this operation's answers")
+            && said.contains("the description should name `text/html`"),
+        "the way out is said: {said}"
+    );
+    // Content that is not a page is what "any type" admits as well.
     let text = Servers::both(|_| reply(200, Some("text/plain"), b"pong"));
     let report = execute(&config, &scenarios[1..2], &text).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:success");
@@ -1884,16 +2021,25 @@ async fn a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors() {
 }
 
 /// F61 — an error the scenario's author named with `expect` is the behaviour under test: the
-/// author said so, the report records it, and a run of such scenarios passes.
+/// author said so, the report records it, and a run of such scenarios passes, when the two
+/// environments tell the requests apart.
+///
+/// It does not when both environments answer every request of the run with one and the same
+/// error. That is also what two servers that do not serve the API do, and nothing in such a
+/// run tells the two cases apart: the run says so, and what would settle it.
 #[tokio::test]
 async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass() {
-    let servers = Servers::both(|_| reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"));
     let declared = parse_requests(
         "requests:\n  - { name: Users need credentials, path: /users, expect: { status: 401 } }\n  - { name: Orders need credentials, path: /orders, expect: { status: [401, 403] } }\n",
         Path::new("r.yaml"),
         "r.yaml",
     )
     .unwrap();
+    // Two environments that tell the two requests apart.
+    let servers = Servers::both(|path| match path {
+        "/users" => reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
+        _ => reply(403, Some("application/json"), b"{\"error\":\"orders are for staff\"}"),
+    });
     let report = execute(&config(""), &declared, &servers).await;
     let v = as_json(&report);
     assert_eq!(
@@ -1904,6 +2050,7 @@ async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass(
         v["summary"]["declared"], 2,
         "the report says the match rests on the author's declaration"
     );
+    assert!(v["summary"].get("same_error_to_everything").is_none(), "{}", v["summary"]);
     assert_eq!(v["scenarios"][1]["steps"][0]["expected_status"], json!([401, 403]));
     assert_eq!(
         (report.policy.exit_code, report.policy.verdict),
@@ -1912,6 +2059,158 @@ async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass(
         report.policy
     );
     assert_eq!(headline(&report), "No behavioural changes across 2 scenarios");
+
+    // One and the same error for everything, from both: the errors are as expected, and the
+    // run verified nothing that two dead servers would not show.
+    for same in [
+        reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
+        reply(401, None, b""),
+    ] {
+        let servers = Servers::both(move |_| same.clone());
+        let report = execute(
+            &config("policy: { inconclusive: ignore, unexpected_errors: ignore }\n"),
+            &declared,
+            &servers,
+        )
+        .await;
+        let v = as_json(&report);
+        assert_eq!(v["summary"]["matched"]["expected_error"], 2);
+        assert_eq!(v["summary"]["declared"], 2);
+        assert_eq!(v["summary"]["same_error_to_everything"], true);
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "{:?}",
+            report.policy
+        );
+        assert_eq!(
+            headline(&report),
+            "Nothing was verified: both environments answered every request with the same error"
+        );
+        let said = &report.policy.violations[0];
+        assert!(
+            said.contains("both environments answered every request of the run with one and the same error")
+                && said.contains("2 scenarios matched on an error their steps name (`expect`)")
+                && said.contains("add a request that both environments answer successfully"),
+            "{said}"
+        );
+    }
+
+    // One request alone is not "every request alike": it passes, as it did.
+    let servers = Servers::both(|_| reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"));
+    let report = execute(&config(""), &declared[..1], &servers).await;
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+}
+
+/// The defect this rule was repaired for — two environments that serve nothing, and one
+/// request that expects the error they give. The engine before this package failed such a
+/// run (no success and an unexpected error is never a pass); a status that one scenario's
+/// author named must not let it pass, however many other scenarios matched only on an error
+/// nobody declared. Under every policy.
+#[tokio::test]
+async fn a_declared_error_does_not_rescue_a_run_in_which_requests_meant_to_work_failed_alike() {
+    let dead: Vec<(&str, Reply, u16)> = vec![
+        (
+            "one \"not found\" document",
+            reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+            404,
+        ),
+        (
+            "a server's own \"not found\" page",
+            reply(
+                404,
+                Some("text/html"),
+                b"<html><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>",
+            ),
+            404,
+        ),
+        ("a server error", reply(500, Some("text/plain"), b"Internal Server Error"), 500),
+    ];
+    for (shape, answer, status) in dead {
+        let mut lines: Vec<String> = (1..=5).map(|n| format!("{{ name: read {n}, path: /things/{n} }}")).collect();
+        lines.push(format!(
+            "{{ name: no such thing, path: /things/999999, expect: {{ status: {status} }} }}"
+        ));
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let scenarios = written_requests(&lines);
+        for policy in [
+            "",
+            "policy: { inconclusive: ignore }\n",
+            "policy: { unexpected_changes: ignore, environment_errors: ignore, inconclusive: ignore, unexpected_errors: ignore }\n",
+        ] {
+            let answer = answer.clone();
+            let servers = Servers::both(move |_| answer.clone());
+            let report = execute(&config(policy), &scenarios, &servers).await;
+            let v = as_json(&report);
+            assert_eq!(v["summary"]["matched"]["unexpected_error"], 5, "{shape}");
+            assert_eq!(v["summary"]["matched"]["expected_error"], 1, "{shape}");
+            assert_eq!(v["summary"]["declared"], 1, "{shape}");
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::INCONCLUSIVE, Verdict::Fail),
+                "{shape} under `{policy}`: {:?}",
+                report.policy
+            );
+            assert_eq!(
+                headline(&report),
+                "Nothing was verified: 5 scenarios matched only on error responses",
+                "{shape}"
+            );
+            assert!(
+                report.policy.violations.iter().any(|said| said
+                    .contains("no scenario matched on a successful response; nothing about working behaviour was verified")
+                    && said.contains("1 scenario matched on a status its step names (`expect`)")
+                    && said.contains("5 requests that were meant to work got the same error or redirect from both environments")),
+                "{shape}: {:?}",
+                report.policy.violations
+            );
+            // Where to look is said in this case too, when the errors are "not found".
+            assert_eq!(
+                report.policy.warnings.iter().any(|said| said
+                    .contains("both environments answered every request (6 requests to 6 different addresses)")
+                    && said.contains("the requests are probably not reaching the API")),
+                status == 404,
+                "{shape}: {:?}",
+                report.policy.warnings
+            );
+        }
+    }
+
+    // A redirect that nothing names, from both, is not exercised either (F14), and a declared
+    // error beside it does not make the run a pass.
+    let scenarios = written_requests(&[
+        "{ name: orders, path: /orders }",
+        "{ name: no such thing, path: /things/999999, expect: { status: 404 } }",
+    ]);
+    let servers = Servers::both(|path| match path {
+        "/orders" => redirect(302, "/login"),
+        _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::INCONCLUSIVE, Verdict::Fail),
+        "{:?}",
+        report.policy
+    );
+    assert_eq!(headline(&report), "Nothing was verified: 1 scenario matched only on a redirect");
+
+    // Beside one success the run passes, as it did, and says what was not exercised.
+    let scenarios = written_requests(&[
+        "{ name: health, path: /health }",
+        "{ name: read, path: /things/1 }",
+        "{ name: no such thing, path: /things/999999, expect: { status: 404 } }",
+    ]);
+    let servers = Servers::both(|path| match path {
+        "/health" => document(json!({"status": "ok"})),
+        _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+    assert_eq!(
+        headline(&report),
+        "No behavioural changes across 3 scenarios; 1 matched only on an unexpected error"
+    );
 }
 
 /// F87 — no policy makes a run that compared nothing a pass: not `inconclusive: ignore`, not
@@ -1969,6 +2268,201 @@ fn no_policy_makes_an_empty_run_a_pass() {
     assert_eq!(PolicyResult::evaluate(&lenient, &changed, None, false, false).exit_code, exit::PASS);
 }
 
+/// What a run holds, by kind of scenario: each kind is in a cell of the pass rule's table or
+/// is not. `alike` is not a scenario: both environments gave every request of the run one and
+/// the same error.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    /// Unchanged on a substantive success.
+    success: bool,
+    /// Unchanged on an error status its step names with `expect`, answered by both.
+    declared: bool,
+    /// Unchanged on an error nothing declares, where the request was meant to work.
+    unexpected: bool,
+    /// Unchanged on a redirect nothing names: not exercised, as an unexpected error is not.
+    redirect: bool,
+    /// Unchanged on an error the scenario was generated to provoke, or on one whose validity
+    /// nothing settles.
+    provoked: bool,
+    /// Unchanged on a status alone.
+    status_only: bool,
+    /// Inconclusive: not the operation, nothing compared, or any other reason.
+    inconclusive: bool,
+    changed: bool,
+    errors: bool,
+    alike: bool,
+}
+
+impl Cell {
+    const KINDS: usize = 10;
+
+    fn of(bits: usize) -> Cell {
+        let has = |bit: usize| bits & (1 << bit) != 0;
+        Cell {
+            success: has(0),
+            declared: has(1),
+            unexpected: has(2),
+            redirect: has(3),
+            provoked: has(4),
+            status_only: has(5),
+            inconclusive: has(6),
+            changed: has(7),
+            errors: has(8),
+            alike: has(9),
+        }
+    }
+
+    /// The summary of a run with one scenario of each kind the cell holds.
+    fn summary(self) -> Summary {
+        let n = usize::from;
+        let unchanged = n(self.success) + n(self.declared) + n(self.unexpected) + n(self.redirect) + n(self.provoked) + n(self.status_only);
+        serde_json::from_value(json!({
+            "total": unchanged + n(self.inconclusive) + n(self.changed) + n(self.errors),
+            "unchanged": unchanged,
+            "changed": n(self.changed),
+            "errors": n(self.errors),
+            "inconclusive": n(self.inconclusive),
+            "skipped": 0,
+            "differences": n(self.changed),
+            "requests": 0,
+            "matched": {
+                "success": n(self.success),
+                "expected_error": n(self.declared) + n(self.provoked),
+                "unsettled_error": 0,
+                "unexpected_error": n(self.unexpected),
+                "redirect": n(self.redirect),
+                "status_only": n(self.status_only),
+            },
+            "declared": n(self.declared),
+            "same_error_to_everything": self.alike,
+        }))
+        .unwrap()
+    }
+}
+
+/// The pass rule as a table, and every cell of it asserted: 1,024 combinations of what a run
+/// holds under each of the 81 settings of the four policies.
+///
+/// A run passes only when something substantive was compared and matched, and nothing says
+/// the comparison is hollow. The table is read from the top: the first row that fits a cell
+/// gives its exit code. `Y`: so, `n`: not so, `-`: either. The columns:
+///
+/// 1. scenarios changed, and `unexpected_changes: fail`
+/// 2. scenarios in error, and `environment_errors: fail`
+/// 3. scenarios inconclusive, and `inconclusive: fail`
+/// 4. scenarios unchanged on an undeclared error or redirect, and `unexpected_errors: fail`
+/// 5. scenarios changed
+/// 6. any scenario unchanged, on whatever
+/// 7. a scenario unchanged on a success
+/// 8. a scenario unchanged on an undeclared error or an undeclared redirect
+/// 9. a scenario unchanged on an error its step names with `expect`
+/// 10. both environments answered every request with one and the same error
+///
+/// Against the engine before this package (`main`), run cell by cell through both programs
+/// in `tests/e2e/pass-rule.test.mjs`: no row is more lenient, and the rows marked with a
+/// finding are the stricter ones.
+#[test]
+fn the_pass_rule_cell_by_cell() {
+    const TABLE: &[(&str, i32, &str)] = &[
+        // What a policy fails, the most actionable first.
+        ("Y---------", exit::CHANGES, "changes fail the run"),
+        ("nY--------", exit::ENVIRONMENT, "environment errors fail the run"),
+        ("nnY-------", exit::INCONCLUSIVE, "inconclusive scenarios fail the run"),
+        ("nnnY------", exit::INCONCLUSIVE, "undeclared errors fail the run"),
+        // What no policy decides.
+        ("nnnnY-----", exit::PASS, "changes were reported and the policy lets them through: the run compared something"),
+        ("nnnnnn----", exit::INCONCLUSIVE, "nothing was compared, whatever the policies ignore (F87)"),
+        ("nnnnnYY---", exit::PASS, "something matched on a success"),
+        ("nnnnnYnY--", exit::INCONCLUSIVE, "no success, and requests meant to work failed alike in both: never a pass, declared errors or not (the guard the engine had; F14 for redirects, F87 under `inconclusive: ignore`)"),
+        ("nnnnnYnnn-", exit::INCONCLUSIVE, "no success and nothing its author declared: provoked errors and statuses alone verify nothing (F61, F59)"),
+        ("nnnnnYnnYY", exit::INCONCLUSIVE, "declared errors, and both environments answer everything with one and the same error (F61)"),
+        ("nnnnnYnnYn", exit::PASS, "errors their steps expect, from two environments that tell requests apart"),
+    ];
+    let actions = [PolicyAction::Fail, PolicyAction::Warn, PolicyAction::Ignore];
+    let mut used = vec![0usize; TABLE.len()];
+    let mut cells = 0usize;
+    for bits in 0..(1usize << Cell::KINDS) {
+        let cell = Cell::of(bits);
+        let summary = cell.summary();
+        for (changes, errors, inconclusive, undeclared) in every_policy(&actions) {
+            let policy = Policy {
+                unexpected_changes: changes,
+                environment_errors: errors,
+                inconclusive,
+                unexpected_errors: undeclared,
+            };
+            let fails = |action: PolicyAction| action == PolicyAction::Fail;
+            let unexercised = cell.unexpected || cell.redirect;
+            let unchanged = cell.success || cell.declared || unexercised || cell.provoked || cell.status_only;
+            let columns = [
+                cell.changed && fails(changes),
+                cell.errors && fails(errors),
+                cell.inconclusive && fails(inconclusive),
+                unexercised && fails(undeclared),
+                cell.changed,
+                unchanged,
+                cell.success,
+                unexercised,
+                cell.declared,
+                cell.alike,
+            ];
+            let row = TABLE
+                .iter()
+                .position(|(pattern, _, _)| {
+                    pattern.chars().zip(columns).all(|(wanted, is)| match wanted {
+                        'Y' => is,
+                        'n' => !is,
+                        _ => true,
+                    })
+                })
+                .unwrap_or_else(|| panic!("no row of the table covers {cell:?} under {policy:?}"));
+            used[row] += 1;
+            cells += 1;
+            let (_, expected, why) = TABLE[row];
+            let result = PolicyResult::evaluate(&policy, &summary, None, false, false);
+            assert_eq!(result.exit_code, expected, "{why}\n{cell:?}\n{policy:?}\n{result:?}");
+            // A pass has no violation and a failure names one; nothing else is a verdict.
+            assert_eq!(
+                (result.verdict == Verdict::Pass, result.violations.is_empty()),
+                (expected == exit::PASS, expected == exit::PASS),
+                "{cell:?} {policy:?} {result:?}"
+            );
+            // The rule again, said without the table. A run passes only on something
+            // substantive that was compared: a success; or errors their steps expect, with no
+            // request that was meant to work failing alike in both and two environments that
+            // tell requests apart; or changes its policy lets through.
+            let substantive = cell.success || (cell.declared && !unexercised && !cell.alike) || cell.changed;
+            if result.exit_code == exit::PASS {
+                assert!(substantive, "a pass that compared nothing: {cell:?} {policy:?}");
+            }
+            // The guard the engine had before this package, kept whole: no success and an
+            // unexpected error is never a pass, under any policy, whatever is declared.
+            if !cell.changed && !cell.success && cell.unexpected {
+                assert_ne!(result.exit_code, exit::PASS, "{cell:?} {policy:?}");
+            }
+        }
+    }
+    assert_eq!(cells, 1024 * 81);
+    for ((pattern, _, why), count) in TABLE.iter().zip(used) {
+        assert!(count > 0, "no cell reaches the row {pattern} ({why})");
+    }
+}
+
+/// Every setting of the four policies.
+fn every_policy(actions: &[PolicyAction; 3]) -> Vec<(PolicyAction, PolicyAction, PolicyAction, PolicyAction)> {
+    let mut all = Vec::new();
+    for a in actions {
+        for b in actions {
+            for c in actions {
+                for d in actions {
+                    all.push((*a, *b, *c, *d));
+                }
+            }
+        }
+    }
+    all
+}
+
 // ───────────────────────────── F78: one environment at a wrong address ─────────────────────────────
 
 fn shop(path: &str) -> Reply {
@@ -1988,60 +2482,73 @@ fn shop(path: &str) -> Reply {
 const SHOP: [&str; 4] = ["/products", "/products/BOOK-001", "/health", "/categories"];
 
 /// F78 — one environment answers every request of the run with one and the same "not found"
-/// while the other answers them: its address is wrong, or it does not serve the API. That is
-/// not "behaviour changed in 4 of 4 scenarios". Which of the two it is cannot be told from
-/// the answers, so the scenarios are inconclusive (not environment errors: the environment
-/// did answer), the differences stay in the report, and the run says what to check.
+/// while the other answers them: its address is wrong, or it serves none of what the run asks
+/// for. Which of the two cannot be told from the answers, and it does not have to be: one
+/// environment answering and the other not is a difference between them, and it is reported
+/// as it compared, as a change, with the exit code changes have. What the run adds is what
+/// was missing: it names the environment, says what it answered every request with, and
+/// says what to check, before anything else it warns about.
 #[tokio::test]
-async fn one_environment_answering_everything_with_the_same_not_found_is_not_a_change() {
+async fn one_environment_answering_everything_with_the_same_not_found_is_named_and_every_difference_reported() {
     for wrong in [Side::Baseline, Side::Candidate] {
         let name = if wrong == Side::Baseline { "baseline" } else { "candidate" };
-        let servers = Servers::new(move |side, request| {
-            if side == wrong {
-                shop("/v2/anything")
-            } else {
-                shop(&path_of(request))
-            }
-        });
-        let report = execute(&config(""), &requests(&SHOP), &servers).await;
+        let servers = move || {
+            Servers::new(move |side, request| {
+                if side == wrong {
+                    shop("/v2/anything")
+                } else {
+                    shop(&path_of(request))
+                }
+            })
+        };
+        let report = execute(&config(""), &requests(&SHOP), &servers()).await;
         for (scenario, verdict) in verdicts(&report) {
-            assert_eq!(verdict, "inconclusive:same_answer_to_everything", "{name} {scenario}");
+            assert_eq!(verdict, "changed:-", "{name} {scenario}");
         }
-        assert_eq!(report.summary.changed, 0);
-        assert!(report.summary.differences > 0, "what differed is still in the report");
-        assert_eq!(
-            (report.policy.exit_code, report.policy.verdict),
-            (exit::INCONCLUSIVE, Verdict::Fail)
-        );
-        let said = &report.policy.violations[0];
+        assert_eq!(report.summary.changed, 4);
+        assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+        assert_eq!(report.policy.violations, vec!["4 scenarios with behavioural changes".to_string()]);
+        assert_eq!(headline(&report), "Behaviour changed in 4 of 4 scenarios");
+        let said = &report.policy.warnings[0];
         assert!(
             said.contains(&format!("the {name} environment answered all 4 requests, to 4 different addresses, with one and the same response (404 Not Found, `application/json`"))
-                && said.contains("its URL or base path looks wrong"),
+                && said.contains("its URL or base path looks wrong, or it serves none of what this run asks for")
+                && said.contains("The differences are reported as they compared")
+                && said.contains(&format!("Check `environments.{name}.url` (and `base_path` on the source)")),
             "{said}"
         );
-        assert!(report.scenarios[0]
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains(&format!("environments.{name}.url")));
-        assert_eq!(headline(&report), "Nothing was compared");
+        assert_eq!(said_of_an_address(&report).len(), 1);
+
+        // A project that lets changes through: the run exits as its policy says, and the
+        // statement is still the first thing it warns about.
+        let lenient = config("policy: { unexpected_changes: warn }\n");
+        let report = execute(&lenient, &requests(&SHOP), &servers()).await;
+        assert_eq!(report.summary.changed, 4);
+        assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+        assert!(
+            report.policy.warnings[0].contains(&format!("the {name} environment answered all 4 requests")),
+            "{:?}",
+            report.policy.warnings
+        );
     }
     // The same with a web page in place of the "not found": a server that is not the API.
     let servers = Servers::new(|side, request| if side == Side::Candidate { page() } else { shop(&path_of(request)) });
     let report = execute(&config(""), &requests(&SHOP), &servers).await;
-    assert!(verdicts(&report)
-        .iter()
-        .all(|(_, verdict)| verdict == "inconclusive:same_answer_to_everything"));
-    assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+    assert!(verdicts(&report).iter().all(|(_, verdict)| verdict == "changed:-"));
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    assert!(
+        report.policy.warnings[0].contains("the candidate environment answered all 4 requests, to 4 different addresses, with one and the same response (200 OK, `text/html`"),
+        "{:?}",
+        report.policy.warnings
+    );
 }
 
-/// F78 — a wrong address is seen whatever its "not found" looks like, and what the run does
-/// about it follows what the answers show. One and the same response for every request (an
-/// answer to `HEAD` has no content, and need not say what type it would have had) shows that
-/// the environment told no request from another: those scenarios are not compared. A "not
-/// found" that repeats the path it was asked for is a different answer to each request, as
-/// an API's own "no such order" is: the differences are reported as they compared, and the
-/// run says what it saw and what to check.
+/// F78 — a wrong address is seen whatever its "not found" looks like, and what the run says
+/// follows what the answers show. One and the same response for every request (an answer to
+/// `HEAD` has no content, and need not say what type it would have had) is said as that. A
+/// "not found" that repeats the path it was asked for is a different answer to each request,
+/// as an API's own "no such order" is, and is said as "not found" and nothing else. Either
+/// way the differences are reported as they compared.
 #[tokio::test]
 async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
     let config = config(VALID_ONLY);
@@ -2092,80 +2599,64 @@ async fn a_wrong_address_is_seen_whatever_its_not_found_looks_like() {
             });
             let report = execute(&config, &described, &servers).await;
             assert_eq!(unchanged_on_success(&report), 0, "{case}, {name}");
-            let seen = format!("the {name} environment answered all 4 requests, to 4 different addresses, with");
-            if !one_response {
-                // The environment told the requests apart: every difference is reported.
-                for (scenario, verdict) in verdicts(&report) {
-                    assert_eq!(verdict, "changed:-", "{case}, {name}: {scenario}");
-                }
-                assert_eq!(
-                    (report.policy.exit_code, report.policy.verdict),
-                    (exit::CHANGES, Verdict::Fail),
-                    "{case}, {name}"
-                );
-                assert_eq!(report.policy.violations, vec!["4 scenarios with behavioural changes".to_string()]);
-                assert_eq!(headline(&report), "Behaviour changed in 4 of 4 scenarios");
-                // And the run still says what it saw, and what to check.
-                let said = report
-                    .policy
-                    .warnings
-                    .iter()
-                    .find(|warning| warning.contains(&seen))
-                    .unwrap_or_else(|| panic!("{case}, {name}: {:?}", report.policy.warnings));
-                assert!(
-                    said.contains("with 404 Not Found and nothing else")
-                        && !said.contains("one and the same response")
-                        && said.contains(&format!("check `environments.{name}.url`"))
-                        && said.contains("this is also what a wrong address looks like"),
-                    "{case}: {said}"
-                );
-                continue;
-            }
-            let mut not_compared = 0;
+            let mut changed = 0;
             for (scenario, verdict) in verdicts(&report) {
                 // A `HEAD` request that a page-serving environment answers 200 to, as the API
                 // does, has only its status to compare: it matched on that, and is no success.
                 if scenario.starts_with("HEAD") && case == "a page for every address" {
                     assert_eq!(verdict, "unchanged:status_only", "{case}, {name}: {scenario}");
                 } else {
-                    assert_eq!(verdict, "inconclusive:same_answer_to_everything", "{case}, {name}: {scenario}");
-                    not_compared += 1;
+                    assert_eq!(verdict, "changed:-", "{case}, {name}: {scenario}");
+                    changed += 1;
                 }
             }
-            assert_eq!(report.summary.changed, 0, "{case}, {name}");
             assert_eq!(
                 (report.policy.exit_code, report.policy.verdict),
-                (exit::INCONCLUSIVE, Verdict::Fail),
+                (exit::CHANGES, Verdict::Fail),
                 "{case}, {name}"
             );
-            let said = &report.policy.violations[0];
-            assert!(
-                said.contains(&seen) && said.contains("one and the same response") && said.contains("its URL or base path looks wrong"),
-                "{case}: {said}"
-            );
-            assert!(
-                report.scenarios[0]
-                    .reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains(&format!("environments.{name}.url")),
+            assert_eq!(
+                report.policy.violations,
+                vec![format!("{changed} scenarios with behavioural changes")],
                 "{case}, {name}"
             );
-            let first_line = if not_compared == 4 {
-                "Nothing was compared".to_string()
+            assert_eq!(
+                headline(&report),
+                format!("Behaviour changed in {changed} of 4 scenarios"),
+                "{case}, {name}"
+            );
+            // And the run says what it saw, and what to check.
+            let seen = format!("the {name} environment answered all 4 requests, to 4 different addresses, with");
+            let said = &report.policy.warnings[0];
+            assert!(
+                said.contains(&seen)
+                    && said.contains("The differences are reported as they compared")
+                    && said.contains(&format!("`environments.{name}.url`")),
+                "{case}, {name}: {:?}",
+                report.policy.warnings
+            );
+            if one_response {
+                assert!(
+                    said.contains("one and the same response") && said.contains("its URL or base path looks wrong"),
+                    "{case}: {said}"
+                );
             } else {
-                format!("{not_compared} of 4 scenarios were not compared: one environment answered every request alike")
-            };
-            assert_eq!(headline(&report), first_line, "{case}, {name}");
+                assert!(
+                    said.contains("with 404 Not Found and nothing else")
+                        && !said.contains("one and the same response")
+                        && said.contains("this is also what a wrong address looks like"),
+                    "{case}: {said}"
+                );
+            }
         }
     }
 }
 
 /// F78 — when the misaddressed environment and the other agree on something (a page both
-/// are asked for), the first line does not say "no behavioural changes" over a run that
-/// compared next to nothing: it says what was not compared, and why.
+/// are asked for), the differences are still what the run reports first, and the environment
+/// is still named.
 #[tokio::test]
-async fn the_first_line_names_a_misaddressed_environment_even_beside_a_match() {
+async fn a_misaddressed_environment_is_named_beside_a_match_too() {
     let mut scenarios = requests(&SHOP);
     scenarios.extend(
         parse_requests(
@@ -2185,14 +2676,13 @@ async fn the_first_line_names_a_misaddressed_environment_even_beside_a_match() {
     });
     let report = execute(&config(""), &scenarios, &servers).await;
     assert_eq!(unchanged_on_success(&report), 1, "{:?}", verdicts(&report));
-    assert_eq!(report.summary.inconclusive, 4);
-    assert_eq!(
-        (report.policy.exit_code, report.policy.verdict),
-        (exit::INCONCLUSIVE, Verdict::Fail)
-    );
-    assert_eq!(
-        headline(&report),
-        "4 of 5 scenarios were not compared: one environment answered every request alike"
+    assert_eq!(report.summary.changed, 4);
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
+    assert_eq!(headline(&report), "Behaviour changed in 4 of 5 scenarios");
+    assert!(
+        report.policy.warnings[0].contains("the candidate environment answered all 5 requests, to 5 different addresses, with one and the same response (200 OK, `text/html`"),
+        "{:?}",
+        report.policy.warnings
     );
 }
 
@@ -2243,7 +2733,7 @@ async fn a_route_that_is_gone_in_the_candidate_is_still_a_change() {
     assert_eq!(by["GET /missing"], "unchanged:unexpected_error");
 }
 
-/// Whether the run said anything about an environment's address: as a stop or as a hint.
+/// Whether the run said anything about one environment's address.
 fn said_of_an_address(report: &Report) -> Vec<String> {
     report
         .policy
@@ -2443,9 +2933,6 @@ async fn identical_environments_are_never_told_that_one_of_them_is_misaddressed(
         let servers = Servers::new(move |_, request| server(request));
         let report = execute(&config(""), &scenarios, &servers).await;
         assert_eq!(report.summary.changed, 0, "{shape}: {:?}", verdicts(&report));
-        for (scenario, verdict) in verdicts(&report) {
-            assert_ne!(verdict, "inconclusive:same_answer_to_everything", "{shape}: {scenario}");
-        }
         assert!(said_of_an_address(&report).is_empty(), "{shape}: {:?}", said_of_an_address(&report));
     }
 }
@@ -2506,7 +2993,8 @@ async fn a_not_found_that_the_step_expects_is_never_evidence_of_a_wrong_address(
 
     // An expected "not found" shows nothing about the address either way. Beside requests
     // meant to work, an environment that answers everything with its one "not found" is
-    // still seen: the expected ones match on what was expected, the others were not compared.
+    // still seen: the expected ones match on what was expected, the others differ and are
+    // reported as they compared.
     let mut mixed = requests(&SHOP);
     mixed.extend(negative.clone());
     let servers = Servers::new(|side, request| {
@@ -2519,27 +3007,19 @@ async fn a_not_found_that_the_step_expects_is_never_evidence_of_a_wrong_address(
     let report = execute(&config(""), &mixed, &servers).await;
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
     for path in SHOP {
-        assert_eq!(by[&format!("GET {path}")], "inconclusive:same_answer_to_everything");
+        assert_eq!(by[&format!("GET {path}")], "changed:-");
     }
     for name in ["missing order", "missing user", "missing item"] {
         assert_eq!(by[name], "unchanged:expected_error");
     }
-    assert_eq!(
-        (report.policy.exit_code, report.policy.verdict),
-        (exit::INCONCLUSIVE, Verdict::Fail),
-        "a run stopped for a misaddressed environment does not pass on what else matched"
-    );
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
     assert!(
-        report.policy.violations[0]
-            .contains("the candidate environment answered all 7 requests, to 7 different addresses, with one and the same response")
-            && report.policy.violations[0].contains("4 scenarios were not compared"),
+        report.policy.warnings[0]
+            .contains("the candidate environment answered all 7 requests, to 7 different addresses, with one and the same response"),
         "{:?}",
-        report.policy.violations
+        report.policy.warnings
     );
-    assert_eq!(
-        headline(&report),
-        "4 of 7 scenarios were not compared: one environment answered every request alike"
-    );
+    assert_eq!(headline(&report), "Behaviour changed in 4 of 7 scenarios");
 }
 
 /// F78 — a request built to be refused (a generated negative case) that one environment
@@ -2617,14 +3097,13 @@ async fn a_not_found_of_its_own_for_each_request_is_a_change_and_the_run_says_wh
                 && said[0].contains(&format!("check `environments.{name}.url`")),
             "{name}: {said:?}"
         );
-        assert!(report.policy.warnings.contains(&said[0]), "a hint, not a stop");
+        assert!(report.policy.warnings.contains(&said[0]), "said, and nothing stopped for it");
     }
 }
 
-/// F78 — a step that names the status it expects says what the behaviour under test is, and
-/// a difference from it is a change whatever the other answers of the run were: as a refusal
-/// on one side is a change once the step names its status. The run still names the
-/// environment that answered everything alike.
+/// F78 — a step that names the status it expects is reported as it compared, like every
+/// other: a difference from what its author declared is a change, whatever the other answers
+/// of the run were. The run still names the environment that answered everything alike.
 #[tokio::test]
 async fn a_step_that_names_the_status_it_expects_is_reported_as_it_compared() {
     fn things(path: &str) -> Reply {
@@ -2654,50 +3133,33 @@ async fn a_step_that_names_the_status_it_expects_is_reported_as_it_compared() {
     let said = said_of_an_address(&report);
     assert!(
         said.len() == 1
-            && report.policy.warnings.contains(&said[0])
+            && report.policy.warnings[0] == said[0]
             && said[0].contains("the candidate environment answered all 2 requests")
-            && said[0].contains("its URL or base path looks wrong")
-            && said[0].contains("2 scenarios that name the status they expect (`expect`) are reported as changed"),
+            && said[0].contains("its URL or base path looks wrong"),
         "{said:?}"
     );
 
-    // Beside requests that name nothing: those were not compared, the declared one is a change.
+    // Beside requests that name nothing: every one of them is a change as well.
     let mut mixed = requests(&SHOP);
     mixed.extend(declared[..1].to_vec());
     let report = execute(&config(""), &mixed, &lost).await;
-    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
-    for path in SHOP {
-        assert_eq!(by[&format!("GET {path}")], "inconclusive:same_answer_to_everything");
+    for (scenario, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "changed:-", "{scenario}");
     }
-    assert_eq!(by["thing 1"], "changed:-");
     assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::CHANGES, Verdict::Fail));
-    assert!(
-        report.policy.violations[0]
-            .contains("4 scenarios were not compared; 1 scenario that names the status it expects (`expect`) is reported as changed"),
-        "{:?}",
-        report.policy.violations
-    );
-    assert!(
-        report.scenarios[0]
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("name the status the step expects (`expect`)"),
-        "the way to have it compared is said: {:?}",
-        report.scenarios[0].reason
-    );
+    assert_eq!(report.policy.violations, vec!["5 scenarios with behavioural changes".to_string()]);
 }
 
-/// F78 — what the answers cannot tell, as it stands. A run of two item reads on a route the
-/// candidate lost, answered with the API's one "not found" document, looks exactly like a
-/// candidate at a wrong base path: the same answer to every request of the run. Both are
-/// inconclusive, the run fails under every policy, and it says "or it serves none of what
-/// this run asks for". One request the candidate still answers settles it (the route is
-/// gone: a change), and so does a step that names its status. The alternative is to keep
-/// such a run `changed` and give the diagnosis as a hint only: that is a product decision,
-/// and this test is where the present one is written down.
+/// F78 — what the answers cannot tell, and how it is decided. A run of two item reads on a
+/// route the candidate lost, answered with the API's one "not found" document, looks exactly
+/// like a candidate at a wrong base path: the same answer to every request of the run. The
+/// baseline answers and the candidate does not, which is a difference between the two
+/// whatever its cause. So both are reported as changes, as they were before this package: a
+/// candidate that lost what the run asks for is a regression, and it is caught as one. The
+/// run says "or it serves none of what this run asks for" and what to check; under a policy
+/// that lets changes through it exits as that policy says.
 #[tokio::test]
-async fn a_lost_route_answered_with_one_not_found_is_not_told_from_a_wrong_address() {
+async fn a_lost_route_answered_with_one_not_found_is_a_change() {
     fn things(path: &str) -> Reply {
         match path {
             "/things" => document(json!([{"id": 1}, {"id": 2}])),
@@ -2717,24 +3179,48 @@ async fn a_lost_route_answered_with_one_not_found_is_not_told_from_a_wrong_addre
             }
         })
     };
-    for policy in ["", "policy: { inconclusive: ignore }\n"] {
+    for (policy, exit_code, verdict) in [
+        ("", exit::CHANGES, Verdict::Fail),
+        ("policy: { inconclusive: ignore }\n", exit::CHANGES, Verdict::Fail),
+        ("policy: { unexpected_changes: warn }\n", exit::PASS, Verdict::Pass),
+    ] {
         let report = execute(&config(policy), &requests(&["/things/1", "/things/2"]), &lost_items()).await;
         for (scenario, verdict) in verdicts(&report) {
-            assert_eq!(verdict, "inconclusive:same_answer_to_everything", "{scenario}");
+            assert_eq!(verdict, "changed:-", "{scenario}");
         }
-        assert!(report.summary.differences > 0, "what differed is still in the report");
+        assert!(report.summary.differences > 0);
         assert_eq!(
             (report.policy.exit_code, report.policy.verdict),
-            (exit::INCONCLUSIVE, Verdict::Fail),
-            "never a pass, under `{policy}`"
+            (exit_code, verdict),
+            "under `{policy}`"
         );
+        assert_eq!(headline(&report), "Behaviour changed in 2 of 2 scenarios");
+        let said = said_of_an_address(&report);
         assert!(
-            report.policy.violations[0].contains("or it serves none of what this run asks for"),
-            "{:?}",
-            report.policy.violations
+            said.len() == 1
+                && said[0].contains(
+                    "the candidate environment answered all 2 requests, to 2 different addresses, with one and the same response"
+                )
+                && said[0].contains("or it serves none of what this run asks for"),
+            "{said:?}"
         );
     }
-    // With the list in the run, the candidate is seen to answer: the lost route is a change.
+    // The mirror: negative checks written without `expect`, where the baseline answers its
+    // one "not found" and the candidate now answers with documents. The candidate is what
+    // changed, and it is reported as that.
+    let leaking = Servers::new(|side, request| {
+        if side == Side::Baseline {
+            shop("/gone")
+        } else {
+            document(json!({"id": path_of(request)}))
+        }
+    });
+    let report = execute(&config(""), &requests(&["/things/7", "/things/8", "/things/9"]), &leaking).await;
+    for (scenario, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "changed:-", "{scenario}");
+    }
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    // With the list in the run, the candidate is seen to answer, and nothing is said of it.
     let report = execute(&config(""), &requests(&["/things/1", "/things/2", "/things"]), &lost_items()).await;
     let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
     assert_eq!(by["GET /things/1"], "changed:-");
@@ -2807,10 +3293,194 @@ async fn a_server_that_refuses_writes_or_redirects_everything_is_named_and_every
                 && report.policy.warnings.contains(&said[0])
                 && said[0].contains("the candidate environment answered all 4 requests, to 4 different addresses,")
                 && said[0].contains(with)
-                && said[0].contains("check `environments.candidate.url`"),
+                && said[0].contains("`environments.candidate.url`"),
             "{case}: {said:?}"
         );
     }
+}
+
+/// F78 — what is said of "every request" counts every answer an environment gave to a
+/// request of a scenario, whatever became of the step. A step ends early, and is not
+/// compared, when one environment refuses it (and the check made before the run did not show
+/// that environment accepting its credentials), is rate limited, answers with a gateway
+/// status or does not answer; a request made to clean up is not compared at all. Each was
+/// answered all the same. An environment that refused one request and gave the others its one
+/// "not found" did not answer every request with one response, and nothing says it did.
+#[tokio::test]
+async fn every_answer_of_a_run_is_seen_whatever_became_of_its_step() {
+    fn api(path: &str) -> Reply {
+        match path {
+            "/products/1" => document(json!({"id": 1, "name": "one"})),
+            "/products/2" => document(json!({"id": 2, "name": "two"})),
+            "/orders" => document(json!([{"id": 7}])),
+            _ => shop("/gone"),
+        }
+    }
+    let scenarios = requests(&["/products/1", "/products/2", "/orders"]);
+    // What the candidate answers `/orders` with, and what becomes of that scenario.
+    let early: Vec<(&str, Reply, &str)> = vec![
+        (
+            "refused, 401",
+            reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
+            "inconclusive:credentials_rejected",
+        ),
+        (
+            "refused, 403",
+            reply(403, Some("application/json"), b"{\"error\":\"forbidden\"}"),
+            "inconclusive:credentials_rejected",
+        ),
+        ("rate limited", reply(429, None, b""), "inconclusive:rate_limited"),
+        (
+            "a gateway status",
+            reply(503, Some("text/plain"), b"upstream unavailable"),
+            "error:gateway_error",
+        ),
+    ];
+    for (case, answer, became) in early {
+        let servers = Servers::new(move |side, request| {
+            let path = path_of(request);
+            match (side, path.as_str()) {
+                (Side::Baseline, _) => api(&path),
+                (Side::Candidate, "/orders") => answer.clone(),
+                // The two product reads get the candidate's one "not found".
+                (Side::Candidate, _) => shop("/gone"),
+            }
+        });
+        let report = execute(&config(""), &scenarios, &servers).await;
+        let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+        assert_eq!(by["GET /orders"], became, "{case}");
+        assert_eq!(by["GET /products/1"], "changed:-", "{case}");
+        assert_eq!(by["GET /products/2"], "changed:-", "{case}");
+        assert_eq!(report.policy.exit_code, exit::CHANGES, "{case}");
+        // The candidate answered three requests, one of them otherwise: nothing is said of
+        // "all" its requests, and nothing of one and the same response.
+        assert!(said_of_an_address(&report).is_empty(), "{case}: {:?}", said_of_an_address(&report));
+        assert!(
+            !report
+                .policy
+                .violations
+                .iter()
+                .chain(&report.policy.warnings)
+                .any(|said| said.contains("one and the same response")),
+            "{case}: {:?}",
+            report.policy
+        );
+    }
+
+    // The other way round: the candidate answers a request the baseline refuses, and gives
+    // the rest its one "not found". It answered one request with a document.
+    let servers = Servers::new(|side, request| {
+        let path = path_of(request);
+        match (side, path.as_str()) {
+            (Side::Baseline, "/account") => reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
+            (Side::Baseline, _) => api(&path),
+            (Side::Candidate, "/account") => document(json!({"user": "ada"})),
+            (Side::Candidate, _) => shop("/gone"),
+        }
+    });
+    let report = execute(
+        &config(""),
+        &requests(&["/products/1", "/products/2", "/orders", "/account"]),
+        &servers,
+    )
+    .await;
+    assert_eq!(report.summary.changed, 3, "{:?}", verdicts(&report));
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    assert!(said_of_an_address(&report).is_empty(), "{:?}", said_of_an_address(&report));
+
+    // An environment that does not answer one request answered the others: what is said
+    // counts the requests it answered, and says no more.
+    let servers = Servers::new(|side, request| {
+        let path = path_of(request);
+        match (side, path.as_str()) {
+            (Side::Baseline, _) => api(&path),
+            (Side::Candidate, "/orders") => no_answer(),
+            (Side::Candidate, _) => shop("/gone"),
+        }
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["GET /orders"], "error:candidate_unreachable");
+    assert_eq!(by["GET /products/1"], "changed:-");
+    let said = said_of_an_address(&report);
+    assert!(
+        said.len() == 1 && said[0].contains("the candidate environment answered all 2 requests, to 2 different addresses"),
+        "{said:?}"
+    );
+
+    // A request made to clean up, which the candidate answers as the baseline does: it told
+    // that request from the reads it answered with "not found".
+    let cleaned_up = workflow(
+        "name: read two, then sign out\nsteps:\n  - request: GET /products/1\n  - request: GET /products/2\nteardown:\n  - request: DELETE /session\n",
+    );
+    let servers = Servers::new(|side, request| {
+        let path = path_of(request);
+        match (side, path.as_str()) {
+            (_, "/session") => reply(204, None, b""),
+            (Side::Baseline, _) => api(&path),
+            (Side::Candidate, _) => shop("/gone"),
+        }
+    });
+    let report = execute(&config(""), &cleaned_up, &servers).await;
+    assert_eq!(verdicts(&report)[0].1, "changed:-");
+    assert!(said_of_an_address(&report).is_empty(), "{:?}", said_of_an_address(&report));
+}
+
+/// F78 — the same for what is said of both environments. A candidate that refuses every
+/// create (the baseline accepts them), beside reads that both answer "not found": the
+/// baseline answered the creates, so it is not true that both environments answered every
+/// request with "not found", and the run does not say that the requests are probably not
+/// reaching the API.
+#[tokio::test]
+async fn both_environments_are_not_said_to_answer_everything_alike_when_one_refused_what_the_other_took() {
+    let scenarios = written_requests(&[
+        "{ name: create one, method: POST, path: /things, body: { name: one } }",
+        "{ name: create two, method: POST, path: /widgets, body: { name: two } }",
+        "{ name: missing thing, path: /things/999999 }",
+        "{ name: missing widget, path: /widgets/999999 }",
+        "{ name: missing order, path: /orders/999999 }",
+    ]);
+    let servers = Servers::new(|side, request| {
+        if request.method.eq_ignore_ascii_case("POST") {
+            if side == Side::Baseline {
+                reply(201, Some("application/json"), b"{\"id\":1}")
+            } else {
+                reply(403, Some("application/json"), b"{\"error\":\"forbidden\"}")
+            }
+        } else {
+            shop("/gone")
+        }
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["create one"], "inconclusive:credentials_rejected");
+    assert_eq!(by["missing thing"], "unchanged:unexpected_error");
+    // Nothing matched on a success, so the run is not a pass; what it must not do is give a
+    // reason that the report itself contradicts.
+    assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+    assert!(
+        !report
+            .policy
+            .warnings
+            .iter()
+            .any(|said| said.contains("both environments answered every request")),
+        "{:?}",
+        report.policy.warnings
+    );
+    assert_eq!(as_json(&report)["summary"].get("same_error_to_everything"), None);
+
+    // Where both do answer everything with one "not found", it is said.
+    let dead = Servers::both(|_| shop("/gone"));
+    let report = execute(&config(""), &scenarios[2..], &dead).await;
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|said| said.contains("both environments answered every request (3 requests to 3 different addresses)")),
+        "{:?}",
+        report.policy.warnings
+    );
 }
 
 // ───────────────────────────── F89: one environment under both names ─────────────────────────────

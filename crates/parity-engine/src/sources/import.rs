@@ -103,9 +103,10 @@ pub struct Imported {
     pub body_text: Option<String>,
     /// The status the recording saw, when there is one.
     pub status: Option<u16>,
-    /// The media type of the answer the recording saw, when it names one. With the status it
-    /// is written to the scenario as `recorded`: the kind of answer to expect, never a value
-    /// to compare.
+    /// The media type of the answer the recording saw, when it names one; for a cURL command,
+    /// which holds no answer, `text/html` when its own `Accept` header asks for a web page.
+    /// With the status it is written to the scenario as `recorded`: the kind of answer to
+    /// expect, never a value to compare.
     pub content_type: Option<String>,
     /// The recorded JSON response, used only to find identifiers that later requests reuse.
     pub response: Option<Value>,
@@ -1552,6 +1553,15 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                 dropped.push("url user and password".to_string());
             }
         }
+        // A command has no answer to go by. What it has is what its own `Accept` header asks
+        // for: a command that asks for a web page (an HTML type, liked more than any JSON
+        // type) is kept as a request whose answer is a page. The header itself is not
+        // imported: the request goes out asking for JSON, as every imported request does, so
+        // that what is sent, and what the credential check asks, does not turn on a client's
+        // defaults.
+        let asks_for_a_page = headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("accept") && crate::answer::asks_for_a_page(value));
         let mut imported = Imported {
             name: format!("{method} {path}"),
             method,
@@ -1564,7 +1574,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             body,
             body_text,
             status: None,
-            content_type: None,
+            content_type: asks_for_a_page.then(|| "text/html".to_string()),
             response: None,
             left_out,
             withheld: {
@@ -1722,6 +1732,7 @@ fn request_yaml(request: &Imported) -> Value {
 }
 
 /// What the recording saw in answer: the status and the media type, nothing of the content.
+/// For a cURL command that asks for a web page: that a page is its answer.
 fn recorded_yaml(request: &Imported) -> Option<Value> {
     let mut out = Map::new();
     if let Some(status) = request.status {

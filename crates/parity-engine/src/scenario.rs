@@ -304,7 +304,9 @@ struct RawStep {
 }
 
 /// What a recording saw in answer to a request: written by `parity import`, and read as the
-/// kind of answer to expect (JSON, a page, a redirect). Never compared with anything.
+/// kind of answer to expect (JSON, a page, a redirect). Never compared with anything. For a
+/// cURL command, which holds no answer, `parity import` writes `type: text/html` when the
+/// command's own `Accept` header asks for a web page.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRecorded {
