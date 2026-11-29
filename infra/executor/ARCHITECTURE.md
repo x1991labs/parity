@@ -375,10 +375,12 @@ rewritten that day to assert what matters and nothing incidental:
 
 Checked on 29 November 2026 against the main line's engine as it then was (three outcomes, a
 control request without credentials): this branch merged with `main` at `71fb304` in a throwaway
-worktree, `cargo test -p parity-executor` 149 passed and 1 ignored (the count at that commit,
-before `share`), and the end-to-end test with that binary 13 passed and 1 skipped (the vector
-check, whose helper binary was not built there). The merge itself was not kept, and the check was
-not repeated after `share` was added.
+worktree, twice. Before `share` was added: `cargo test -p parity-executor` 149 passed and
+1 ignored, and the end-to-end test with that binary 13 passed and 1 skipped (the vector check,
+whose helper binary was not built there). After it, at the code this document describes: 151
+passed and 1 ignored, the end-to-end test 14 passed with none skipped (the vector helper built in
+that tree too), and `managed-wire.test.ts` 20 passed. Neither merge was kept, and a later engine
+has not been tried.
 
 ## 7. Differences from the specification, and decisions it needs
 

@@ -1100,10 +1100,10 @@ PostgreSQL 17, and to no remote database.
 is not the one on the main line: there the check has three outcomes, sends one read without
 credentials and words its message differently, and it is being redesigned again. The control
 plane reads the report's structure (`preflight`, `credentials`) and no test depends on the number
-or order of the check's requests or on its wording. That was checked once, on 29 November 2026,
-by merging this branch with `main` at `71fb304` in a throwaway worktree: the executor's tests
-passed (149, and 1 ignored) and the end-to-end test with that binary passed (13, and 1 skipped:
-the vector check, whose helper was not built there); with that engine a run against stubs that
-answer anyone was recorded as `not_established` on both sides, and a run with a wrong baseline
-token as `rejected` for the baseline. The merge was not kept, and a later engine has not been
-tried.
+or order of the check's requests or on its wording. That was checked on 29 November 2026 by
+merging this branch with `main` at `71fb304` in a throwaway worktree, the last time at the code
+this section describes: the executor's tests passed (151, and 1 ignored), the end-to-end test
+with that binary passed (14, none skipped) and so did the wire test (20); with that engine a run
+against stubs that answer anyone was recorded as `not_established` on both sides, and a run with
+a wrong baseline token as `rejected` for the baseline. The merge was not kept, and a later engine
+has not been tried.
