@@ -496,10 +496,14 @@ enum Standing {
     Not,
 }
 
+fn numeric_join(c: char) -> bool {
+    matches!(c, '.' | ',' | ':' | '-')
+}
+
 impl Sought {
-    /// How what stands at `at` of `text`, `length` bytes long, stands there.
-    fn stands(self, text: &str, at: usize, length: usize) -> Standing {
-        let joins = |c: char| matches!(c, '.' | ',' | ':' | '-');
+    /// How the matching span stands in the text. The two neighbour flags indicate that
+    /// the spans across the punctuation before and after it also have known counterparts.
+    fn stands(self, text: &str, at: usize, length: usize, neighbours: (bool, bool)) -> Standing {
         let mut before = text[..at].chars().rev();
         let (last, earlier) = (before.next(), before.next());
         let mut after = text[at + length..].chars();
@@ -512,12 +516,33 @@ impl Sought {
             Sought::Text => Standing::Inside,
             Sought::Number => {
                 let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
-                let joined_before = last.is_some_and(joins) && digit(earlier);
-                let joined_after = first.is_some_and(joins) && digit(later);
+                let (before, after) = neighbours;
+                let joined_before = last.is_some_and(numeric_join) && digit(earlier) && !before;
+                let joined_after = first.is_some_and(numeric_join) && digit(later) && !after;
                 whole(!digit(last) && !digit(first) && !joined_before && !joined_after)
             }
         }
     }
+}
+
+/// A shared punctuation character between two quoted identifiers. Number punctuation is
+/// ASCII, so skipping one byte after this check stays at a character boundary.
+fn shared_numeric_join(left: &str, right: &str) -> bool {
+    left.chars()
+        .next()
+        .is_some_and(|join| numeric_join(join) && right.starts_with(join))
+}
+
+fn paired_text_after_join(left: &str, right: &str, quoted: &[Quoted<'_>]) -> bool {
+    shared_numeric_join(left, right)
+        && quoted.iter().any(|pair| {
+            pair.what == Sought::Text
+                && !pair.from.is_empty()
+                && !pair.to.is_empty()
+                && pair.from != pair.to
+                && left[1..].starts_with(pair.from)
+                && right[1..].starts_with(pair.to)
+        })
 }
 
 /// What two texts that are one text but for what was sought differ by.
@@ -553,6 +578,7 @@ fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Reading
         whole: true,
     };
     let (mut b, mut c) = (0, 0);
+    let mut previous_text = None;
     loop {
         let (ahead_b, ahead_c) = (&baseline[b..], &candidate[c..]);
         let hit = quoted.iter().enumerate().find_map(|(index, one)| {
@@ -564,9 +590,21 @@ fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Reading
             {
                 return None;
             }
+            // A numeric quote can touch a text quote across punctuation. This still gives
+            // an unresolved difference, but its interpretation cannot depend on whether
+            // the adjacent text identifier happens to start or end with a digit.
+            let neighbours = if one.what == Sought::Number {
+                let before = previous_text.is_some_and(|(left, right)| {
+                    b == left + 1 && c == right + 1 && shared_numeric_join(&baseline[left..], &candidate[right..])
+                });
+                let after = paired_text_after_join(&ahead_b[one.from.len()..], &ahead_c[one.to.len()..], quoted);
+                (before, after)
+            } else {
+                (false, false)
+            };
             match (
-                one.what.stands(baseline, b, one.from.len()),
-                one.what.stands(candidate, c, one.to.len()),
+                one.what.stands(baseline, b, one.from.len(), neighbours),
+                one.what.stands(candidate, c, one.to.len(), neighbours),
             ) {
                 (Standing::Not, _) | (_, Standing::Not) => None,
                 (Standing::Whole, Standing::Whole) => Some((index, one.what != Sought::Number)),
@@ -580,6 +618,9 @@ fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Reading
             reading.whole &= whole;
             b += quoted[index].from.len();
             c += quoted[index].to.len();
+            if quoted[index].what == Sought::Text {
+                previous_text = Some((b, c));
+            }
             continue;
         }
         // One environment quotes something here as the thing itself, and the other does not
@@ -590,10 +631,10 @@ fn quoting(baseline: &str, candidate: &str, quoted: &[Quoted]) -> Option<Reading
                     && one.from != one.to
                     && ((!one.from.is_empty()
                         && ahead_b.starts_with(one.from)
-                        && one.what.stands(baseline, b, one.from.len()) == Standing::Whole)
+                        && one.what.stands(baseline, b, one.from.len(), (false, false)) == Standing::Whole)
                         || (!one.to.is_empty()
                             && ahead_c.starts_with(one.to)
-                            && one.what.stands(candidate, c, one.to.len()) == Standing::Whole))
+                            && one.what.stands(candidate, c, one.to.len(), (false, false)) == Standing::Whole))
             })
         };
         if unanswered(Sought::Address) {
@@ -4693,6 +4734,36 @@ mod tests {
         assert_eq!(address("see /users/3.", "see /users/4."), Some(true));
         assert_eq!(address("/users/3 and /users/3", "/users/4 and /users/3"), None);
         assert_eq!(address("/users/31", "/users/41"), None);
+    }
+
+    #[test]
+    fn a_composite_identifier_quote_does_not_depend_on_the_text_identifiers_digits() {
+        let number = Quoted {
+            from: "9",
+            to: "13",
+            what: Sought::Number,
+        };
+        for (from, to) in [("b5e03a94", "b1b76541"), ("e1ee43f2", "19de3e08"), ("19de3e08", "e1ee43f2")] {
+            let text = Quoted {
+                from,
+                to,
+                what: Sought::Text,
+            };
+            let pair = [number, text];
+            for (left, right) in [
+                (format!("/uploads/9-{from}.png"), format!("/uploads/13-{to}.png")),
+                (format!("/uploads/{from}-9.png"), format!("/uploads/{to}-13.png")),
+                (format!("/uploads/preview{from}-9.png"), format!("/uploads/preview{to}-13.png")),
+                (format!("/uploads/9-{from}thumb.png"), format!("/uploads/13-{to}thumb.png")),
+            ] {
+                let reading = quoting(&left, &right, &pair).unwrap_or_else(|| panic!("{left} / {right}"));
+                assert!(!reading.whole, "an embedded numeric identifier cannot prove equality");
+                assert_eq!(reading.met.len(), 2);
+                assert!(quoting(&left, &format!("{right}?unexpected=1"), &pair).is_none());
+            }
+            assert!(quoting("release-9.21", "release-13.21", &pair).is_none());
+            assert!(quoting("release-9-19de3e08", "release-13-19de3e08", &pair).is_none());
+        }
     }
 
     /// F71: what a lone request created settles nothing and is never confirmed. Its identifier
