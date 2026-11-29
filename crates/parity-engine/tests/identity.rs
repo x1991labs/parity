@@ -191,9 +191,17 @@ impl Installation {
                     "project_name": "Example",
                     "owner": id(user, if fault == Fault::WrongOwner { 2 } else { 1 }),
                     "default_role": id(role, 2),
+                    "default_team": id(team, 1),
                 }}),
             ),
-            _ => (404, json!({"errors": [{"message": "not found"}]})),
+            // One user, by the identifier this side lists it under.
+            other => match other
+                .strip_prefix("/users/")
+                .and_then(|wanted| users.iter().find(|(n, _)| self.id(side, user, *n) == wanted))
+            {
+                Some((n, email)) => (200, json!({ "data": user_doc(*n, email) })),
+                None => (404, json!({"errors": [{"message": "not found"}]})),
+            },
         }
     }
 }
@@ -273,7 +281,9 @@ async fn compare_with(installation: &Arc<Installation>, extra: &str, rules: Vec<
 }
 
 /// What a person who knows this application would declare: what identifies each resource.
-const KEYS: &str = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n    - { name: roles, request: GET /roles, key: [name] }\n    - { name: policies, request: GET /policies, key: [name, role] }\n    - { name: teams, request: GET /teams, key: [name] }\n";
+/// A policy is told apart by its name and the role it belongs to; that `role` holds the
+/// identifier of a role is said, not guessed.
+const KEYS: &str = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n    - { name: roles, request: GET /roles, key: [name] }\n    - { name: policies, request: GET /policies, key: [name, role], references: { role: roles } }\n    - { name: teams, request: GET /teams, key: [name] }\n";
 
 /// And the rules they would approve after looking at the first run: each user's creation time
 /// is that installation's own record, and the user list comes in the order of identifiers.
@@ -726,8 +736,26 @@ async fn a_declared_natural_key_pairs_numeric_identifiers() {
         async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
             let baseline = side == Side::Baseline;
             let (tea, mug) = if baseline { (1, 2) } else { (12, 11) };
+            let products = [
+                json!({"id": tea, "sku": "TEA-1", "stock": 12}),
+                json!({"id": mug, "sku": "MUG-7", "stock": 11}),
+            ];
             let body = if request.url.ends_with("/products") {
-                json!([{"id": tea, "sku": "TEA-1", "stock": 12}, {"id": mug, "sku": "MUG-7", "stock": 11}])
+                json!(products)
+            } else if let Some(wanted) = request.url.split("/products/").nth(1) {
+                // One product, by the identifier this side lists it under.
+                let wanted = wanted.parse::<i64>().ok();
+                match products.iter().find(|product| product["id"].as_i64() == wanted && wanted.is_some()) {
+                    Some(product) => product.clone(),
+                    None => {
+                        return Ok(RawResponse {
+                            status: 404,
+                            headers: vec![("content-type".into(), "application/json".into())],
+                            body: b"{\"error\":\"no such product\"}".to_vec(),
+                            duration: Duration::from_millis(1),
+                        })
+                    }
+                }
             } else {
                 // The candidate's order line points at the mug where the baseline's points at the tea.
                 let wrong = request.url.ends_with("/orders/wrong");
@@ -741,10 +769,15 @@ async fn a_declared_natural_key_pairs_numeric_identifiers() {
             })
         }
     }
-    let config = config(
-        "identity:\n  discover: 0\n  resources:\n    - { name: products, request: GET /products, key: [sku] }\ncomparison:\n  array_rules:\n    - { path: \"$\", order: unordered, key: id }\n",
-    );
-    let scenarios: Vec<Scenario> = ["/products", "/orders/right", "/orders/wrong"]
+    let keyed = |discover: &str| {
+        config(&format!(
+            "identity:\n{discover}  resources:\n    - {{ name: products, request: GET /products, key: [sku] }}\ncomparison:\n  array_rules:\n    - {{ path: \"$\", order: unordered, key: id }}\n"
+        ))
+    };
+    let config = keyed("");
+    // The read of one product shows that products have an address of their own: each
+    // environment is asked for every product it lists, which confirms what the key paired.
+    let scenarios: Vec<Scenario> = ["/products", "/products/1", "/orders/right", "/orders/wrong"]
         .iter()
         .flat_map(|path| {
             parse_workflows(
@@ -766,6 +799,7 @@ async fn a_declared_natural_key_pairs_numeric_identifiers() {
     .await
     .unwrap();
     assert_eq!(outcome(&report, "/products").outcome, Outcome::Unchanged, "{}", summary(&report));
+    assert_eq!(outcome(&report, "/products/1").outcome, Outcome::Unchanged, "{}", summary(&report));
     // `quantity` is 1 against 12, the very pair that `product_id` is allowed: it is not an identifier.
     assert_eq!(
         differences(&report, "/orders/right"),
@@ -782,6 +816,35 @@ async fn a_declared_natural_key_pairs_numeric_identifiers() {
             .any(|m| m.label == "products[sku=TEA-1]" && m.baseline == json!(1) && m.candidate == json!(12)),
         "{mapping:#?}"
     );
+    assert!(
+        mapping.iter().all(|m| serde_json::to_value(m.standing).unwrap() == "confirmed"),
+        "{mapping:#?}"
+    );
+
+    // F08: with nothing in the run to confirm them (no read beyond the declared list), the
+    // two lists alone do not establish that the candidate's identifiers are right. The list
+    // is then neither a match nor a change. A reference that agrees with the pair is still
+    // equal, and one that does not is still a different resource.
+    let report = run(
+        &keyed("  discover: 0\n"),
+        &scenarios,
+        &Shop,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    let products = outcome(&report, "/products");
+    assert_eq!(products.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(products.reason_code, Some(ReasonCode::IdentityUnresolved));
+    assert_eq!(
+        differences(&report, "/orders/right"),
+        ["$.lines[0].quantity"],
+        "{}",
+        summary(&report)
+    );
+    assert!(differences(&report, "/orders/wrong").contains(&"$.lines[0].product_id".to_string()));
 }
 
 /// A variable given a different value for each environment is each environment's name for
@@ -1334,8 +1397,9 @@ async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidat
     };
     assert!(item(Side::Baseline).1.starts_with(&format!("/api/boards/{}?", BOARD_B[0])));
     let (_, candidate, headers) = item(Side::Candidate);
-    // The address and the query value that are exactly the identifier; nothing else.
-    assert_eq!(candidate, format!("/api/boards/{0}?expand=lists&like={0}", BOARD_C[0]));
+    // The segment after `boards` is a board's identifier. A query parameter and a header that
+    // happen to hold the same characters are not named for a board, and are sent as written.
+    assert_eq!(candidate, format!("/api/boards/{}?expand=lists&like={}", BOARD_C[0], BOARD_B[0]));
     assert!(
         headers.iter().any(|(k, v)| k == "x-trace" && v == BOARD_B[0]),
         "a header is not an address: {headers:?}"
@@ -1344,7 +1408,12 @@ async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidat
     let request = launch.steps[0].candidate.as_ref().unwrap().request.as_ref().unwrap();
     assert!(request.url.contains(BOARD_C[0]));
     assert!(request.written.as_deref().unwrap().contains(BOARD_B[0]), "{:?}", request.written);
-    assert_eq!(request.resolved.len(), 2, "{:?}", request.resolved);
+    assert!(
+        request.written.as_deref().unwrap().contains("expand=lists"),
+        "with its query: {:?}",
+        request.written
+    );
+    assert_eq!(request.resolved.len(), 1, "{:?}", request.resolved);
     assert!(request.resolved[0].contains("boards[name=Launch]"), "{:?}", request.resolved);
     assert!(launch.steps[0]
         .baseline

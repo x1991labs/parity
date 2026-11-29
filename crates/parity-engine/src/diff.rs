@@ -5,7 +5,7 @@
 //! same order, with the same wording.
 
 use crate::config::{ArrayMode, BodyMode, CompiledComparison, NullMode, StatusMode};
-use crate::identity::Judgement;
+use crate::identity::{Judgement, Site};
 use crate::jsonpath::{render, PathElem};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -472,7 +472,7 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
                 }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) => tally(|t| t.address += 1),
-            (Some(b), Some(c)) if !corr.strings_equal(b, c) && identity_judgement(rules, b, c, false, true) == Judgement::Same => {
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && identity_judgement(rules, &[], b, c, true) == Judgement::Same => {
                 tally(|t| t.identity += 1)
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
@@ -518,6 +518,7 @@ fn compare_bodies(
     match (baseline, candidate) {
         (Empty, Empty) => {}
         (Json(b), Json(c)) if rules.body == BodyMode::Semantic => {
+            let _standing = Standing::enter(rules, b);
             let mut walker = Walker {
                 rules,
                 corr,
@@ -600,16 +601,68 @@ fn compare_bodies(
     }
 }
 
-/// What the identity map says about two strings that differ, with the baseline's own address
-/// first rewritten as the candidate's (a link is both an address and an identifier).
-fn identity_judgement(rules: &CompiledComparison, baseline: &str, candidate: &str, named: bool, count: bool) -> Judgement {
+thread_local! {
+    /// Where the comparison in progress on this thread stands, as far as identity needs to
+    /// know: the member that wraps the answer's resources, and, for each object being walked,
+    /// the member that holds its own identifier. Kept here like [`TALLY`]: a comparison is one
+    /// synchronous call.
+    static STANDING: std::cell::RefCell<(Option<String>, Vec<Option<String>>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// Sets [`STANDING`] for one answer, and puts back what was there when the comparison ends.
+struct Standing(Option<(Option<String>, Vec<Option<String>>)>);
+
+impl Standing {
+    fn enter(rules: &CompiledComparison, baseline: &Value) -> Standing {
+        let Some(identity) = &rules.identity else { return Standing(None) };
+        let wrapper = crate::identity::envelope(baseline, identity.fields());
+        Standing(Some(STANDING.with(|cell| cell.replace((wrapper, Vec::new())))))
+    }
+}
+
+impl Drop for Standing {
+    fn drop(&mut self) {
+        if let Some(before) = self.0.take() {
+            STANDING.with(|cell| *cell.borrow_mut() = before);
+        }
+    }
+}
+
+/// Where the value at `path` stands in the answer being compared: for the request the rules
+/// were compiled for, and whether as the identifier of the object that holds it.
+fn at_site<R>(rules: &CompiledComparison, path: &[PathElem], f: impl FnOnce(&Site) -> R) -> R {
+    STANDING.with(|cell| {
+        let standing = cell.borrow();
+        let own = match (path.last(), standing.1.last()) {
+            (Some(PathElem::Key(key)), Some(Some(member))) => key == member,
+            _ => false,
+        };
+        f(&Site {
+            request: rules.request.as_deref(),
+            envelope: standing.0.as_deref(),
+            path,
+            own,
+        })
+    })
+}
+
+/// What the identity map says about two strings that differ, where they stand, with the
+/// baseline's own address first rewritten as the candidate's (a link is both an address and an
+/// identifier).
+fn identity_judgement(rules: &CompiledComparison, path: &[PathElem], baseline: &str, candidate: &str, count: bool) -> Judgement {
     let Some(identity) = &rules.identity else {
         return Judgement::Unknown;
     };
     let count = count && tallying();
-    match identity.judge_text(baseline, candidate, named, count) {
+    let theirs = Value::String(candidate.to_string());
+    let judge = |text: &str| {
+        at_site(rules, path, |site| {
+            identity.judge_at(site, &Value::String(text.to_string()), &theirs, count)
+        })
+    };
+    match judge(baseline) {
         Judgement::Unknown => match rules.in_candidate_terms(baseline) {
-            Some(rewritten) if rewritten != baseline => identity.judge_text(&rewritten, candidate, named, count),
+            Some(rewritten) if rewritten != baseline => judge(&rewritten),
             _ => Judgement::Unknown,
         },
         other => other,
@@ -619,6 +672,7 @@ fn identity_judgement(rules: &CompiledComparison, baseline: &str, candidate: &st
 /// Compares two JSON documents (used directly by tests and by the nondeterminism check).
 pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
     let mut out = Vec::new();
+    let _standing = Standing::enter(rules, baseline);
     let mut walker = Walker {
         rules,
         corr,
@@ -787,7 +841,7 @@ impl Walker<'_> {
                     );
                     self.unsettle(path, b, c, Unsettled::RecordedTime, message);
                 } else {
-                    match identity_judgement(self.rules, x, y, self.identifier_named(path), !self.probe) {
+                    match identity_judgement(self.rules, path, x, y, !self.probe) {
                         Judgement::Same => {
                             if !self.probe {
                                 tally(|t| t.identity += 1);
@@ -798,6 +852,7 @@ impl Walker<'_> {
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                         }
                         Judgement::Unresolved => self.unresolved(path, b, c),
+                        Judgement::Unsettled(why) => self.unsettled_identifier(path, b, c, &why),
                         Judgement::Unknown => {
                             let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
@@ -867,8 +922,9 @@ impl Walker<'_> {
             self.unsettle(path, b, c, Unsettled::Clock, message);
             return;
         }
-        if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
-            match identity.judge(b, c, true, tallying() && !self.probe) {
+        if let Some(identity) = self.rules.identity.as_ref() {
+            // A number is an identifier only where its place says so; the map decides.
+            match at_site(self.rules, path, |site| identity.judge_at(site, b, c, tallying() && !self.probe)) {
                 Judgement::Same => {
                     if !self.probe {
                         tally(|t| t.identity += 1);
@@ -882,6 +938,10 @@ impl Walker<'_> {
                 }
                 Judgement::Unresolved => {
                     self.unresolved(path, b, c);
+                    return;
+                }
+                Judgement::Unsettled(why) => {
+                    self.unsettled_identifier(path, b, c, &why);
                     return;
                 }
                 Judgement::Unknown => {}
@@ -919,23 +979,22 @@ impl Walker<'_> {
         self.out.push(diff);
     }
 
-    /// Whether the member at `path` is named as holding an identifier (`id`, `owner_id`, an
-    /// element of `role_ids`).
-    fn identifier_named(&self, path: &[PathElem]) -> bool {
-        let Some(identity) = &self.rules.identity else { return false };
-        path.iter()
-            .rev()
-            .find_map(|elem| match elem {
-                PathElem::Key(key) => Some(key),
-                PathElem::Index(_) => None,
-            })
-            .is_some_and(|key| crate::identity::identifier_named(key, identity.fields()))
-    }
-
     /// Two identifiers that differ, with nothing established about either.
     fn unresolved(&mut self, path: &[PathElem], b: &Value, c: &Value) {
         let message = format!(
             "`{}` holds a different identifier in each environment ({} / {}), and nothing establishes whether they name the same resource.",
+            render(path),
+            preview(b),
+            preview(c)
+        );
+        self.unsettle(path, b, c, Unsettled::Identity, message);
+    }
+
+    /// Two identifiers that differ and are neither equal nor a change, for a reason the
+    /// identity map states.
+    fn unsettled_identifier(&mut self, path: &[PathElem], b: &Value, c: &Value, why: &str) {
+        let message = format!(
+            "`{}` holds a different identifier in each environment ({} / {}): {why}.",
             render(path),
             preview(b),
             preview(c)
@@ -960,27 +1019,59 @@ impl Walker<'_> {
     }
 
     /// What is established about two objects whose identifiers differ: the same resource, made
-    /// separately by each environment (`Same`); or nothing (`Unresolved`).
-    fn resource(&self, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) -> Option<Judgement> {
+    /// separately by each environment (`Same`); or nothing (`Unresolved`). Judged where the
+    /// object stands: the identifier of a board says nothing about a user.
+    fn resource(
+        &self,
+        path: &mut Vec<PathElem>,
+        b: &serde_json::Map<String, Value>,
+        c: &serde_json::Map<String, Value>,
+    ) -> Option<Judgement> {
         let identity = self.rules.identity.as_ref()?;
         // The member that identifies it, in the baseline's spelling, on both sides.
         let field = crate::identity::id_member(b, identity.fields()).ok().flatten()?;
         match (b.get(field), c.get(field)) {
             (Some(x), Some(y)) if x != y => {
-                Some(identity.judge(x, y, true, false)).filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
+                path.push(PathElem::Key(field.to_string()));
+                let judged = STANDING.with(|cell| {
+                    identity.resource_at(
+                        &Site {
+                            request: self.rules.request.as_deref(),
+                            envelope: cell.borrow().0.as_deref(),
+                            path,
+                            own: true,
+                        },
+                        x,
+                        y,
+                    )
+                });
+                path.pop();
+                judged
             }
             _ => None,
         }
     }
 
     fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
-        let resource = self.resource(b, c);
+        let resource = self.resource(path, b, c);
         match resource {
             Some(Judgement::Same) => self.separate += 1,
             Some(_) => self.unsettled += 1,
             None => {}
         }
+        // Which member is this object's own identifier, for the values under it.
+        let own = self
+            .rules
+            .identity
+            .as_ref()
+            .map(|identity| crate::identity::id_member(b, identity.fields()).ok().flatten().map(str::to_string));
+        if let Some(member) = own.clone() {
+            STANDING.with(|cell| cell.borrow_mut().1.push(member));
+        }
         self.members(path, b, c);
+        if own.is_some() {
+            STANDING.with(|cell| cell.borrow_mut().1.pop());
+        }
         match resource {
             Some(Judgement::Same) => self.separate -= 1,
             Some(_) => self.unsettled -= 1,
@@ -1052,7 +1143,11 @@ impl Walker<'_> {
                 };
                 probe.array_ordered(path, b, c);
             }
-            self.array_unordered(path, b, c);
+            // Resources known under each environment's own identifier are compared each with
+            // itself; only their order is set aside.
+            if !self.array_by_identity(path, b, c, false) {
+                self.array_unordered(path, b, c);
+            }
             if !ordered.is_empty() && self.out.len() == before && !self.probe {
                 let id = id.to_string();
                 tally(|t| *t.approved.entry(id).or_default() += 1);
@@ -1061,9 +1156,13 @@ impl Walker<'_> {
         }
         match (mode, key) {
             (_, Some(key)) => self.array_keyed(path, b, c, key),
-            (ArrayMode::Unordered, None) => self.array_unordered(path, b, c),
+            (ArrayMode::Unordered, None) => {
+                if !self.array_by_identity(path, b, c, false) {
+                    self.array_unordered(path, b, c)
+                }
+            }
             (ArrayMode::Ordered, None) => {
-                if !self.array_by_identity(path, b, c) {
+                if !self.array_by_identity(path, b, c, true) {
                     self.array_ordered(path, b, c)
                 }
             }
@@ -1072,9 +1171,9 @@ impl Walker<'_> {
 
     /// A list of resources of which at least one is known under a different identifier in each
     /// environment is aligned by identity, not by position: the same resource is compared with
-    /// itself wherever each side happens to list it. Order is then judged on its own. Returns
-    /// `false` when the list is not such a list.
-    fn array_by_identity(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) -> bool {
+    /// itself wherever each side happens to list it. Order is then judged on its own, where
+    /// `ordered` says it is compared at all. Returns `false` when the list is not such a list.
+    fn array_by_identity(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value], ordered: bool) -> bool {
         let Some(identity) = self.rules.identity.clone() else {
             return false;
         };
@@ -1097,13 +1196,21 @@ impl Walker<'_> {
         };
         let ids = |items: &[Value]| -> Vec<Value> { items.iter().filter_map(|item| id_of(item, field)).collect() };
         let (ids_b, ids_c) = (ids(b), ids(c));
-        if !ids_b.iter().any(|id| identity.counterpart(id).is_some()) {
+        // The kind of resource this list holds, where it stands: only pairs of that kind align it.
+        let kind = at_site(self.rules, path, |site| identity.items_kind(site));
+        if !ids_b.iter().any(|id| identity.counterpart_in(kind, id).is_some()) {
             // Resources in environments that generate their own identifiers, with nothing
             // saying which is which: there is no telling which element to compare with which.
             // Comparing them by position would report the differences between two different
             // resources as changes.
             let common = ids_b.iter().any(|id| ids_c.contains(id));
-            if identity.independent && !common && b.len() == c.len() && b.len() > 1 && ids_b.iter().chain(&ids_c).all(Value::is_string) {
+            if ordered
+                && identity.independent
+                && !common
+                && b.len() == c.len()
+                && b.len() > 1
+                && ids_b.iter().chain(&ids_c).all(Value::is_string)
+            {
                 let message = format!(
                     "`{}` lists {} resources under identifiers that differ between the environments, and nothing establishes which is which, so they were not compared with each other.",
                     render(path),
@@ -1122,11 +1229,11 @@ impl Walker<'_> {
         let mut matched: Vec<(usize, usize)> = Vec::new();
         let mut left_b: Vec<usize> = Vec::new();
         for (i, id) in ids_b.iter().enumerate() {
-            let wanted = identity.counterpart(id).unwrap_or(id);
+            let wanted = identity.counterpart_in(kind, id).unwrap_or(id);
             match at_c.get(&wanted.to_string()).copied().filter(|j| !taken[*j]) {
                 // An identifier that is merely equal on both sides is only the same resource
                 // when it is known to be shared, or is not a bare number.
-                Some(j) if identity.counterpart(id).is_some() || id.is_string() || ids_c[j] == *id => {
+                Some(j) if identity.counterpart_in(kind, id).is_some() || id.is_string() || ids_c[j] == *id => {
                     taken[j] = true;
                     matched.push((i, j));
                 }
@@ -1135,15 +1242,15 @@ impl Walker<'_> {
         }
         let left_c: Vec<usize> = (0..c.len()).filter(|j| !taken[*j]).collect();
         // A resource that, by its declared key, exists on one side only is missing or new.
-        let (gone, left_b): (Vec<usize>, Vec<usize>) = left_b.into_iter().partition(|i| identity.only_here(&ids_b[*i], true));
-        let (new, left_c): (Vec<usize>, Vec<usize>) = left_c.into_iter().partition(|j| identity.only_here(&ids_c[*j], false));
+        let (gone, left_b): (Vec<usize>, Vec<usize>) = left_b.into_iter().partition(|i| identity.only_in(kind, &ids_b[*i], true));
+        let (new, left_c): (Vec<usize>, Vec<usize>) = left_c.into_iter().partition(|j| identity.only_in(kind, &ids_c[*j], false));
         for &i in &gone {
             self.removed(path, i, &b[i]);
         }
         for &j in &new {
             self.added(path, j, &c[j]);
         }
-        if left_b.is_empty() && left_c.is_empty() && matched.windows(2).any(|w| w[0].1 > w[1].1) {
+        if ordered && left_b.is_empty() && left_c.is_empty() && matched.windows(2).any(|w| w[0].1 > w[1].1) {
             // The same resources, in a different order. Each environment may well list them
             // in the order of identifiers it generated for itself; that is for a person to
             // say (`unordered`), not for the engine to assume.
@@ -1406,11 +1513,17 @@ impl Walker<'_> {
     }
 
     fn array_keyed(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value], key: &str) {
+        // The kind of resource the key member names in this list, where the list stands.
+        let kind = self
+            .rules
+            .identity
+            .as_ref()
+            .and_then(|identity| at_site(self.rules, path, |site| identity.member_kind(site, key)));
         let key_of = |v: &Value, baseline_side: bool| -> Option<String> {
             v.as_object().and_then(|o| o.get(key)).map(|k| {
                 // A baseline element is looked up under its candidate identifier.
                 let paired = baseline_side
-                    .then(|| self.rules.identity.as_ref().and_then(|identity| identity.counterpart(k)))
+                    .then(|| self.rules.identity.as_ref().and_then(|identity| identity.counterpart_in(kind, k)))
                     .flatten();
                 match paired {
                     Some(counterpart) => self.corr.key_string(counterpart, false),

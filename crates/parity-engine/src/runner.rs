@@ -127,14 +127,16 @@ pub async fn run<T: Transport>(
                 .identity
                 .resources
                 .iter()
-                .any(|r| r.request == rule.operation && r.key == rule.key)
+                .any(|r| r.request == rule.operation && r.key == rule.key && r.items.clone().unwrap_or_default() == rule.path)
             {
                 with_addresses.identity.resources.push(crate::identity::ResourceRule {
                     name: rule.resource.clone().unwrap_or_else(|| rule.operation.clone()),
                     request: rule.operation.clone(),
-                    items: None,
+                    // The list the key was proposed for, when it is not the answer's first.
+                    items: (!rule.path.is_empty()).then(|| rule.path.clone()),
                     id: None,
                     key: rule.key.clone(),
+                    references: IndexMap::new(),
                 });
             }
         }
@@ -303,6 +305,20 @@ pub async fn run<T: Transport>(
             rule.operation,
             if rule.path.is_empty() { String::new() } else { format!(" {}", rule.path) },
             rule.id
+        ));
+    }
+    // A read that failed while identity was being established is an infrastructure failure. It
+    // says nothing about behaviour, and the run says that it happened.
+    if let Some(failed) = identity
+        .as_deref()
+        .map(|map| map.failed_reads())
+        .filter(|failed| !failed.is_empty())
+    {
+        policy.warnings.push(format!(
+            "{} made to establish which resource is which could not be answered ({}), at a second attempt either; what depends on {} is inconclusive in this run, and nothing about the candidate follows from it",
+            if failed.len() == 1 { "1 read".to_string() } else { format!("{} reads", failed.len()) },
+            failed.iter().map(|address| format!("`{address}`")).collect::<Vec<_>>().join(", "),
+            if failed.len() == 1 { "it" } else { "them" }
         ));
     }
     if !suggestions.is_empty() {
@@ -780,6 +796,12 @@ fn propose_rules(
             .collect();
         for proposal in &identity.report().proposals {
             let mut rule = Rule::natural_key(&proposal.resource, &proposal.request, std::slice::from_ref(&proposal.key));
+            // A list that is not the answer's first is named by where it is, so that the key,
+            // once accepted, is applied to that list and no other.
+            if let Some(path) = &proposal.path {
+                rule.path = path.clone();
+                rule.id = rule_id(RuleKind::NaturalKey, &proposal.request, path, &rule.key);
+            }
             if config.refused.contains(&rule.id) {
                 continue;
             }
@@ -819,7 +841,6 @@ fn propose_rules(
             }
         }
     }
-    let mappings = identity.map(|i| i.report().mappings).unwrap_or_default();
     let applied = config
         .approved
         .iter()
@@ -829,11 +850,10 @@ fn propose_rules(
             operation: rule.operation.clone(),
             path: rule.path.clone(),
             applied: if rule.kind == RuleKind::NaturalKey {
-                mappings
-                    .iter()
-                    .filter(|m| m.evidence == crate::identity::Evidence::NaturalKey && m.source.as_deref() == Some(rule.operation.as_str()))
-                    .map(|m| m.applied.max(1))
-                    .sum()
+                // The pairs this rule's own list produced, and no other rule's.
+                identity.map_or(0, |i| {
+                    i.applied_by(&rule.operation, (!rule.path.is_empty()).then_some(rule.path.as_str()))
+                })
             } else {
                 decided.get(&rule.id).copied().unwrap_or(0)
             },
@@ -846,17 +866,25 @@ fn propose_rules(
 
 /// Looks, before anything is compared, for resources that exist in both environments, and
 /// establishes which identifier in one is which in the other. Read-only requests only: the
-/// ones declared under `identity.resources`, then the plain reads the scenarios already make.
+/// ones declared under `identity.resources`, then the plain reads the scenarios already make,
+/// then, for resources a declared key paired and nothing so far confirms, a read of each by
+/// its own identifier in each environment, where the scenarios show that such an address
+/// exists. The map is complete before the first comparison and does not change afterwards.
 async fn discover_identity<T: Transport>(
     ctx: &Ctx<'_, T>,
     scenarios: &[Scenario],
 ) -> Result<crate::identity::IdentityMap, crate::config::ConfigError> {
     use crate::config::ConfigError;
+    use crate::identity::Read;
     let settings = &ctx.config.identity;
     let environments = &ctx.config.environments;
     let sensitive = |name: &str| ctx.redactor.is_sensitive_field(name);
     let mut builder = crate::identity::Builder::new(settings, &sensitive);
-    builder.variables(&environments.baseline.variables, &environments.candidate.variables);
+    builder.variables(
+        &environments.baseline.variables,
+        &environments.candidate.variables,
+        &variable_uses(scenarios),
+    );
     let holder = Scenario {
         id: "identity".to_string(),
         name: "identity".to_string(),
@@ -889,6 +917,20 @@ async fn discover_identity<T: Transport>(
         assertions: Vec::new(),
         promises_json: false,
     };
+    // A read that got no usable answer for a reason that says nothing about the application:
+    // which side, why, and whether that side could not be reached at all.
+    let failure = |b: &Read, c: &Read| -> Option<(&'static str, String, bool)> {
+        match (b, c) {
+            (Read::Failed(why_b, unreachable_b), Read::Failed(why_c, unreachable_c)) => Some((
+                "both",
+                format!("baseline: {why_b}; candidate: {why_c}"),
+                *unreachable_b && *unreachable_c,
+            )),
+            (Read::Failed(why, unreachable), _) => Some(("baseline", why.clone(), *unreachable)),
+            (_, Read::Failed(why, unreachable)) => Some(("candidate", why.clone(), *unreachable)),
+            _ => None,
+        }
+    };
     for (index, rule) in settings.resources.iter().enumerate() {
         let context = format!("identity.resources[{index}]");
         let line = if rule.request.trim().contains(char::is_whitespace) {
@@ -907,17 +949,46 @@ async fn discover_identity<T: Transport>(
             return Err(ConfigError::new(format!("{context}: `key` needs at least one member")));
         }
         builder.note_request();
-        match fetch_pair(ctx, &holder, &step_for(request, index)).await {
-            Some((b, c)) => {
+        let step = step_for(request, index);
+        match identity_read(ctx, &holder, &step, None).await {
+            (Read::Json(b), Read::Json(c)) => {
                 if let Err(problem) = builder.observe_rule(rule, &b, &c) {
                     builder.problem(problem);
                 }
             }
-            None => builder.problem(format!(
-                "`{}` was not answered with JSON and a 2xx status by both environments, so `{}` could not be paired",
-                rule.request, rule.name
-            )),
+            (b, c) => match failure(&b, &c) {
+                Some((side, why, unreachable)) => builder.failed(&rule.request, side, &why, unreachable),
+                None => builder.problem(format!(
+                    "`{}` was not answered with JSON and a 2xx status by both environments, so `{}` could not be paired",
+                    rule.request, rule.name
+                )),
+            },
         }
+    }
+
+    // Reads of one item that the scenarios make: where a list has an address for its items.
+    let mut item_reads: Vec<(crate::identity::ItemRead, &Scenario, &Step)> = Vec::new();
+    for scenario in scenarios {
+        if scenario.is_mutating() || scenario.expects != crate::scenario::Expectation::Success || !scenario.setup.is_empty() {
+            continue;
+        }
+        let Some(step) = scenario.steps.first() else { continue };
+        if !step.request.method.eq_ignore_ascii_case("GET") {
+            continue;
+        }
+        let collection = match scenario.bindings.as_slice() {
+            [] => None,
+            [one] => Some(one.collection.clone()),
+            _ => continue,
+        };
+        item_reads.push((
+            crate::identity::ItemRead {
+                collection,
+                path: step.request.path.clone(),
+            },
+            scenario,
+            step,
+        ));
     }
 
     if settings.discover > 0 {
@@ -951,43 +1022,181 @@ async fn discover_identity<T: Transport>(
         let needed = |step: &Step| !wanted.contains(format!("{} {}", step.request.method, step.request.path).as_str());
         reads.sort_by(|a, b| needed(a.2).cmp(&needed(b.2)).then(a.0.len().cmp(&b.0.len())).then(a.0.cmp(&b.0)));
         reads.truncate(settings.discover);
-        let answers: Vec<(String, Option<(Value, Value)>)> = futures::stream::iter(reads)
+        let answers: Vec<(String, (Read, Read))> = futures::stream::iter(reads)
             .map(|(_, scenario, step)| async move {
                 let source = format!("{} {}", step.request.method, step.request.path);
-                (source, fetch_pair(ctx, scenario, step).await)
+                (source, identity_read(ctx, scenario, step, None).await)
             })
             .buffered(ctx.config.execution.concurrency.max(1))
             .collect()
             .await;
         for (source, answer) in answers {
             builder.note_request();
-            if let Some((b, c)) = answer {
-                builder.observe(&source, &b, &c);
+            match answer {
+                (Read::Json(b), Read::Json(c)) => builder.observe(&source, &b, &c),
+                (b, c) => {
+                    if let Some((side, why, unreachable)) = failure(&b, &c) {
+                        builder.failed(&source, side, &why, unreachable);
+                    }
+                }
             }
         }
+    }
+
+    // What a declared key paired is confirmed by asking each environment for the item under
+    // the identifier it listed. At most `identity.discover` such reads, and none for a pair
+    // that something already read confirms.
+    let shapes: Vec<crate::identity::ItemRead> = item_reads.iter().map(|(read, _, _)| read.clone()).collect();
+    let probes = builder.establish(&shapes, settings.discover);
+    let answers: Vec<(Read, Read)> = futures::stream::iter(probes.iter())
+        .map(|probe| {
+            let (_, scenario, step) = &item_reads[probe.read];
+            async move {
+                let address = |identifier: &str| {
+                    probe
+                        .template
+                        .replace('\u{0}', &utf8_percent_encode(identifier, PATH_VALUE).to_string())
+                };
+                identity_read(ctx, scenario, step, Some((address(&probe.baseline), address(&probe.candidate)))).await
+            }
+        })
+        .buffered(ctx.config.execution.concurrency.max(1))
+        .collect()
+        .await;
+    for (index, (baseline, candidate)) in answers.iter().enumerate() {
+        builder.confirm(index, baseline, candidate);
     }
     Ok(builder.finish())
 }
 
-/// Both answers to one read, as JSON, when both environments gave one with a 2xx status.
-async fn fetch_pair<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: &Step) -> Option<(Value, Value)> {
-    let environments = &ctx.config.environments;
-    let vars_b = initial_vars(ctx, scenario, &environments.baseline);
-    let vars_c = initial_vars(ctx, scenario, &environments.candidate);
-    let built_b = build_request(ctx, scenario, step, &environments.baseline, &vars_b).ok()?;
-    let built_c = build_request(ctx, scenario, step, &environments.candidate, &vars_c).ok()?;
-    let (raw_b, raw_c) = tokio::join!(
-        send(ctx, Side::Baseline, &built_b.prepared, false),
-        send(ctx, Side::Candidate, &built_c.prepared, false)
-    );
-    let json = |raw: Result<RawResponse, TransportError>| {
-        let raw = raw.ok().filter(|r| (200..300).contains(&r.status))?;
-        match observe(&raw).body {
-            ObservedBody::Json(value) => Some(value),
-            _ => None,
+/// What each per-environment variable is written as the identifier of: the kind named by the
+/// segment before it in an address (`/orgs/{{org}}`: an org), or by the query parameter or
+/// header that holds it (`owner_id={{me}}`: an owner).
+fn variable_uses(scenarios: &[Scenario]) -> Vec<(String, String)> {
+    let mut uses: Vec<(String, String)> = Vec::new();
+    let alone = |text: &str| -> Option<String> {
+        let inner = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+        (!inner.is_empty() && !inner.contains("{{") && !inner.starts_with('$')).then(|| inner.to_string())
+    };
+    let mut note = |variable: String, kind: String| {
+        if !uses.contains(&(variable.clone(), kind.clone())) {
+            uses.push((variable, kind));
         }
     };
-    Some((json(raw_b)?, json(raw_c)?))
+    for step in scenarios.iter().flat_map(phases).map(|(_, step)| step) {
+        let address = step.request.path.split('?').next().unwrap_or_default();
+        let segments: Vec<&str> = address.split('/').collect();
+        for pair in segments.windows(2) {
+            if let Some(variable) = alone(pair[1]).filter(|_| !pair[0].is_empty() && !pair[0].contains("{{")) {
+                note(variable, crate::identity::noun(pair[0]));
+            }
+        }
+        let named = step
+            .request
+            .query
+            .iter()
+            .filter_map(|(name, value)| Some((name, value.as_str()?)))
+            .chain(step.request.headers.iter().map(|(name, value)| (name, value.as_str())));
+        for (name, value) in named {
+            if let (Some(variable), Some(kind)) = (alone(value), crate::identity::named_for(name)) {
+                note(variable, kind);
+            }
+        }
+    }
+    uses
+}
+
+/// Longest wait before the second attempt at an identity read, whatever `Retry-After` asks.
+const IDENTITY_RETRY_CAP: Duration = Duration::from_secs(2);
+const IDENTITY_RETRY_PAUSE: Duration = Duration::from_millis(250);
+
+/// Both answers to one read made to establish identity. `addresses` replaces the address of
+/// the step, one for each environment: each is asked for an item under its own identifier.
+///
+/// A read that fails for a reason that says nothing about the application (no connection, a
+/// timeout, a status the configuration lists as infrastructure, a rate limit) is tried once
+/// more, after a short pause or what `Retry-After` asks for, up to two seconds. Only reads
+/// are made here, so trying again repeats nothing. Any other answer is taken as it is.
+async fn identity_read<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    step: &Step,
+    addresses: Option<(String, String)>,
+) -> (crate::identity::Read, crate::identity::Read) {
+    let environments = &ctx.config.environments;
+    let for_side = |address: Option<String>| {
+        let mut step = step.clone();
+        // Only reads are ever made to establish identity.
+        step.request.method = "GET".to_string();
+        if let Some(address) = address {
+            step.request.path = address;
+        }
+        step
+    };
+    let (for_b, for_c) = match addresses {
+        Some((b, c)) => (for_side(Some(b)), for_side(Some(c))),
+        None => (for_side(None), for_side(None)),
+    };
+    tokio::join!(
+        identity_read_one(ctx, scenario, for_b, Side::Baseline, &environments.baseline),
+        identity_read_one(ctx, scenario, for_c, Side::Candidate, &environments.candidate)
+    )
+}
+
+async fn identity_read_one<T: Transport>(
+    ctx: &Ctx<'_, T>,
+    scenario: &Scenario,
+    step: Step,
+    side: Side,
+    env: &Environment,
+) -> crate::identity::Read {
+    use crate::identity::Read;
+    let vars = initial_vars(ctx, scenario, env);
+    let Ok(built) = build_request(ctx, scenario, &step, env, &vars) else {
+        return Read::Refused(0);
+    };
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let raw = send(ctx, side, &built.prepared, false).await;
+        // Whether the failure is one that says nothing about the application, the reason in
+        // words, and how long the answer asks to wait.
+        let (why, unreachable, wait) = match &raw {
+            Err(error) if error.kind == TransportErrorKind::Cancelled => return Read::Failed("the run was cancelled".to_string(), false),
+            // Not a failure to reach the environment: nothing a second attempt would change.
+            Err(error)
+                if matches!(
+                    error.kind,
+                    TransportErrorKind::TooLarge | TransportErrorKind::Template | TransportErrorKind::Blocked
+                ) =>
+            {
+                return Read::Refused(0)
+            }
+            Err(error) => (ctx.redactor.text(&error.message), true, None),
+            Ok(raw) if raw.status == 429 || ctx.config.execution.infrastructure_statuses.contains(&raw.status) => {
+                let wait = raw
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+                    .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+                    .map(Duration::from_secs);
+                (format!("status {}", raw.status), false, wait)
+            }
+            Ok(raw) => {
+                return match observe(raw).body {
+                    ObservedBody::Json(value) if (200..300).contains(&raw.status) => Read::Json(value),
+                    _ => Read::Refused(raw.status),
+                }
+            }
+        };
+        if attempts >= 2 || ctx.cancel.is_cancelled() {
+            return Read::Failed(why, unreachable);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(wait.unwrap_or(IDENTITY_RETRY_PAUSE).min(IDENTITY_RETRY_CAP)) => {}
+            _ = ctx.cancel.cancelled() => return Read::Failed(why, unreachable),
+        }
+    }
 }
 
 // ───────────────────────────── one scenario ─────────────────────────────
@@ -1082,7 +1291,11 @@ fn compiled_for<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: Optio
         .filter(|rule| !rule.kind.experimental() || ctx.config.experimental_rules.contains(&rule.kind))
         .cloned()
         .collect();
-    base.compile().unwrap_or_else(|_| ctx.rules.clone())
+    let mut compiled = base.compile().unwrap_or_else(|_| ctx.rules.clone());
+    // Which kind of resource an answer holds, and so where a pair of identifiers applies,
+    // follows from the request it answers.
+    compiled.request = step.map(|step| step.request.path.clone());
+    compiled
 }
 
 async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> ScenarioResult {
@@ -1158,6 +1371,22 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         for binding in &scenario.bindings {
             if identity.0.existing_for(&binding.collection, &binding.param).is_some() {
                 continue;
+            }
+            // The list could not be read for a reason that says nothing about the application.
+            // No identifier is made up in its place. Where an environment could not be reached
+            // at all, that is the environment error it would be for any other request.
+            if let Some(unreachable) = identity.0.unread(&binding.collection) {
+                let (outcome, code, kind) = unread_outcome(unreachable);
+                return skeleton(
+                    scenario,
+                    outcome,
+                    code,
+                    format!(
+                        "Not sent: `{}` could not be read while establishing which resource is which (see `identity.problems` in the report), so there is no item known to exist in both environments to ask for. {kind}",
+                        binding.collection
+                    ),
+                    Vec::new(),
+                );
             }
             match identity.0.listed(&binding.collection) {
                 Some((0, 0)) => {
@@ -1373,7 +1602,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             Outcome::Inconclusive,
             Some(ReasonCode::IdentityUnresolved),
             Some(format!(
-                "The two environments hold different identifiers at {}, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Declare what identifies the resource under `identity.resources` (a natural key such as an email or a slug), or state the pair under `identity.map`.",
+                "The two environments hold different identifiers at {}, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Each difference says what is missing. Where a resource has no declared key, declare what identifies it under `identity.resources` (a natural key such as an email or a slug), or state the pair under `identity.map`.",
                 unresolved.join(", ")
             )),
         )
@@ -1827,76 +2056,233 @@ struct Executed {
 struct Built {
     prepared: PreparedRequest,
     record: RequestRecord,
-    /// An identifier in the request that only the baseline has, with no established counterpart.
-    unresolved: Option<String>,
+    /// An identifier in the request that only the baseline has, with no established
+    /// counterpart, and why nothing can be sent in its place.
+    unresolved: Option<Withheld>,
+}
+
+/// Why a request is not sent: the identifier it names, the reason as the end of a sentence,
+/// and, when the reason is a list that could not be read because an environment could not be
+/// reached, which environment.
+type Withheld = (String, String, Option<String>);
+
+/// How a scenario ends when what it depends on could not be read while identity was being
+/// established: as the environment error it is, when an environment could not be reached at
+/// all; otherwise as inconclusive. Never as a change.
+fn unread_outcome(unreachable: Option<&str>) -> (Outcome, ReasonCode, &'static str) {
+    const INFRASTRUCTURE: &str = "This is an infrastructure failure, not a behavioural result.";
+    match unreachable {
+        Some("baseline") => (Outcome::Error, ReasonCode::BaselineUnreachable, INFRASTRUCTURE),
+        Some("candidate") => (Outcome::Error, ReasonCode::CandidateUnreachable, INFRASTRUCTURE),
+        Some(_) => (Outcome::Error, ReasonCode::BothUnreachable, INFRASTRUCTURE),
+        None => (
+            Outcome::Inconclusive,
+            ReasonCode::IdentityUnresolved,
+            "This says nothing about the candidate.",
+        ),
+    }
+}
+
+/// A request with the identifiers it names settled for one environment.
+struct Settled {
+    path: String,
+    query: Vec<(String, Value)>,
+    headers: Vec<(String, String)>,
+    body: Option<Value>,
+    /// The candidate's identifiers, each standing in the request as a mark (see [`mark`])
+    /// until the templates have been rendered. An identifier is data: it is never read as a
+    /// template, and never as part of the structure of an address.
+    spliced: Vec<Value>,
+    resolved: Vec<String>,
+    unresolved: Option<Withheld>,
+}
+
+/// What stands in a request for the `n`th identifier to be put in after rendering.
+fn mark(n: usize) -> String {
+    format!("\u{1}{n}\u{1}")
+}
+
+/// Whether a request parameter is one the redactor treats as a secret, by any of its lists.
+/// Such a parameter is a credential: it is never looked up, never replaced and never named.
+fn secret_parameter(redactor: &Redactor, name: &str) -> bool {
+    redactor.is_sensitive_field(name)
+        || redactor.is_sensitive_header(name)
+        || crate::redact::is_default_sensitive_field(name)
+        || redactor
+            .url(&format!(
+                "http://parity.invalid/?{}",
+                url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair(name, "probe")
+                    .finish()
+            ))
+            .contains(crate::redact::REDACTED)
 }
 
 /// Resolves the identifiers a request names, for one environment.
 ///
 /// A request written by hand, or recorded, names a resource by the identifier it has where it
 /// was written: the baseline. Where each environment generated its own identifiers the
-/// candidate knows that resource under another one. Only two places are looked at, a whole
-/// segment of the address and a whole query value, and only as the scenario wrote them:
-/// nothing that came from a variable, no header, no body, no part of a longer string, and
-/// never the host or the credentials. A segment is replaced only by the candidate identifier
-/// of an established pair, and the report shows both.
-#[allow(clippy::type_complexity)]
+/// candidate knows that resource under another one. A value is looked at only where the
+/// request itself says which kind of resource it names:
+///
+/// * a whole segment of the address, after the segment of that kind (`/boards/17`: a board);
+/// * a query parameter, a header or a member of a JSON body named as the identifier of that
+///   kind (`board_id`), or named for the kind and holding a value that can only be an
+///   identifier (`board: brd_7c1f…`).
+///
+/// Only as the scenario wrote it: a literal, or a variable the scenario itself gives one fixed
+/// value (`constant`). Nothing that an environment supplied (its own variables, what a step
+/// extracted, an item found in a list), never a parameter named as a secret, never the host or
+/// the credentials, and never part of a longer value. A value is replaced only by the
+/// candidate's identifier of a pair that was stated, declared or accepted, and the report
+/// shows both. Where the baseline's identifier would have to be replaced and cannot be, the
+/// request is not sent.
 fn resolve_identifiers(
     identity: Option<&crate::identity::IdentityMap>,
     request: &crate::scenario::RequestSpec,
     for_candidate: bool,
-) -> (String, Vec<(String, Value)>, Vec<String>, Option<String>) {
+    secret: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Settled {
     use crate::identity::Resolution;
-    let Some(identity) = identity else {
-        return (request.path.clone(), request.query.clone(), Vec::new(), None);
+    let mut settled = Settled {
+        path: request.path.clone(),
+        query: request.query.clone(),
+        headers: request.headers.clone(),
+        body: match &request.body {
+            Body::Json(template) => Some(template.clone()),
+            _ => None,
+        },
+        spliced: Vec::new(),
+        resolved: Vec::new(),
+        unresolved: None,
     };
-    let mut resolved = Vec::new();
-    let mut unresolved = None;
-    let mut settle = |written: &str| -> Option<String> {
+    let Some(identity) = identity else {
+        return settled;
+    };
+    let (mut spliced, mut resolved, mut unresolved) = (Vec::new(), Vec::new(), None);
+    // The mark to put in place of `written`, a value standing where an identifier of `kind`
+    // is named, when the candidate is to be sent its own.
+    let mut settle = |kind: Option<usize>, written: &str| -> Option<String> {
         if written.is_empty() || written.contains("{{") {
             return None;
         }
-        match identity.resolve(written) {
+        match identity.resolve_in(kind, written) {
             Resolution::Counterpart(counterpart, label) => {
-                if for_candidate {
-                    resolved.push(format!("`{written}` → `{counterpart}` ({label})"));
-                    Some(counterpart)
-                } else {
-                    None
+                if !for_candidate {
+                    return None;
                 }
+                resolved.push(format!("`{written}` → `{}` ({label})", scalar_text(&counterpart)));
+                spliced.push(counterpart);
+                Some(mark(spliced.len() - 1))
             }
-            Resolution::Unresolved => {
-                unresolved.get_or_insert_with(|| written.to_string());
+            Resolution::Unresolved(why) => {
+                unresolved.get_or_insert_with(|| (written.to_string(), why, None));
                 None
             }
-            Resolution::AsWritten => None,
+            Resolution::Unreachable(side, why) => {
+                unresolved.get_or_insert_with(|| (written.to_string(), why, Some(side)));
+                None
+            }
+            Resolution::AsWritten => {
+                if let Some(part) = identity.names_within(kind, written) {
+                    unresolved.get_or_insert_with(|| {
+                        (
+                            part,
+                            format!("written inside the longer value `{written}`. Nothing is replaced inside a value, so the candidate cannot be asked for its own resource this way,"),
+                            None,
+                        )
+                    });
+                }
+                None
+            }
         }
     };
+    // A scalar as the scenario wrote it: a literal, or a variable with one fixed value.
+    let literal = |value: &Value| -> Option<String> {
+        match value {
+            Value::String(text) => match text.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
+                Some(name) if !name.contains("{{") => constant(name.trim()),
+                _ => (!text.contains("{{")).then(|| text.clone()),
+            },
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }
+    };
+
+    // The address: a whole segment after the segment of a kind.
     let (address, tail) = match request.path.split_once('?') {
         Some((address, tail)) => (address, Some(tail)),
         None => (request.path.as_str(), None),
     };
-    let mut path: String = address
-        .split('/')
-        .map(|segment| settle(segment).unwrap_or_else(|| segment.to_string()))
+    let segments: Vec<&str> = address.split('/').collect();
+    let mut path: String = segments
+        .iter()
+        .enumerate()
+        .map(|(at, segment)| {
+            let place = at.checked_sub(1).and_then(|before| identity.segment_place(segments[before]));
+            place
+                .zip(literal(&Value::String(segment.to_string())))
+                .and_then(|(kind, written)| settle(kind, &written))
+                .unwrap_or_else(|| segment.to_string())
+        })
         .collect::<Vec<_>>()
         .join("/");
     if let Some(tail) = tail {
         path.push('?');
         path.push_str(tail);
     }
-    let query = request
+    settled.path = path;
+
+    // A parameter named for a kind of resource: in the query, a header, the body.
+    let mut named = |name: &str, value: &Value| -> Option<Value> {
+        if secret(name) {
+            return None;
+        }
+        let written = literal(value)?;
+        let kind = identity.parameter_place(name, &written)?;
+        settle(kind, &written).map(Value::String)
+    };
+    settled.query = request
         .query
         .iter()
-        .map(|(name, value)| match value {
-            Value::String(text) => (
-                name.clone(),
-                settle(text.as_str()).map(Value::String).unwrap_or_else(|| value.clone()),
-            ),
-            other => (name.clone(), other.clone()),
+        .map(|(name, value)| (name.clone(), named(name, value).unwrap_or_else(|| value.clone())))
+        .collect();
+    settled.headers = request
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let put = named(name, &Value::String(value.clone())).and_then(|v| v.as_str().map(str::to_string));
+            (name.clone(), put.unwrap_or_else(|| value.clone()))
         })
         .collect();
-    (path, query, resolved, unresolved)
+    fn members(value: &mut Value, under: Option<&str>, named: &mut dyn FnMut(&str, &Value) -> Option<Value>) {
+        match value {
+            Value::Object(object) => {
+                for (key, inner) in object.iter_mut() {
+                    members(inner, Some(key.as_str()), named);
+                }
+            }
+            // A list under a member is that member's values: `role_ids: [3, 4]`.
+            Value::Array(items) => {
+                for inner in items.iter_mut() {
+                    members(inner, under, named);
+                }
+            }
+            scalar => {
+                if let Some(put) = under.and_then(|name| named(name, scalar)) {
+                    *scalar = put;
+                }
+            }
+        }
+    }
+    if let Some(body) = settled.body.as_mut() {
+        members(body, None, &mut named);
+    }
+    settled.spliced = spliced;
+    settled.resolved = resolved;
+    settled.unresolved = unresolved;
+    settled
 }
 
 fn build_request<T: Transport>(
@@ -1914,37 +2300,82 @@ fn build_request<T: Transport>(
     // asked for its own.
     let for_candidate = std::ptr::eq(env, &ctx.config.environments.candidate);
     let identity = ctx.config.comparison.identity.as_ref().map(|shared| shared.0.as_ref());
-    let (resolved_path, resolved_query, resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+    let secret = |name: &str| secret_parameter(&ctx.redactor, name);
+    // A variable the scenario gives one fixed value, the same for both environments, and
+    // that nothing has replaced since: the scenario wrote that value, as it would a literal.
+    let constant = |name: &str| -> Option<String> {
+        let environments = &ctx.config.environments;
+        if environments.baseline.variables.contains_key(name)
+            || environments.candidate.variables.contains_key(name)
+            || scenario.bindings.iter().any(|binding| binding.var == name)
+        {
+            return None;
+        }
+        let written = match scenario.variables.get(name)? {
+            Value::String(text) if !text.contains("{{") => Value::String(text.clone()),
+            number @ Value::Number(_) => number.clone(),
+            _ => return None,
+        };
+        (vars.get(name) == Some(&written)).then(|| scalar_text(&written))
+    };
+    let settled = resolve_identifiers(identity, request, for_candidate, &secret, &constant);
+    let (resolved, unresolved) = (settled.resolved.clone(), settled.unresolved.clone());
+    // Puts the candidate's identifiers where their marks stand, once everything is rendered.
+    let splice = |text: String, encode: &dyn Fn(&str) -> String| -> String {
+        settled
+            .spliced
+            .iter()
+            .enumerate()
+            .fold(text, |text, (n, value)| text.replace(&mark(n), &encode(&scalar_text(value))))
+    };
+    let whole = |text: &str| {
+        settled
+            .spliced
+            .iter()
+            .enumerate()
+            .find(|(n, _)| mark(*n) == text)
+            .map(|(_, value)| value.clone())
+    };
+    let as_path = |s: &str| utf8_percent_encode(s, PATH_VALUE).to_string();
+    let plain = |s: &str| s.to_string();
 
-    let path = tctx.render_text(&resolved_path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
-    let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for (name, value) in &resolved_query {
-        // A generated value never replaces a query parameter the environment configures (an API key, for one).
-        if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
-            continue;
-        }
-        match tctx.render_json(value)? {
-            Value::Null => {}
-            Value::Array(items) => {
-                for item in items {
-                    query.push((name.clone(), scalar_text(&item)));
-                }
+    let path = splice(tctx.render_text(&settled.path, &as_path)?, &as_path);
+    let rendered_query = |source: &[(String, Value)]| -> Result<Vec<(String, String)>, TemplateError> {
+        let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (name, value) in source {
+            // A generated value never replaces a query parameter the environment configures (an API key, for one).
+            if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
+                continue;
             }
-            other => query.push((name.clone(), scalar_text(&other))),
+            match tctx.render_json(value)? {
+                Value::Null => {}
+                Value::Array(items) => {
+                    for item in items {
+                        query.push((name.clone(), splice(scalar_text(&item), &plain)));
+                    }
+                }
+                other => query.push((name.clone(), splice(scalar_text(&other), &plain))),
+            }
         }
-    }
+        Ok(query)
+    };
+    let query = rendered_query(&settled.query)?;
     // Credentials embedded in the environment URL are sent as Basic auth (unless `auth` is
     // configured) and never left in the request URL, where they would end up in logs.
     let (base_owned, url_credentials) = split_credentials(&env.url);
     let base = base_owned.trim_end_matches('/');
-    let mut url = format!("{base}{path}");
-    if !query.is_empty() {
-        let encoded: String = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(query.iter())
-            .finish();
-        url.push(if url.contains('?') { '&' } else { '?' });
-        url.push_str(&encoded);
-    }
+    let with_query = |path: &str, query: &[(String, String)]| {
+        let mut url = format!("{base}{path}");
+        if !query.is_empty() {
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query.iter())
+                .finish();
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&encoded);
+        }
+        url
+    };
+    let url = with_query(&path, &query);
 
     let mut headers: Vec<(String, String)> = vec![("accept".to_string(), "application/json".to_string())];
     let mut set = |name: &str, value: String| {
@@ -1974,7 +2405,20 @@ fn build_request<T: Transport>(
     let body = match &request.body {
         Body::None => None,
         Body::Json(template) => {
-            let rendered = tctx.render_json(template)?;
+            let mut rendered = tctx.render_json(settled.body.as_ref().unwrap_or(template))?;
+            fn put(value: &mut Value, whole: &dyn Fn(&str) -> Option<Value>) {
+                match value {
+                    Value::String(text) => {
+                        if let Some(identifier) = whole(text) {
+                            *value = identifier;
+                        }
+                    }
+                    Value::Array(items) => items.iter_mut().for_each(|item| put(item, whole)),
+                    Value::Object(object) => object.values_mut().for_each(|item| put(item, whole)),
+                    _ => {}
+                }
+            }
+            put(&mut rendered, &whole);
             set("content-type", "application/json".to_string());
             let bytes = serde_json::to_vec(&rendered).unwrap_or_default();
             record_body = Some(ctx.redactor.body(&rendered));
@@ -1997,20 +2441,20 @@ fn build_request<T: Transport>(
         None if url_credentials.is_some() => configured.push("authorization".to_string()),
         None => {}
     }
-    for (name, value) in &request.headers {
+    for (name, value) in &settled.headers {
         if generated && configured.contains(&name.to_ascii_lowercase()) {
             continue;
         }
-        let rendered = tctx.render_text(value, &|s| s.to_string())?;
+        let rendered = splice(tctx.render_text(value, &|s| s.to_string())?, &plain);
         set(name, rendered);
     }
 
-    // The address exactly as the scenario wrote it, when what was sent differs.
+    // The request exactly as the scenario wrote it, query included, when what was sent differs.
     let written = if resolved.is_empty() {
         None
     } else {
-        let as_written = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
-        Some(ctx.redactor.url(&format!("{base}{as_written}")))
+        let as_written = tctx.render_text(&request.path, &as_path)?;
+        Some(ctx.redactor.url(&with_query(&as_written, &rendered_query(&request.query)?)))
     };
     let record = RequestRecord {
         method: request.method.clone(),
@@ -2316,11 +2760,17 @@ async fn execute_step<T: Transport>(
     // A request that names a resource by an identifier only the baseline has, with nothing
     // saying which of the candidate's resources that is: sending it to the candidate would get
     // "not found", and calling that a change would be blaming the candidate for the identifier.
-    if let Some(identifier) = built_b.unresolved.clone().or_else(|| built_c.unresolved.clone()) {
+    if let Some((identifier, why, unreachable)) = built_b.unresolved.clone().or_else(|| built_c.unresolved.clone()) {
+        let (outcome, code, kind) = unread_outcome(unreachable.as_deref());
         let message = format!(
-            "Step `{}` names a resource by the identifier `{}`, which the baseline generated for itself. Nothing establishes which of the candidate's resources is the same one, so the request was not sent to either. Declare what identifies the resource under `identity.resources` (a key is proposed where one is evident: `parity rules`), or state the pair under `identity.map`.",
+            "Step `{}` names a resource by the identifier `{}`, {why} so the request was not sent to either environment. {}",
             step.name,
-            ctx.redactor.text(&identifier)
+            ctx.redactor.text(&identifier),
+            if unreachable.is_some() {
+                kind
+            } else {
+                "Declare what identifies the resource under `identity.resources` (a key is proposed where one is evident: `parity rules`), or give each environment its own value in a variable."
+            }
         );
         result.baseline = Some(Exchange {
             request: Some(built_b.record),
@@ -2332,16 +2782,9 @@ async fn execute_step<T: Transport>(
             response: None,
             error: None,
         });
-        result.outcome = if teardown { Outcome::Skipped } else { Outcome::Inconclusive };
+        result.outcome = if teardown { Outcome::Skipped } else { outcome };
         result.reason = Some(message.clone());
-        return done(
-            result,
-            Some(Abort {
-                outcome: Outcome::Inconclusive,
-                code: ReasonCode::IdentityUnresolved,
-                message,
-            }),
-        );
+        return done(result, Some(Abort { outcome, code, message }));
     }
 
     // 2. Send both, concurrently.

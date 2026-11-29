@@ -564,6 +564,7 @@ impl Comparison {
                 .then(|| self.addresses.as_ref().and_then(|(b, c)| address_forms(b, c)))
                 .flatten(),
             identity: self.identity.as_ref().map(|shared| shared.0.clone()),
+            request: None,
             approved: self
                 .approved
                 .iter()
@@ -605,6 +606,10 @@ pub struct CompiledComparison {
     pub addresses: Option<Vec<(String, String)>>,
     /// Which identifier in the baseline is which in the candidate.
     pub identity: Option<std::sync::Arc<crate::identity::IdentityMap>>,
+    /// The address of the request whose answers these rules compare, as the scenario wrote it.
+    /// It says which kind of resource the answer holds, and so where a pair of identifiers
+    /// applies. Set by the runner for the rules of one step.
+    pub request: Option<String>,
     /// Approved rules for this step: identifier, kind, location, allowance in seconds.
     pub approved: Vec<(String, crate::rules::RuleKind, JsonPath, u64)>,
     /// For `volatile` rules: the format the values must keep, by rule identifier.
@@ -653,10 +658,7 @@ impl CompiledComparison {
     /// A baseline string with the baseline's own address replaced by the candidate's.
     pub fn in_candidate_terms(&self, baseline: &str) -> Option<String> {
         let forms = self.addresses.as_ref()?;
-        forms
-            .iter()
-            .find(|(b, _)| baseline.contains(b.as_str()))
-            .map(|(b, c)| baseline.replace(b.as_str(), c))
+        forms.iter().find_map(|(b, c)| replace_address(baseline, b, c))
     }
 
     /// Whether two strings differ only by each environment's own address.
@@ -664,8 +666,54 @@ impl CompiledComparison {
         let Some(forms) = &self.addresses else { return false };
         forms
             .iter()
-            .any(|(b, c)| baseline.contains(b.as_str()) && baseline.replace(b.as_str(), c) == candidate)
+            .any(|(b, c)| replace_address(baseline, b, c).as_deref() == Some(candidate))
     }
+}
+
+/// `text` with every occurrence of the address `from` replaced by `to`, where it stands as an
+/// address. The same characters inside a longer host name, a longer number or a longer path
+/// are another address (`db-127.0.0.1:8080`, `127.0.0.1:80801`, `http://host/api2`), and a
+/// host of one word (`api`) is an address only as a whole value or in a URL. `None` when the
+/// address does not occur.
+fn replace_address(text: &str, from: &str, to: &str) -> Option<String> {
+    let bare = !from.contains("://");
+    let authority = from.split("://").last().unwrap_or(from).split('/').next().unwrap_or_default();
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit()));
+    let has_path = from.split("://").last().unwrap_or(from).contains('/');
+    let one_word = bare && !from.contains('.') && !from.contains(':');
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut found) = (0usize, false);
+    for (at, _) in text.match_indices(from) {
+        if at < copied {
+            continue;
+        }
+        let before = &text[..at];
+        let mut after = text[at + from.len()..].chars();
+        let (next, then) = (after.next(), after.next());
+        let continues = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let left = match before.chars().next_back() {
+            None => true,
+            Some(c) => !(c.is_ascii_alphanumeric() || (bare && matches!(c, '.' | '-' | '_'))),
+        };
+        let right = !continues(next)
+            // `host.example` goes on as a host name, `/api-v2` as a path.
+            && !(matches!(next, Some('.' | '-' | '_')) && continues(then))
+            // A port after an address that has none is another address.
+            && !(!has_port && !has_path && next == Some(':') && then.is_some_and(|c| c.is_ascii_digit()));
+        let in_a_url = before.ends_with("//") || before.ends_with('@');
+        let whole = before.is_empty() && next.is_none();
+        if !left || !right || (one_word && !in_a_url && !whole) {
+            continue;
+        }
+        out.push_str(&text[copied..at]);
+        out.push_str(to);
+        copied = at + from.len();
+        found = true;
+    }
+    out.push_str(&text[copied..]);
+    found.then_some(out)
 }
 
 impl CompiledComparison {
@@ -1210,6 +1258,7 @@ impl Config {
                 self.version
             )));
         }
+        self.identity.check().map_err(ConfigError::new)?;
         for (name, env) in [
             ("baseline", &self.environments.baseline),
             ("candidate", &self.environments.candidate),
