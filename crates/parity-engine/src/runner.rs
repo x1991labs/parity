@@ -1805,6 +1805,15 @@ async fn run_command(command: &str, environment: &str, url: &str, dir: &std::pat
 
 fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Environment) -> Vars {
     let mut vars: Vars = env.variables.clone();
+    // A variable named as a secret holds one, wherever a request puts it.
+    for (name, value) in &env.variables {
+        if ctx.redactor.is_sensitive_field(name) {
+            if let Value::String(text) = value {
+                ctx.redactor.learn_secret(text);
+            }
+            crate::template::withhold(&mut vars, name);
+        }
+    }
     // A resource that exists in both environments, under each one's own identifier; failing
     // that, the value the description suggested.
     let baseline_side = std::ptr::eq(env, &ctx.config.environments.baseline);
@@ -1834,9 +1843,14 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
                 Err(_) => (value.clone(), false),
             }
         };
+        // A variable made from the process environment or from a withheld variable is withheld,
+        // and so is one named as a secret.
+        let named = ctx.redactor.is_sensitive_field(name);
+        if let (true, Value::String(text)) = (named, &rendered) {
+            ctx.redactor.learn(text);
+        }
         vars.insert(name.clone(), rendered);
-        // A variable made from the process environment, or from a withheld variable, is withheld.
-        if withheld {
+        if withheld || named {
             crate::template::withhold(&mut vars, name);
         }
     }

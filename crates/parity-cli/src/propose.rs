@@ -144,7 +144,19 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
         },
     };
     let roots: Vec<_> = documents.iter().map(|(_, document)| document.clone()).collect();
-    let digest = propose::digest(&roots, &loaded.scenarios, &missing, &DigestOptions { examples: args.examples });
+    let mut digest = propose::digest(&roots, &loaded.scenarios, &missing, &DigestOptions { examples: args.examples });
+    // The digest is what may leave the machine. No secret the configuration names is in it,
+    // and nothing that is a credential by its shape; if that cannot be checked it is not made.
+    match parity_engine::redact::Redactor::for_config(&config) {
+        Ok(redactor) => {
+            redactor.scrub(&mut digest);
+            crate::ui::guard(redactor);
+        }
+        Err(error) => {
+            style.config_error(&error);
+            return exit::CONFIG;
+        }
+    }
     let operations = digest["operations"].as_array().map_or(0, Vec::len);
     let observed = digest["observed_requests"].as_array().map_or(0, Vec::len);
     if operations + observed == 0 {

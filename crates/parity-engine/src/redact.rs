@@ -898,6 +898,12 @@ pub fn without_value(text: &str, value: &str) -> String {
 // redaction withholds from display. `page_token`, `sort_key`, `Idempotency-Key` and a `code`
 // are request data and stay.
 
+/// Whether a value is a credential by its shape, whatever it is called: a JSON Web Token, a
+/// `Bearer` value, a private key, a well-known provider's key format.
+pub fn looks_like_a_credential(value: &str) -> bool {
+    recognised(value).is_some()
+}
+
 /// Whether a request header carries a credential, by its name.
 pub fn credential_header(name: &str) -> bool {
     let n = normalise(name);

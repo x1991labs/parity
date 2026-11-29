@@ -3,15 +3,163 @@
 //! Every request in the collection becomes a single-request scenario. Folder
 //! structure is kept in the scenario id and tags. Scripts, auth helpers and
 //! per-request tests are not executed; authentication comes from each
-//! environment's `auth` block instead, so `Authorization` headers stored in
-//! the collection are dropped.
+//! environment's configuration instead, so the credentials stored in the
+//! collection (an `Authorization` header, an API key in a header or in the
+//! query string) are dropped, and the import says which. A collection's
+//! `{{variables}}` are its own; it cannot read the environment of the process.
 
 use crate::config::ConfigError;
 use crate::scenario::{slug, Body, RequestSpec, Scenario, Source, SourceKind, Step};
 use indexmap::IndexMap;
 use serde_json::Value;
 
-const DROPPED_HEADERS: [&str; 4] = ["authorization", "host", "content-length", "cookie"];
+/// Headers the client sets itself.
+const DROPPED_HEADERS: [&str; 2] = ["host", "content-length"];
+
+/// What a collection must not keep when it is copied into a project: the values of its `auth`
+/// helpers, of headers and query parameters that are credentials by their name, and of
+/// variables named as secrets; saved responses and scripts, which Parity never reads and which
+/// hold whatever was on the screen when they were saved. Returns the copy and what was left out.
+pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
+    fn note(left_out: &mut Vec<String>, what: String) {
+        if !left_out.contains(&what) {
+            left_out.push(what);
+        }
+    }
+    fn blank(value: &mut Value) {
+        match value {
+            Value::String(text) => text.clear(),
+            Value::Number(_) => *value = Value::String(String::new()),
+            Value::Array(items) => items.iter_mut().for_each(blank),
+            Value::Object(map) => {
+                for (key, item) in map.iter_mut() {
+                    // `key` and `type` name the setting; `value` holds it.
+                    if key != "key" && key != "type" {
+                        blank(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn named(entries: &mut Value, credential: &dyn Fn(&str) -> bool, kind: &str, left_out: &mut Vec<String>) {
+        for entry in entries.as_array_mut().into_iter().flatten() {
+            let Some(key) = entry.get("key").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            let shaped = entry
+                .get("value")
+                .and_then(Value::as_str)
+                .is_some_and(crate::redact::looks_like_a_credential);
+            if credential(&key) || shaped {
+                if let Some(value) = entry.get_mut("value") {
+                    if value.as_str().is_some_and(|text| !text.is_empty() && !text.starts_with("{{")) {
+                        *value = Value::String(String::new());
+                        note(left_out, format!("{kind} `{key}`"));
+                    }
+                }
+            }
+        }
+    }
+    fn walk(value: &mut Value, left_out: &mut Vec<String>) {
+        let Value::Object(map) = value else {
+            if let Value::Array(items) = value {
+                items.iter_mut().for_each(|item| walk(item, left_out));
+            }
+            return;
+        };
+        for dropped in ["response", "event"] {
+            if map
+                .shift_remove(dropped)
+                .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                note(
+                    left_out,
+                    if dropped == "response" { "saved responses" } else { "scripts" }.to_string(),
+                );
+            }
+        }
+        if let Some(auth) = map.get_mut("auth") {
+            if let Some(kind) = auth.get("type").and_then(Value::as_str).map(str::to_string) {
+                if let Some(settings) = auth.get_mut(kind.as_str()) {
+                    blank(settings);
+                    note(left_out, format!("`auth` ({kind})"));
+                }
+            }
+        }
+        if let Some(headers) = map.get_mut("header") {
+            named(headers, &crate::redact::credential_header, "header", left_out);
+        }
+        if let Some(variables) = map.get_mut("variable") {
+            named(variables, &crate::redact::credential_member, "variable", left_out);
+        }
+        if let Some(url) = map.get_mut("url") {
+            let mut removed: Vec<String> = Vec::new();
+            if let Some(query) = url.get_mut("query") {
+                let before = left_out.len();
+                named(query, &crate::redact::credential_query, "query parameter", left_out);
+                removed.extend(left_out[before..].iter().cloned());
+                // The same pairs are written out again in `raw`.
+                for entry in query.as_array().into_iter().flatten() {
+                    if let (Some(key), Some("")) = (entry.get("key").and_then(Value::as_str), entry.get("value").and_then(Value::as_str)) {
+                        if crate::redact::credential_query(key) {
+                            removed.push(key.to_string());
+                        }
+                    }
+                }
+            }
+            let raw = match url {
+                Value::String(raw) => Some(raw),
+                Value::Object(parts) => match parts.get_mut("raw") {
+                    Some(Value::String(raw)) => Some(raw),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(raw) = raw {
+                let (address, credentials) = raw_without_credentials(raw);
+                if credentials {
+                    note(left_out, "credentials in a request's address".to_string());
+                }
+                *raw = address;
+            }
+        }
+        for item in map.values_mut() {
+            walk(item, left_out);
+        }
+    }
+    let mut copy = root.clone();
+    let mut left_out = Vec::new();
+    walk(&mut copy, &mut left_out);
+    (copy, left_out)
+}
+
+/// A URL as a collection writes it, without the user and password before its host and
+/// without the values of query parameters that are credentials by their name.
+fn raw_without_credentials(raw: &str) -> (String, bool) {
+    let mut found = false;
+    let (address, query) = match raw.split_once('?') {
+        Some((address, query)) => (address, Some(query)),
+        None => (raw, None),
+    };
+    let mut out = crate::redact::without_url_credentials(address);
+    found |= out != address;
+    if let Some(query) = query {
+        let pairs: Vec<String> = query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, value)) if !value.is_empty() && !value.starts_with("{{") && crate::redact::credential_query(name) => {
+                    found = true;
+                    format!("{name}=")
+                }
+                _ => pair.to_string(),
+            })
+            .collect();
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    (out, found)
+}
 
 pub fn import(root: &Value, label: &str) -> Result<(Vec<Scenario>, Vec<String>), ConfigError> {
     let schema = root.pointer("/info/schema").and_then(Value::as_str).unwrap_or_default();
@@ -22,7 +170,13 @@ pub fn import(root: &Value, label: &str) -> Result<(Vec<Scenario>, Vec<String>),
     let mut variables = IndexMap::new();
     for var in root.get("variable").and_then(Value::as_array).into_iter().flatten() {
         if let (Some(key), Some(value)) = (var.get("key").and_then(Value::as_str), var.get("value")) {
-            variables.insert(key.to_string(), value.clone());
+            variables.insert(
+                key.to_string(),
+                match value {
+                    Value::String(text) => Value::String(translate(text)),
+                    other => other.clone(),
+                },
+            );
         }
     }
     let mut out = Vec::new();
@@ -65,21 +219,62 @@ fn walk(
             continue;
         }
         let Some(request) = item.get("request") else { continue };
-        match convert(&name, request, folders, label, variables) {
+        let mut dropped = Vec::new();
+        match convert(&name, request, folders, label, variables, &mut dropped) {
             Ok(scenario) => out.push(scenario),
             Err(reason) => warnings.push(format!("{label}: skipped request `{name}` — {reason}")),
+        }
+        if !dropped.is_empty() {
+            // One sentence for the collection, however many requests carry the same credential.
+            let text = format!(
+                "{label}: credentials stored in the collection are not sent ({}); set `auth` for each environment, or `query` for a key that travels in the address",
+                dropped.join(", ")
+            );
+            match warnings
+                .iter_mut()
+                .find(|w| w.starts_with(&format!("{label}: credentials stored in the collection")))
+            {
+                Some(existing) => {
+                    let mut all: Vec<String> = existing
+                        .split_once('(')
+                        .and_then(|(_, rest)| rest.split_once(')'))
+                        .map(|(list, _)| list.split(", ").map(str::to_string).collect())
+                        .unwrap_or_default();
+                    for name in dropped {
+                        if !all.contains(&name) {
+                            all.push(name);
+                        }
+                    }
+                    *existing = format!(
+                        "{label}: credentials stored in the collection are not sent ({}); set `auth` for each environment, or `query` for a key that travels in the address",
+                        all.join(", ")
+                    );
+                }
+                None => warnings.push(text),
+            }
         }
     }
 }
 
-/// Postman dynamic variables with a direct equivalent.
+/// Postman dynamic variables with a direct equivalent. `$env` is not one of Postman's: a
+/// collection that writes it is asking for the environment of the process that runs it, and
+/// gets the text it wrote instead.
 fn translate(text: &str) -> String {
     text.replace("{{$guid}}", "{{$uuid}}")
         .replace("{{$randomUUID}}", "{{$uuid}}")
         .replace("{{$isoTimestamp}}", "{{$now}}")
+        .replace("{{$env.", "{{$open}}$env.")
+        .replace("{{ $env.", "{{$open}} $env.")
 }
 
-fn convert(name: &str, request: &Value, folders: &[String], label: &str, variables: &IndexMap<String, Value>) -> Result<Scenario, String> {
+fn convert(
+    name: &str,
+    request: &Value,
+    folders: &[String],
+    label: &str,
+    variables: &IndexMap<String, Value>,
+    dropped: &mut Vec<String>,
+) -> Result<Scenario, String> {
     // A request may be just a URL string (implicit GET).
     let (method, url) = match request {
         Value::String(url) => ("GET".to_string(), Value::String(url.clone())),
@@ -92,6 +287,17 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
         return Err(format!("unsupported method {method}"));
     }
     let (path, query) = split_url(&url)?;
+    // A key in the query string was recorded against one environment: it is not sent to both.
+    let query: Vec<(String, Value)> = query
+        .into_iter()
+        .filter(|(name, value)| {
+            let credential = crate::redact::credential_query(name) || value.as_str().is_some_and(crate::redact::looks_like_a_credential);
+            if credential && !dropped.contains(&format!("query {name}")) {
+                dropped.push(format!("query {name}"));
+            }
+            !credential
+        })
+        .collect();
 
     let mut headers = Vec::new();
     for header in request.get("header").and_then(Value::as_array).into_iter().flatten() {
@@ -102,7 +308,12 @@ fn convert(name: &str, request: &Value, folders: &[String], label: &str, variabl
             header.get("key").and_then(Value::as_str),
             header.get("value").and_then(Value::as_str),
         ) {
-            if !DROPPED_HEADERS.contains(&key.to_ascii_lowercase().as_str()) {
+            let lower = key.to_ascii_lowercase();
+            if crate::redact::credential_header(key) || crate::redact::looks_like_a_credential(value) {
+                if !dropped.contains(&lower) {
+                    dropped.push(lower);
+                }
+            } else if !DROPPED_HEADERS.contains(&lower.as_str()) {
                 headers.push((key.to_string(), translate(value)));
             }
         }
@@ -280,8 +491,132 @@ mod tests {
             scenarios[2].steps[0].request.body,
             Body::Json(json!({"sku": "{{sku}}", "ref": "{{$uuid}}"}))
         );
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("Upload"));
+        // What was not imported is said: the request with a body Parity cannot send, and the
+        // credential the collection stores.
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("credentials stored in the collection are not sent (authorization)")));
+        assert!(warnings.iter().any(|w| w.contains("Upload")));
+    }
+
+    /// F11: a collection's credentials are not sent, wherever it keeps them: a header that is
+    /// not `Authorization`, a key in the query string in either form of a URL. The warning
+    /// names them and none of their values; ordinary parameters stay.
+    #[test]
+    fn credentials_stored_in_a_collection_are_dropped_and_named() {
+        let collection = json!({
+            "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [
+                {"name": "Orders", "request": {"method": "GET",
+                    "header": [{"key": "X-Api-Key", "value": "HEADERKEY-1a2b3c4d5e"}, {"key": "X-Auth", "value": "XAUTH-6f7a8b9c0d"}, {"key": "Idempotency-Key", "value": "idem-1"}],
+                    "url": {"raw": "{{baseUrl}}/orders?api_key=QUERYKEY-1a2b3c4d5e&page_token=p2", "path": ["orders"],
+                        "query": [{"key": "api_key", "value": "QUERYKEY-1a2b3c4d5e"}, {"key": "page_token", "value": "p2"}]}}},
+                {"name": "Reports", "request": {"method": "GET", "url": "https://api.example.com/reports?auth=RAWKEY-9f8e7d6c5b&limit=5"}}
+            ]
+        });
+        let (scenarios, warnings) = import(&collection, "shop.postman.json").unwrap();
+        let all = format!("{scenarios:?} {warnings:?}");
+        for secret in [
+            "HEADERKEY-1a2b3c4d5e",
+            "XAUTH-6f7a8b9c0d",
+            "QUERYKEY-1a2b3c4d5e",
+            "RAWKEY-9f8e7d6c5b",
+        ] {
+            assert!(!all.contains(secret), "{secret} was imported: {all}");
+        }
+        assert_eq!(
+            scenarios[0].steps[0].request.headers,
+            vec![("Idempotency-Key".to_string(), "idem-1".to_string())]
+        );
+        assert_eq!(scenarios[0].steps[0].request.query, vec![("page_token".to_string(), json!("p2"))]);
+        assert_eq!(scenarios[1].steps[0].request.query, vec![("limit".to_string(), json!("5"))]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        for named in ["x-api-key", "x-auth", "query api_key", "query auth"] {
+            assert!(warnings[0].contains(named), "{named}: {warnings:?}");
+        }
+    }
+
+    /// A collection cannot read the environment of the process: `$env` is not Postman's, and
+    /// what asks for it is sent as the text it is.
+    #[test]
+    fn a_collection_cannot_ask_for_the_process_environment() {
+        let collection = json!({
+            "info": {"name": "x", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "variable": [{"key": "who", "value": "{{$env.HOME}}"}],
+            "item": [{"name": "A", "request": {"method": "POST", "url": "{{baseUrl}}/a?x={{$env.HOME}}",
+                "header": [{"key": "X-Trace", "value": "{{$env.HOME}}"}],
+                "body": {"mode": "raw", "raw": "{\"home\": \"{{$env.HOME}}\", \"id\": \"{{$guid}}\"}"}}}]
+        });
+        let (scenarios, _) = import(&collection, "x.json").unwrap();
+        let request = &scenarios[0].steps[0].request;
+        let vars = crate::template::Vars::new();
+        let context = crate::template::TemplateContext::new(&vars, "r", 1, "now", "s");
+        assert_eq!(context.render(&request.headers[0].1).unwrap(), json!("{{$env.HOME}}"));
+        assert_eq!(context.render_json(&request.query[0].1).unwrap(), json!("{{$env.HOME}}"));
+        assert_eq!(context.render_json(&scenarios[0].variables["who"]).unwrap(), json!("{{$env.HOME}}"));
+        match &request.body {
+            Body::Json(body) => {
+                let rendered = context.render_json(body).unwrap();
+                assert_eq!(rendered["home"], json!("{{$env.HOME}}"));
+                assert_ne!(rendered["id"], json!("{{$guid}}"), "Postman's own dynamic variables still work");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The copy of a collection that `parity import` writes into a project holds none of the
+    /// credentials the collection stored, and says what was left out.
+    #[test]
+    fn the_copy_of_a_collection_written_into_a_project_holds_no_credentials() {
+        let collection = json!({
+            "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "COLLECTIONTOKEN-1a2b3c", "type": "string"}]},
+            "variable": [{"key": "apiToken", "value": "VARTOKEN-4d5e6f7a8b"}, {"key": "sku", "value": "BOOK-1"}],
+            "event": [{"listen": "prerequest", "script": {"exec": ["pm.request.headers.add({key: 'X-Key', value: 'SCRIPTKEY-9c8d7e6f'})"]}}],
+            "item": [
+                {"name": "Orders", "request": {"method": "GET",
+                    "auth": {"type": "apikey", "apikey": [{"key": "value", "value": "APIKEYAUTH-5b4a3c2d", "type": "string"}, {"key": "key", "value": "X-Api-Key", "type": "string"}]},
+                    "header": [{"key": "X-Api-Key", "value": "HEADERKEY-1a2b3c4d5e"}, {"key": "X-Tenant", "value": "acme"}],
+                    "url": {"raw": "https://ci:URLPASS-7e6f5a4b@api.example.com/orders?api_key=QUERYKEY-1a2b3c4d5e&limit=5", "path": ["orders"],
+                        "query": [{"key": "api_key", "value": "QUERYKEY-1a2b3c4d5e"}, {"key": "limit", "value": "5"}]}},
+                 "response": [{"name": "ok", "originalRequest": {"header": [{"key": "Authorization", "value": "Bearer SAVEDTOKEN-3c2b1a0f"}]}, "body": "{\"token\": \"SAVEDBODY-8f7e6d5c\"}"}]}
+            ]
+        });
+        let (copy, left_out) = without_credentials(&collection);
+        let text = copy.to_string();
+        for secret in [
+            "COLLECTIONTOKEN-1a2b3c",
+            "VARTOKEN-4d5e6f7a8b",
+            "SCRIPTKEY-9c8d7e6f",
+            "APIKEYAUTH-5b4a3c2d",
+            "HEADERKEY-1a2b3c4d5e",
+            "URLPASS-7e6f5a4b",
+            "QUERYKEY-1a2b3c4d5e",
+            "SAVEDTOKEN-3c2b1a0f",
+            "SAVEDBODY-8f7e6d5c",
+        ] {
+            assert!(!text.contains(secret), "{secret} is in the copy: {text}");
+        }
+        // What is not a credential is as it was, and the copy is still the same collection.
+        assert!(
+            text.contains("BOOK-1") && text.contains("acme") && text.contains("limit=5"),
+            "{text}"
+        );
+        let (scenarios, _) = import(&copy, "shop.postman.json").unwrap();
+        assert_eq!(scenarios.len(), 1);
+        assert_eq!(scenarios[0].steps[0].request.path, "/orders");
+        for named in [
+            "`auth` (bearer)",
+            "`auth` (apikey)",
+            "header `X-Api-Key`",
+            "variable `apiToken`",
+            "query parameter `api_key`",
+            "saved responses",
+            "scripts",
+        ] {
+            assert!(left_out.iter().any(|what| what == named), "{named}: {left_out:?}");
+        }
     }
 
     #[test]

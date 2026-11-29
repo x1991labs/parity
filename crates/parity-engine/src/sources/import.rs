@@ -10,9 +10,11 @@
 //! ordinary files a person can read, edit, review and commit; nothing is kept
 //! in a private format.
 //!
-//! Credentials are never imported. `Authorization`, cookies and API-key
-//! headers are dropped and reported, because scenario files are meant to be
-//! committed; credentials belong in each environment's `auth`.
+//! Credentials are never imported, wherever a recording carries them: a header, a cookie, a
+//! key in the query string, the user and password of a URL, a password in the body of a
+//! sign-in. Scenario files are meant to be committed. What was left out is named, per request,
+//! in the file and to the person importing, with where to supply it instead. And what a
+//! recording holds is data: nothing in it is ever rendered as a template.
 
 use crate::config::ConfigError;
 use indexmap::IndexMap;
@@ -96,6 +98,9 @@ pub struct Imported {
     /// API key, `curl -u`). The credential itself is never kept; that it was there is, because
     /// it is the only evidence of which operations need one.
     pub credentialed: bool,
+    /// What was left out of this request because it is a credential, in words: `header
+    /// x-auth`, `query parameter api_key`, `body member password`.
+    pub left_out: Vec<String>,
 }
 
 /// The result of an import: files to write, and what the person should know.
@@ -112,14 +117,157 @@ pub struct Outcome {
 
 /// Headers that carry credentials. Never written to a scenario file.
 fn is_credential(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    matches!(n.as_str(), "authorization" | "proxy-authorization" | "cookie" | "set-cookie")
-        || n.contains("api-key")
-        || n.contains("apikey")
-        || n.contains("auth-token")
-        || n.contains("csrf")
-        || n.ends_with("-token")
-        || n.ends_with("-secret")
+    crate::redact::credential_header(name)
+}
+
+/// The environment variable a body value that was left out is read from when the scenario
+/// runs: `IMPORTED_` and the member's name. (Not `PARITY_`: `PARITY_TOKEN` is the hosted
+/// workspace's own token, and must never be what an API under test is sent.)
+fn variable_for(member: &str) -> String {
+    let mut name = String::from("IMPORTED_");
+    for c in member.chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c.to_ascii_uppercase());
+        } else if !name.ends_with('_') {
+            name.push('_');
+        }
+    }
+    name.trim_end_matches('_').to_string()
+}
+
+fn placeholder(member: &str) -> String {
+    format!("{{{{$env.{}}}}}", variable_for(member))
+}
+
+/// Replaces, in a JSON body, every value under a member named as a secret with a reference to
+/// the environment. The body keeps its shape: a request with a member missing is another request.
+fn withhold_members(value: &mut Value, left_out: &mut Vec<String>) {
+    fn replace_all(value: &mut Value, member: &str) {
+        match value {
+            Value::String(_) | Value::Number(_) => *value = Value::String(placeholder(member)),
+            Value::Array(items) => items.iter_mut().for_each(|item| replace_all(item, member)),
+            Value::Object(map) => map.values_mut().for_each(|item| replace_all(item, member)),
+            _ => {}
+        }
+    }
+    match value {
+        Value::Object(map) => {
+            for (name, item) in map.iter_mut() {
+                if crate::redact::credential_member(name) && !item.is_null() && !item.is_boolean() {
+                    replace_all(item, name);
+                    let what = format!("body member `{name}` (read from ${})", variable_for(name));
+                    if !left_out.contains(&what) {
+                        left_out.push(what);
+                    }
+                } else {
+                    withhold_members(item, left_out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| withhold_members(item, left_out)),
+        _ => {}
+    }
+}
+
+/// The same for a body that is `name=value&…` text.
+fn withhold_form(text: &str, left_out: &mut Vec<String>) -> String {
+    if !text.contains('=') || text.contains(['\n', '{', '<']) {
+        return text.to_string();
+    }
+    text.split('&')
+        .map(|pair| {
+            let (raw_name, _) = pair.split_once('=').unwrap_or((pair, ""));
+            let name: String = url::form_urlencoded::parse(raw_name.as_bytes())
+                .next()
+                .map(|(name, _)| name.into_owned())
+                .unwrap_or_default();
+            if pair.contains('=') && (crate::redact::credential_member(&name) || crate::redact::credential_query(&name)) {
+                let what = format!("body member `{name}` (read from ${})", variable_for(&name));
+                if !left_out.contains(&what) {
+                    left_out.push(what);
+                }
+                format!("{raw_name}={}", placeholder(&name))
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Takes the credentials out of one recorded request, wherever they sit, and writes down what
+/// was taken. What remains is made literal: a recorded value is data, and is never rendered
+/// as a template, whatever it contains.
+fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
+    let mut left_out = std::mem::take(&mut request.left_out);
+    let mut drop = |what: String, short: String, left_out: &mut Vec<String>| {
+        if !left_out.contains(&what) {
+            left_out.push(what);
+        }
+        if !dropped.contains(&short) {
+            dropped.push(short);
+        }
+    };
+    let shaped = crate::redact::looks_like_a_credential;
+    let headers = std::mem::take(&mut request.headers);
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if is_credential(&name) || shaped(&value) {
+            drop(format!("header `{lower}`"), lower, &mut left_out);
+        } else if !is_transport_noise(&name) {
+            request.headers.push((name, crate::template::literal(&value)));
+        }
+    }
+    let query = std::mem::take(&mut request.query);
+    for (name, value) in query {
+        if crate::redact::credential_query(&name) || shaped(&value) {
+            drop(format!("query parameter `{name}`"), format!("query {name}"), &mut left_out);
+        } else {
+            request.query.push((name, crate::template::literal(&value)));
+        }
+    }
+    request.path = crate::template::literal(&request.path);
+    if let Some(body) = request.body.as_mut() {
+        *body = crate::template::literal_json(body);
+        let before = left_out.len();
+        withhold_members(body, &mut left_out);
+        for what in &left_out[before..] {
+            let short = format!("body {}", what.split('`').nth(1).unwrap_or_default());
+            if !dropped.contains(&short) {
+                dropped.push(short);
+            }
+        }
+    }
+    if let Some(text) = request.body_text.as_mut() {
+        let before = left_out.len();
+        *text = withhold_form(&crate::template::literal(text), &mut left_out);
+        for what in &left_out[before..] {
+            let short = format!("body {}", what.split('`').nth(1).unwrap_or_default());
+            if !dropped.contains(&short) {
+                dropped.push(short);
+            }
+        }
+    }
+    request.credentialed |= !left_out.is_empty();
+    request.left_out = left_out;
+}
+
+/// What the person importing is told about the credentials that were left out, and where
+/// each kind is supplied instead.
+fn credentials_note(dropped: &[String]) -> String {
+    let mut note = format!(
+        "credentials were not imported ({}); set `auth` for each environment instead",
+        dropped.join(", ")
+    );
+    if dropped.iter().any(|d| d.starts_with("query ")) {
+        note.push_str(". A key that travels in the address goes under `environments.<name>.query`, as `${VARIABLE}`");
+    }
+    if dropped.iter().any(|d| d.starts_with("body ")) {
+        note.push_str(
+            ". A value in a body is read from the environment where the file says `{{$env.IMPORTED_…}}`; until that variable is set the request is not sent",
+        );
+    }
+    note
 }
 
 /// Headers a client adds on its own; they say nothing about the request's meaning.
@@ -150,24 +298,8 @@ fn is_transport_noise(name: &str) -> bool {
         )
 }
 
-fn keep_headers(headers: Vec<(String, String)>, dropped: &mut Vec<String>) -> Vec<(String, String)> {
-    headers
-        .into_iter()
-        .filter(|(name, _)| {
-            if is_credential(name) {
-                let lower = name.to_ascii_lowercase();
-                if !dropped.contains(&lower) {
-                    dropped.push(lower);
-                }
-                return false;
-            }
-            !is_transport_noise(name)
-        })
-        .collect()
-}
-
-/// Host (with port), path and query pairs of a URL.
-type UrlParts = (String, String, Vec<(String, String)>);
+/// Host (with port), path and query pairs of a URL, and whether it carried a user or a password.
+type UrlParts = (String, String, Vec<(String, String)>, bool);
 
 fn split_url(raw: &str) -> Option<UrlParts> {
     let parsed = url::Url::parse(raw).ok()?;
@@ -176,8 +308,11 @@ fn split_url(raw: &str) -> Option<UrlParts> {
         None => parsed.host_str()?.to_string(),
     };
     let query = parsed.query_pairs().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    Some((host, parsed.path().to_string(), query))
+    let userinfo = !parsed.username().is_empty() || parsed.password().is_some();
+    Some((host, parsed.path().to_string(), query, userinfo))
 }
+
+const URL_CREDENTIALS: &str = "the user and password in the URL";
 
 fn body_from(text: &str, content_type: &str) -> (Option<Value>, Option<String>) {
     if text.is_empty() {
@@ -224,7 +359,7 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
         if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
             continue;
         }
-        let Some((entry_host, path, query)) = split_url(url) else {
+        let Some((entry_host, path, query, userinfo)) = split_url(url) else {
             continue;
         };
         let response = entry.get("response");
@@ -268,20 +403,26 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
             .and_then(|c| c.get("text"))
             .and_then(Value::as_str)
             .and_then(|t| serde_json::from_str::<Value>(t).ok());
+        let mut imported = Imported {
+            name: format!("{method} {path}"),
+            method: method.to_string(),
+            path,
+            query,
+            credentialed: userinfo,
+            headers,
+            body,
+            body_text,
+            status,
+            response: recorded,
+            left_out: if userinfo { vec![URL_CREDENTIALS.to_string()] } else { Vec::new() },
+        };
+        if userinfo && !dropped.contains(&"url user and password".to_string()) {
+            dropped.push("url user and password".to_string());
+        }
+        withhold_credentials(&mut imported, &mut dropped);
         parsed.push(Entry {
             host: entry_host,
-            imported: Imported {
-                name: format!("{method} {path}"),
-                method: method.to_string(),
-                path,
-                query,
-                credentialed: headers.iter().any(|(name, _)| is_credential(name)),
-                headers: keep_headers(headers, &mut dropped),
-                body,
-                body_text,
-                status,
-                response: recorded,
-            },
+            imported,
         });
     }
     if parsed.is_empty() {
@@ -321,15 +462,316 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
         }
     }
     if !dropped.is_empty() {
-        notes.push(format!(
-            "credentials were not imported ({}); set `auth` for each environment instead",
-            dropped.join(", ")
-        ));
+        notes.push(credentials_note(&dropped));
     }
     Ok((out, notes))
 }
 
 // ───────────────────────────── cURL ─────────────────────────────
+
+/// Options of `curl` that take a value and carry a credential: the value is never kept, and
+/// that the command carried one is.
+const CURL_CREDENTIALS: &[&str] = &[
+    "--user",
+    "--cookie",
+    "--proxy-user",
+    "--oauth2-bearer",
+    "--proxy-header",
+    "--cert",
+    "--key",
+    "--pass",
+    "--proxy-cert",
+    "--proxy-key",
+    "--proxy-pass",
+    "--tlsuser",
+    "--tlspassword",
+    "--proxy-tlsuser",
+    "--proxy-tlspassword",
+    "--netrc-file",
+    "--login-options",
+    "--sasl-authzid",
+    "--aws-sigv4",
+    "--krb",
+    "--delegation",
+];
+
+/// Options that take a value and are no part of the request that is compared.
+const CURL_VALUES: &[&str] = &[
+    "--user-agent",
+    "--referer",
+    "--output",
+    "--max-time",
+    "--connect-timeout",
+    "--write-out",
+    "--cacert",
+    "--capath",
+    "--proxy",
+    "--retry",
+    "--retry-delay",
+    "--retry-max-time",
+    "--cookie-jar",
+    "--dump-header",
+    "--upload-file",
+    "--form",
+    "--form-string",
+    "--config",
+    "--resolve",
+    "--connect-to",
+    "--interface",
+    "--dns-servers",
+    "--dns-interface",
+    "--dns-ipv4-addr",
+    "--dns-ipv6-addr",
+    "--ciphers",
+    "--tls-max",
+    "--tls13-ciphers",
+    "--curves",
+    "--limit-rate",
+    "--rate",
+    "--max-redirs",
+    "--max-filesize",
+    "--range",
+    "--continue-at",
+    "--speed-time",
+    "--speed-limit",
+    "--time-cond",
+    "--trace",
+    "--trace-ascii",
+    "--trace-config",
+    "--stderr",
+    "--unix-socket",
+    "--abstract-unix-socket",
+    "--proxy-cacert",
+    "--proxy-capath",
+    "--proxy-ciphers",
+    "--proxy-tls13-ciphers",
+    "--proxy-cert-type",
+    "--proxy-key-type",
+    "--proxy-crlfile",
+    "--proxy-pinnedpubkey",
+    "--proxy-service-name",
+    "--proxy1.0",
+    "--noproxy",
+    "--preproxy",
+    "--socks4",
+    "--socks4a",
+    "--socks5",
+    "--socks5-hostname",
+    "--socks5-gssapi-service",
+    "--local-port",
+    "--keepalive-time",
+    "--keepalive-cnt",
+    "--expect100-timeout",
+    "--happy-eyeballs-timeout-ms",
+    "--cert-type",
+    "--key-type",
+    "--pinnedpubkey",
+    "--crlfile",
+    "--engine",
+    "--egd-file",
+    "--random-file",
+    "--hostpubmd5",
+    "--hostpubsha256",
+    "--pubkey",
+    "--proto",
+    "--proto-default",
+    "--proto-redir",
+    "--request-target",
+    "--service-name",
+    "--alt-svc",
+    "--hsts",
+    "--doh-url",
+    "--create-file-mode",
+    "--output-dir",
+    "--variable",
+    "--telnet-option",
+    "--quote",
+    "--ftp-port",
+    "--ftp-account",
+    "--ftp-alternative-to-user",
+    "--ftp-method",
+    "--ftp-ssl-ccc-mode",
+    "--mail-from",
+    "--mail-rcpt",
+    "--mail-auth",
+    "--tftp-blksize",
+    "--parallel-max",
+    "--libcurl",
+    "--ech",
+    "--haproxy-clientip",
+    "--ipfs-gateway",
+    "--netrc-optional-file",
+];
+
+/// The short options that take a value, with the long option each one stands for.
+const CURL_SHORT: &[(char, &str)] = &[
+    ('X', "--request"),
+    ('H', "--header"),
+    ('d', "--data"),
+    ('u', "--user"),
+    ('b', "--cookie"),
+    ('U', "--proxy-user"),
+    ('E', "--cert"),
+    ('A', "--user-agent"),
+    ('e', "--referer"),
+    ('o', "--output"),
+    ('m', "--max-time"),
+    ('w', "--write-out"),
+    ('x', "--proxy"),
+    ('c', "--cookie-jar"),
+    ('D', "--dump-header"),
+    ('T', "--upload-file"),
+    ('F', "--form"),
+    ('K', "--config"),
+    ('r', "--range"),
+    ('C', "--continue-at"),
+    ('y', "--speed-time"),
+    ('Y', "--speed-limit"),
+    ('z', "--time-cond"),
+    ('t', "--telnet-option"),
+    ('Q', "--quote"),
+    ('P', "--ftp-port"),
+];
+
+/// Options that take no value. After one of these the next word is not its value.
+const CURL_FLAGS: &[&str] = &[
+    "--compressed",
+    "--location",
+    "--location-trusted",
+    "--silent",
+    "--show-error",
+    "--insecure",
+    "--verbose",
+    "--include",
+    "--fail",
+    "--fail-with-body",
+    "--fail-early",
+    "--globoff",
+    "--http0.9",
+    "--http1.0",
+    "--http1.1",
+    "--http2",
+    "--http2-prior-knowledge",
+    "--http3",
+    "--http3-only",
+    "--ipv4",
+    "--ipv6",
+    "--path-as-is",
+    "--raw",
+    "--remote-name",
+    "--remote-name-all",
+    "--remote-header-name",
+    "--remote-time",
+    "--tcp-nodelay",
+    "--tcp-fastopen",
+    "--tlsv1",
+    "--tlsv1.0",
+    "--tlsv1.1",
+    "--tlsv1.2",
+    "--tlsv1.3",
+    "--sslv2",
+    "--sslv3",
+    "--ssl",
+    "--ssl-reqd",
+    "--ssl-allow-beast",
+    "--ssl-no-revoke",
+    "--ssl-revoke-best-effort",
+    "--ssl-auto-client-cert",
+    "--basic",
+    "--digest",
+    "--ntlm",
+    "--ntlm-wb",
+    "--negotiate",
+    "--anyauth",
+    "--netrc",
+    "--netrc-optional",
+    "--progress-bar",
+    "--create-dirs",
+    "--crlf",
+    "--disable",
+    "--next",
+    "--parallel",
+    "--parallel-immediate",
+    "--post301",
+    "--post302",
+    "--post303",
+    "--retry-all-errors",
+    "--retry-connrefused",
+    "--styled-output",
+    "--xattr",
+    "--tr-encoding",
+    "--ignore-content-length",
+    "--junk-session-cookies",
+    "--proxy-insecure",
+    "--proxy-anyauth",
+    "--proxy-basic",
+    "--proxy-digest",
+    "--proxy-ntlm",
+    "--proxy-negotiate",
+    "--proxy-ssl-allow-beast",
+    "--proxy-ssl-auto-client-cert",
+    "--proxy-tlsv1",
+    "--proxy-http2",
+    "--proxy-ca-native",
+    "--proxytunnel",
+    "--socks5-basic",
+    "--socks5-gssapi",
+    "--socks5-gssapi-nec",
+    "--cert-status",
+    "--false-start",
+    "--list-only",
+    "--use-ascii",
+    "--append",
+    "--metalink",
+    "--compressed-ssh",
+    "--disallow-username-in-url",
+    "--haproxy-protocol",
+    "--suppress-connect-headers",
+    "--trace-time",
+    "--trace-ids",
+    "--remove-on-error",
+    "--doh-insecure",
+    "--doh-cert-status",
+    "--ca-native",
+    "--mptcp",
+    "--manual",
+    "--help",
+    "--version",
+    "--ftp-create-dirs",
+    "--ftp-pasv",
+    "--ftp-skip-pasv-ip",
+    "--ftp-pret",
+    "--ftp-ssl-ccc",
+    "--ftp-ssl-control",
+    "--disable-eprt",
+    "--disable-epsv",
+    "--mail-rcpt-allowfails",
+    "--sasl-ir",
+    "--tftp-no-options",
+];
+
+/// Whether a word of a command can be the address it asks: one written with its scheme, or a
+/// host (with a dot, a port, or `localhost`) and whatever follows. A word that is none of
+/// these is not taken for a URL, whatever option it followed: `user:password` is not an
+/// address, and neither is a token.
+fn url_like(word: &str) -> bool {
+    if word.starts_with("http://") || word.starts_with("https://") {
+        return true;
+    }
+    if word.contains("://") || word.contains(char::is_whitespace) {
+        return false;
+    }
+    let authority = word.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && !host.starts_with('-');
+    let port_ok = port.map_or(true, |port| {
+        !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+    });
+    host_ok && port_ok && (host.contains('.') || host.eq_ignore_ascii_case("localhost") || port.is_some())
+}
 
 /// Splits a shell command into words: single quotes, double quotes, `$'…'` and backslashes.
 fn shell_words(command: &str) -> Vec<String> {
@@ -447,23 +889,55 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
         let mut data: Vec<String> = Vec::new();
         let mut json_flag = false;
         let mut get = false;
-        // `-u` and `-b`: a credential that is not a header.
-        let mut carried = false;
+        // `--url-query`: added to the address whatever else the command sends.
+        let mut extra_query: Vec<String> = Vec::new();
+        // A credential that is not a header: `-u`, `-b`, a client certificate, a proxy's user.
+        let mut carried: Vec<String> = Vec::new();
         let mut i = 1;
         while i < words.len() {
-            let word = words[i].as_str();
-            let value = |i: &mut usize| -> Option<String> {
-                *i += 1;
-                words.get(*i).cloned()
+            let word = words[i].clone();
+            // The long name of the option, and the value written against it (`-XPOST`, `-dq=1`).
+            let (option, mut attached): (String, Option<String>) = if word.starts_with("--") {
+                (word.clone(), None)
+            } else if word.starts_with('-') && word.len() > 1 {
+                // A cluster of short options: flags, and at most one that takes a value, last.
+                let mut found: (String, Option<String>) = (String::new(), None);
+                for (at, c) in word.char_indices().skip(1) {
+                    if let Some((_, long)) = CURL_SHORT.iter().find(|(short, _)| *short == c) {
+                        let rest = &word[at + c.len_utf8()..];
+                        found = (long.to_string(), (!rest.is_empty()).then(|| rest.to_string()));
+                        break;
+                    }
+                    match c {
+                        'G' => get = true,
+                        'I' => method = Some("HEAD".to_string()),
+                        _ => {}
+                    }
+                }
+                found
+            } else {
+                // Not an option: the address, when it can be one. Never anything else.
+                if url.is_none() && url_like(&word) {
+                    url = Some(word);
+                }
+                i += 1;
+                continue;
             };
-            match word {
-                "-X" | "--request" => method = value(&mut i).map(|m| m.to_ascii_uppercase()),
-                "-H" | "--header" => {
+            let mut value = |i: &mut usize| -> Option<String> {
+                attached.take().or_else(|| {
+                    *i += 1;
+                    words.get(*i).cloned()
+                })
+            };
+            match option.as_str() {
+                "" => {}
+                "--request" => method = value(&mut i).map(|m| m.to_ascii_uppercase()),
+                "--header" => {
                     if let Some((name, v)) = value(&mut i).as_deref().and_then(|h| h.split_once(':')) {
                         headers.push((name.trim().to_string(), v.trim().to_string()));
                     }
                 }
-                "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" | "--data-urlencode" => {
+                "--data" | "--data-raw" | "--data-binary" | "--data-ascii" | "--data-urlencode" => {
                     if let Some(v) = value(&mut i) {
                         data.push(v);
                     }
@@ -474,41 +948,42 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                         data.push(v);
                     }
                 }
-                "--url" => url = value(&mut i),
-                "-G" | "--get" => get = true,
-                "-I" | "--head" => method = Some("HEAD".to_string()),
-                "-u" | "--user" => {
-                    carried = true;
-                    value(&mut i);
-                    if !dropped.contains(&"-u".to_string()) {
-                        dropped.push("-u".to_string());
-                    }
-                }
-                "-b" | "--cookie" => {
-                    carried = true;
-                    value(&mut i);
-                    if !dropped.contains(&"cookie".to_string()) {
-                        dropped.push("cookie".to_string());
-                    }
-                }
-                // Options that take a value and do not change what is sent.
-                "-A" | "--user-agent" | "-e" | "--referer" | "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-w"
-                | "--write-out" | "--cacert" | "--cert" | "--key" | "-x" | "--proxy" | "--retry" => {
-                    value(&mut i);
-                }
-                flag if flag.starts_with('-') => {
-                    // `-XPOST`, `-HName: value`, `-d{...}` written without a space.
-                    if let Some(rest) = flag.strip_prefix("-X") {
-                        method = Some(rest.to_ascii_uppercase());
-                    } else if let Some((name, v)) = flag.strip_prefix("-H").and_then(|h| h.split_once(':')) {
-                        headers.push((name.trim().to_string(), v.trim().to_string()));
-                    } else if let Some(rest) = flag.strip_prefix("-d").filter(|r| !r.is_empty()) {
-                        data.push(rest.to_string());
-                    }
-                }
-                other => {
+                "--url" => {
+                    let given = value(&mut i);
                     if url.is_none() {
-                        url = Some(other.to_string());
+                        url = given.filter(|word| url_like(word));
+                    }
+                }
+                "--url-query" => {
+                    if let Some(v) = value(&mut i) {
+                        extra_query.push(v);
+                    }
+                }
+                "--get" => get = true,
+                "--head" => method = Some("HEAD".to_string()),
+                known if CURL_CREDENTIALS.contains(&known) => {
+                    value(&mut i);
+                    let name = match known {
+                        "--user" => "-u".to_string(),
+                        "--cookie" => "cookie".to_string(),
+                        other => other.to_string(),
+                    };
+                    if !carried.contains(&name) {
+                        carried.push(name);
+                    }
+                }
+                known if CURL_VALUES.contains(&known) => {
+                    value(&mut i);
+                }
+                unknown => {
+                    // An option this importer has not heard of. If a word follows that is not
+                    // an option and is not written as an address, it is that option's value:
+                    // it is not the URL, and it is not repeated anywhere.
+                    let flag = unknown.starts_with("--no-") || CURL_FLAGS.contains(&unknown);
+                    if let Some(next) = words.get(i + 1).filter(|_| !flag && attached.is_none()) {
+                        if !next.starts_with('-') && !next.starts_with("http://") && !next.starts_with("https://") {
+                            i += 1;
+                        }
                     }
                 }
             }
@@ -523,10 +998,15 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
         } else {
             format!("http://{raw_url}")
         };
-        let Some((host, path, mut query)) = split_url(&with_scheme) else {
-            notes.push(format!("command {}: `{raw_url}` is not a URL and was skipped", index + 1));
+        // What could not be read as an address is not repeated: it may be anything.
+        let Some((host, path, mut query, userinfo)) = split_url(&with_scheme) else {
+            notes.push(format!("command {} has no URL that can be read and was skipped", index + 1));
             continue;
         };
+        for pair in extra_query.iter().flat_map(|q| q.split('&')).filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            query.push((k.to_string(), v.to_string()));
+        }
         if !hosts.contains(&host) {
             hosts.push(host);
         }
@@ -537,8 +1017,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             .unwrap_or_else(|| if json_flag { "application/json".to_string() } else { String::new() });
         let joined = data.join("&");
         let (body, body_text) = if get {
-            for pair in joined.split('&').filter(|p| !p.is_empty()) {
-                let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            for (k, v) in url::form_urlencoded::parse(joined.as_bytes()) {
                 query.push((k.to_string(), v.to_string()));
             }
             (None, None)
@@ -552,18 +1031,33 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                 "GET".to_string()
             }
         });
-        out.push(Imported {
+        let mut left_out: Vec<String> = carried.iter().map(|name| format!("`{name}`")).collect();
+        for name in &carried {
+            if !dropped.contains(name) {
+                dropped.push(name.clone());
+            }
+        }
+        if userinfo {
+            left_out.push(URL_CREDENTIALS.to_string());
+            if !dropped.contains(&"url user and password".to_string()) {
+                dropped.push("url user and password".to_string());
+            }
+        }
+        let mut imported = Imported {
             name: format!("{method} {path}"),
             method,
             path,
             query,
-            credentialed: carried || headers.iter().any(|(name, _)| is_credential(name)),
-            headers: keep_headers(headers, &mut dropped),
+            credentialed: !left_out.is_empty(),
+            headers,
             body,
             body_text,
             status: None,
             response: None,
-        });
+            left_out,
+        };
+        withhold_credentials(&mut imported, &mut dropped);
+        out.push(imported);
     }
     if out.is_empty() {
         return Err(ConfigError::new("no `curl` command found").hint("paste one command per request; each must start with `curl`"));
@@ -576,10 +1070,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
         ));
     }
     if !dropped.is_empty() {
-        notes.push(format!(
-            "credentials were not imported ({}); set `auth` for each environment instead",
-            dropped.join(", ")
-        ));
+        notes.push(credentials_note(&dropped));
     }
     Ok((out, notes))
 }
@@ -711,6 +1202,11 @@ fn request_yaml(request: &Imported) -> Value {
     Value::Object(out)
 }
 
+/// What a request file says about the credentials one of its requests was recorded with.
+fn left_out_sentence(left_out: &[String]) -> String {
+    format!("Recorded with credentials that were left out: {}.", left_out.join(", "))
+}
+
 fn to_yaml(value: &Value, header: &str) -> String {
     format!("{header}{}", serde_yaml_ng::to_string(value).unwrap_or_default())
 }
@@ -726,6 +1222,7 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
     let mut used = vec![false; requests.len()];
     let mut workflows: Vec<Value> = Vec::new();
     let mut variables = 0usize;
+    let mut left_out_anywhere = false;
 
     for creator in 0..requests.len() {
         if used[creator] || matches!(requests[creator].method.as_str(), "GET" | "HEAD" | "DELETE") {
@@ -789,6 +1286,18 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
             "tags": ["imported"],
             "steps": steps,
         });
+        let mut gone: Vec<String> = Vec::new();
+        for index in &members {
+            for what in &requests[*index].left_out {
+                if !gone.contains(what) {
+                    gone.push(what.clone());
+                }
+            }
+        }
+        if !gone.is_empty() {
+            workflow["description"] = json!(left_out_sentence(&gone));
+            left_out_anywhere = true;
+        }
         if members.iter().any(|index| requests[*index].credentialed) {
             workflow["credentials"] = json!(true);
         }
@@ -822,6 +1331,10 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
             item.extend(fields);
         }
         item.insert("tags".into(), json!(["imported"]));
+        if !request.left_out.is_empty() {
+            item.insert("description".into(), json!(left_out_sentence(&request.left_out)));
+            left_out_anywhere = true;
+        }
         if request.credentialed {
             item.insert("credentials".into(), json!(true));
         }
@@ -860,7 +1373,13 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
         ));
     }
 
-    let header = format!("# Imported from {origin}. Edit freely: this is an ordinary Parity file.\n# Credentials were left out on purpose; set `auth` for each environment in parity.yaml.\n");
+    // The file says what is true of it: what was left out, or nothing about credentials at all.
+    let mut header = format!("# Imported from {origin}. Edit freely: this is an ordinary Parity file.\n");
+    if left_out_anywhere {
+        header.push_str(
+            "# Credentials in the recording were left out on purpose: each request says which, under `description`.\n# Supply them per environment in parity.yaml: `auth` for a header or a user and password, `query` for a key in\n# the address (as `${VARIABLE}`). A value in a body is read from the environment where it says {{$env.NAME}}.\n",
+        );
+    }
     Outcome {
         requests: stand_alone.len(),
         workflows: workflows.len(),
@@ -1102,6 +1621,269 @@ curl --json '{"a":1}' api.example.test/v1/things
             assert!(!all.contains(secret), "{secret} was imported");
         }
         assert!(notes.iter().any(|n| n.contains("credentials were not imported")), "{notes:?}");
+    }
+
+    /// Everything an import says and writes: the requests, the files, the notes.
+    fn everything(requests: &[Imported], notes: &[String], origin: &str) -> String {
+        let out = write(requests.to_vec(), origin, notes.to_vec());
+        format!(
+            "{requests:?}\n{}\n{}\n{:?}",
+            out.requests_yaml.unwrap_or_default(),
+            out.workflows_yaml.unwrap_or_default(),
+            out.notes
+        )
+    }
+
+    const CARRIERS: [(&str, &str); 9] = [
+        ("a listed query name", "QKEY-1a2b3c4d5e6f"),
+        ("an access token in the query", "QTOKEN-2b3c4d5e6f7a"),
+        ("a query name redaction does not list", "QAUTH-3c4d5e6f7a8b"),
+        ("a session id in the query", "QSID-4d5e6f7a8b9c"),
+        ("a header redaction does not list", "XAUTH-5e6f7a8b9c0d"),
+        ("a header called Token", "HTOKEN-6f7a8b9c0d1e"),
+        ("a JSON body", "BODYPASS-7a8b9c0d1e2f"),
+        ("a form body", "FORMPASS-8b9c0d1e2f3a"),
+        ("the URL's password", "URLPASS-9c0d1e2f3a4b"),
+    ];
+
+    /// F11: a recording carries a credential in the query string, in a header no list names,
+    /// in a body, in the URL. None of the values is in anything the import writes or says;
+    /// each request that carried one is marked and says what was left out; the note names each
+    /// and where to supply it. The same for curl, for `curl -G -d`, and for HAR.
+    #[test]
+    fn a_recordings_credentials_are_left_out_wherever_they_sit() {
+        let curl = r#"
+curl 'https://api.example.test/v1/orders?api_key=QKEY-1a2b3c4d5e6f&limit=2'
+curl 'https://api.example.test/v1/positions?access_token=QTOKEN-2b3c4d5e6f7a'
+curl 'https://api.example.test/v1/reports?auth=QAUTH-3c4d5e6f7a8b&sid=QSID-4d5e6f7a8b9c'
+curl https://api.example.test/v1/groups -H 'X-Auth: XAUTH-5e6f7a8b9c0d' -H 'Token: HTOKEN-6f7a8b9c0d1e' -H 'X-Tenant: acme'
+curl -X POST https://api.example.test/v1/login -H 'Content-Type: application/json' -d '{"username": "admin", "password": "BODYPASS-7a8b9c0d1e2f", "remember": true}'
+curl -X POST https://api.example.test/v1/token -d 'grant_type=password&username=admin&password=FORMPASS-8b9c0d1e2f3a'
+curl https://ci:URLPASS-9c0d1e2f3a4b@api.example.test/v1/me
+"#;
+        let get = r#"
+curl -G https://api.example.test/v1/orders -d api_key=QKEY-1a2b3c4d5e6f -d limit=2
+curl --get 'https://api.example.test/v1/positions' --data-urlencode 'access_token=QTOKEN-2b3c4d5e6f7a'
+curl -G https://api.example.test/v1/reports -d 'auth=QAUTH-3c4d5e6f7a8b&sid=QSID-4d5e6f7a8b9c'
+"#;
+        let recording = har(json!([
+            entry("GET", "https://api.example.test/v1/orders?api_key=QKEY-1a2b3c4d5e6f&limit=2", None, 200, json!({})),
+            entry("GET", "https://api.example.test/v1/positions?access_token=QTOKEN-2b3c4d5e6f7a", None, 200, json!({})),
+            entry("GET", "https://api.example.test/v1/reports?auth=QAUTH-3c4d5e6f7a8b&sid=QSID-4d5e6f7a8b9c", None, 200, json!({})),
+            {"request": {"method": "GET", "url": "https://api.example.test/v1/groups", "headers": [
+                {"name": "X-Auth", "value": "XAUTH-5e6f7a8b9c0d"}, {"name": "Token", "value": "HTOKEN-6f7a8b9c0d1e"}, {"name": "X-Tenant", "value": "acme"}]},
+             "response": {"status": 200, "content": {"mimeType": "application/json", "text": "{}"}}},
+            entry("POST", "https://api.example.test/v1/login", Some(json!({"username": "admin", "password": "BODYPASS-7a8b9c0d1e2f", "remember": true})), 200, json!({})),
+            {"request": {"method": "POST", "url": "https://api.example.test/v1/token", "headers": [],
+                "postData": {"mimeType": "application/x-www-form-urlencoded", "text": "grant_type=password&username=admin&password=FORMPASS-8b9c0d1e2f3a"}},
+             "response": {"status": 200, "content": {"mimeType": "application/json", "text": "{}"}}},
+            entry("GET", "https://ci:URLPASS-9c0d1e2f3a4b@api.example.test/v1/me", None, 200, json!({})),
+        ]));
+        for (source, (requests, notes), carriers) in [
+            ("curl", from_curl(curl).unwrap(), &CARRIERS[..]),
+            ("curl -G", from_curl(get).unwrap(), &CARRIERS[..4]),
+            ("HAR", from_har(&recording, None).unwrap(), &CARRIERS[..]),
+        ] {
+            let all = everything(&requests, &notes, "calls");
+            for (carrier, secret) in carriers {
+                assert!(
+                    !all.contains(secret),
+                    "{source}: {carrier}: `{secret}` is in what the import wrote or said:\n{all}"
+                );
+            }
+            // Every request that carried a credential is marked and says what was left out.
+            for request in &requests {
+                assert!(request.credentialed, "{source}: {} is not marked", request.name);
+                assert!(!request.left_out.is_empty(), "{source}: {}", request.name);
+            }
+            let note = notes
+                .iter()
+                .find(|n| n.contains("credentials were not imported"))
+                .unwrap_or_else(|| panic!("{source}: {notes:?}"));
+            for named in ["query api_key", "query access_token", "query auth", "query sid"] {
+                assert!(note.contains(named), "{source}: the note does not name {named}: {note}");
+            }
+            assert!(note.contains("environments.<name>.query"), "{source}: {note}");
+            if source != "curl -G" {
+                for named in ["x-auth", "token", "body password", "url user and password", "IMPORTED_"] {
+                    assert!(note.contains(named), "{source}: the note does not name {named}: {note}");
+                }
+            }
+            // What is not a credential is still there.
+            assert!(all.contains("limit: '2'"), "{source}: {all}");
+            // The file says what is true of it.
+            let file = write(requests.clone(), "calls", notes.clone()).requests_yaml.unwrap();
+            assert!(
+                file.contains("Credentials in the recording were left out on purpose"),
+                "{source}: {file}"
+            );
+            let said = file
+                .lines()
+                .find(|line| line.contains("Recorded with credentials that were left out"))
+                .unwrap_or_default();
+            assert!(said.contains("query parameter `api_key`"), "{source}: {file}");
+            // And it is a file Parity reads.
+            let parsed = crate::scenario::parse_requests(&file, std::path::Path::new("calls.yaml"), "calls.yaml").unwrap();
+            assert_eq!(parsed.len(), requests.len());
+            assert!(
+                parsed.iter().all(|scenario| scenario.secured),
+                "{source}: every one of these is marked"
+            );
+        }
+    }
+
+    /// F11: a body keeps its shape. The member is still there, and holds a reference to the
+    /// environment in place of the recorded value; a sign-in is still a sign-in.
+    #[test]
+    fn a_secret_in_a_body_is_replaced_not_removed() {
+        let (requests, _) = from_curl(
+            r#"curl -X POST https://api.example.test/login -H 'Content-Type: application/json' -d '{"username": "admin", "password": "hunter2-hunter2", "profile": {"api_key": "k-123456789", "plan": "team"}, "codes": [{"token": "t-1"}], "remember": true, "secret": null}'
+curl -X POST https://api.example.test/token -d 'grant_type=password&username=ad%40min&client_secret=cs-123&password=pw+1'"#,
+        )
+        .unwrap();
+        assert_eq!(
+            requests[0].body,
+            Some(json!({
+                "username": "admin",
+                "password": "{{$env.IMPORTED_PASSWORD}}",
+                "profile": {"api_key": "{{$env.IMPORTED_API_KEY}}", "plan": "team"},
+                "codes": [{"token": "{{$env.IMPORTED_TOKEN}}"}],
+                "remember": true,
+                "secret": null,
+            }))
+        );
+        assert_eq!(
+            requests[1].body_text.as_deref(),
+            Some("grant_type=password&username=ad%40min&client_secret={{$env.IMPORTED_CLIENT_SECRET}}&password={{$env.IMPORTED_PASSWORD}}")
+        );
+        assert!(
+            requests[0]
+                .left_out
+                .contains(&"body member `password` (read from $IMPORTED_PASSWORD)".to_string()),
+            "{:?}",
+            requests[0].left_out
+        );
+        // The hosted workspace's own token is never what a body reads.
+        assert!(!format!("{requests:?}").contains("PARITY_TOKEN"));
+    }
+
+    /// F11, the controls: parameters that are named a little like credentials and are request
+    /// data stay exactly as recorded, and a recording with no credential is not told it had one.
+    #[test]
+    fn what_is_not_a_credential_is_imported_as_recorded() {
+        let (requests, notes) = from_curl(
+            r#"curl 'https://api.example.test/v1/orders?limit=5&page_token=p2&sort_key=created&code=TEN&next_token=n3' -H 'Idempotency-Key: idem-1' -H 'X-Tenant: acme'
+curl -X POST https://api.example.test/v1/discounts -H 'Content-Type: application/json' -d '{"code": "TEN", "token_count": 3, "keyboard": "qwerty"}'"#,
+        )
+        .unwrap();
+        assert_eq!(
+            requests[0].query,
+            vec![
+                ("limit".to_string(), "5".to_string()),
+                ("page_token".to_string(), "p2".to_string()),
+                ("sort_key".to_string(), "created".to_string()),
+                ("code".to_string(), "TEN".to_string()),
+                ("next_token".to_string(), "n3".to_string()),
+            ]
+        );
+        assert_eq!(
+            requests[0].headers,
+            vec![
+                ("Idempotency-Key".to_string(), "idem-1".to_string()),
+                ("X-Tenant".to_string(), "acme".to_string())
+            ]
+        );
+        assert_eq!(
+            requests[1].body,
+            Some(json!({"code": "TEN", "token_count": 3, "keyboard": "qwerty"}))
+        );
+        assert!(requests.iter().all(|r| !r.credentialed && r.left_out.is_empty()), "{requests:?}");
+        assert!(notes.iter().all(|n| !n.contains("credentials")), "{notes:?}");
+        let file = write(requests, "calls.sh", notes).requests_yaml.unwrap();
+        assert!(
+            !file.to_lowercase().contains("credential"),
+            "the file says nothing about credentials it never saw:\n{file}"
+        );
+        assert!(!file.contains("description"), "{file}");
+    }
+
+    /// F55: an option the importer does not act on still has its value. The value is not the
+    /// URL, is not a host, and is not repeated in any note; the real address is still found.
+    #[test]
+    fn the_value_of_a_curl_option_is_never_taken_for_the_address_or_repeated() {
+        let text = r#"
+curl --proxy-user puser:PROXYPASS-1a2b3c4d5e https://api.example.test/v1/a
+curl --oauth2-bearer OAUTHTOKEN-2b3c4d5e6f https://api.example.test/v1/b
+curl -U puser:PROXYPASS2-3c4d5e6f7a -E client.pem:CERTPASS-4d5e6f7a8b api.example.test/v1/c
+curl --some-new-option NEWVALUE-5e6f7a8b9c https://api.example.test/v1/d
+curl --pass KEYPASS-6f7a8b9c0d --tlspassword TLSPASS-7a8b9c0d1e 'https://api.example.test/v1/e'
+curl --compressed --location -sS localhost:8080/v1/f
+curl -uadmin:ATTACHED-8b9c0d1e2f https://api.example.test/v1/g
+curl --some-new-option ONLYVALUE-9c0d1e2f3a
+curl -K ONLYCONFIG-0d1e2f3a4b
+"#;
+        let (requests, notes) = from_curl(text).unwrap();
+        let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/v1/a", "/v1/b", "/v1/c", "/v1/d", "/v1/e", "/v1/f", "/v1/g"], "{notes:?}");
+        let all = everything(&requests, &notes, "calls.sh");
+        for secret in [
+            "PROXYPASS-1a2b3c4d5e",
+            "OAUTHTOKEN-2b3c4d5e6f",
+            "PROXYPASS2-3c4d5e6f7a",
+            "CERTPASS-4d5e6f7a8b",
+            "NEWVALUE-5e6f7a8b9c",
+            "KEYPASS-6f7a8b9c0d",
+            "TLSPASS-7a8b9c0d1e",
+            "ATTACHED-8b9c0d1e2f",
+            "ONLYVALUE-9c0d1e2f3a",
+            "ONLYCONFIG-0d1e2f3a4b",
+            "puser",
+        ] {
+            assert!(!all.contains(secret), "`{secret}` is in what the import wrote or said:\n{all}");
+        }
+        // The commands address two hosts, and only hosts are called hosts.
+        assert!(
+            notes.iter().any(|n| n.contains("2 hosts (api.example.test, localhost:8080)")),
+            "{notes:?}"
+        );
+        assert_eq!(notes.iter().filter(|n| n.contains("has no URL")).count(), 2, "{notes:?}");
+        // The options that carry a credential mark the request, and are named.
+        for index in [0, 1, 2, 4, 6] {
+            assert!(requests[index].credentialed, "{}", requests[index].name);
+        }
+        assert!(!requests[3].credentialed && !requests[5].credentialed);
+        let note = notes.iter().find(|n| n.contains("credentials were not imported")).unwrap();
+        for named in ["--proxy-user", "--oauth2-bearer", "--cert", "--pass", "--tlspassword", "-u"] {
+            assert!(note.contains(named), "{named}: {note}");
+        }
+    }
+
+    /// A recording is data. A value in it that reads as a template is written so that it is
+    /// sent as the text it is: it does not read the process environment, and it does not make
+    /// the file unreadable for naming a variable nobody defines.
+    #[test]
+    fn a_recorded_value_is_never_a_template() {
+        let (requests, notes) = from_curl(
+            r#"curl -X POST 'https://api.example.test/v1/notes?q={{$env.HOME}}' -H 'X-Trace: {{$env.HOME}}' -H 'Content-Type: application/json' -d '{"text": "hello {{name}}", "home": "{{$env.HOME}}"}'"#,
+        )
+        .unwrap();
+        let file = write(requests, "calls.sh", notes).requests_yaml.unwrap();
+        let scenarios = crate::scenario::parse_requests(&file, std::path::Path::new("calls.yaml"), "calls.yaml").unwrap();
+        assert!(scenarios[0].undefined_variables(&[]).is_empty(), "{file}");
+        let request = &scenarios[0].steps[0].request;
+        let vars = crate::template::Vars::new();
+        let context = crate::template::TemplateContext::new(&vars, "r", 1, "now", "s");
+        assert_eq!(context.render_json(&request.query[0].1).unwrap(), json!("{{$env.HOME}}"));
+        assert_eq!(context.render(&request.headers[0].1).unwrap(), json!("{{$env.HOME}}"));
+        match &request.body {
+            crate::scenario::Body::Json(body) => {
+                assert_eq!(
+                    context.render_json(body).unwrap(),
+                    json!({"text": "hello {{name}}", "home": "{{$env.HOME}}"})
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     fn har(entries: Value) -> String {

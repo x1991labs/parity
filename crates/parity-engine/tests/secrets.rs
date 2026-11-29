@@ -1255,3 +1255,309 @@ async fn a_path_value_cannot_leave_the_environments_base_path() {
         .iter()
         .all(|line| line == "GET /api/v1/reports/a.b/..c/d.."));
 }
+
+// ───────────────────────────── what an upload carries ─────────────────────────────
+
+fn levels() -> [Disclosure; 2] {
+    [Disclosure::Differences, Disclosure::Outline]
+}
+
+fn uploaded(report: &Report, level: Disclosure) -> String {
+    serde_json::to_string(&upload::disclose(report, level)).unwrap()
+}
+
+/// F37: a request written with the baseline's identifier is resolved for the candidate through
+/// a declared key. Locally the report shows the original and the resolved identifier and the
+/// pair they were resolved through. The copy that is uploaded below `full` says that an
+/// identifier was resolved, where in the address, and through what kind of resource: not the
+/// identifiers in `written` and `resolved`, and not the e-mail the pair was made on.
+#[tokio::test]
+async fn an_upload_says_that_a_request_was_resolved_and_not_through_which_values() {
+    let report = compare(&config(BY_EMAIL), &people_scenarios(), &people(false, false)).await;
+    let local = scenario(&report, "one user").steps[0]
+        .candidate
+        .as_ref()
+        .unwrap()
+        .request
+        .clone()
+        .unwrap();
+    assert_eq!(local.written.as_deref(), Some("http://candidate.test/users/usr_b_0001"));
+    assert_eq!(
+        local.resolved,
+        [format!("`usr_b_0001` → `usr_c_9001` (users[email={EMAIL_A}])")],
+        "the local report shows the pair in full (round 2, item 4)"
+    );
+    for level in levels() {
+        let shared = upload::disclose(&report, level);
+        let text = serde_json::to_string(&shared).unwrap();
+        assert!(
+            !text.contains(EMAIL_A) && !text.contains(EMAIL_B),
+            "{level:?}: a key value was uploaded"
+        );
+        let request = scenario(&shared, "one user").steps[0]
+            .candidate
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+            .unwrap();
+        assert_eq!(request.written.as_deref(), Some("http://candidate.test/users/…"), "{level:?}");
+        assert_eq!(request.resolved.len(), 1);
+        assert!(
+            request.resolved[0].contains("users[…]") && !request.resolved[0].contains("usr_"),
+            "{level:?}: {:?}",
+            request.resolved
+        );
+        // The copy is the same result: verdict, counts, and each scenario's outcome.
+        assert_eq!(shared.policy, report.policy);
+        assert_eq!(shared.summary, report.summary);
+        assert_eq!(
+            shared.scenarios.iter().map(|s| (s.outcome, s.reason_code)).collect::<Vec<_>>(),
+            report.scenarios.iter().map(|s| (s.outcome, s.reason_code)).collect::<Vec<_>>()
+        );
+        // And it still reads as a report.
+        assert_eq!(Report::from_json(&text).unwrap(), shared);
+    }
+    // `full` is the local report.
+    let mut full = upload::disclose(&report, Disclosure::Full);
+    full.run.shared = None;
+    assert_eq!(full, report);
+}
+
+/// F37 (b): a query parameter named as a credential holds a paired identifier, and the request
+/// is resolved through the pair. Neither value is in any string of the request's record:
+/// locally, or at any upload level, `full` included. With a value too short to be searched for
+/// anywhere else, too.
+#[tokio::test]
+async fn what_is_said_about_a_resolved_value_never_shows_what_the_address_withholds() {
+    for (key_b, key_c) in [("apikey_b_3f9a1c7e2d5b4a68", "apikey_c_8b3e6d0a5f1c9e7d"), ("17", "23")] {
+        let api = Api::new(move |side, request| {
+            let key = if side == Side::Baseline { key_b } else { key_c };
+            match path(request) {
+                "/keys" => answer(200, json!([{"id": key, "name": "ci"}])),
+                _ => answer(200, json!({"devices": 2})),
+            }
+        });
+        let scenarios = parse_requests(
+            &format!("requests:\n  - name: devices\n    path: /devices\n    query: {{ api_key: \"{key_b}\" }}\n"),
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap();
+        let report = compare(
+            &config("identity:\n  resources:\n    - { name: keys, request: GET /keys, key: [name] }\n"),
+            &scenarios,
+            &api,
+        )
+        .await;
+        for copy in [
+            report.clone(),
+            upload::disclose(&report, Disclosure::Full),
+            upload::disclose(&report, Disclosure::Differences),
+            upload::disclose(&report, Disclosure::Outline),
+        ] {
+            let request = copy.scenarios[0].steps[0].candidate.as_ref().unwrap().request.as_ref().unwrap();
+            assert_eq!(request.url, "http://candidate.test/devices?api_key=%5BREDACTED%5D");
+            let record = serde_json::to_string(request).unwrap();
+            for key in [key_b, key_c] {
+                assert_eq!(
+                    parity_engine::redact::without_value(&record, key),
+                    record,
+                    "`{key}` is written in the request's record"
+                );
+            }
+        }
+    }
+}
+
+/// F37 note 3 and 4: a paired value that is a configured secret stays `[REDACTED]` in what is
+/// said about resolving it, and a key member listed under `redaction.fields` stays out of the
+/// label there.
+#[tokio::test]
+async fn a_known_secret_and_a_redacted_key_stay_out_of_resolved() {
+    let fields = compare(
+        &config(&format!("redaction: {{ fields: [email] }}\n{BY_EMAIL}")),
+        &people_scenarios(),
+        &people(false, false),
+    )
+    .await;
+    let resolved = &scenario(&fields, "one user").steps[0]
+        .candidate
+        .as_ref()
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap()
+        .resolved;
+    assert_eq!(resolved, &["`usr_b_0001` → `usr_c_9001` (users[email=[REDACTED]])".to_string()]);
+
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", variables: { key: \"${KEY_B}\" } }\n  candidate: { url: \"http://candidate.test\", variables: { key: \"${KEY_C}\" } }\nexecution: { nondeterminism_check: off }\n",
+        &[("KEY_B", "keyvalue-b-3f9a1c7e2d5b"), ("KEY_C", "keyvalue-c-8b3e6d0a5f1c")],
+    );
+    let api = Api::new(|_, _| answer(200, json!({"devices": 2})));
+    let scenarios = parse_requests(
+        "requests:\n  - name: devices\n    path: /devices/keyvalue-b-3f9a1c7e2d5b\n",
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    let report = compare(&config, &scenarios, &api).await;
+    assert!(api
+        .addresses(Side::Candidate)
+        .contains(&"GET /devices/keyvalue-c-8b3e6d0a5f1c".to_string()));
+    assert_nowhere(&report, &["keyvalue-b-3f9a1c7e2d5b", "keyvalue-c-8b3e6d0a5f1c"]);
+}
+
+/// F80: a report lists four hundred pairs. Here there are 450; one request is resolved through
+/// a pair past the cut, and a wrong reference is explained by naming two more. The uploaded
+/// copy carries none of the e-mail addresses the pairs were made on: what it says does not
+/// depend on which pairs happen to be listed.
+#[tokio::test]
+async fn an_upload_names_no_pair_however_many_there_are() {
+    const N: usize = 450;
+    let api = Api::new(|side, request| {
+        let letter = if side == Side::Baseline { "b" } else { "c" };
+        match path(request) {
+            "/users" => answer(
+                200,
+                Value::Array(
+                    (0..N)
+                        .map(|i| json!({"id": format!("usr_{letter}_{i:04}"), "email": format!("person{i:04}@corp.example")}))
+                        .collect(),
+                ),
+            ),
+            // The candidate gives the task to the wrong person.
+            "/task" => answer(
+                200,
+                json!({"id": 7, "title": "review", "owner_id": if side == Side::Baseline { "usr_b_0430" } else { "usr_c_0431" }}),
+            ),
+            p if p.starts_with("/users/") => answer(200, json!({"active": true})),
+            _ => answer(404, json!({"error": "not found"})),
+        }
+    });
+    let scenarios = parse_requests(
+        "requests:\n  - { name: task, path: /task }\n  - { name: one user, path: /users/usr_b_0440 }\n",
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    let report = compare(&config(BY_EMAIL), &scenarios, &api).await;
+    let identity = report.identity.as_ref().unwrap();
+    assert_eq!((identity.mappings.len(), identity.mappings_total), (400, N));
+    let task = scenario(&report, "task");
+    assert_eq!(task.outcome, Outcome::Changed, "{:?}", verdicts(&report));
+    let local = &task.steps[0].differences[0].message;
+    assert!(
+        local.contains("person0430@corp.example") && local.contains("person0431@corp.example"),
+        "locally the wrong reference is explained with both pairs: {local}"
+    );
+    for level in levels() {
+        let shared = upload::disclose(&report, level);
+        let text = serde_json::to_string(&shared).unwrap();
+        assert!(
+            !text.contains("@corp.example"),
+            "{level:?}: an e-mail a pair was made on was uploaded"
+        );
+        let difference = &scenario(&shared, "task").steps[0].differences[0];
+        if level == Disclosure::Differences {
+            // The finding is still there, with the two values that differ.
+            assert_eq!(difference.message, "`$.owner_id` changed from \"usr_b_0430\" to \"usr_c_0431\".");
+        }
+        let request = scenario(&shared, "one user").steps[0]
+            .candidate
+            .as_ref()
+            .unwrap()
+            .request
+            .clone()
+            .unwrap();
+        assert_eq!(request.written.as_deref(), Some("http://candidate.test/users/…"));
+        assert!(request.resolved[0].contains("users[…]"), "{:?}", request.resolved);
+    }
+}
+
+/// F57: the `state.verify` probes are answers like any other. At `outline` their differences
+/// carry where and what kind, and neither value nor a message quoting one; at `differences`
+/// they carry the two values, as a scenario's differences do.
+#[tokio::test]
+async fn an_outline_upload_carries_no_value_a_state_probe_returned() {
+    const OWNER_B: &str = "owner-ada.lovelace@corp.example";
+    const OWNER_C: &str = "owner-eve.moneypenny@corp.example";
+    let api = Api::new(|side, request| match path(request) {
+        "/admin/account" => answer(
+            200,
+            json!({"plan": "team", "owner": if side == Side::Baseline { OWNER_B } else { OWNER_C }}),
+        ),
+        _ => answer(200, json!({"ok": true})),
+    });
+    let scenarios = workflows("name: health\nsteps:\n  - request: GET /health\n");
+    let report = compare(&config("state:\n  verify:\n    - request: GET /admin/account\n"), &scenarios, &api).await;
+    let state = report.state.as_ref().unwrap();
+    assert_eq!(state.status, parity_engine::report::StateStatus::Differs);
+    assert_eq!(state.differences[0].baseline, Some(json!(OWNER_B)));
+
+    let outline = uploaded(&report, Disclosure::Outline);
+    assert!(!outline.contains(OWNER_B) && !outline.contains(OWNER_C), "{outline}");
+    let shared = upload::disclose(&report, Disclosure::Outline);
+    let difference = &shared.state.as_ref().unwrap().differences[0];
+    assert_eq!(difference.path, "$.owner");
+    assert_eq!(difference.baseline, Some(json!("[REDACTED]")));
+    assert_eq!(difference.message, "`$.owner` differs (values were not uploaded).");
+    assert_eq!(shared.state.as_ref().unwrap().status, parity_engine::report::StateStatus::Differs);
+    // At `differences` the two values are the difference, and are sent.
+    assert!(uploaded(&report, Disclosure::Differences).contains(OWNER_B));
+}
+
+/// What a local preparation command printed when it failed is that command's own output. It is
+/// in the local report, and in no upload below `full`.
+#[tokio::test]
+async fn what_a_failed_preparation_command_printed_stays_on_the_machine() {
+    let api = Api::new(|_, _| answer(200, json!({"ok": true})));
+    let scenarios = workflows("name: health\nsteps:\n  - request: GET /health\n");
+    let report = compare(
+        // What it prints is not in what it is called: only its output holds the value.
+        &config("state:\n  seed:\n    - command: \"printf 'cannot connect as admin:Seed-Passw0rd-%d\\\\n' 77 >&2; exit 3\"\n"),
+        &scenarios,
+        &api,
+    )
+    .await;
+    let state = report.state.as_ref().unwrap();
+    assert_eq!(state.status, parity_engine::report::StateStatus::Failed);
+    assert!(
+        state.message.as_deref().unwrap().contains("Seed-Passw0rd-77"),
+        "{:?}",
+        state.message
+    );
+    for level in levels() {
+        let text = uploaded(&report, level);
+        assert!(!text.contains("Seed-Passw0rd-77"), "{level:?}: {text}");
+        assert!(text.contains("exit 3 (the command's output was not uploaded)"), "{level:?}: {text}");
+    }
+}
+
+/// F37 note 6: a report written before any of this still loads and is reduced the same way.
+#[test]
+fn a_report_from_an_earlier_version_still_loads_and_uploads() {
+    let stored = json!({
+        "schema": "parity.report/v1",
+        "run": {"id": "run_1", "started_at": "2026-11-28T00:00:00Z", "finished_at": "2026-11-28T00:00:01Z", "duration_ms": 1, "seed": 1, "nonce": "ab",
+            "tool": {"name": "parity", "version": "0.1.0"}, "config_fingerprint": "sha256:00", "cancelled": false, "dry_run": false,
+            "baseline": {"name": "baseline", "url": "http://b.test"}, "candidate": {"name": "candidate", "url": "http://c.test"}},
+        "summary": {"total": 1, "unchanged": 1, "changed": 0, "errors": 0, "inconclusive": 0, "skipped": 0, "differences": 0, "requests": 2},
+        "policy": {"unexpected_changes": "fail", "environment_errors": "fail", "inconclusive": "warn", "verdict": "pass", "exit_code": 0, "violations": []},
+        "comparison": {},
+        "identity": {"environments": "independent", "basis": "x", "mappings_total": 1, "mappings": [
+            {"label": "users[email=ada@example.test]", "baseline": "17", "candidate": "23", "evidence": "natural_key", "basis": "natural key email = ada@example.test"}]},
+        "scenarios": [{"id": "s", "name": "one user", "source": {"kind": "request"}, "outcome": "unchanged", "duration_ms": 1, "mutating": false, "steps": [
+            {"id": "request", "name": "GET /users/17", "phase": "step", "compared": true, "outcome": "unchanged", "differences": [],
+             "baseline": {"request": {"method": "GET", "url": "http://b.test/users/17", "headers": {}}},
+             "candidate": {"request": {"method": "GET", "url": "http://c.test/users/23", "headers": {}, "written": "http://c.test/users/17",
+                 "resolved": ["`17` → `23` (users[email=ada@example.test])"]}}}]}]
+    });
+    let report = Report::from_json(&stored.to_string()).unwrap();
+    for level in levels() {
+        let text = uploaded(&report, level);
+        assert!(!text.contains("ada@example.test"), "{level:?}: {text}");
+        assert!(text.contains("users[…]"));
+    }
+}

@@ -213,13 +213,26 @@ pub fn digest(documents: &[Value], known: &[Scenario], not_reached: &[String], o
     }
 
     // Requests the project already has (recorded, imported or hand-written): where they go
-    // and what their bodies look like, never what the bodies contain.
+    // and what their bodies look like, never what the bodies contain. Where they go is a
+    // route: the identifiers, tokens and addresses a recorded path names are values, and
+    // are left out like the rest.
+    let mut routes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for root in documents {
+        for path in root
+            .get("paths")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|paths| paths.keys())
+        {
+            routes.extend(path.split('/').filter(|s| !s.is_empty() && !s.contains('{')).map(str::to_string));
+        }
+    }
     let mut observed: Vec<Value> = Vec::new();
     for scenario in known.iter().filter(|s| s.source.kind != scenario::SourceKind::Openapi) {
         for step in scenario.all_steps() {
             let entry = json!({
                 "method": step.request.method,
-                "path": step.request.path,
+                "path": route_of(&step.request.path, &routes),
                 "headers": step.request.headers.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
                 "body_shape": match &step.request.body { Body::Json(body) => shape(body), _ => Value::Null },
             });
@@ -230,6 +243,51 @@ pub fn digest(documents: &[Value], known: &[Scenario], not_reached: &[String], o
     }
 
     json!({ "operations": operations, "observed_requests": observed, "not_reached": not_reached })
+}
+
+/// The route a recorded address belongs to: its query is dropped, a `{{variable}}` is kept by
+/// name, and every other segment is kept only if it is the name of a route. A segment is one
+/// when the API description writes it in a path, or when it reads as a word: letters in one
+/// case or in camel case, at most two digits (`v2`, `oauth2`), nothing that marks a value
+/// (`@`, `%`, `=`, `:`, a long run of consonants). Everything else is `{value}`.
+pub fn route_of(path: &str, routes: &std::collections::HashSet<String>) -> String {
+    let address = path.split(['?', '#']).next().unwrap_or_default();
+    let word = |segment: &str| {
+        let letters: Vec<char> = segment.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+        let digits = segment.chars().filter(char::is_ascii_digit).count();
+        let plain = segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        let upper = letters.iter().filter(|c| c.is_ascii_uppercase()).count();
+        let cased = upper == 0 || upper == letters.len() || (upper <= 3 && letters.first().is_some_and(char::is_ascii_lowercase));
+        // A word can be said: it has vowels, and no long stretch without one.
+        let mut run = 0;
+        let mut longest = 0;
+        for c in &letters {
+            if matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
+                run = 0;
+            } else {
+                run += 1;
+                longest = longest.max(run);
+            }
+        }
+        let sayable = letters.len() <= 3 || longest <= 4;
+        let begins = segment.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        plain && begins && segment.len() <= 32 && digits <= 2 && cased && sayable
+    };
+    address
+        .split('/')
+        .map(|segment| {
+            if segment.is_empty() {
+                String::new()
+            } else if let Some(variable) = segment.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
+                format!("{{{}}}", variable.trim().trim_start_matches('$'))
+            } else if routes.contains(segment) || word(segment) {
+                segment.to_string()
+            } else {
+                "{value}".to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 // ───────────────────────────── providers ─────────────────────────────
@@ -1234,6 +1292,69 @@ components:
         assert!(problems(&workflow(vec![only_setup])).contains("no compared step"));
         // And a plain, valid one passes.
         assert_eq!(problems(&workflow(vec![step("a", "GET", "/orders/ord_1")])), "");
+    }
+
+    /// F92: a recorded address names a route and, in it, values: a token, an identifier, an
+    /// e-mail address, a key in the query. The digest carries the route. A proposal written
+    /// against that route is still recognised as one of the project's requests.
+    #[test]
+    fn recorded_addresses_leave_the_machine_as_routes() {
+        let known = scenario::parse_requests(
+            "requests:\n  - { name: a, path: /api/reset/PATHTOK-u1u1v2v2w3w3x4x4 }\n  - { name: b, path: '/api/groups?auth=INPATHQ-0a0a1b1b2c2c3d3d', headers: { X-Auth: HEADERVAL-1b2c3d4e } }\n  - { name: c, path: /api/v2/users/ada.lovelace@corp.example/orders/1042 }\n  - { name: d, path: '/api/sessions/{{session_id}}/items/550e8400-e29b-41d4-a716-446655440000' }\n  - { name: e, path: /api/keys/kqzjxwvbnmtrplkd }\n  - { name: f, path: /api/positions }\n  - { name: g, path: /oauth2/userProfiles/customers }\n",
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap();
+        let sent = digest(&[shop()], &known, &[], &DigestOptions { examples: false });
+        let text = sent.to_string();
+        for private in [
+            "PATHTOK-u1u1v2v2w3w3x4x4",
+            "INPATHQ-0a0a1b1b2c2c3d3d",
+            "HEADERVAL-1b2c3d4e",
+            "ada.lovelace@corp.example",
+            "1042",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "kqzjxwvbnmtrplkd",
+        ] {
+            assert!(!text.contains(private), "{private} is in the digest: {text}");
+        }
+        let paths: Vec<&str> = sent["observed_requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/api/reset/{value}",
+                "/api/groups",
+                "/api/v2/users/{value}/orders/{value}",
+                "/api/sessions/{session_id}/items/{value}",
+                "/api/keys/{value}",
+                "/api/positions",
+                "/oauth2/userProfiles/customers",
+            ]
+        );
+        // A step that reads one of those items is still one of the project's requests.
+        let step = ProposedStep {
+            id: "a".into(),
+            name: "a".into(),
+            role: "step".into(),
+            method: "GET".into(),
+            path: "/api/reset/abc".into(),
+            ..Default::default()
+        };
+        let workflow = ProposedWorkflow {
+            name: "x".into(),
+            kind: "positive".into(),
+            steps: vec![step],
+            ..Default::default()
+        };
+        assert_eq!(review(&workflow, &sent, "test").problems, Vec::<String>::new());
+        // A segment the description itself writes is a route, whatever it looks like.
+        let routes: std::collections::HashSet<String> = ["x9k2m4p7q1".to_string()].into();
+        assert_eq!(route_of("/x9k2m4p7q1/x9k2m4p7q2", &routes), "/x9k2m4p7q1/{value}");
     }
 
     #[test]

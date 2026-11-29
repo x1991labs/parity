@@ -139,10 +139,23 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 },
             ),
         };
+        // A collection stores credentials (auth helpers, keys in headers and addresses, saved
+        // responses). The copy that goes into the project, or to standard output, has none.
+        let (text, left_out) = match (kind, serde_json::from_str::<serde_json::Value>(&text)) {
+            (Kind::Postman, Ok(collection)) => {
+                let (copy, left_out) = parity_engine::sources::postman::without_credentials(&collection);
+                (serde_json::to_string_pretty(&copy).unwrap_or(text), left_out)
+            }
+            _ => (text, Vec::new()),
+        };
         if args.stdout {
-            print!("{text}");
+            print!("{}", crate::ui::guarded(&text));
             return exit::PASS;
         }
+        let in_place = args.file != "-"
+            && Path::new(&args.file)
+                .parent()
+                .is_some_and(|p| p == args.dir || (p.as_os_str().is_empty() && args.dir == Path::new(".")));
         let written = if args.file != "-"
             && Path::new(&args.file)
                 .parent()
@@ -182,6 +195,23 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         let line = format!("  - {key}: ./{written}");
         style.line("");
         style.line(&format!("  {} {}", style.green("+"), kind.label()));
+        if !left_out.is_empty() {
+            style.line(&format!(
+                "  {}",
+                style.dim(&if in_place {
+                    format!(
+                        "note: the collection stores credentials ({}). Parity does not send them, and they are still in {}: it is your file, in your project",
+                        left_out.join(", "),
+                        args.file
+                    )
+                } else {
+                    format!(
+                        "note: credentials stored in the collection were left out of the copy ({}); set `auth` for each environment instead",
+                        left_out.join(", ")
+                    )
+                })
+            ));
+        }
         report_source(style, &config_path, &line);
         return exit::PASS;
     }
@@ -197,7 +227,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
     let outcome = import::write(requests, &args.file, notes);
     if args.stdout {
         for yaml in [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten() {
-            println!("{yaml}");
+            println!("{}", crate::ui::guarded(yaml));
         }
         return exit::PASS;
     }
