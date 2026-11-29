@@ -405,6 +405,44 @@ fn users(side: Side) -> Vec<Value> {
 
 const KEYED: &str = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n";
 
+/// The identifier the baseline has for the first of [`users`].
+const FIRST: &str = "0b0e7c1f-1111-4a6b-9c1d-000000000001";
+
+/// The read of the list of users, and a read of one user under the identifier the baseline
+/// has for it. The second is how a run comes to know the address a single user is served at,
+/// which is what a pair made by a key is checked against; every test looks at the first.
+fn list_and_item(first: &str) -> Vec<Scenario> {
+    let mut scenarios = read("/users");
+    scenarios.extend(read(&format!("/users/{first}")));
+    scenarios
+}
+
+/// A server that lists users at `GET /users` (`list` says what, for an environment and the
+/// number of times it has been asked before) and serves each user of `people` under its own
+/// address, `GET /users/<id>`, in the environment that has it under that identifier; anything
+/// else is not found. An application that lists resources serves them one by one as well, and
+/// a pair that a key makes can then be checked against what each environment serves.
+fn listing(
+    people: impl Fn(Side) -> Vec<Value> + Send + Sync + 'static,
+    list: impl Fn(Side, usize) -> Value + Send + Sync + 'static,
+) -> Arc<Script> {
+    Script::new(move |side, request, nth| {
+        let path = request.strip_prefix("GET ").unwrap_or(request);
+        if path == "/users" {
+            return (200, list(side, nth));
+        }
+        let wanted = path.strip_prefix("/users/").unwrap_or_default();
+        let found = people(side).into_iter().find(|user| match &user["id"] {
+            Value::String(id) => id == wanted,
+            number => wanted.parse::<i64>().is_ok_and(|n| *number == json!(n)),
+        });
+        match found {
+            Some(user) => (200, user),
+            None => (404, json!({"error": "not found"})),
+        }
+    })
+}
+
 /// The ways a pairing of identifiers comes to be in force.
 fn pairings() -> Vec<(&'static str, Config)> {
     let stated = format!(
@@ -432,8 +470,11 @@ fn pairings() -> Vec<(&'static str, Config)> {
 async fn f17_identical_lists_of_paired_resources_are_a_match_and_the_baseline_is_not_said_to_vary() {
     for (how, cfg) in pairings() {
         for count in [2, 3] {
-            let api = Script::new(move |side, _, _| (200, json!(users(side)[..count])));
-            let report = compare(&cfg, &read("/users"), &api).await;
+            let api = listing(
+                move |side| users(side)[..count].to_vec(),
+                move |side, _| json!(users(side)[..count]),
+            );
+            let report = compare(&cfg, &list_and_item(FIRST), &api).await;
             assert_eq!(
                 verdict(&report.scenarios[0]),
                 "unchanged",
@@ -469,7 +510,7 @@ async fn f17_a_fault_in_a_list_of_paired_resources_is_a_change_and_is_not_blamed
     ];
     for (how, cfg) in pairings() {
         for (fault, at) in faults {
-            let api = Script::new(move |side, _, _| {
+            let api = listing(users, move |side, _| {
                 let mut list = users(side);
                 if side == Side::Candidate {
                     match fault {
@@ -486,9 +527,9 @@ async fn f17_a_fault_in_a_list_of_paired_resources_is_a_change_and_is_not_blamed
                         _ => list.swap(0, 2),
                     }
                 }
-                (200, json!(list))
+                json!(list)
             });
-            let report = compare(&cfg, &read("/users"), &api).await;
+            let report = compare(&cfg, &list_and_item(FIRST), &api).await;
             assert_eq!(
                 verdict(&report.scenarios[0]),
                 "changed",
@@ -512,16 +553,16 @@ async fn f17_a_fault_in_a_list_of_paired_resources_is_a_change_and_is_not_blamed
 #[tokio::test]
 async fn f17_a_fault_beside_the_list_and_one_inside_it_are_both_changes() {
     let wrapped = "identity:\n  resources:\n    - { name: users, request: GET /users, items: $.items, key: [email] }\n";
-    let api = Script::new(|side, _, _| {
+    let api = listing(users, |side, _| {
         let mut list = users(side);
         let mut total = 3;
         if side == Side::Candidate {
             list[0]["role"] = json!("owner");
             total = 4;
         }
-        (200, json!({"items": list, "total": total}))
+        json!({"items": list, "total": total})
     });
-    let report = compare(&config(wrapped), &read("/users"), &api).await;
+    let report = compare(&config(wrapped), &list_and_item(FIRST), &api).await;
     assert_eq!(verdict(&report.scenarios[0]), "changed", "{:?}", report.scenarios[0].reason);
     assert_eq!(marks(&report), ["$.items[0].role", "$.total"]);
 }
@@ -531,7 +572,7 @@ async fn f17_a_fault_beside_the_list_and_one_inside_it_are_both_changes() {
 /// compared with its own user 2.
 #[tokio::test]
 async fn f17_overlapping_numeric_identifiers_do_not_pair_a_baseline_resource_with_another_of_its_own() {
-    let people = |side: Side, wrong: bool| -> Value {
+    let people = |side: Side, wrong: bool| -> Vec<Value> {
         let shift = if side == Side::Baseline { 0 } else { 1 };
         let mut list: Vec<Value> = ["ada", "bob", "cy"]
             .iter()
@@ -541,13 +582,13 @@ async fn f17_overlapping_numeric_identifiers_do_not_pair_a_baseline_resource_wit
         if wrong && side == Side::Candidate {
             list[2]["role"] = json!("admin");
         }
-        json!(list)
+        list
     };
-    let same = Script::new(move |side, _, _| (200, people(side, false)));
-    let report = compare(&config(KEYED), &read("/users"), &same).await;
+    let same = listing(move |side| people(side, false), move |side, _| json!(people(side, false)));
+    let report = compare(&config(KEYED), &list_and_item("1"), &same).await;
     assert_eq!(verdict(&report.scenarios[0]), "unchanged", "{:?}", report.scenarios[0].reason);
-    let wrong = Script::new(move |side, _, _| (200, people(side, true)));
-    let report = compare(&config(KEYED), &read("/users"), &wrong).await;
+    let wrong = listing(move |side| people(side, true), move |side, _| json!(people(side, true)));
+    let report = compare(&config(KEYED), &list_and_item("1"), &wrong).await;
     assert_eq!(verdict(&report.scenarios[0]), "changed", "{:?}", report.scenarios[0].reason);
     assert_eq!(marks(&report), ["$[2].role"]);
 }
@@ -557,17 +598,17 @@ async fn f17_overlapping_numeric_identifiers_do_not_pair_a_baseline_resource_wit
 #[tokio::test]
 async fn f17_a_list_compared_by_key_is_compared_with_itself_by_its_own_keys() {
     let by_key = format!("{KEYED}comparison:\n  array_rules:\n    - {{ path: \"$\", order: unordered, key: id }}\n");
-    let same = Script::new(|side, _, _| (200, json!(users(side))));
-    let report = compare(&config(&by_key), &read("/users"), &same).await;
+    let same = listing(users, |side, _| json!(users(side)));
+    let report = compare(&config(&by_key), &list_and_item(FIRST), &same).await;
     assert_eq!(verdict(&report.scenarios[0]), "unchanged", "{:?}", report.scenarios[0].reason);
-    let shorter = Script::new(|side, _, _| {
+    let shorter = listing(users, |side, _| {
         let mut list = users(side);
         if side == Side::Candidate {
             list.pop();
         }
-        (200, json!(list))
+        json!(list)
     });
-    let report = compare(&config(&by_key), &read("/users"), &shorter).await;
+    let report = compare(&config(&by_key), &list_and_item(FIRST), &shorter).await;
     assert_eq!(verdict(&report.scenarios[0]), "changed", "{:?}", report.scenarios[0].reason);
     assert!(
         marks(&report).iter().all(|mark| !mark.contains("nondeterministic")),
@@ -583,7 +624,7 @@ async fn f17_a_list_compared_by_key_is_compared_with_itself_by_its_own_keys() {
 #[tokio::test]
 async fn f17_real_variation_inside_a_paired_list_is_still_found_where_it_is() {
     let counted = |wrong: bool, candidate_only: bool| {
-        Script::new(move |side, _, nth| {
+        listing(users, move |side, nth| {
             let mut list = users(side);
             for user in &mut list {
                 // Both count their requests; or the baseline stands still and the candidate
@@ -598,15 +639,15 @@ async fn f17_real_variation_inside_a_paired_list_is_still_found_where_it_is() {
             if wrong && side == Side::Candidate {
                 list[1]["role"] = json!("owner");
             }
-            (200, json!(list))
+            json!(list)
         })
     };
-    let noise = compare(&config(KEYED), &read("/users"), &counted(false, false)).await;
+    let noise = compare(&config(KEYED), &list_and_item(FIRST), &counted(false, false)).await;
     assert_eq!(verdict(&noise.scenarios[0]), "inconclusive:nondeterministic");
     let reason = noise.scenarios[0].reason.clone().unwrap();
     assert!(reason.contains("$[*].seq") && !reason.contains("(at $)"), "{reason}");
 
-    let beside = compare(&config(KEYED), &read("/users"), &counted(true, false)).await;
+    let beside = compare(&config(KEYED), &list_and_item(FIRST), &counted(true, false)).await;
     assert_eq!(verdict(&beside.scenarios[0]), "changed");
     let all = marks(&beside);
     assert!(all.contains(&"$[1].role".to_string()), "{all:?}");
@@ -615,7 +656,7 @@ async fn f17_real_variation_inside_a_paired_list_is_still_found_where_it_is() {
         "{all:?}"
     );
 
-    let candidate = compare(&config(KEYED), &read("/users"), &counted(false, true)).await;
+    let candidate = compare(&config(KEYED), &list_and_item(FIRST), &counted(false, true)).await;
     assert_eq!(verdict(&candidate.scenarios[0]), "changed");
     assert!(
         marks(&candidate).iter().all(|m| m.ends_with(".seq candidate_varies")),
@@ -649,18 +690,18 @@ async fn f17_an_unpaired_resource_is_unresolved_for_identity_not_varying() {
 /// list vary.
 #[tokio::test]
 async fn f17_approved_value_rules_still_apply_when_an_environment_is_compared_with_itself() {
-    let api = Script::new(|side, _, nth| {
+    let api = listing(users, |side, nth| {
         let mut list = users(side);
         for user in &mut list {
             user["seen_at"] = json!(format!("2024-03-01T10:00:0{}Z", nth.min(9)));
         }
-        (200, json!(list))
+        json!(list)
     });
     let mut cfg = config(KEYED);
     let mut rule = Rule::new(RuleKind::Clock, "GET /users", "$[*].seen_at");
     rule.seconds = Some(60);
     cfg.approved = vec![rule];
-    let report = compare(&cfg, &read("/users"), &api).await;
+    let report = compare(&cfg, &list_and_item(FIRST), &api).await;
     assert_eq!(verdict(&report.scenarios[0]), "unchanged", "{:?}", report.scenarios[0].reason);
 }
 

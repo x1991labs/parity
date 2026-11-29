@@ -1704,15 +1704,35 @@ async fn f69_a_gap_beyond_the_allowance_is_named_with_the_allowance_it_exceeds()
 #[tokio::test]
 async fn f70_the_outcome_does_not_depend_on_whether_a_time_has_passed() {
     let base = OffsetDateTime::now_utc();
-    let jobs = move |side: Side| {
+    let job = move |side: Side| {
         let (id, next) = if side == Side::Baseline {
             ("job_b7f3a91c20de44", base - time::Duration::minutes(10))
         } else {
             ("job_c05d7712ab9e01", base + time::Duration::minutes(30))
         };
-        json!([{"id": id, "name": "nightly-export", "next_run_at": Form::Rfc3339Seconds.write(next)}])
+        json!({"id": id, "name": "nightly-export", "next_run_at": Form::Rfc3339Seconds.write(next)})
     };
-    let keyed = "identity:\n  discover: 0\n  resources:\n    - { name: jobs, request: GET /jobs, key: [name] }\n";
+    // The list, and the job under its own address in the environment that has it under that
+    // identifier: what a pair made by the key can be checked against.
+    let served = move |asked: &Asked, job: Value| -> (u16, Value) {
+        if asked.path == "/jobs" {
+            (200, json!([job]))
+        } else if asked.path.strip_prefix("/jobs/") == job["id"].as_str() {
+            (200, job)
+        } else {
+            (404, json!({"error": "not found"}))
+        }
+    };
+    let keyed = "identity:\n  resources:\n    - { name: jobs, request: GET /jobs, key: [name] }\n";
+    // The list, and one job under the identifier the baseline has for it: how the run comes
+    // to know the address a single job is served at. What is asserted is about the list.
+    let mut scenarios = read("/jobs");
+    scenarios.extend(read("/jobs/job_b7f3a91c20de44"));
+    let of_the_list = |report: &Report| {
+        let mut list = report.clone();
+        list.scenarios.truncate(1);
+        list
+    };
     let cfg = Config::parse(
         &format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://127.0.0.1:1\" }}\n  candidate: {{ url: \"http://127.0.0.1:2\" }}\nexecution: {{ preflight: false }}\n{keyed}"),
         Path::new("parity.yaml"),
@@ -1723,8 +1743,8 @@ async fn f70_the_outcome_does_not_depend_on_whether_a_time_has_passed() {
     let mut seen = Vec::new();
     // The servers' clocks: now (the candidate's time is half an hour ahead), and an hour on.
     for clock in [DateHeader::Sent, DateHeader::ServerOff(3600)] {
-        let api = Api::new(clock, move |asked| (200, jobs(asked.side)));
-        let report = compare(&cfg, &read("/jobs"), &api).await;
+        let api = Api::new(clock, move |asked| served(asked, job(asked.side)));
+        let report = of_the_list(&compare(&cfg, &scenarios, &api).await);
         let message = report.scenarios[0].steps[0].differences[0].message.clone();
         seen.push((verdicts(&report), unsettled(&report), proposals(&report), message));
     }
@@ -1735,13 +1755,13 @@ async fn f70_the_outcome_does_not_depend_on_whether_a_time_has_passed() {
     // Nothing is made equal by it, and a fault at the time is still seen as one.
     for fault in [json!(null), json!(17), json!("2026-11-28T23:22:26Zx")] {
         let api = Api::new(DateHeader::Sent, move |asked| {
-            let mut answer = jobs(asked.side);
+            let mut answer = job(asked.side);
             if asked.side == Side::Candidate {
-                answer[0]["next_run_at"] = fault.clone();
+                answer["next_run_at"] = fault.clone();
             }
-            (200, answer)
+            served(asked, answer)
         });
-        assert_eq!(verdicts(&compare(&cfg, &read("/jobs"), &api).await), ["changed"]);
+        assert_eq!(verdicts(&of_the_list(&compare(&cfg, &scenarios, &api).await)), ["changed"]);
     }
 }
 
