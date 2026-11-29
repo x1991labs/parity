@@ -133,6 +133,37 @@ export async function until(what, probe, tries = 120, pause = 1500) {
   }
   throw new Error(`${what}: gave up waiting${last ? ` (${last.slice(0, 200)})` : ''}`);
 }
+/**
+ * `until`, for something that may stop while it is being waited for: a container whose own
+ * set-up failed and exited. `stopped()` says why it stopped, or nothing while it runs; it is
+ * then started again with `restart()`, at most `restarts` times and after a wait that grows
+ * each time (whatever kept it from coming up, a busy machine for one, is given time to
+ * pass), and each time is added to `notes`, so that it is on the record and not silent. When
+ * it has stopped once more than that, the wait ends at once with the reason, instead of
+ * going on beside a dead container.
+ */
+export async function untilUp(what, probe, { stopped, restart, restarts = 8, notes = [], tries = 120, pause = 1500 } = {}) {
+  let last = '';
+  let started = 0;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const value = await probe();
+      if (value) return value;
+    } catch (error) {
+      last = String(error?.message ?? error);
+    }
+    const why = await stopped();
+    if (why) {
+      if (started >= restarts) throw new Error(`${what}: stopped ${started + 1} times and was started again ${started} times: ${why}`);
+      started += 1;
+      notes.push(`${what}: ${why}; started again (${started})`);
+      await sleep(pause * started);
+      await restart();
+    }
+    await sleep(pause);
+  }
+  throw new Error(`${what}: gave up waiting${last ? ` (${last.slice(0, 200)})` : ''}`);
+}
 /** One attempt, for use inside `until`. */
 export const once = (url, options = {}) => request(url, { ...options, attempts: 1 });
 

@@ -48,6 +48,13 @@
 //   traits   what the selection rules look at: language, framework, whether a description is
 //            served, whether the rig has pairs of its own, sign-in, writes, own identifiers.
 //            scripts/eval-acceptance-2.mjs uses them to choose a replacement.
+//   connections  `'own'` for an application that ends every connection itself after its answer
+//            (Linkding, behind uWSGI's HTTP front). The acceptance rig's proxy then gives each
+//            of Parity's requests a connection of its own instead of reusing one, so that no
+//            request can meet a connection the application has just closed and none is ever
+//            sent twice (harness.mjs, `proxy`). verify-targets.mjs checks, through that proxy
+//            and without Parity, that the application does close them and that every request
+//            is answered. Absent for the others: their connections are kept, as in round 1.
 //
 // Seeding the two installations with the same data is preparing the environments; it is not
 // counted as onboarding effort. Everything a person has to do after that is counted.
@@ -56,7 +63,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker, sleep, insertAfter, removeContainers, DNS } from './harness.mjs';
-import { basic, describeByHand, must, once, pairBy, pick, post, request, sha, storedZip, text, until, writeCalls } from './rig.mjs';
+import { basic, describeByHand, must, once, pairBy, pick, post, request, sha, storedZip, text, until, untilUp, writeCalls } from './rig.mjs';
 
 export const PREFIX = 'acc2-';
 export const NAMES = [
@@ -108,6 +115,16 @@ async function postgres(name, databases) {
   await until(`${name}`, () => { docker('exec', name, 'pg_isready', '-U', 'postgres'); return true; }, 60, 1000);
   await sleep(2000);
   for (const db of databases) await until(`${name}: ${db}`, () => { docker('exec', name, 'psql', '-U', 'postgres', '-q', '-c', `create database ${db}`); return true; }, 10, 1000);
+}
+
+/** Why a container is no longer running (its exit status and the last error it printed), or null while it runs. */
+function exited(name) {
+  const state = spawnSync('docker', ['inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', name], { encoding: 'utf8' });
+  const [status, code] = String(state.stdout ?? '').trim().split(' ');
+  if (state.status !== 0 || status !== 'exited') return null;
+  const logs = spawnSync('docker', ['logs', '--tail', '40', name], { encoding: 'utf8' });
+  const error = `${logs.stdout ?? ''}\n${logs.stderr ?? ''}`.split('\n').map((line) => line.trim()).filter((line) => /^(error|fatal|panic)/i.test(line)).at(-1);
+  return `${name} exited with status ${code}${error ? `: ${error.slice(0, 200)}` : ''}`;
 }
 
 const side = (i) => (i === 0 ? 'BASELINE' : 'CANDIDATE');
@@ -795,12 +812,22 @@ export const TARGETS = [
       const bases = pair('influxdb', 19231, (name, port) =>
         docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:8086`, '-e', 'DOCKER_INFLUXDB_INIT_MODE=setup', '-e', 'DOCKER_INFLUXDB_INIT_USERNAME=ada', '-e', `DOCKER_INFLUXDB_INIT_PASSWORD=${INFLUX_PASSWORD}`, '-e', 'DOCKER_INFLUXDB_INIT_ORG=workshop',
           '-e', 'DOCKER_INFLUXDB_INIT_BUCKET=sensors', '-e', `DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${INFLUX_TOKEN}`, '-e', 'INFLUXD_REPORTING_DISABLED=true', IMAGES.influxdb));
-      for (const base of bases) {
-        // The image sets the instance up on a private port first and then restarts it on this one.
-        await until(`${base} token`, async () => (await once(`${base}/api/v2/buckets`, { headers: influxAuth })).status === 200);
+      // The image sets the instance up on a private port first and then restarts it on this
+      // one. Its set-up script asks the server once whether it is up and then whether it is
+      // set up already; on a busy machine the second question comes while the server is still
+      // preparing its store, is answered 503, and the script clears what it wrote and exits
+      // with status 1 ("failed to check if already set up: 503 Service Unavailable"). That is
+      // what "nothing listened on its port for three minutes" was during preparation, and it
+      // can be had at will by giving the container a fifth of a processor. Started again, the
+      // container sets itself up from nothing; so it is (up to eight times, waiting a little
+      // longer each time), and the fact is returned as a note.
+      const notes = [];
+      for (const [i, base] of bases.entries()) {
+        const name = containers('influxdb')[i];
+        await untilUp(`${base} token`, async () => (await once(`${base}/api/v2/buckets`, { headers: influxAuth })).status === 200, { stopped: () => exited(name), restart: () => docker('start', name), notes });
         await seedInflux(base);
       }
-      return bases;
+      return Object.assign(bases, { notes });
     },
     reference: (base) => text(`${base}/api/v2/swagger.json`),
     async onboard(dir, urls, init) {
@@ -890,6 +917,8 @@ export const TARGETS = [
     traits: { language: 'Python', framework: 'Django', described: false, truth: false, signIn: false, writes: false, ownIdentifiers: false },
     what: 'Linkding (Python/Django REST Framework, no description served, Authorization: Token … with a token per installation, numeric identifiers that are the same on both copies, paged lists). Eleven requests written by hand as curl commands; read-only',
     initArgs: ['--no-discover'],
+    // uWSGI's HTTP front answers as if the connection stayed open and ends it two milliseconds later.
+    connections: 'own',
     async start() {
       alone();
       const bases = pair('linkding', 19251, (name, port) => docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:9090`, '-e', 'LD_SUPERUSER_NAME=ada', '-e', `LD_SUPERUSER_PASSWORD=${LINKDING_PASSWORD}`, '-e', 'LD_DISABLE_BACKGROUND_TASKS=True', '-e', 'LD_DISABLE_URL_VALIDATION=True', IMAGES.linkding));

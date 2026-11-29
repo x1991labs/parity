@@ -17,7 +17,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { test } from 'node:test';
 import { proxy, relayRecord } from '../../../scripts/eval/harness.mjs';
-import { ATTEMPTS, again, fetchRetry, must, request, retryAfter } from '../../../scripts/eval/rig.mjs';
+import { ATTEMPTS, again, fetchRetry, must, request, retryAfter, untilUp } from '../../../scripts/eval/rig.mjs';
 
 /** A server that answers with `answer(req, n, res)`, counting the requests it received. */
 async function server(answer) {
@@ -155,6 +155,46 @@ test('a whole step of the rig is run again when it fails, a bounded number of ti
   await assert.rejects(again('start()', async () => { failures += 1; throw new Error('gave up waiting'); }, { attempts: 2, firstPause: 1, before: () => between.push(failures) }), /gave up waiting/);
   assert.equal(failures, 2);
   assert.deepEqual(between, [1], 'what is left of the failed attempt is cleared away before the next');
+});
+
+test('an application that stops while it is being waited for is started again, a bounded number of times, and that is noted', async () => {
+  // InfluxDB's image sets itself up before it serves: it starts the server, asks it once
+  // whether it is up, and then asks whether it is set up already. On a busy machine the
+  // second question arrives while the server is still preparing its store and is answered
+  // 503; the image's script takes that for a failure, clears what it had written and exits
+  // with status 1 (reproduced by giving the container a fifth of a processor). Started again,
+  // it sets itself up. The rig used to wait three minutes on a port nobody listened on.
+  const life = { state: 'stopped', starts: 0, probes: 0 };
+  const notes = [];
+  const value = await untilUp('influxdb token', async () => {
+    life.probes += 1;
+    if (life.state !== 'up') throw new Error('fetch failed');
+    return 'ready';
+  }, {
+    stopped: () => (life.state === 'stopped' ? 'acc2-influxdb-a exited with status 1: Error: failed to check if already set up: 503 Service Unavailable' : null),
+    restart: () => { life.starts += 1; life.state = life.starts < 2 ? 'stopped' : 'up'; },
+    notes,
+    pause: 1,
+  });
+  assert.equal(value, 'ready');
+  assert.equal(life.starts, 2);
+  assert.deepEqual(notes, [
+    'influxdb token: acc2-influxdb-a exited with status 1: Error: failed to check if already set up: 503 Service Unavailable; started again (1)',
+    'influxdb token: acc2-influxdb-a exited with status 1: Error: failed to check if already set up: 503 Service Unavailable; started again (2)',
+  ]);
+  // Something that stays up is waited for as before, and nothing is noted.
+  const quiet = [];
+  let calls = 0;
+  assert.equal(await untilUp('x', async () => (calls += 1) >= 3, { stopped: () => null, restart: () => { throw new Error('not called'); }, notes: quiet, pause: 1 }), true);
+  assert.deepEqual(quiet, []);
+  // Something that stops every time is given up at once after the last restart, with the reason, not after minutes.
+  let restarts = 0;
+  const began = Date.now();
+  await assert.rejects(untilUp('y', async () => false, { stopped: () => 'y-a exited with status 1: no luck', restart: () => { restarts += 1; }, restarts: 3, pause: 1 }), /^Error: y: stopped 4 times and was started again 3 times: y-a exited with status 1: no luck$/);
+  assert.equal(restarts, 3);
+  assert.ok(Date.now() - began < 2000);
+  // Something that never comes up without stopping is given up like `until` gives up.
+  await assert.rejects(untilUp('z', async () => { throw new Error('refused'); }, { stopped: () => null, restart: () => {}, tries: 3, pause: 1 }), /^Error: z: gave up waiting \(refused\)$/);
 });
 
 test('the proxy hands Parity a 429 exactly as the application gave it: once, unretried, unaltered', async () => {

@@ -34,8 +34,14 @@
 //     can be raised is raised in the target's `start()`, and one that cannot is recorded.
 //     A request that gets no answer at all is not a limit: the burst is then repeated with a
 //     connection of its own for every request, to tell an application that closes the
-//     connections it had kept (the acceptance rig's proxy replaces those: harness.mjs) from
-//     one that drops requests;
+//     connections it had kept from one that drops requests;
+//   - with `--burst n`, round 2: what the application does with a connection after its
+//     answer, seen directly on one connection (kept, or ended and after how long, announced
+//     with `Connection: close` or not), and that the target says so: an application that ends
+//     its connections unannounced must be declared `connections: 'own'`, and no other may be.
+//     Then `n` requests through the ACCEPTANCE RIG'S PROXY (harness.mjs), which is where
+//     Parity's requests will go, from a client with sixteen in flight: every one must be
+//     answered by the application, and none may have been sent a second time;
 //   - with `--dry-onboard`: `onboard()` is called on a stand-in `parity.yaml` written here
 //     (the anchors the existing targets rely on, NOT a file Parity wrote) as if `init` had
 //     found no description, to show that it runs and what it would count. The real file is
@@ -43,9 +49,11 @@
 //
 // Then the containers are removed (unless `--keep`). Exit status 1 if any check failed.
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { docker, removeContainers } from './harness.mjs';
+import { docker, proxy, relayRecord, removeContainers } from './harness.mjs';
 import { again } from './rig.mjs';
 
 const args = process.argv.slice(2);
@@ -116,6 +124,52 @@ const operationsIn = (text) => {
 };
 const refused = (status) => status === 401 || status === 403;
 
+/**
+ * What an application does with a connection after it has answered on it: one request on a
+ * connection of its own, saying `Connection: keep-alive` as the rig's proxy does, and then a
+ * second of waiting. Returns whether the application ended the connection, how long after its
+ * last byte, and whether its answer had announced that with `Connection: close`.
+ */
+function afterAnswer(url, headers) {
+  const at = new URL(url);
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(at.port), at.hostname);
+    let head = '';
+    let last = null;
+    let timer = null;
+    const done = (ended) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve({ status: Number(/^HTTP\/1\.[01] (\d+)/.exec(head)?.[1] ?? 0), ended, after_ms: ended && last !== null ? Math.round(performance.now() - last) : null, announced: /^connection:\s*close/im.test(head.split('\r\n\r\n')[0]) });
+    };
+    socket.on('connect', () => socket.write(`GET ${at.pathname}${at.search} HTTP/1.1\r\nHost: ${at.host}\r\nConnection: keep-alive\r\nAccept: application/json\r\n${Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('')}\r\n`));
+    socket.on('data', (chunk) => {
+      if (head.length < 8192) head += chunk.toString('latin1');
+      last = performance.now();
+      clearTimeout(timer);
+      timer = setTimeout(() => done(false), 1000);
+    });
+    socket.on('end', () => done(true));
+    socket.on('error', () => done(true));
+    timer = setTimeout(() => done(false), 5000);
+  });
+}
+
+/** `n` requests to `url` through the acceptance rig's proxy, sixteen in flight on kept connections: the answers by status, and the proxy's own record. */
+async function throughTheProxy(upstream, route, headers, n, connections) {
+  const state = { seen: new Map() };
+  const relay = await proxy(upstream, state, { connections });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+  const one = () => new Promise((resolve) => {
+    http.get(`${relay.url}${route}`, { agent, headers }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }).on('error', () => resolve('no answer'));
+  });
+  const statuses = {};
+  for (const status of await Promise.all(Array.from({ length: n }, one))) statuses[status] = (statuses[status] ?? 0) + 1;
+  agent.destroy();
+  relay.close();
+  return { statuses, ...relayRecord(state) };
+}
+
 const results = [];
 let failed = 0;
 for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.name))) {
@@ -142,6 +196,8 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       console.log(`  note start() failed once and is run again from nothing: ${entry.error}`);
     } });
     const [a, b] = bases;
+    for (const note of bases.notes ?? []) console.log(`  note while it was started: ${note}`);
+    if (bases.notes?.length) row.start_notes = [...bases.notes];
     check(bases.length === 2 && a !== b, `start(): two copies, ${a} and ${b}, in ${((Date.now() - began) / 1000).toFixed(0)} s`);
     const env = { ...(target.env ?? {}), ...((await target.credentials?.(a, b)) ?? {}) };
     check(Object.keys(env).length > 0 && Object.values(env).every((v) => typeof v === 'string' && v.length >= 6), `credentials: ${Object.keys(env).join(', ')}`);
@@ -290,6 +346,29 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         row.rate_limit.unanswered_over_reused_connections = { requests: dropped, why: [...unanswered], over_connections_of_their_own: apart };
       } else {
         check(accepted.statuses[200] === BURST, `every request of the burst was answered 200 (${accepted.statuses[200] ?? 0} of ${BURST})`);
+      }
+      if (ROUND >= 2) {
+        // What the application does with a connection after its answer, and what the target says.
+        const seen = [];
+        for (let i = 0; i < 3; i++) seen.push(await afterAnswer(url, target.authHeaders(env, 'baseline')));
+        const ends = seen.filter((s) => s.ended && !s.announced).length;
+        const declared = target.connections ?? 'kept';
+        const found = ends === seen.length ? 'own' : ends === 0 ? 'kept' : 'not settled';
+        const said = seen.map((s) => (s.ended ? `ended ${s.after_ms} ms after its answer${s.announced ? ', announced with Connection: close' : ', unannounced'}` : 'still open a second after its answer')).join('; ');
+        check(seen.every((s) => s.status === 200) && declared === found, `connections after an answer, on three: ${said}. The target says '${declared}'${declared === found ? '' : `, found '${found}': an application that ends its connections unannounced is declared connections: 'own', and no other is`}`);
+        // Through the rig's proxy, as Parity's requests go.
+        const route = where(probe, 'baseline');
+        const relayed = await throughTheProxy(a, route, target.authHeaders(env, 'baseline'), BURST, declared);
+        const quiet = (r) => r.statuses[200] === BURST && r.sent_again.times === 0 && r.not_answered_by_the_application.times === 0;
+        const told = (r) => `${Object.entries(r.statuses).map(([status, n]) => `${status} ×${n}`).join(', ')}; sent again ${r.sent_again.times}; not answered by the application ${r.not_answered_by_the_application.times}`;
+        check(quiet(relayed), `${BURST} requests through the rig's proxy (${declared === 'own' ? 'a connection for each' : 'connections kept'}), sixteen in flight: ${told(relayed)}`);
+        row.connections = { declared, found, after_an_answer: seen, through_the_proxy: relayed };
+        if (declared === 'own') {
+          // What the same burst does over kept connections: why this application has its own.
+          const kept = await throughTheProxy(a, route, target.authHeaders(env, 'baseline'), BURST, 'kept');
+          console.log(`  note the same through the proxy with connections kept: ${told(kept)}`);
+          row.connections.through_the_proxy_with_connections_kept = kept;
+        }
       }
     }
     if (target.traits) {
