@@ -11,7 +11,8 @@
    "a_redirect_from_both_sides_is_not_a_success",
    "one_undeclared_redirect_among_compared_steps_is_not_a_success",
    "imported_requests_answered_with_a_redirect_are_not_a_success",
-   "a redirect or a sign-in page from both environments is not a pass, whatever the scenarios came from"
+   "a redirect or a sign-in page from both environments is not a pass, whatever the scenarios came from",
+   "a_status_that_is_named_does_not_rescue_a_run_in_which_requests_meant_to_work_were_not_exercised"
   ]
  },
  "verification": "confirmed",
@@ -37,7 +38,7 @@
   },
   {
    "path": "redirects-from-both-are-a-success.mjs",
-   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its controls do, and asserts no other finding: no credentials are configured and the description declares no security, so nothing in it depends on the credential check (F07).",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its controls do, and asserts no other finding: no credentials are configured and the description declares no security, so nothing in it depends on the credential check (F07). A variant it does not make was found by a later verification and is closed by a test: two environments that redirect every request, and one request whose `expect` names the redirect. The named redirect was a success, and the run passed on it beside the reads that were redirected. A redirect that is a success only because its step names the status is now what its author declared and no more: such a run ends with exit code 4, and a run of nothing but named redirects passes as it did (`a_status_that_is_named_does_not_rescue_a_run_in_which_requests_meant_to_work_were_not_exercised`).",
    "origin": "written for this record from h2-fabricated/01-redirect-to-sign-in.mjs"
   }
  ]
