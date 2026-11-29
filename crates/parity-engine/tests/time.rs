@@ -1089,8 +1089,13 @@ async fn f23_a_write_that_was_sent_once_is_not_said_to_have_been_asked_again() {
         "{text}"
     );
     assert!(!text.contains("gave the same value") && !text.contains("every time"), "{text}");
-    // What was observed: each value is a reading of its own server's clock made in this run.
-    assert!(text.contains("it was taken from a clock during the run"), "{text}");
+    // What was observed: where each value lies on the clock of the server that gave it. (The
+    // first version of this fix went on to say "it was taken from a clock during the run",
+    // which one answer does not show: see `f23_a_time_within_the_run_is_not_said_to_have_been_taken_from_a_clock`.)
+    assert!(
+        text.contains("each value lies between the start of this run and its own answer"),
+        "{text}"
+    );
 }
 
 /// F23 — the same write with `execution.replay_mutating`: it was sent again, and the value
@@ -1700,5 +1705,406 @@ async fn f83_numbers_beyond_a_float_are_compared_as_written() {
             assert_eq!(differences.len(), 2, "{baseline} / {candidate}: {differences:?}");
             assert!(differences[0].message.contains("digit for digit"), "{}", differences[0].message);
         }
+    }
+}
+
+// ───────────────────────────── what the check of this fix found ─────────────────────────────
+//
+// The first version of the F02 fix called every time that lies within the run on its server's
+// clock a reading of that clock, and the span of a run reaches a few seconds before the run
+// began (a `Date` header says no more than the second). So a value recorded just before the
+// run, by the run that came before it for instance, was unsettled where the same value a few
+// seconds older was a match. The tests below pin what replaced it: where the request can be
+// asked again, asking again decides.
+
+/// F02 — a time recorded in the seconds before the run began, the same on both sides, is a
+/// match with nothing proposed, however shortly before: asked again once the clocks have
+/// moved on, both environments give it again, so it is a value they hold and not the time of
+/// the request. It used to be `inconclusive:rule_needed` when recorded up to two or three
+/// seconds before the run and a match from then on.
+#[tokio::test]
+async fn f02_a_time_recorded_just_before_the_run_is_a_stored_value_however_shortly_before() {
+    let mut cases = Vec::new();
+    for form in TEXT_FORMS.into_iter().chain(NUMBER_FORMS) {
+        for before in [0, 300, 700, 1200, 1800, 2500, 3500, 6000] {
+            for apart in [false, true] {
+                cases.push(recorded_shortly_before(form, "updated_at", before, apart));
+            }
+        }
+    }
+    futures::future::join_all(cases).await;
+}
+
+/// What a read of a record made `before` milliseconds before the run reports.
+async fn recorded_shortly_before(form: Form, member: &'static str, before: i64, apart: bool) {
+    let recorded = OffsetDateTime::now_utc() - time::Duration::milliseconds(before);
+    let api = Api::new(DateHeader::Sent, move |asked| {
+        let behind = apart && asked.side == Side::Baseline;
+        let at = if behind { recorded - time::Duration::seconds(2) } else { recorded };
+        (200, json!({"id": 1, member: form.write(at), "name": "thing"}))
+    });
+    let report = compare(&config(""), &read("/thing"), &api).await;
+    let shown = serde_json::to_string(&report.scenarios[0].steps[0].differences).unwrap();
+    if apart {
+        // Two seconds apart: two recorded times a moment apart, as at any other age.
+        assert_eq!(
+            verdicts(&report),
+            ["inconclusive:rule_needed"],
+            "{form:?} {before} ms before: {shown}"
+        );
+        assert_eq!(
+            report.suggestions.len(),
+            usize::from(!form.is_number()),
+            "{form:?} {before} ms before"
+        );
+        // And nothing says it was taken from a clock during the run.
+        assert!(!shown.contains("lies within this run"), "{form:?} {before} ms before: {shown}");
+        for suggestion in &report.suggestions {
+            let text = &suggestion.rule.evidence;
+            assert!(!text.contains("taken from a clock during the run"), "{text}");
+            assert!(!text.contains("A time taken from that clock while answering"), "{text}");
+        }
+    } else {
+        assert_eq!(
+            verdicts(&report),
+            ["unchanged"],
+            "{form:?} recorded {before} ms before the run: {shown}"
+        );
+        assert!(
+            report.suggestions.is_empty(),
+            "{form:?} {before} ms before: {:?}",
+            proposals(&report)
+        );
+    }
+}
+
+/// F02 — the same for a number under a name the engine does not read as a time: recorded
+/// just before the run and the same on both sides it is a match, and one apart it is the
+/// change it is at any other age. Only a value that moves when asked again is a clock.
+#[tokio::test]
+async fn f02_a_number_recorded_just_before_the_run_is_compared_as_the_number_it_is() {
+    let mut cases = Vec::new();
+    for member in ["issued", "iat", "window"] {
+        for before in [0, 700, 1800, 6000, 600_000] {
+            cases.push(async move {
+                let recorded = OffsetDateTime::now_utc() - time::Duration::milliseconds(before);
+                for apart in [false, true] {
+                    let api = Api::new(DateHeader::Sent, move |asked| {
+                        let later = i64::from(apart && asked.side == Side::Candidate);
+                        (200, json!({"name": "thing", member: recorded.unix_timestamp() + later}))
+                    });
+                    let report = compare(&config(""), &read("/thing"), &api).await;
+                    assert_eq!(
+                        verdicts(&report),
+                        [if apart { "changed" } else { "unchanged" }],
+                        "{member} recorded {before} ms before the run, apart {apart}"
+                    );
+                    assert!(report.suggestions.is_empty());
+                }
+            });
+        }
+    }
+    futures::future::join_all(cases).await;
+}
+
+/// A small application that keeps its state from one run to the next: settings with the time
+/// of their last update, and notes with the time each was made. Both environments stamp the
+/// same reading of the clock for the same request.
+fn kept_state(form: Form) -> Arc<Api> {
+    let old = OffsetDateTime::now_utc() - time::Duration::days(1);
+    // Per environment: when the settings were last updated, and when each note was made.
+    #[derive(Clone)]
+    struct Kept {
+        updated: OffsetDateTime,
+        notes: Vec<OffsetDateTime>,
+    }
+    let fresh = Kept {
+        updated: old,
+        notes: vec![old],
+    };
+    let state: Arc<Mutex<HashMap<bool, Kept>>> = Arc::new(Mutex::new(HashMap::new()));
+    Api::new(DateHeader::Sent, move |asked| {
+        let mut state = state.lock().unwrap();
+        let Kept { updated, notes } = state.entry(asked.side == Side::Baseline).or_insert_with(|| fresh.clone());
+        let note = |id: usize, at: OffsetDateTime| json!({"id": id, "text": "note", "created_at": form.write(at)});
+        match (asked.method, asked.path) {
+            ("GET", "/settings") => (200, json!({"theme": "light", "updated_at": form.write(*updated)})),
+            ("PUT", "/settings") => {
+                *updated = asked.now;
+                (200, json!({"theme": "dark", "updated_at": form.write(*updated)}))
+            }
+            ("GET", "/notes") => {
+                let from = notes.len().saturating_sub(5);
+                let items: Vec<Value> = notes.iter().enumerate().skip(from).map(|(i, at)| note(i + 1, *at)).collect();
+                (200, json!({"items": items, "total": notes.len()}))
+            }
+            ("GET", "/notes/latest") => (200, note(notes.len(), *notes.last().unwrap())),
+            ("POST", "/notes") => {
+                notes.push(asked.now);
+                (201, note(notes.len(), asked.now))
+            }
+            _ => (404, json!({"error": "not found"})),
+        }
+    })
+}
+
+/// F02, H4 — the evaluation runs its twenty identical comparisons one after the other against
+/// environments it does not reset. What one run writes, the next one reads a moment later:
+/// times recorded a fraction of a second before that run began. Every run must give every
+/// scenario the same outcome and reason code. The first version of the fix gave the reads
+/// `unchanged` in the first run and `inconclusive:rule_needed` in every later one.
+#[tokio::test]
+async fn f02_runs_one_after_the_other_against_kept_state_give_the_same_outcomes() {
+    let scenarios = workflows(
+        "workflows:\n  - name: read settings\n    steps:\n      - request: GET /settings\n  - name: list notes\n    steps:\n      - request: GET /notes\n  - name: latest note\n    steps:\n      - request: GET /notes/latest\n  - name: update settings\n    steps:\n      - request: { method: PUT, path: /settings, body: { theme: dark } }\n  - name: add note\n    steps:\n      - request: { method: POST, path: /notes, body: { text: note } }\n",
+    );
+    futures::future::join_all(
+        [
+            Form::DateTime,
+            Form::Rfc3339Seconds,
+            Form::Rfc3339Millis,
+            Form::EpochSeconds,
+            Form::EpochMillisText,
+        ]
+        .into_iter()
+        .map(|form| {
+            let scenarios = scenarios.clone();
+            async move {
+                let api = kept_state(form);
+                let mut runs = Vec::new();
+                for _ in 0..4 {
+                    runs.push(verdicts(&compare(&config(""), &scenarios, &api).await));
+                }
+                for (n, run) in runs.iter().enumerate() {
+                    assert_eq!(
+                        run,
+                        &[
+                            "unchanged",
+                            "unchanged",
+                            "unchanged",
+                            "inconclusive:rule_needed",
+                            "inconclusive:rule_needed"
+                        ],
+                        "{form:?}, run {}: {runs:?}",
+                        n + 1
+                    );
+                }
+            }
+        }),
+    )
+    .await;
+}
+
+/// F02 — a document served from a cache carries the `Date` of when it was made, and the time
+/// in its body is that moment: within the run as that header places it, and no reading of a
+/// clock. The same document on both sides is a match.
+#[tokio::test]
+async fn f02_a_cached_document_with_the_date_of_when_it_was_made_is_a_match() {
+    for age in [20, 120, 280] {
+        let made = OffsetDateTime::now_utc() - time::Duration::seconds(age);
+        let api = Api::new(DateHeader::HeaderOff(-age), move |_| {
+            (
+                200,
+                json!({"report": "weekly", "total": 12, "generated_at": Form::Rfc3339Seconds.write(made)}),
+            )
+        });
+        let report = compare(&config(""), &read("/report"), &api).await;
+        assert_eq!(verdicts(&report), ["unchanged"], "made {age} s before the run");
+        assert!(report.suggestions.is_empty());
+    }
+}
+
+/// F02 — where only the candidate takes the time of the request and the baseline holds a
+/// value, the two agreeing once is not a match: asked again, the candidate gives another
+/// value, and the difference stays reported, saying so.
+#[tokio::test]
+async fn f02_a_candidate_that_stamps_where_the_baseline_holds_a_value_is_not_a_match() {
+    // What the baseline holds is the reading both environments share for the first request;
+    // the candidate answers every later request with the clock as it then stands.
+    let first: Arc<Mutex<(Option<OffsetDateTime>, usize)>> = Arc::new(Mutex::new((None, 0)));
+    let api = Api::new(DateHeader::Sent, move |asked| {
+        let mut first = first.lock().unwrap();
+        let held = *first.0.get_or_insert(asked.now);
+        let at = if asked.side == Side::Baseline {
+            held
+        } else {
+            first.1 += 1;
+            if first.1 == 1 {
+                held
+            } else {
+                OffsetDateTime::now_utc()
+            }
+        };
+        (200, json!({"name": "thing", "updated_at": Form::Rfc3339Seconds.write(at)}))
+    });
+    let report = compare(&config(""), &read("/thing"), &api).await;
+    assert_eq!(verdicts(&report), ["inconclusive:rule_needed"]);
+    let difference = &report.scenarios[0].steps[0].differences[0];
+    assert!(difference.candidate_varies, "{difference:?}");
+    assert!(report.suggestions[0].rule.evidence.contains("the candidate gave another value"));
+}
+
+/// F02, F23 — what is said of a time that lies within the run is what was observed of it.
+/// For a write, which is sent once: where the value lies on its server's clock, and that one
+/// answer cannot tell a reading of that clock from a time recorded just before the run. It
+/// used to say "it was taken from a clock during the run", also of a value recorded before it.
+#[tokio::test]
+async fn f23_a_time_within_the_run_is_not_said_to_have_been_taken_from_a_clock() {
+    for tick_apart in [false, true] {
+        let api = notes(Form::Rfc3339Seconds, "created_at", tick_apart, DateHeader::Sent);
+        let report = compare(&config(""), &scenarios_for(Shape::Write), &api).await;
+        let message = &report.scenarios[0].steps[0].differences[0].message;
+        let text = evidence(&report);
+        for said in [message, &text] {
+            assert!(!said.contains("it was taken from a clock"), "{said}");
+            assert!(!said.contains("while this run was in progress"), "{said}");
+            assert!(said.contains("looks like this"), "{said}");
+            assert!(said.contains("recorded in the few seconds before the run began"), "{said}");
+        }
+        assert!(
+            text.contains("each value lies between the start of this run and its own answer"),
+            "{text}"
+        );
+        assert!(text.contains("read from the `Date` header of its answer"), "{text}");
+    }
+}
+
+// ───────────────────────────── F02: lists compared as sets, and times inside a text ─────────────────────────────
+
+/// F02 — a list compared as a set (an approved `unordered` rule, or `array_rules`) whose
+/// elements hold the time of the request: the same outcome and the same proposals on either
+/// side of a tick. Elements that were equal as text used to be paired without being looked
+/// at, so readings that coincided were a match and readings a tick apart were unsettled.
+#[tokio::test]
+async fn f02_a_list_compared_as_a_set_is_the_same_on_either_side_of_a_tick() {
+    let scenarios =
+        workflows("name: POST /things\nsteps:\n  - name: POST /things\n    request: { method: POST, path: /things, body: { a: 1 } }\n");
+    let unordered = Rule::new(RuleKind::Unordered, "POST /things", "$.items");
+    let by_rule = config("").tap(|c| c.approved = vec![unordered.clone()]);
+    let by_configuration = config("comparison:\n  array_rules:\n    - { path: \"$.items\", order: unordered }\n");
+    for (name, cfg) in [("approved rule", &by_rule), ("array_rules", &by_configuration)] {
+        for form in [Form::Rfc3339Millis, Form::Rfc3339Seconds] {
+            for reordered in [false, true] {
+                let mut seen = Vec::new();
+                for tick_apart in [false, true] {
+                    let api = Api::new(DateHeader::Sent, move |asked| {
+                        let item = |sku: &str| json!({"sku": sku, "at": form.stamp(asked, tick_apart)});
+                        let items = if reordered && asked.side == Side::Candidate {
+                            json!([item("b"), item("a")])
+                        } else {
+                            json!([item("a"), item("b")])
+                        };
+                        (201, json!({"items": items}))
+                    });
+                    let report = compare(cfg, &scenarios, &api).await;
+                    let applied: Vec<usize> = report.rules.iter().map(|rule| rule.applied).collect();
+                    seen.push((verdicts(&report), proposals(&report), applied));
+                }
+                assert_eq!(seen[0], seen[1], "{name} {form:?} reordered {reordered}");
+                assert_eq!(seen[0].0, ["inconclusive:rule_needed"], "{name} {form:?} reordered {reordered}");
+                assert_eq!(
+                    seen[0].1,
+                    ["clock POST /things $.items[*].at"],
+                    "{name} {form:?} reordered {reordered}"
+                );
+                // The rule about order is counted where the order differs, and only there.
+                if name == "approved rule" {
+                    assert_eq!(seen[0].2, [usize::from(reordered)], "{form:?} reordered {reordered}");
+                }
+            }
+        }
+    }
+}
+
+/// F02 — a clock inside a longer text in the answer to a write (an entity tag made from the
+/// time, a trace identifier, a sentence): the same outcome on either side of a tick. It used
+/// to be a match when the readings coincided and a plain change, with nothing proposed, when
+/// a tick fell between them.
+#[tokio::test]
+async fn f02_a_clock_inside_a_longer_text_is_the_same_on_either_side_of_a_tick() {
+    let scenarios = scenarios_for(Shape::Write);
+    type Write = fn(OffsetDateTime) -> Value;
+    let texts: [(&str, Write, time::Duration); 5] = [
+        (
+            "etag",
+            |at| json!(format!("W/\"{}\"", at.unix_timestamp_nanos() / 1_000_000)),
+            time::Duration::MILLISECOND,
+        ),
+        (
+            "trace",
+            |at| json!(format!("req-{}", at.unix_timestamp_nanos() / 1_000_000)),
+            time::Duration::MILLISECOND,
+        ),
+        (
+            "version",
+            |at| json!(format!("v{}.{:03}", at.unix_timestamp(), at.millisecond())),
+            time::Duration::MILLISECOND,
+        ),
+        (
+            "note",
+            |at| json!(format!("generated {} by sync", Form::Rfc3339Seconds.write(at).as_str().unwrap())),
+            time::Duration::SECOND,
+        ),
+        (
+            "link",
+            |at| json!(format!("http://127.0.0.1:1/export?t={}", at.unix_timestamp())),
+            time::Duration::SECOND,
+        ),
+    ];
+    for (member, write, tick) in texts {
+        let mut seen = Vec::new();
+        for tick_apart in [false, true] {
+            let api = Api::new(DateHeader::Sent, move |asked| {
+                let behind = tick_apart && asked.side == Side::Baseline;
+                let at = if behind { asked.now - tick } else { asked.now };
+                let mut value = write(at);
+                if member == "link" && asked.side == Side::Candidate {
+                    value = json!(value.as_str().unwrap().replace("127.0.0.1:1", "127.0.0.1:2"));
+                }
+                (201, json!({"id": 7, "name": "x", member: value}))
+            });
+            let report = compare(&config(""), &scenarios, &api).await;
+            seen.push((verdicts(&report), proposals(&report), unsettled(&report)));
+        }
+        assert_eq!(seen[0], seen[1], "{member}");
+        assert_eq!(seen[0].0, ["inconclusive:rule_needed"], "{member}");
+        // Nothing is proposed for it: no rule the engine has would settle a time inside a text.
+        assert!(seen[0].1.is_empty(), "{member}: {:?}", seen[0].1);
+        assert_eq!(seen[0].2, [format!("$.{member} numeric_time")], "{member}");
+    }
+    // Anything else that differs in such a text is a change, in either tick position.
+    for tick_apart in [false, true] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let behind = tick_apart && asked.side == Side::Baseline;
+            let at = if behind {
+                asked.now - time::Duration::MILLISECOND
+            } else {
+                asked.now
+            };
+            let millis = at.unix_timestamp_nanos() / 1_000_000;
+            let tag = if asked.side == Side::Baseline {
+                format!("W/\"{millis}\"")
+            } else {
+                format!("W/\"{millis}x\"")
+            };
+            (201, json!({"id": 7, "etag": tag}))
+        });
+        assert_eq!(
+            verdicts(&compare(&config(""), &scenarios, &api).await),
+            ["changed"],
+            "tick apart {tick_apart}"
+        );
+    }
+    // Digits in a text that are not this run's clock are text: equal is a match, another is a change.
+    for (candidate, expected) in [("order-1234567890123", "unchanged"), ("order-1234567890124", "changed")] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let reference = if asked.side == Side::Baseline {
+                "order-1234567890123"
+            } else {
+                candidate
+            };
+            (201, json!({"id": 7, "reference": reference}))
+        });
+        assert_eq!(verdicts(&compare(&config(""), &scenarios, &api).await), [expected], "{candidate}");
     }
 }

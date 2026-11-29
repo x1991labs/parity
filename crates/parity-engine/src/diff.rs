@@ -408,7 +408,8 @@ pub fn compare_tallied(
     rules: &CompiledComparison,
     corr: &Correlation,
 ) -> (Vec<Difference>, Normalized) {
-    compare_in_run(baseline, candidate, rules, corr, None)
+    let (differences, counts, _) = compare_in_run(baseline, candidate, rules, corr, None);
+    (differences, counts)
 }
 
 /// What a run knows about two answers beyond what they hold (baseline first, then candidate).
@@ -422,20 +423,54 @@ pub struct InRun<'a> {
     pub sent: (&'a str, &'a str),
 }
 
+/// A difference that was reported because both of its values lie within the run on the clock
+/// of the server that gave them ([`RunSpan`]). That is what a time taken from the clock while
+/// answering looks like, and it is also what a time recorded in the few seconds before the
+/// run began looks like: one answer cannot tell the two apart. Asking again can. An
+/// environment that gives the same value once its clock has moved on did not take it from the
+/// clock while answering, and the two values are then compared as any two stored values are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InRunReading {
+    /// Where the difference is, as its `path` gives it.
+    pub path: String,
+    /// What is reported in its place when both environments are seen to repeat their value:
+    /// nothing when the two are equal.
+    pub if_stored: Option<Difference>,
+}
+
+thread_local! {
+    /// The readings noted by the comparison in progress on this thread (see [`TALLY`]).
+    static IN_RUN: std::cell::RefCell<Option<Vec<InRunReading>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a comparison whose findings are not part of the result: nothing it settles is counted
+/// and nothing it finds is noted.
+fn aside<R>(compare: impl FnOnce() -> R) -> R {
+    let counts = TALLY.with(|cell| cell.borrow_mut().take());
+    let noted = IN_RUN.with(|cell| cell.borrow_mut().take());
+    let result = compare();
+    TALLY.with(|cell| *cell.borrow_mut() = counts);
+    IN_RUN.with(|cell| *cell.borrow_mut() = noted);
+    result
+}
+
 /// [`compare_tallied`] for two answers observed in a run. With the span of the run on each
-/// environment's own clock, a time that an environment took from its clock while the run was
-/// in progress is recognised as that, whether or not the two readings happen to coincide.
+/// environment's own clock, a time that lies within it is reported in every run, whether or
+/// not the two readings happen to coincide; each such difference is also returned as an
+/// [`InRunReading`], for the caller to settle by asking again where it can.
 pub fn compare_in_run(
     baseline: &Observed,
     candidate: &Observed,
     rules: &CompiledComparison,
     corr: &Correlation,
     run: Option<InRun<'_>>,
-) -> (Vec<Difference>, Normalized) {
+) -> (Vec<Difference>, Normalized, Vec<InRunReading>) {
     TALLY.with(|cell| *cell.borrow_mut() = Some(Normalized::default()));
+    IN_RUN.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
     let differences = compare_seen(baseline, candidate, rules, corr, run);
     let counts = TALLY.with(|cell| cell.borrow_mut().take()).unwrap_or_default();
-    (differences, counts)
+    let readings = IN_RUN.with(|cell| cell.borrow_mut().take()).unwrap_or_default();
+    (differences, counts, readings)
 }
 
 // ───────────────────────────── entry points ─────────────────────────────
@@ -454,6 +489,7 @@ fn compare_seen(
 ) -> Vec<Difference> {
     let seen = Seen {
         run,
+        stored: false,
         exact: Some((&baseline.exact, &candidate.exact)),
     };
     let mut out = Vec::new();
@@ -674,7 +710,11 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
     let mut walker = Walker {
         rules,
         corr,
-        seen: Seen { run: None, exact: None },
+        seen: Seen {
+            run: None,
+            stored: false,
+            exact: None,
+        },
         probe: false,
         lenient: false,
         separate: 0,
@@ -692,6 +732,9 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
 struct Seen<'a> {
     /// The run the two answers were observed in: its span on each clock, what was sent.
     run: Option<InRun<'a>>,
+    /// The values are compared as stored ones: none is taken to be a reading of a clock made
+    /// while answering. (What an [`InRunReading`] is, if asking again shows that.)
+    stored: bool,
     /// The numbers each answer writes with more digits than a float holds (baseline, candidate).
     exact: Option<(&'a ExactNumbers, &'a ExactNumbers)>,
 }
@@ -844,9 +887,10 @@ impl Walker<'_> {
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
                 if self.corr.strings_equal(x, y) {
-                    if x == y && self.taken_in_run(b, c, key).is_some() {
-                        // The same reading on both sides, of two clocks: a coincidence.
-                        self.coincides(path, b, c, key);
+                    let reading = if x == y { self.taken_in_run(b, c, key) } else { None };
+                    if let Some(reading) = reading {
+                        // The same reading on both sides, perhaps of two clocks: a coincidence.
+                        self.coincides(path, b, c, key, reading);
                     } else if x == y && !self.probe && self.rules.points_at_baseline(x) {
                         tally(|t| t.points_at_baseline.push(render(path)));
                     } else if x != y && !self.probe {
@@ -858,7 +902,11 @@ impl Walker<'_> {
                         tally(|t| t.clock += 1);
                     }
                 } else if self.rules.same_but_for_address(x, y) {
-                    if !self.probe {
+                    if let Some(reading) = self.taken_in_run(b, c, key) {
+                        // The same text but for each environment's own address, with a time
+                        // inside it that lies within the run on both sides.
+                        self.coincides(path, b, c, key, reading);
+                    } else if !self.probe {
                         tally(|t| t.address += 1);
                     }
                 } else if self.separate > 0 && self.rules.resource_times && self.both_past(b, c, key) {
@@ -868,25 +916,28 @@ impl Walker<'_> {
                     }
                 } else if let Some(seconds) = self.a_moment_apart(b, c, key) {
                     let named = apart(b, c, key).is_some();
-                    let message = if self.taken_in_run(b, c, key).is_some() {
-                        format!(
-                            "`{}` holds, on each side, a time {TAKEN_IN_RUN} ({} / {}, {} apart). Two environments that each take their own are equal there only when both do so within the same tick of their clocks.{}",
+                    let reading = self.taken_in_run(b, c, key);
+                    let message = match reading {
+                        Some(reading) => format!(
+                            "`{}` holds, on each side, a time {WITHIN_RUN} ({} / {}, {} apart). {IN_RUN_OR_JUST_BEFORE}{}",
                             render(path),
                             quote(x),
                             quote(y),
                             gap_text(seconds),
-                            if named { "" } else { DIGITS_UNNAMED }
-                        )
-                    } else {
-                        format!(
+                            if named { "" } else { reading.no_rule() }
+                        ),
+                        None => format!(
                             "`{}` holds two timestamps {} apart ({} / {}). Two environments that each recorded the same event with their own clocks look like this, and so does a timestamp that is slightly wrong.",
                             render(path),
                             gap_text(seconds),
                             quote(x),
                             quote(y)
-                        )
+                        ),
                     };
                     self.unsettle(path, b, c, if named { Unsettled::Clock } else { Unsettled::NumericTime }, message);
+                    if reading.is_some() {
+                        self.note_reading(path, b, c);
+                    }
                 } else if self.separate > 0 && self.both_past(b, c, key) {
                     let message = format!(
                         "`{}` holds a different past time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here.",
@@ -956,9 +1007,9 @@ impl Walker<'_> {
             .then(|| self.seen.exact.and_then(|(base, cand)| ExactNumbers::differ(base, cand, xf)))
             .flatten();
         if exact_equal == Some(true) || (exact_equal.is_none() && xf == yf && written.is_none()) {
-            // The same reading on both sides, of two clocks: a coincidence.
-            if self.taken_in_run(b, c, key).is_some() {
-                self.coincides(path, b, c, key);
+            // The same reading on both sides, perhaps of two clocks: a coincidence.
+            if let Some(reading) = self.taken_in_run(b, c, key) {
+                self.coincides(path, b, c, key, reading);
             }
             return;
         }
@@ -988,9 +1039,10 @@ impl Walker<'_> {
         // of its own environment's clock taken during this run. Two clocks, or a time that is
         // slightly wrong. An identifier is judged as one, below.
         if let Some(seconds) = self.a_moment_apart(b, c, key).filter(|_| !self.identifier_named(path)) {
-            let message = if self.taken_in_run(b, c, key).is_some() {
+            let in_run = self.taken_in_run(b, c, key).is_some();
+            let message = if in_run {
                 format!(
-                    "`{}` holds, on each side, a time {TAKEN_IN_RUN} ({x} / {y}, {} apart, counted since 1970). Two environments that each take their own are equal there only when both do so within the same tick of their clocks.{}",
+                    "`{}` holds, on each side, a time {WITHIN_RUN} ({x} / {y}, {} apart, counted since 1970). {IN_RUN_OR_JUST_BEFORE}{}",
                     render(path),
                     gap_text(seconds),
                     self.by_hand(path, b)
@@ -1004,6 +1056,9 @@ impl Walker<'_> {
                 )
             };
             self.unsettle(path, b, c, Unsettled::NumericTime, message);
+            if in_run {
+                self.note_reading(path, b, c);
+            }
             return;
         }
         if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
@@ -1108,18 +1163,36 @@ impl Walker<'_> {
         apart(&Value::String(x.to_string()), &Value::String(y.to_string()), None).is_some_and(|gap| gap <= skew)
     }
 
-    /// The two values as readings of each environment's own clock, taken while this run was
-    /// in progress: both are times written the same way, and each lies between the start of
-    /// the run and the moment of its own answer, on the clock of the server that gave it
-    /// ([`RunSpan`]). That is evidence about each value by itself. It does not depend on the
-    /// other side's value, so it is the same whether or not the two readings coincide.
+    /// The two values as times that lie within this run on each environment's own clock: both
+    /// are times written the same way, and each lies between the start of the run and the
+    /// moment of its own answer, on the clock of the server that gave it ([`RunSpan`]). That
+    /// is evidence about each value by itself. It does not depend on the other side's value,
+    /// so it is the same whether or not the two happen to coincide.
     ///
     /// The member's name plays no part, except that an identifier is never read as a clock.
     /// Nor is a time that the request itself carried under that member (the run's own
     /// `{{$now}}`, a date in the body that the answer repeats): that one came from the
-    /// request, not from the server.
-    fn taken_in_run(&self, b: &Value, c: &Value, key: Option<&str>) -> Option<(TimeRead, TimeRead)> {
-        let run = self.seen.run?;
+    /// request, not from the server. A time inside a longer text (`W/"1795951736123"`) is
+    /// read where the two texts are otherwise the same.
+    fn taken_in_run(&self, b: &Value, c: &Value, key: Option<&str>) -> Option<Reading> {
+        let run = self.seen.run.filter(|_| !self.seen.stored)?;
+        let reading = match (read_any(b), read_any(c)) {
+            (Some(x), Some(y)) => (x.format == y.format && x.spelling == y.spelling && run.spans.0.holds(&x) && run.spans.1.holds(&y))
+                .then(|| Reading {
+                    gap: (x.at - y.at).as_seconds_f64().abs(),
+                    within_text: false,
+                }),
+            (None, None) => match (b, c) {
+                (Value::String(x), Value::String(y)) if may_hold_a_time(x) && may_hold_a_time(y) => {
+                    // A text that names the baseline's own address is read as the candidate
+                    // would write it.
+                    let rewritten = self.rules.in_candidate_terms(x);
+                    within_text(rewritten.as_deref().unwrap_or(x), y, run.spans).map(|gap| Reading { gap, within_text: true })
+                }
+                _ => None,
+            },
+            _ => None,
+        }?;
         let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
         if key.is_some_and(|key| crate::identity::identifier_named(key, fields)) {
             return None;
@@ -1135,30 +1208,31 @@ impl Walker<'_> {
         if carried(b, run.sent.0) || carried(c, run.sent.1) {
             return None;
         }
-        let (x, y) = (read_any(b)?, read_any(c)?);
-        (x.format == y.format && x.spelling == y.spelling && run.spans.0.holds(&x) && run.spans.1.holds(&y)).then_some((x, y))
+        Some(reading)
     }
 
     /// How far apart two differing values are, in seconds, when they are two times written
     /// the same way and no more than a moment apart: two times the engine reads as such
-    /// (by their format, or as a number under a member named as a time), or two readings of
-    /// each environment's clock taken during this run under any name.
+    /// (by their format, or as a number under a member named as a time), or two times that
+    /// lie within this run on each environment's clock, under any name.
     fn a_moment_apart(&self, b: &Value, c: &Value, key: Option<&str>) -> Option<f64> {
         apart(b, c, key)
-            .or_else(|| self.taken_in_run(b, c, key).map(|(x, y)| (x.at - y.at).as_seconds_f64().abs()))
+            .or_else(|| self.taken_in_run(b, c, key).map(|reading| reading.gap))
             .filter(|gap| *gap <= CLOCK_ALLOWANCE)
     }
 
-    /// Two equal values that are two clock readings of this run. Equal by coincidence: the
-    /// next run, with a tick of a clock between the two answers, has them differ. So the
-    /// location is reported in every run, neither as a change nor as a match.
-    fn coincides(&mut self, path: &[PathElem], b: &Value, c: &Value, key: Option<&str>) {
+    /// Two equal values that lie within this run on each environment's clock. If each
+    /// environment took its own while answering they are equal by coincidence: the next run,
+    /// with a tick of a clock between the two answers, has them differ. So the location is
+    /// reported in every run, neither as a change nor as a match, unless asking again shows
+    /// that both environments hold the value ([`InRunReading`]).
+    fn coincides(&mut self, path: &[PathElem], b: &Value, c: &Value, key: Option<&str>, reading: Reading) {
         if self.lenient {
             return;
         }
         let text = matches!(b, Value::String(_));
         // A person already said how this location is compared.
-        if text && self.rules.clock_skew.is_some() {
+        if text && !reading.within_text && self.rules.clock_skew.is_some() {
             if !self.probe {
                 tally(|t| t.clock += 1);
             }
@@ -1170,15 +1244,47 @@ impl Walker<'_> {
         let rule = text && read_time(b, key).is_some();
         let advice = match (text, rule) {
             (true, true) => String::new(),
-            (true, false) => DIGITS_UNNAMED.to_string(),
+            (true, false) => reading.no_rule().to_string(),
             (false, _) => self.by_hand(path, b),
         };
         let message = format!(
-            "`{}` holds, on each side, a time {TAKEN_IN_RUN} ({} on both sides this time). Two environments that each take their own are equal there only when both do so within the same tick of their clocks, so this match is not counted as one: it may be a coincidence.{advice}",
+            "`{}` holds, on each side, a time {WITHIN_RUN} ({} on both sides this time). {IN_RUN_OR_JUST_BEFORE} If each environment takes its own, the two are equal only when both do so within the same tick of their clocks, so this match is not counted as one.{advice}",
             render(path),
             preview(b),
         );
         self.unsettle(path, b, c, if rule { Unsettled::Clock } else { Unsettled::NumericTime }, message);
+        self.note_reading(path, b, c);
+    }
+
+    /// Notes, for the difference just reported at `path` because both values lie within the
+    /// run, what the two values are if they are stored ones ([`InRunReading`]).
+    fn note_reading(&mut self, path: &[PathElem], b: &Value, c: &Value) {
+        if self.probe || self.lenient || !IN_RUN.with(|cell| cell.borrow().is_some()) {
+            return;
+        }
+        let mut otherwise = Vec::new();
+        aside(|| {
+            let mut walker = Walker {
+                rules: self.rules,
+                corr: self.corr,
+                seen: Seen { stored: true, ..self.seen },
+                probe: false,
+                lenient: false,
+                separate: self.separate,
+                unsettled: self.unsettled,
+                out: &mut otherwise,
+            };
+            walker.value(&mut path.to_vec(), b, c);
+        });
+        let reading = InRunReading {
+            path: render(path),
+            if_stored: otherwise.into_iter().next(),
+        };
+        IN_RUN.with(|cell| {
+            if let Some(noted) = cell.borrow_mut().as_mut() {
+                noted.push(reading);
+            }
+        });
     }
 
     /// Whether a tolerance is configured for the number at `path`.
@@ -1322,23 +1428,33 @@ impl Walker<'_> {
         let (mode, key) = self.rules.array_semantics(path);
         // A rule a person approved: this list is a set.
         if let Some((id, crate::rules::RuleKind::Unordered, _)) = self.rules.approved_at(path) {
-            let before = self.out.len();
-            let mut ordered = Vec::new();
-            {
+            // The rule decided something when the two lists differ as lists and are the same
+            // as sets. Times inside the elements that lie within the run, or are a moment
+            // apart, are left out of both questions: they are reported by the walk below
+            // whatever the order, and are not what the rule is about.
+            let same = |ordered: bool| {
+                let mut found = Vec::new();
                 let mut probe = Walker {
                     rules: self.rules,
                     corr: self.corr,
                     seen: self.seen,
                     probe: true,
-                    lenient: self.lenient,
+                    lenient: true,
                     separate: self.separate,
                     unsettled: self.unsettled,
-                    out: &mut ordered,
+                    out: &mut found,
                 };
-                probe.array_ordered(path, b, c);
-            }
+                let mut at = path.clone();
+                if ordered {
+                    probe.array_ordered(&mut at, b, c);
+                } else {
+                    probe.array_unordered(&mut at, b, c);
+                }
+                found.is_empty()
+            };
+            let decided = !self.probe && !same(true) && same(false);
             self.array_unordered(path, b, c);
-            if !ordered.is_empty() && self.out.len() == before && !self.probe {
+            if decided {
                 let id = id.to_string();
                 tally(|t| *t.approved.entry(id).or_default() += 1);
             }
@@ -1657,9 +1773,18 @@ impl Walker<'_> {
         }
         let mut c_used = vec![false; c.len()];
         let mut b_left = Vec::new();
+        // Two elements with the same text are the same element. In a run they are walked all
+        // the same: a time inside them that lies within the run on both sides is reported
+        // whether or not the two readings coincide, here as in a list compared in order.
+        let walk_equal = self.seen.run.is_some() && !self.seen.stored && !(self.probe && self.lenient);
         for (i, bv) in b.iter().enumerate() {
             match by_text.get_mut(&bv.to_string()).and_then(|v| v.pop()) {
-                Some(j) => c_used[j] = true,
+                Some(j) => {
+                    c_used[j] = true;
+                    if walk_equal && !self.done() {
+                        self.pair(path, i, bv, &c[j]);
+                    }
+                }
                 None => b_left.push(i),
             }
         }
@@ -1778,11 +1903,41 @@ impl Walker<'_> {
 /// rule says otherwise. Also the allowance a proposed `clock` rule is written with.
 pub const CLOCK_ALLOWANCE: f64 = 60.0;
 
-/// The words by which a message says that a time is a reading of its environment's own clock
-/// made during the run. The evidence of a proposal is written from them.
-pub const TAKEN_IN_RUN: &str = "taken from a server's clock while this run was in progress";
+/// The words by which a message says that a time lies within the run on the clock of the
+/// server that gave it. The evidence of a proposal is written from them. They state what was
+/// observed of the value; whether it was taken from that clock while answering is not
+/// observed from one answer, and is not said.
+pub const WITHIN_RUN: &str = "that lies within this run on the clock of the server that gave it";
+
+/// What one answer cannot tell apart about such a time.
+const IN_RUN_OR_JUST_BEFORE: &str =
+    "A time taken from that clock while answering looks like this, and so does one recorded in the few seconds before the run began.";
+
+/// What an [`InRunReading`] is said to be once both environments were seen to repeat it.
+pub const SEEN_STORED: &str = " Asked again more than a second later, each environment gave the same value again: it is a value they hold, not the time of the request.";
 
 const DIGITS_UNNAMED: &str = " It is written as digits in a string under a member that is not named as a time, so no rule is proposed for it; exclude the location with an ignore rule if it is not part of the contract.";
+const WITHIN_TEXT: &str = " It is part of a longer text, so no rule is proposed for it; exclude the location with an ignore rule if it is not part of the contract.";
+
+/// Two values that lie within the run on each environment's clock ([`Walker::taken_in_run`]).
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    /// How far apart the two are, in seconds.
+    gap: f64,
+    /// The time is part of a longer text, not the whole value.
+    within_text: bool,
+}
+
+impl Reading {
+    /// Why no rule is proposed for it, where it is text that is not a time by itself.
+    fn no_rule(&self) -> &'static str {
+        if self.within_text {
+            WITHIN_TEXT
+        } else {
+            DIGITS_UNNAMED
+        }
+    }
+}
 
 /// The formats a point in time is written in. Two values are compared as times only when
 /// both are written the same way.
@@ -2153,6 +2308,94 @@ fn read_time(value: &Value, key: Option<&str>) -> Option<TimeRead> {
 /// a number that equals that clock to within the run is one, under any name.
 fn read_any(value: &Value) -> Option<TimeRead> {
     read_value(value, true)
+}
+
+/// Splits a text into what in it could be a time (a run of ten or more digits; a date and a
+/// time written with dashes and colons, with its fraction and zone) and what lies between.
+/// Each piece says whether it is such a token.
+fn pieces(text: &str) -> Vec<(bool, &str)> {
+    let bytes = text.as_bytes();
+    let token_end = |at: usize| -> Option<usize> {
+        if let Some((_, _, rest)) = date_and_time(&text[at..]) {
+            let (fraction, rest) = fraction_and_rest(rest).unwrap_or(("", rest));
+            let zone = [1, 6, 5]
+                .into_iter()
+                .find(|len| rest.get(..*len).is_some_and(|zone| zone_offset(zone).is_some()))
+                .unwrap_or(0);
+            let fraction = if fraction.is_empty() { 0 } else { fraction.len() + 1 };
+            return Some(at + 19 + fraction + zone);
+        }
+        let digits = bytes[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+        (digits >= 10).then_some(at + digits)
+    };
+    let mut out = Vec::new();
+    let (mut at, mut from) = (0, 0);
+    while at < bytes.len() {
+        let starts = bytes[at].is_ascii_digit() && (at == 0 || !bytes[at - 1].is_ascii_digit());
+        match starts.then(|| token_end(at)).flatten() {
+            Some(end) => {
+                if from < at {
+                    out.push((false, &text[from..at]));
+                }
+                out.push((true, &text[at..end]));
+                (at, from) = (end, end);
+            }
+            None => at += 1,
+        }
+    }
+    if from < text.len() {
+        out.push((false, &text[from..]));
+    }
+    out
+}
+
+/// Whether a text is long enough in digits to hold a time ([`pieces`]): ten of them.
+fn may_hold_a_time(text: &str) -> bool {
+    text.bytes().filter(u8::is_ascii_digit).take(10).count() == 10
+}
+
+/// Two texts that are the same but for times inside them, each of which lies within the run
+/// on the clock of the server that gave it (`W/"1795951736123"`, `req-1795951736`,
+/// `generated 2026-11-28T23:22:26Z`): how far apart those times are at most, in seconds.
+/// `None` when the texts differ in anything else, or hold no such time.
+fn within_text(x: &str, y: &str, spans: (RunSpan, RunSpan)) -> Option<f64> {
+    let (xs, ys) = (pieces(x), pieces(y));
+    if xs.len() != ys.len() {
+        return None;
+    }
+    let read = |token: &str, span: &RunSpan| read_text(token, true).filter(|read| span.holds(read));
+    // The digits of a fraction that follow a count of seconds belong to the reading.
+    let fraction = |text: &str| match text.strip_prefix('.') {
+        Some(rest) => rest.bytes().take_while(u8::is_ascii_digit).count() + 1,
+        None => 0,
+    };
+    let (mut gap, mut after_reading): (Option<f64>, bool) = (None, false);
+    for ((time, p), (other, q)) in xs.into_iter().zip(ys) {
+        if time != other {
+            return None;
+        }
+        if !time {
+            let (p, q) = if after_reading {
+                (&p[fraction(p).min(p.len())..], &q[fraction(q).min(q.len())..])
+            } else {
+                (p, q)
+            };
+            if p != q {
+                return None;
+            }
+            after_reading = false;
+            continue;
+        }
+        match (read(p, &spans.0), read(q, &spans.1)) {
+            (Some(a), Some(b)) if a.format == b.format && a.spelling == b.spelling => {
+                gap = Some(gap.unwrap_or(0.0).max((a.at - b.at).as_seconds_f64().abs()));
+                after_reading = a.format == TimeFormat::EpochSeconds;
+            }
+            _ if p == q => after_reading = false,
+            _ => return None,
+        }
+    }
+    gap
 }
 
 /// Reads a value as a point in time. Recognition is for saying what a difference is and for

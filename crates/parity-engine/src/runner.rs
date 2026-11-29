@@ -915,10 +915,14 @@ struct ClockEvidence {
     equal: usize,
     /// Pairs of which each value lies within the run on the clock of the server that gave it.
     in_run: usize,
+    /// Such pairs of which both environments, asked again later, gave the same value again.
+    held: usize,
     /// Pairs whose values are withheld from the report, of which nothing more is said.
     withheld: usize,
     /// Asked again, the baseline gave another value.
     varied: usize,
+    /// Asked again, the candidate gave another value and the baseline did not.
+    candidate_varied: usize,
     /// Asked again, at once and more than a second later, the baseline gave the same value.
     steady: usize,
     /// In a scenario that writes, run a second time at once: the baseline gave the same value.
@@ -938,9 +942,15 @@ impl ClockEvidence {
             if difference.baseline == difference.candidate {
                 self.equal += 1;
             }
-            if difference.message.contains(diff::TAKEN_IN_RUN) {
+            if difference.message.contains(diff::WITHIN_RUN) {
                 self.in_run += 1;
             }
+            if difference.message.contains(diff::SEEN_STORED) {
+                self.held += 1;
+            }
+        }
+        if difference.candidate_varies && !difference.nondeterministic {
+            self.candidate_varied += 1;
         }
         match noise_check {
             _ if difference.nondeterministic => self.varied += 1,
@@ -980,16 +990,26 @@ impl ClockEvidence {
                 "no more than a minute apart"
             }
         );
+        // What one answer shows of a value: where it lies on the clock of the server that
+        // gave it, as far as that clock can be read. Whether it was taken from that clock
+        // while answering is not something one answer shows, and is not said.
+        const CLOCK_READ: &str = "on the clock of the server that gave it, read from the `Date` header of its answer (from the engine's own clock where there is none)";
         if self.in_run > 0 {
             text.push_str(&format!(
-                " For {}, each value lies between the start of this run and its own answer on the clock of the server that gave it: it was taken from a clock during the run, and two environments that each take their own agree only by coincidence.",
+                " For {}, each value lies between the start of this run and its own answer {CLOCK_READ}. A time taken from that clock while answering looks like this, and two environments that each take their own agree only by coincidence; a time recorded in the few seconds before the run began looks like this too.",
                 of(self.in_run)
             ));
         }
-        if seen > self.in_run {
+        if self.held > 0 {
+            text.push_str(&format!(
+                " For {}, each value lies between the start of this run and its own answer {CLOCK_READ}, and each environment, asked again more than a second later, gave the same value again: a time both environments hold, recorded about when the run began, not the time of the request.",
+                of(self.held)
+            ));
+        }
+        if seen > self.in_run + self.held {
             text.push_str(&format!(
                 " For {}, at least one value lies outside this run on the clock of the server that gave it: it was recorded before the run, or does not follow that clock.",
-                of(seen - self.in_run)
+                of(seen - self.in_run - self.held)
             ));
         }
         if self.varied > 0 {
@@ -1002,6 +1022,12 @@ impl ClockEvidence {
             text.push_str(&format!(
                 " Asked again, at once and more than a second later, the baseline gave the same value for {}: there it does not change from one request to the next, unless it changes less often than that.",
                 of(self.steady)
+            ));
+        }
+        if self.candidate_varied > 0 {
+            text.push_str(&format!(
+                " Asked again, the candidate gave another value for {} where the baseline gave the same one.",
+                of(self.candidate_varied)
             ));
         }
         if self.steady_writes > 0 {
@@ -1193,6 +1219,9 @@ struct Kept {
     step_index: usize,
     baseline: Observed,
     candidate: Option<Observed>,
+    /// The differences of the step that were reported because both values lie within the run
+    /// on their server's clock, with what each is if asking again shows it to be stored.
+    readings: Vec<diff::InRunReading>,
 }
 
 fn skeleton(scenario: &Scenario, outcome: Outcome, code: ReasonCode, reason: String, steps: Vec<StepResult>) -> ScenarioResult {
@@ -1409,6 +1438,7 @@ async fn run_scenario<T: Transport>(
                     step_index: steps.len(),
                     baseline: observed,
                     candidate: executed.candidate_observed,
+                    readings: executed.readings,
                 });
             }
         }
@@ -1440,6 +1470,9 @@ async fn run_scenario<T: Transport>(
             NoiseCheck::Failed
         });
     }
+    // Asking again can withdraw a difference: a time that lies within the run, equal on both
+    // sides, that both environments were seen to hold.
+    difference_count = steps.iter().map(|s| s.differences.len()).sum();
     // A run cancelled while a scenario that only reads was still being looked at again: what
     // it would have been called is not known, and it is reported as cut short, not as changed.
     let cancelled_midway =
@@ -2059,6 +2092,8 @@ struct Executed {
     unmet: Vec<String>,
     baseline_observed: Option<Observed>,
     candidate_observed: Option<Observed>,
+    /// See [`Kept::readings`].
+    readings: Vec<diff::InRunReading>,
 }
 
 struct Built {
@@ -2512,6 +2547,7 @@ async fn execute_step<T: Transport>(
         unmet: Vec::new(),
         baseline_observed: None,
         candidate_observed: None,
+        readings: Vec::new(),
     };
 
     // 1. Build each side's request from its own context.
@@ -2762,6 +2798,7 @@ async fn execute_step<T: Transport>(
 
     let mut abort: Option<Abort> = None;
     let mut unmet = Vec::new();
+    let mut readings: Vec<diff::InRunReading> = Vec::new();
 
     let mut extraction_failure: Option<String> = None;
     // 4. Extract variables — each side from its own response, into its own context. This happens
@@ -2826,7 +2863,8 @@ async fn execute_step<T: Transport>(
             ),
             sent: (&sent_b, &sent_c),
         };
-        let (mut differences, normalized) = diff::compare_in_run(&observed_b, &observed_c, rules, corr, Some(in_run));
+        let (mut differences, normalized, in_run_readings) = diff::compare_in_run(&observed_b, &observed_c, rules, corr, Some(in_run));
+        readings = in_run_readings;
         if !normalized.is_empty() {
             result.normalized = Some(normalized);
         }
@@ -2856,7 +2894,11 @@ async fn execute_step<T: Transport>(
                     difference.message = "The answer is a secret (the address is named as one) and differs between the environments. Each environment normally issues its own, which cannot be told from a change here.".to_string();
                 }
             }
-            for difference in differences.iter_mut().filter(|d| d.location == diff::Location::Body) {
+            for difference in differences
+                .iter_mut()
+                .chain(readings.iter_mut().filter_map(|reading| reading.if_stored.as_mut()))
+                .filter(|d| d.location == diff::Location::Body)
+            {
                 for value in [&mut difference.baseline, &mut difference.candidate].into_iter().flatten() {
                     if value.is_string() {
                         *value = Value::String(crate::redact::REDACTED.to_string());
@@ -2889,7 +2931,10 @@ async fn execute_step<T: Transport>(
                 ));
             }
         }
-        for difference in &mut differences {
+        for difference in differences
+            .iter_mut()
+            .chain(readings.iter_mut().filter_map(|reading| reading.if_stored.as_mut()))
+        {
             ctx.redactor.difference(difference);
             bound_difference(difference, ctx.config.report.max_body_bytes);
             difference.id = fingerprint(&scenario.id, &step.id, difference);
@@ -2941,6 +2986,7 @@ async fn execute_step<T: Transport>(
         unmet,
         baseline_observed: Some(observed_b),
         candidate_observed: Some(observed_c),
+        readings,
     }
 }
 
@@ -3184,7 +3230,8 @@ async fn mark_nondeterministic<'a, T: Transport>(
         if ctx.cancel.is_cancelled() {
             return false;
         }
-        if wait_for_clocks && !late {
+        let delayed = wait_for_clocks && !late;
+        if delayed {
             *waited += second_look(ctx, first_seen, place).await;
             late = true;
         } else if looks > 0 {
@@ -3194,13 +3241,73 @@ async fn mark_nondeterministic<'a, T: Transport>(
         if replay(ctx, scenario, Side::Baseline, corr, kept, Some(&mut *steps)).await.is_none() {
             return false;
         }
-        // The candidate is asked again only while something would still be called a change.
-        if Open::of(steps).changes
+        // The candidate is asked again while something would still be called a change; and,
+        // once the clocks have moved on, where a time that lies within the run has not been
+        // seen to move on the baseline: whether the candidate holds its value too is what
+        // tells a recorded time from the time of the request.
+        if (Open::of(steps).changes || (delayed && readings_open(kept, steps)))
             && replay(ctx, scenario, Side::Candidate, corr, kept, Some(&mut *steps))
                 .await
                 .is_none()
         {
             return false;
+        }
+        if delayed {
+            settle_readings(kept, steps);
+        }
+    }
+}
+
+/// The difference of `step` that `reading` is about, while it is still reported as a time
+/// that lies within the run.
+fn reading_at(step: &StepResult, reading: &diff::InRunReading) -> Option<usize> {
+    step.differences
+        .iter()
+        .position(|d| d.location == Location::Body && d.path == reading.path && d.message.contains(diff::WITHIN_RUN))
+}
+
+/// Whether a time that lies within the run is still to be told apart: a reading of the clock
+/// made while answering, or a value the environment holds. Neither environment has been
+/// seen to give another value there.
+fn readings_open(kept: &[Kept], steps: &[StepResult]) -> bool {
+    kept.iter().any(|kept| {
+        let step = &steps[kept.step_index];
+        kept.readings
+            .iter()
+            .filter_map(|reading| reading_at(step, reading))
+            .any(|at| !step.differences[at].nondeterministic && !step.differences[at].candidate_varies)
+    })
+}
+
+/// After both environments were asked again with their clocks moved on: a time that lies
+/// within the run and that each environment gave again, unchanged, was not taken from a clock
+/// while answering. It is a value both hold (recorded in the few seconds before the run
+/// began, by a run that came just before this one, for instance), and it is compared as any
+/// stored value is: two equal ones are equal, and nothing is reported; two that differ are
+/// reported as two recorded times a moment apart, or as a change where they are not times
+/// the engine reads. Where either environment gave another value, the difference stays as it
+/// was reported.
+fn settle_readings(kept: &[Kept], steps: &mut [StepResult]) {
+    for kept in kept {
+        let step = &mut steps[kept.step_index];
+        for reading in &kept.readings {
+            let Some(at) = reading_at(step, reading) else { continue };
+            if step.differences[at].nondeterministic || step.differences[at].candidate_varies {
+                continue;
+            }
+            match &reading.if_stored {
+                Some(stored) => {
+                    let mut stored = stored.clone();
+                    stored.message.push_str(diff::SEEN_STORED);
+                    step.differences[at] = stored;
+                }
+                None => {
+                    step.differences.remove(at);
+                }
+            }
+        }
+        if step.differences.is_empty() && step.outcome == Outcome::Changed {
+            step.outcome = Outcome::Unchanged;
         }
     }
 }
