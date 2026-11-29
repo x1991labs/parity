@@ -130,6 +130,8 @@ const STATE = {
 function amended(target) {
   const more = STATE[target.name];
   const made = Object.create(target);
+  // Its image by its key in IMAGES, so that `verify-targets.mjs --pull-missing` pulls it and removes it again.
+  made.image = target.name;
   made.traits = { writes: more.writes };
   if (more.stateReset) made.stateReset = more.stateReset;
   if (more.noStateReset) made.noStateReset = more.noStateReset;
