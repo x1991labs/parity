@@ -17,6 +17,7 @@ use crate::destination::Destination;
 use crate::keys::{b64, key_id, unb64};
 use crate::limits::Limits;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+pub use parity_engine::report::Disclosure;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -84,6 +85,13 @@ pub struct Job {
     /// Whether methods other than GET and HEAD may be sent (the three authorisations of
     /// MANAGED_EXECUTION.md §6 are the control plane's to check before it sets this).
     pub allow_mutations: bool,
+    /// How much of what the two environments returned the report in the result carries:
+    /// `full`, `differences` (what differed, with the differing values, and nothing else the
+    /// APIs returned) or `outline` (where things differed, without any returned value). The
+    /// engine's own reduction (`parity_engine::upload::disclose`) is applied in the run
+    /// process, before the report leaves it: what the job did not ask for is never sent to
+    /// the control plane. Required: a job that does not say is malformed.
+    pub share: Disclosure,
     pub plan: Plan,
     /// Base64 sealed box holding [`SealedCredentials`], or absent when the run needs none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,6 +588,7 @@ mod tests {
             }],
             limits: Limits::default_caps(),
             allow_mutations: false,
+            share: Disclosure::Differences,
             plan: Plan {
                 config: "version: 1\n".to_string(),
                 files: BTreeMap::new(),
@@ -594,6 +603,44 @@ mod tests {
 
     fn code(result: Result<Job, JobError>) -> JobErrorCode {
         result.unwrap_err().code
+    }
+
+    #[test]
+    fn a_job_must_say_how_much_of_the_responses_its_report_carries() {
+        let Fixture { control, verifier, .. } = fixture();
+        // Each level, as the control plane writes it.
+        for (index, (text, level)) in [
+            ("full", Disclosure::Full),
+            ("differences", Disclosure::Differences),
+            ("outline", Disclosure::Outline),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut value = serde_json::to_value(job(&format!("job_share_{index}"))).unwrap();
+            value["nonce"] = serde_json::json!(format!("nonce-share-{index}-0123456789"));
+            value["share"] = serde_json::json!(text);
+            let envelope = sign(JOB_CONTEXT, &serde_json::to_vec(&value).unwrap(), &control);
+            assert_eq!(verifier.admit(&envelope, NOW).unwrap().share, level, "{text}");
+        }
+        // A job that does not say, or says something else, is malformed: there is no default
+        // that could send more than was asked for.
+        let mut silent = serde_json::to_value(job("job_share_silent")).unwrap();
+        silent.as_object_mut().unwrap().remove("share");
+        let envelope = sign(JOB_CONTEXT, &serde_json::to_vec(&silent).unwrap(), &control);
+        assert_eq!(code(verifier.admit(&envelope, NOW)), JobErrorCode::Malformed);
+        for other in ["everything", "Full", "", "none"] {
+            let mut value = serde_json::to_value(job("job_share_other")).unwrap();
+            value["share"] = serde_json::json!(other);
+            let envelope = sign(JOB_CONTEXT, &serde_json::to_vec(&value).unwrap(), &control);
+            assert_eq!(code(verifier.admit(&envelope, NOW)), JobErrorCode::Malformed, "{other:?}");
+        }
+        // On the wire it sits after `allow_mutations`, in words.
+        let text = serde_json::to_string(&job("job_share_wire")).unwrap();
+        assert!(
+            text.contains("\"allow_mutations\":false,\"share\":\"differences\",\"plan\":"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -11,6 +11,11 @@
  *   run's maximum duration (which locks the workspace's account row), the
  *   concurrency limit, the daily ceilings, the sealed credentials, the row.
  *
+ * REPORTS. A run's report carries the differences by default, not the bodies
+ * they were found in (`share`, DEFAULT_SHARE). The executor reduces it before
+ * it leaves the run process; ingestion redacts it again and stores it
+ * encrypted, like an uploaded one.
+ *
  * CREDENTIALS. Plaintext exists in one place on this side: the memory of the
  * request that supplied it (the parsed request body), from the moment the
  * body is read until that request returns. It is sealed to the executor's
@@ -65,7 +70,7 @@ import { executorKeys } from './executor-config.ts';
 import { requireManaged } from './gate.ts';
 import { originUrl } from './hosts.ts';
 import { originFromInput, requireVerifiedDestination } from './verification.ts';
-import { b64, credentialsPlaintext, keyId, randomHex, seal, validCredentialName, type WireLimits, type WirePlan } from './wire.ts';
+import { SHARE_LEVELS, b64, credentialsPlaintext, keyId, randomHex, seal, validCredentialName, type WireLimits, type WirePlan, type WireShare } from './wire.ts';
 
 export type ManagedRunStatus = ManagedRunDto['status'];
 export const TERMINAL: readonly ManagedRunStatus[] = ['completed', 'cancelled', 'limit_exceeded', 'refused', 'failed'];
@@ -82,6 +87,8 @@ export interface ManagedRunRow {
   plan: WirePlan;
   limits: WireLimits;
   allow_mutations: boolean;
+  /** How much of what the APIs returned the run's report carries (wire.ts::WireShare). */
+  share: WireShare;
   sealed_credentials: string | null;
   credential_names: string[];
   sealing_key_id: string | null;
@@ -136,6 +143,7 @@ export function runDto(row: ManagedRunRow): ManagedRunDto {
     baseline: row.baseline_origin,
     candidate: row.candidate_origin,
     credential_names: row.credential_names,
+    share: row.share,
     max_duration_ms: row.max_duration_ms,
     cancel_requested_at: isoOrNull(row.cancel_requested_at),
     progress: row.progress_at !== null && row.progress_total !== null ? { completed: row.progress_completed ?? 0, total: row.progress_total, at: iso(row.progress_at) } : null,
@@ -277,9 +285,27 @@ const createSchema = z.object({
   credentials: z.record(z.string(), z.string()).default({}),
   /** Hard stop, in seconds. Default and upper bound: the plan's longest run. Also the size of the reservation. */
   max_duration_s: z.number().int().min(1).max(86_400).optional(),
+  /**
+   * How much of what the two environments returned the stored report carries.
+   * Default `differences`: what differed, with the differing values, and no
+   * other response content. `outline` is stricter (no returned value at all).
+   * `full` (whole requests and responses, as the engine redacted them) only
+   * when the run asks for it by name: it is never a default.
+   */
+  share: z.enum(SHARE_LEVELS as [WireShare, ...WireShare[]]).optional(),
 });
 
 const byteLength = (text: string): number => new TextEncoder().encode(text).length;
+
+/**
+ * What a managed run's report carries unless the run asks otherwise: the
+ * differences, with the differing values, and nothing else the APIs returned
+ * (MANAGED_EXECUTION.md §9 and §14, rows 6 and 17; the same default as an
+ * upload from the command line). The level travels in the signed job and the
+ * executor applies it in the run process, with the engine's own reduction, so
+ * what was not asked for never reaches this application.
+ */
+export const DEFAULT_SHARE: WireShare = 'differences';
 
 /**
  * What a plan's configuration says about the credential preflight, read from
@@ -413,14 +439,14 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
     const inserted = (await maybeOne<ManagedRunRow>(
       `INSERT INTO parity.managed_runs (id, org_id, project_id, status, baseline_destination_id, candidate_destination_id, baseline_origin, candidate_origin, plan, limits,
                                         allow_mutations, sealed_credentials, credential_names, sealing_key_id, executor_id, nonce, reservation_id, max_duration_ms,
-                                        queue_expires_at, created_by, created_at, updated_at)
-       VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8::jsonb, $9::jsonb, false, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19, $19)
+                                        queue_expires_at, created_by, created_at, updated_at, share)
+       VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8::jsonb, $9::jsonb, false, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19, $19, $20)
        RETURNING *`,
       [
         runId, org.id, project.id, baselineRow.id, candidateRow.id, originUrl(baseline), originUrl(candidate),
         jsonb({ config: input.plan.config, files: input.plan.files }), jsonb(jobLimits(maxDurationMs)),
         sealed, jsonb(credentialNames), keyId(keys.sealingPublicKey), keys.executorId, nonce, reserved.reservation.id, maxDurationMs,
-        now + config.managed.queueTtlSeconds * 1000, auth.user.id, now,
+        now + config.managed.queueTtlSeconds * 1000, auth.user.id, now, input.share ?? DEFAULT_SHARE,
       ],
     ))!;
     await recordAudit({
@@ -431,7 +457,7 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
       targetType: 'managed_run',
       targetId: runId,
       // Names of credentials only. Never a value, never the plan.
-      metadata: { baseline: originUrl(baseline), candidate: originUrl(candidate), max_duration_s: reserved.maxUnits, reserved_micro_usd: reserved.heldMicroUsd, credential_names: credentialNames, plan_bytes: planBytes },
+      metadata: { baseline: originUrl(baseline), candidate: originUrl(candidate), max_duration_s: reserved.maxUnits, reserved_micro_usd: reserved.heldMicroUsd, credential_names: credentialNames, plan_bytes: planBytes, share: input.share ?? DEFAULT_SHARE },
       ip,
       at: now,
     });

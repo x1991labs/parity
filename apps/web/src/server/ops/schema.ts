@@ -13,5 +13,5 @@ export const EXPECTED_MIGRATIONS = [
   '20261128200000_x1991_usage_ledger',
   '20261128210000_parity_managed_execution',
   '20261129000000_parity_managed_probes',
-  '20261129010000_parity_managed_credential_check',
+  '20261129010000_parity_managed_run_report',
 ] as const;

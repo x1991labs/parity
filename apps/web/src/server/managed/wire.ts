@@ -274,9 +274,20 @@ export interface WireJob {
   destinations: WireDestination[];
   limits: WireLimits;
   allow_mutations: boolean;
+  /** `job.rs::Job.share`: how much of what the two environments returned the report carries. Required. */
+  share: WireShare;
   plan: WirePlan;
   sealed_credentials?: string;
 }
+
+/**
+ * The engine's disclosure levels (`parity_engine::report::Disclosure`), which
+ * the executor applies in the run process before the report leaves it:
+ * `full`, `differences` (what differed, with the differing values, and nothing
+ * else the APIs returned), `outline` (where things differed, no returned value).
+ */
+export type WireShare = 'full' | 'differences' | 'outline';
+export const SHARE_LEVELS: readonly WireShare[] = ['full', 'differences', 'outline'];
 
 const sortedRecord = (record: Record<string, string>): Record<string, string> =>
   Object.fromEntries(Object.keys(record).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((key) => [key, record[key]!]));
@@ -315,6 +326,7 @@ export function jobPayload(job: WireJob): Uint8Array {
       request_timeout_ms: job.limits.request_timeout_ms,
     },
     allow_mutations: job.allow_mutations,
+    share: job.share,
     plan: { config: job.plan.config, files: sortedRecord(job.plan.files) },
     ...(job.sealed_credentials ? { sealed_credentials: job.sealed_credentials } : {}),
   };

@@ -75,6 +75,7 @@ fn job() -> Job {
             request_timeout_ms: 30_000,
         },
         allow_mutations: false,
+        share: parity_executor::job::Disclosure::Differences,
         plan: Plan {
             config: "version: 1\n# \"quoted\" \\ back\tslash <html> \u{1f600}\n".to_string(),
             files,

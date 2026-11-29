@@ -488,6 +488,10 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
     const stored = await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie });
     expect(stored.status).toBe(200);
     expect(stored.body.run).toMatchObject({ verdict: 'fail', summary: { total: 3, changed: 1, unchanged: 2, errors: 0 } });
+    // Nothing was said about how much to return, so the real executor returned the differences and kept the
+    // bodies back: the stored copy says which copy it is, and the difference it shows carries its two values.
+    expect(admitted.body.run.share).toBe('differences');
+    expect(stored.body.run.coverage).toMatchObject({ shared: 'differences' });
     expect(await query('SELECT project_id, token_id FROM parity.runs WHERE id = $1', [row.run_id])).toEqual([{ project_id: w.project.id, token_id: null }]);
 
     // The ledger: settled from the executor's runner time, rounded up to whole seconds; the hold is released.
@@ -611,11 +615,13 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the 
     // Now the run.
     const admitted = await call('POST', runs(w), {
       cookie: w.admin.cookie,
-      body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders', '/health'], true, PREVIEW_HOST), credentials: { BASELINE_TOKEN: BASE_TOKEN, CANDIDATE_TOKEN: CAND_TOKEN }, max_duration_s: 60 },
+      body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders', '/health'], true, PREVIEW_HOST), credentials: { BASELINE_TOKEN: BASE_TOKEN, CANDIDATE_TOKEN: CAND_TOKEN }, max_duration_s: 60, share: 'outline' },
     });
     expect(admitted.status).toBe(201);
     const row = await finished(admitted.body.run.id);
-    expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored' });
+    expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored', share: 'outline' });
+    // This run asked for the outline: the real executor returned where things differed and no returned value.
+    expect((await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie })).body.run.coverage).toMatchObject({ shared: 'outline' });
     // After the one probe request to each: the preflight's reads and the scenarios', for the plan's two paths
     // and nothing else, each with its own environment's credential or (a read of the preflight's) none.
     const ofRun = { base: w.base.hits.slice(1), cand: w.cand.hits.slice(1) };
@@ -893,6 +899,7 @@ describe.skipIf(!existsSync(VECTORS_BIN))('the crate\'s own verifier accepts wha
         destinations: [{ scheme: 'https', host: 'api.acme-shop.com', port: 443, verified_until: now + 3600, method: 'dns' }],
         limits: { max_duration_ms: 60_000, max_requests: 100, max_response_bytes: 1024, max_total_response_bytes: 4096, max_scenarios: 10, concurrency: 1, requests_per_second: 5, request_timeout_ms: 1000 },
         allow_mutations: false,
+        share: 'outline',
         plan: { config: 'version: 1\n# "é" \\ ☃\n', files: { 'b.yaml': 'b', 'a/x.yaml': 'a' } },
         sealed_credentials: sealed,
       }),

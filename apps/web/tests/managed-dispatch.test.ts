@@ -517,7 +517,7 @@ describe('hand-out', () => {
     expect(Object.keys(envelope).sort()).toEqual(['key_id', 'payload', 'signature']);
     const job = openJob(KEYS, envelope);
     const row = await runRow(run.id);
-    expect(job).toMatchObject({ version: 1, job_id: run.id, tenant_id: s.admin.orgId, executor_id: EXECUTOR_ID, nonce: row.nonce, allow_mutations: false, plan: PLAN });
+    expect(job).toMatchObject({ version: 1, job_id: run.id, tenant_id: s.admin.orgId, executor_id: EXECUTOR_ID, nonce: row.nonce, allow_mutations: false, share: 'differences', plan: PLAN });
     expect(job.issued_at).toBeGreaterThanOrEqual(before);
     expect(job.expires_at - job.issued_at).toBe(60);
     expect(job.limits).toEqual({ max_duration_ms: 120_000, max_requests: 10_000, max_response_bytes: 1_048_576, max_total_response_bytes: 536_870_912, max_scenarios: 1_000, concurrency: 8, requests_per_second: 20, request_timeout_ms: 30_000 });
@@ -662,6 +662,40 @@ describe('hand-out', () => {
 });
 
 // ---- the kill switch -----------------------------------------------------------------------------------
+
+describe('how much of the responses a managed report carries', () => {
+  test('differences by default; outline or full only when the run asks by name; the level is in the signed job, and nothing else is accepted', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
+    // Nothing said: the differences, and not the bodies they were found in.
+    const quiet = await dispatched(s);
+    expect(quiet.run.share).toBe('differences');
+    expect(quiet.job.share).toBe('differences');
+    expect((await runRow(quiet.run.id)).share).toBe('differences');
+    // Asked for by name: each level is stored, returned and signed into the job as asked.
+    for (const share of ['outline', 'differences', 'full'] as const) {
+      const { run, job, envelope } = await dispatched(s, { share });
+      expect(run.share).toBe(share);
+      expect(job.share).toBe(share);
+      // In the signed bytes, where the crate's own serialiser puts it (the vector test pins the whole payload).
+      expect(fromUtf8(unb64(envelope.payload)!)).toContain(`"allow_mutations":false,"share":"${share}","plan":`);
+      expect((await getRun(s, run.id)).body.run.share).toBe(share);
+    }
+    // Anything else is refused before anything is reserved or stored.
+    const before = (await query('SELECT id FROM parity.managed_runs')).length;
+    for (const share of ['everything', 'Full', '', 'none', 'bodies', 1, true, null, ['full']]) {
+      const res = await admit(s, { share });
+      expect(res.status, JSON.stringify(share)).toBe(400);
+      expect(res.body.error.code).toBe('invalid_request');
+    }
+    expect((await query('SELECT id FROM parity.managed_runs')).length).toBe(before);
+    // The database refuses a level the application does not know, whoever writes it.
+    await expect(exec(`UPDATE parity.managed_runs SET share = 'everything' WHERE id = $1`, [quiet.run.id])).rejects.toThrow(/managed_runs_share_level/);
+    // The audit trail says what each run asked for.
+    const created = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.created' AND target_id = $1`, [quiet.run.id]);
+    expect(created[0]!.metadata.share).toBe('differences');
+  });
+});
 
 describe('the kill switch', () => {
   test('stops hand-out with the next poll and refuses new runs; what is in flight can still end and be settled', async () => {

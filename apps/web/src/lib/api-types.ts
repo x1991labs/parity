@@ -748,6 +748,12 @@ export interface ManagedRunDto {
   candidate: string;
   /** Names of the credentials supplied for the run. Values are never stored readable and never returned. */
   credential_names: string[];
+  /**
+   * How much of what the two environments returned the run's report carries:
+   * `differences` (the default: what differed, with the differing values),
+   * `outline` (where things differed, no returned value) or `full`.
+   */
+  share: 'full' | 'differences' | 'outline';
   max_duration_ms: number;
   cancel_requested_at: string | null;
   progress: { completed: number; total: number; at: string } | null;

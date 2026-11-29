@@ -4,9 +4,10 @@
 (`apps/web/src/server/managed/wire.ts`) to the executor crate, byte for byte. It is read by
 `apps/web/tests/managed-wire.test.ts`, which needs no Rust toolchain.
 
-It was written once, on 28 November 2026, by the program in `generator/`, which links
-`crates/parity-executor` **as it is** (a path dependency; nothing under `crates/` is changed) and
-uses the crate's own `sign`, `seal_credentials`, `request_signing_payload` and serde definitions.
+It is written by the program in `generator/`, which links `crates/parity-executor` **as it is**
+(a path dependency) and uses the crate's own `sign`, `seal_credentials`,
+`request_signing_payload` and serde definitions. First written on 28 November 2026; regenerated
+on 29 November 2026, when the crate gained the verification probe and when the job gained `share`.
 The generator is not a member of the repository's Cargo workspace.
 
 ```bash

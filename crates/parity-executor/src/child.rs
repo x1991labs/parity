@@ -363,6 +363,7 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         Ok(job) => job,
         Err(e) => return ChildResult::refused("job", e.message),
     };
+    let share = job.share;
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -493,7 +494,9 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         report: None,
     };
     match outcome {
-        Ok(report) => match serde_json::to_value(&report) {
+        // The report leaves this process reduced to what the job asked for: the engine's own
+        // reduction, the one an upload from the command line goes through.
+        Ok(report) => match serde_json::to_value(parity_engine::upload::disclose(&report, share)) {
             Ok(value) => result.report = Some(value),
             Err(e) => {
                 result.status = ChildStatus::Failed;
@@ -612,6 +615,7 @@ mod tests {
                 ..Limits::default_caps()
             },
             allow_mutations: false,
+            share: crate::job::Disclosure::Differences,
             plan: Plan {
                 config: config.to_string(),
                 files: files.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),

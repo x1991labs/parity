@@ -147,6 +147,9 @@ impl World {
                 .collect(),
             limits: limits(),
             allow_mutations: false,
+            // Whole reports, so that tests can look at what the engine saw. What the other
+            // levels leave out has its own test.
+            share: parity_executor::job::Disclosure::Full,
             plan: Plan {
                 config: config.to_string(),
                 files: Default::default(),

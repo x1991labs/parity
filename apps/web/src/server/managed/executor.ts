@@ -231,6 +231,9 @@ async function collectWork(keys: ExecutorKeys, poll: Poll, now: number): Promise
         destinations,
         limits: run.limits,
         allow_mutations: false,
+        // What the run asked for at admission (differences unless it said otherwise). The executor
+        // reduces the report to it before the report leaves the run process.
+        share: run.share,
         plan: run.plan,
         ...(run.sealed_credentials ? { sealed_credentials: run.sealed_credentials } : {}),
       });

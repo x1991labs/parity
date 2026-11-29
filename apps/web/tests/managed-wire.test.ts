@@ -92,6 +92,9 @@ describe('a job', () => {
   test('serialises to the same bytes as the crate, non-ASCII and escapes included', () => {
     const job = V.job.value as WireJob;
     expect(fromUtf8(jobPayload(job))).toBe(V.job.payload_utf8);
+    // How much of the responses the report carries is part of the signed job, after `allow_mutations`.
+    expect(job.share).toBe('differences');
+    expect(V.job.payload_utf8).toContain('"allow_mutations":false,"share":"differences","plan":{');
     // Key order of the input does not matter: the output order is the crate's.
     const shuffled = Object.fromEntries(Object.entries(job).reverse()) as unknown as WireJob;
     shuffled.plan = { files: Object.fromEntries(Object.entries(job.plan.files).reverse()), config: job.plan.config };

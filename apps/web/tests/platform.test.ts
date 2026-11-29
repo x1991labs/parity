@@ -114,16 +114,16 @@ describe('analytics', () => {
 describe('migrations', () => {
   test('files are ordered, timestamped and self-recording in their own schema ledger', async () => {
     const files = listMigrationFiles();
-    expect(files).toEqual(['20261128170000_x1991_platform.sql', '20261128170100_parity_product.sql', '20261128180000_parity_usage_quotas.sql', '20261128190000_parity_run_coverage.sql', '20261128200000_x1991_usage_ledger.sql', '20261128210000_parity_managed_execution.sql', '20261129000000_parity_managed_probes.sql', '20261129010000_parity_managed_credential_check.sql']);
+    expect(files).toEqual(['20261128170000_x1991_platform.sql', '20261128170100_parity_product.sql', '20261128180000_parity_usage_quotas.sql', '20261128190000_parity_run_coverage.sql', '20261128200000_x1991_usage_ledger.sql', '20261128210000_parity_managed_execution.sql', '20261129000000_parity_managed_probes.sql', '20261129010000_parity_managed_run_report.sql']);
     expect(await query('SELECT name FROM x1991.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170000_x1991_platform' }, { name: '20261128200000_x1991_usage_ledger' }]);
-    expect(await query('SELECT name FROM parity.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170100_parity_product' }, { name: '20261128180000_parity_usage_quotas' }, { name: '20261128190000_parity_run_coverage' }, { name: '20261128210000_parity_managed_execution' }, { name: '20261129000000_parity_managed_probes' }, { name: '20261129010000_parity_managed_credential_check' }]);
+    expect(await query('SELECT name FROM parity.schema_migrations ORDER BY name')).toEqual([{ name: '20261128170100_parity_product' }, { name: '20261128180000_parity_usage_quotas' }, { name: '20261128190000_parity_run_coverage' }, { name: '20261128210000_parity_managed_execution' }, { name: '20261129000000_parity_managed_probes' }, { name: '20261129010000_parity_managed_run_report' }]);
     expect([...(await appliedMigrations(await getDb()))].sort()).toEqual(files.map((f) => f.replace('.sql', '')));
   });
 
   test('the runner is idempotent, and every file can be re-run by any tool without the runner', async () => {
     const db = await getDb();
     const again = await applyMigrations(db);
-    expect(again).toEqual({ applied: [], skipped: ['20261128170000_x1991_platform', '20261128170100_parity_product', '20261128180000_parity_usage_quotas', '20261128190000_parity_run_coverage', '20261128200000_x1991_usage_ledger', '20261128210000_parity_managed_execution', '20261129000000_parity_managed_probes', '20261129010000_parity_managed_credential_check'] });
+    expect(again).toEqual({ applied: [], skipped: ['20261128170000_x1991_platform', '20261128170100_parity_product', '20261128180000_parity_usage_quotas', '20261128190000_parity_run_coverage', '20261128200000_x1991_usage_ledger', '20261128210000_parity_managed_execution', '20261129000000_parity_managed_probes', '20261129010000_parity_managed_run_report'] });
     const { admin } = await workspace('team');
     const { readFileSync } = await import('node:fs');
     for (const file of listMigrationFiles()) {

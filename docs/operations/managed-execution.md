@@ -113,6 +113,16 @@ configure.
 The number of requests the check makes, their order, whether one goes without credentials and the
 wording of the engine's message are the engine's and have changed; nothing above depends on them.
 
+## Reports: how much of the responses is stored
+
+A managed run's report carries **the differences, with the differing values, and not the bodies
+they were found in**, unless the run asked otherwise (`share` in the request: `differences`,
+`outline` for no returned value at all, or `full`). The level is in the signed job and the
+executor reduces the report before it leaves the run process, so what was not asked for never
+reaches this application. `parity.managed_runs.share` says what each run asked for; the stored
+run says which copy it holds (`coverage.shared`). A customer who expected to see whole responses
+in a managed run's report asked for the default: they start the run again with `share: "full"`.
+
 ## Keys
 
 Three key pairs, none of them shared secrets. Generate them with the executor binary; nothing has
@@ -237,4 +247,5 @@ No alert is configured anywhere; this is the specification, in the form of
 | Shared-platform names: exact origin, 8 hours, never renewed automatically; expiry at admission, at hand-out and during a run | `tests/managed-probes.test.ts`, "a host name on a shared platform"; `tests/managed-dispatch.test.ts`; with the real binary, `tests/managed-e2e.test.ts`, "an eight-hour authorisation that runs out during a run…" | The Public Suffix List is the snapshot bundled with `tldts`, never refreshed. Two real clocks |
 | The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (13 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (4 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run once against it (in a throwaway merge, 29 November 2026) and do not depend on its request count, order or wording |
 | A production build of the executor ignores the test hooks, plain http included | `cargo test -p parity-executor --test executor -- --ignored a_production_build` with `PARITY_EXECUTOR_PROD_BIN` (run 29 November 2026: 1 passed) | On Linux; on the deployment's own binary |
+| A report carries what the job asked for: differences by default, outline or full when asked | `tests/managed-dispatch.test.ts`, "how much of the responses a managed report carries"; in the crate, `executor::the_report_carries_what_the_job_asked_for_and_no_more_of_what_the_apis_returned`; with the real binary, `tests/managed-e2e.test.ts` (default and `outline`) | Reports of real APIs; `full` with the real binary |
 | The three managed migrations apply and reverse | `tests/operations.test.ts`, on PGlite; the suite itself on PostgreSQL 17 | Applied to no remote database |

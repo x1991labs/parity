@@ -912,7 +912,7 @@ of §12 pass.**
 | 14 | **The verification GET is not protected against DNS rebinding** (§5.1) | **Decided (owner, 28 November 2026):** "Move destination verification into the hardened executor. Do not accept DNS rebinding exposure in the control plane, even for a single unauthenticated GET." And **(owner, 29 November 2026):** "Approve implementing the executor-side verification probe now." Implemented on both sides: the control plane's probe is deleted and the check is a signed job the executor carries out through its egress guard (`infra/executor/ARCHITECTURE.md` §9). Tested locally, the two together with the real binary; **not against a real host or real DNS** |
 | 15 | **A job is handed out once** (§16). A hand-out whose response is lost fails the run as ours when the lease ends (up to maximum duration + 6.5 minutes later). Handing out again needs an acknowledgement the protocol does not have | **Implemented; to confirm** |
 | 16 | **Who pays, case by case** (§16.3): the table there. In particular: a cancellation by the operator's kill switch is ours; a run refused because its credentials would not open is ours; a run refused because of its plan or an unverified host is the customer's and costs nothing | **Decided in part (owner, 29 November 2026):** "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." "Customer-caused configuration failures should terminate promptly, with clear diagnostics and accurate usage accounting." The rows of §16.3 that those words name are decided. **To confirm**, because they are not named there: that a cancellation the customer asked for is billed for the time used; that a run refused before anything was sent costs nothing even when the cause is the customer's plan; that a job whose sealed credentials would not open is ours |
-| 17 | **Reports are stored whole.** §9 and decision 6 say a managed run stores differences and metadata by default. The executor returns the full report and reducing it is the engine's job, which the job format has no field for | **Not implemented: needs an executor change** (a `share` field in the job). Until then a managed report is stored as the executor sends it: redacted by the engine, redacted again on ingestion, encrypted at rest |
+| 17 | **How much of the responses a managed report carries.** §9 and decision 6 say a managed run stores differences and metadata by default. Until 29 November 2026 the executor returned the whole report, because the job had no field to say otherwise | **Implemented (29 November 2026), following decision 6.** The job carries `share`; the executor reduces the report with the engine's own reduction before it leaves the run process; the control plane signs `differences` unless the run asks for `outline` or `full` by name (`share` in the request). The report is still redacted by the engine, redacted again on ingestion and encrypted at rest. **To confirm:** that asking for `full` in the run's request is the "workspace opts in" of decision 6 (any member who can start a run can ask; an upload from the command line works the same way), or whether `full` should need an administrator or a workspace setting |
 | 18 | **A managed run's report counts against the workspace's upload quotas** (runs per day, storage), because it goes through the same ingestion path. A report refused there does not undo the run or its bill; the run says why it has no report | **Implemented; to confirm** |
 | 19 | **Plain `http` destinations** | **Decided (owner, 28 November 2026):** "can remain unsupported in managed execution initially". Implemented: refused everywhere with `plaintext_unsupported`; the `allow_plaintext` opt-in and the DNS-only path for http are removed |
 | 20 | **Token binding** | **Decided (owner, 28 November 2026):** "Bind verification tokens to the requesting organization, exact origin and expiry. Never extend authorization to sibling deployments or parent domains." Implemented: the token is an HMAC over organisation, origin, challenge and expiry, checked before a check starts and before a verification is written (§5.1) |
@@ -962,7 +962,8 @@ Local only, behind the managed execution gate and the `managed_execution` entitl
 `verification.ts`, `probes.ts`, `probe-dispatch.ts`, `runs.ts`, `executor.ts`, `wire.ts`), adapter
 `adapters/dns` (the HTTP probe adapter is deleted), migrations
 `20261128210000_parity_managed_execution`, `20261129000000_parity_managed_probes` and
-`20261129010000_parity_managed_credential_check` (applied to no remote database). Operating it:
+`20261129010000_parity_managed_run_report` (two columns on a run: `share` and `credential_check`;
+applied to no remote database). Operating it:
 `docs/operations/managed-execution.md`.
 The executor's side of the same protocol: `infra/executor/ARCHITECTURE.md`.
 
@@ -977,7 +978,7 @@ Every one answers `503 managed_execution_disabled` while the gate is shut.
 | `POST /api/orgs/:org/managed/destinations/:id/check` | Admin | Check: first verification or re-check. DNS method: `200` with what was found. HTTP method: `202`, `check.outcome: "pending"`; the executor makes the request and the destination changes when its signed result arrives. `503 verification_probe_unavailable` when no executor that carries out probes is connected |
 | `DELETE /api/orgs/:org/managed/destinations/:id` | Admin | Revoke |
 | `GET /api/orgs/:org/managed/runs` | Any member | Runs, newest first |
-| `POST /api/orgs/:org/managed/runs` | Member | Admit a run: `{ project, baseline, candidate, plan: { config, files }, credentials?, max_duration_s? }`. `400 preflight_required` when the plan's `execution.preflight` is anything but `true` |
+| `POST /api/orgs/:org/managed/runs` | Member | Admit a run: `{ project, baseline, candidate, plan: { config, files }, credentials?, max_duration_s?, share? }`. `share` is `differences` (the default), `outline` or `full`: how much of the responses the stored report carries. `400 preflight_required` when the plan's `execution.preflight` is anything but `true` |
 | `GET /api/orgs/:org/managed/runs/:id` | Any member | State, how it ended, what its credential check established (`credential_check`), what it reserved and cost |
 | `POST /api/orgs/:org/managed/runs/:id/cancel` | Member | Cancel |
 | `POST /api/v1/executor/poll`, `/progress`, `/results` | The executor's signature | The executor's protocol. A poll response carries `probes` only for an executor whose poll names the `probe` capability |
@@ -1070,7 +1071,8 @@ preflight. No per-request fee, no per-run fee, no fee for verifying a destinatio
 8. **§8's "requests per second per host" across workspaces** is not built; the executor paces per
    run. **§8's "per-target-host limits across all workspaces"** exists for verification only.
 9. **§9: "by default a managed run stores differences and metadata, not full bodies."** Not so
-   yet (decision 17).
+   until 29 November 2026; so now (decision 17): the level travels in the signed job as `share`
+   and the executor applies it.
 10. **§5.1 of revision 2 let the control plane fetch the well-known URL** and called the exposure
     a residual risk. The owner ruled it out; the probe is deleted (decision 14, §5.7).
 11. **§5.1 of revision 2 refused the HTTP token on shared platforms and allowed plain http with an

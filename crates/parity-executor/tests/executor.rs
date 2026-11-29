@@ -115,6 +115,85 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
 }
 
 #[tokio::test]
+async fn the_report_carries_what_the_job_asked_for_and_no_more_of_what_the_apis_returned() {
+    use parity_executor::job::Disclosure;
+    let world = World::new();
+    let (baseline, candidate) = pair(Duration::ZERO).await;
+    let supervisor = world.supervisor(&resolve_all());
+    let plan = config(
+        (A_BASE, baseline.port()),
+        (A_CAND, candidate.port()),
+        &["/orders", "/health"],
+        false,
+    );
+    let mut verdicts = Vec::new();
+    for (name, share) in [
+        ("full", Disclosure::Full),
+        ("differences", Disclosure::Differences),
+        ("outline", Disclosure::Outline),
+    ] {
+        let mut job = world.job(
+            &format!("job_share_{name}"),
+            "ws_acme",
+            [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+            &plan,
+            &[],
+        );
+        job.share = share;
+        let result = run(&supervisor, &world.sign(&job)).await;
+        assert_eq!(result.status, RunStatus::Completed, "{name}: {:?}", result.detail);
+        let report = result.report.expect("a report");
+        // The report says which copy it is.
+        assert_eq!(report["run"]["shared"], name);
+        verdicts.push(outcomes(&report));
+
+        // `/orders` differs in one member: 42 on the baseline, 41 on the candidate.
+        let changed = &report["scenarios"][0]["steps"][0];
+        let difference = &changed["differences"][0];
+        assert_eq!(difference["path"], "$.total", "{name}: {difference}");
+        let bodies = [&changed["baseline"]["response"]["body"], &changed["candidate"]["response"]["body"]];
+        let values = (&difference["baseline"], &difference["candidate"]);
+        let withheld = &changed["baseline"]["response"]["withheld"];
+        match share {
+            Disclosure::Full => {
+                // The whole exchange, as the engine redacted it.
+                assert_eq!(*bodies[0], serde_json::json!({"total": 42}));
+                assert_eq!(*bodies[1], serde_json::json!({"total": 41}));
+                assert_eq!(values, (&serde_json::json!(42), &serde_json::json!(41)));
+                assert_ne!(*withheld, true);
+            }
+            Disclosure::Differences => {
+                // What differed, with the differing values; not the bodies they were found in.
+                assert!(bodies.iter().all(|body| body.is_null()), "{name}: {changed}");
+                assert_eq!(*withheld, true, "the report says a body was kept back");
+                assert_eq!(values, (&serde_json::json!(42), &serde_json::json!(41)));
+            }
+            Disclosure::Outline => {
+                // Where it differed, and no value either environment returned.
+                assert!(bodies.iter().all(|body| body.is_null()), "{name}: {changed}");
+                assert_eq!(*withheld, true);
+                let hidden = serde_json::json!(parity_engine::redact::REDACTED);
+                assert_eq!(values, (&hidden, &hidden));
+                // (Compared member by member: the step also holds a port and timings, which
+                // can contain any two digits by chance.)
+                assert!(difference["delta"].is_null(), "{name}: {difference}");
+                assert_eq!(difference["redacted"], true);
+            }
+        }
+    }
+    // The verdicts do not depend on how much is returned.
+    assert_eq!(verdicts[0], verdicts[1]);
+    assert_eq!(verdicts[0], verdicts[2]);
+    assert_eq!(
+        verdicts[0],
+        vec![
+            ("request-0".to_string(), "changed".to_string()),
+            ("request-1".to_string(), "unchanged".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_executor_reaches_the_same_verdicts_as_the_engine_run_directly() {
     // The CLI's path: the engine with its plain transport, pointed straight at the servers.
     let world = World::new();
