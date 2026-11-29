@@ -1072,13 +1072,18 @@ export function rulesBroken(six) {
 }
 
 /**
- * Replaces the lost applications, one at a time, each by the first unused reserve that keeps
- * every rule. `lost` is a list of names, or of `name=reserve` to name the reserve. Returns the
- * six to run and a record of what was replaced, what was passed over and why.
+ * Replaces the lost applications, one at a time and in the order given, each by the unused
+ * reserve that leaves the fewest selection rules broken; among those, the earliest in the
+ * reserve list. While some reserve keeps every rule this is the rule of SELECTION.md: the
+ * first reserve that keeps them all, the ones before it passed over. When none does, the
+ * round runs six applications all the same and the broken rule is recorded: it is a deviation
+ * to report (eval-acceptance-2.mjs prints it and writes it into the results), not something
+ * to hide, and never a reason to break a second rule that another reserve would have kept.
  *
- * When no reserve keeps every rule the first unused one is taken all the same, and the rules
- * it breaks are recorded: a rule the round can no longer keep is a fact for the report, not a
- * reason to run five applications.
+ * `lost` is a list of names, or of `name=reserve` where the operator names the reserve.
+ * Returns the six to run and, for each replacement: what was lost, what replaced it, the
+ * reserves passed over and why, the rules broken afterwards, and which of those no unused
+ * reserve could have kept.
  */
 export function substitute(lost) {
   let six = [...SELECTED];
@@ -1091,23 +1096,32 @@ export function substitute(lost) {
     const withThis = (reserve) => six.map((target, i) => (i === at ? reserve : target));
     const free = RESERVES.filter((reserve) => !used.has(reserve.name));
     if (free.length === 0) throw new Error(`--reserve ${entry}: the reserve list is used up`);
-    let chosen = null;
-    const passedOver = [];
+    const breaks = new Map(free.map((reserve) => [reserve.name, rulesBroken(withThis(reserve))]));
+    const fewest = Math.min(...free.map((reserve) => breaks.get(reserve.name).length));
+    // Broken whichever reserve is taken: nothing on the list can keep these.
+    const unavoidable = breaks.get(free[0].name).filter((rule) => free.every((reserve) => breaks.get(reserve.name).includes(rule)));
+    let chosen;
+    let passedOver;
     if (wanted) {
       chosen = free.find((reserve) => reserve.name === wanted);
       if (!chosen) throw new Error(`--reserve ${entry}: ${wanted} is not an unused reserve (${free.map((t) => t.name).join(', ')})`);
-      for (const reserve of free.filter((r) => r.reserve < chosen.reserve)) passedOver.push({ name: reserve.name, because: 'the operator named a later reserve' });
+      passedOver = free.filter((reserve) => reserve.reserve < chosen.reserve).map((reserve) => ({ name: reserve.name, because: 'the operator named a later reserve' }));
     } else {
-      for (const reserve of free) {
-        const broken = rulesBroken(withThis(reserve));
-        if (broken.length === 0) { chosen = reserve; break; }
-        passedOver.push({ name: reserve.name, because: `it would break: ${broken.join('; ')}` });
-      }
-      if (!chosen) { chosen = free[0]; passedOver.length = 0; }
+      chosen = free.find((reserve) => breaks.get(reserve.name).length === fewest);
+      const kept = breaks.get(chosen.name);
+      passedOver = free.filter((reserve) => reserve.reserve < chosen.reserve).map((reserve) => ({ name: reserve.name, because: `it would also break: ${breaks.get(reserve.name).filter((rule) => !kept.includes(rule)).join('; ')}` }));
     }
     six = withThis(chosen);
     used.add(chosen.name);
-    record.push({ lost: name, replaced_by: chosen.name, reserve_number: chosen.reserve, passed_over: passedOver, rules_broken_after: rulesBroken(six) });
+    record.push({
+      lost: name,
+      replaced_by: chosen.name,
+      reserve_number: chosen.reserve,
+      ...(wanted ? { named_by_the_operator: true } : {}),
+      passed_over: passedOver,
+      rules_broken_after: rulesBroken(six),
+      rules_no_reserve_could_keep: unavoidable,
+    });
   }
   return { six, record };
 }
