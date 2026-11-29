@@ -52,7 +52,7 @@ struct Cli {
     #[arg(long, global = true)]
     no_color: bool,
 
-    /// Only print the result
+    /// Print only the outcome line of a comparison. Errors are still printed
     #[arg(short, long, global = true)]
     quiet: bool,
 }
@@ -314,6 +314,15 @@ fn main() -> ExitCode {
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             );
             let _ = error.print();
+            // The commands that decide rules live under `parity rules`.
+            if error.kind() == clap::error::ErrorKind::InvalidSubcommand {
+                let word = std::env::args().skip(1).find(|word| !word.starts_with('-')).unwrap_or_default();
+                if ["accept", "reject", "remove"].contains(&word.as_str()) {
+                    eprintln!("\n  tip: rules are decided under `parity rules`: parity rules {word} <ID>");
+                } else if ["review", "show"].contains(&word.as_str()) {
+                    eprintln!("\n  tip: rules are reviewed under `parity rules`: parity rules {word}");
+                }
+            }
             return ExitCode::from(if informational { 0 } else { exit::CONFIG as u8 });
         }
     };
@@ -438,6 +447,30 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
     }
     config.validate()?;
     Ok(Project { config, unset })
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A path as it can be typed after a command.
+fn typed(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-/+:@%,=".contains(c));
+    if plain {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// Whether the file holds the report of a run that compared something: what a plan of what
+/// would be sent, or a run that selected nothing, must not take the place of.
+fn holds_a_run(path: &Path) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Report::from_json(&text).is_ok_and(|earlier| !earlier.run.dry_run && !earlier.scenarios.is_empty()),
+        Err(_) => false,
+    }
 }
 
 fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
@@ -602,7 +635,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
     for warning in &loaded.warnings {
-        style.warn(warning);
+        style.caution(warning);
     }
     let scenarios: &[Scenario] = &loaded.scenarios;
 
@@ -623,7 +656,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         ),
     );
     if env.baseline.url.trim_end_matches('/') == env.candidate.url.trim_end_matches('/') && !args.dry_run {
-        style.warn("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
+        style.caution("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
     }
 
     let transport = match HttpTransport::new(HttpOptions {
@@ -703,6 +736,10 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
 
     // Artefacts.
     let output = args.output.clone().unwrap_or_else(|| config.resolve_path(&config.report.output));
+    // The report of a run is what `parity rules` and `parity report` read. A plan of what
+    // would be sent, or a run that selected nothing, does not take its place unless told
+    // where to write with --output.
+    let kept = args.output.is_none() && (report.run.dry_run || report.scenarios.is_empty()) && holds_a_run(&output);
     let json = serde_json::to_string_pretty(&report).unwrap_or_default();
     let mut written = Vec::new();
     let mut failed = false;
@@ -713,7 +750,9 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             failed = true;
         }
     };
-    save(&output, &json, "report ");
+    if !kept {
+        save(&output, &json, "report ");
+    }
     if let Some(path) = &args.html {
         save(path, &render::html(&report), "html   ");
     }
@@ -748,7 +787,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             s.inconclusive,
             s.skipped,
             report.run.id,
-            output.display()
+            if kept { String::new() } else { output.display().to_string() }
         );
         let result = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| {
             use std::io::Write;
@@ -764,8 +803,25 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         for line in &written {
             style.line(&format!("  {}", style.dim(line)));
         }
-        if args.html.is_none() && !args.ci && !args.dry_run {
-            style.line(&format!("  {}", style.dim("view     parity report --open")));
+        if kept {
+            style.line(&format!(
+                "  {}",
+                style.dim(&format!(
+                    "report   not written: {} holds the report of the last run and was left as it is (--output FILE writes this one)",
+                    output.display().to_string().trim_start_matches("./")
+                ))
+            ));
+        }
+        // What is named here reads the report that was just written, wherever that is.
+        let named = args.output.as_deref().map(|path| format!(" {}", typed(path))).unwrap_or_default();
+        if args.html.is_none() && !args.ci && !args.dry_run && !kept {
+            style.line(&format!("  {}", style.dim(&format!("view     parity report{named} --open"))));
+        }
+        if let Some(path) = args.output.as_deref().filter(|_| !report.suggestions.is_empty()) {
+            style.line(&format!(
+                "  {}",
+                style.dim(&format!("rules    parity rules --report {}", typed(path)))
+            ));
         }
         style.line("");
     }
@@ -865,8 +921,8 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
         .collect();
     if mutating > 0 && !blocked.is_empty() {
         warnings.push(format!(
-            "{mutating} scenario{} send mutating requests, which are not authorised for the {} environment; they will be skipped unless you set `allow_mutations: true` there",
-            if mutating == 1 { "" } else { "s" },
+            "{} mutating requests, which are not authorised for the {} environment; they will be skipped unless you set `allow_mutations: true` there",
+            count(mutating, "scenario sends", "scenarios send"),
             blocked.join(" and ")
         ));
     }
@@ -895,13 +951,13 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             style.green("✓"),
             kind,
             source.label,
-            style.dim(&format!("{} scenarios", source.scenarios))
+            style.dim(&count(source.scenarios, "scenario", "scenarios"))
         ));
     }
     style.line("");
     style.line(&format!(
-        "  {} scenarios selected ({} mutating) · seed {} · {}",
-        loaded.scenarios.len(),
+        "  {} selected ({} mutating) · seed {} · {}",
+        count(loaded.scenarios.len(), "scenario", "scenarios"),
         mutating,
         config.generation.seed,
         style.dim(&runner::config_fingerprint(&config).chars().take(19).collect::<String>())
@@ -982,7 +1038,7 @@ fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
                 &format!("{} · seed {} · {}", report.summary.total, env.seed, env.started_at),
             );
             ui::print_report(&style, &report, args.verbose);
-            style.line("");
+            style.say("");
             return done;
         }
         ReportFormat::Markdown => render::markdown(&report),

@@ -626,3 +626,173 @@ test('F95: commands that send nothing do not need the API credential; compare na
   assert.notEqual((await parity(['compare'], { cwd: one })).code, 3);
 });
 
+// ───────────────────────────── F93: quiet, dry runs and where the report is ─────────────────────────────
+
+const changing = async () => {
+  const baseline = await serve((p) => (p === '/items' ? { items: [{ sku: 'a', price: 1 }] } : undefined));
+  const candidate = await serve((p) => (p === '/items' ? { items: [{ sku: 'a', price: '1' }] } : undefined));
+  return { baseline, candidate, config: `version: 1\nenvironments:\n  baseline:\n    url: ${baseline.url}\n  candidate:\n    url: ${candidate.url}\nsources:\n  - requests: ./requests.yaml\n` };
+};
+
+// F93 (b), E9
+test('F93: -q prints the outcome line and nothing else; errors are still printed', async () => {
+  const { config } = await changing();
+  const dir = scratch({ 'parity.yaml': config, 'requests.yaml': REQUESTS });
+  const full = await parity(['compare'], { cwd: dir });
+  assert.equal(full.code, 1);
+  const outcome = full.stdout.split('\n').filter((line) => /^\s*[✓✗] /.test(line)).pop();
+  assert.match(outcome, /✗ Behaviour changed in 1 of 1 scenario/);
+  for (const flag of ['-q', '--quiet']) {
+    const quiet = await parity(['compare', flag], { cwd: dir });
+    assert.equal(quiet.code, 1);
+    assert.equal(quiet.stdout, `${outcome}\n`, 'the one line is the line the full output ends on');
+    assert.equal(quiet.stderr, '');
+  }
+  assert.ok(existsSync(path.join(dir, '.parity/report.json')), 'the report is written all the same');
+  // Identical versions.
+  const same = await parity(['compare', '-q', '--candidate', config.match(/url: (\S+)/)[1]], { cwd: dir });
+  assert.equal(same.code, 0);
+  assert.match(same.stdout, /^\s+✓ No behavioural changes across 1 scenario\n$/);
+  // The bundled example: about 150 lines without -q.
+  const start = async (variant) => {
+    const shop = createShop({ variant });
+    await new Promise((resolve) => shop.server.listen(0, '127.0.0.1', resolve));
+    servers.push(shop.server);
+    return `http://127.0.0.1:${shop.server.address().port}`;
+  };
+  const example = scratch();
+  cpSync(EXAMPLE, example, { recursive: true, filter: (src) => !src.includes('.parity') });
+  const run = await parity(['compare', '-q', '--baseline', await start('baseline'), '--candidate', await start('candidate')], { cwd: example });
+  assert.equal(run.code, 1);
+  assert.match(run.stdout, /^\s+✗ Behaviour changed in \d+ of \d+ scenarios\n$/);
+  assert.equal(run.stderr, '');
+  // With --json the report is standard output, and the outcome line goes beside it.
+  const json = await parity(['compare', '-q', '--json'], { cwd: dir });
+  assert.equal(JSON.parse(json.stdout).summary.changed, 1);
+  assert.equal(json.stderr, `${outcome}\n`);
+  // A saved report, rendered quietly.
+  assert.equal((await parity(['report', '-q'], { cwd: dir })).stdout, `${outcome}\n`);
+  // An error is not quietened.
+  writeFileSync(path.join(dir, 'parity.yaml'), 'version: 1\nsources: [\n');
+  const broken = await parity(['compare', '-q'], { cwd: dir });
+  assert.equal(broken.code, 3);
+  assert.equal(broken.stdout, '');
+  assert.match(broken.stderr, /^error: parity\.yaml/);
+});
+
+// F93 (c), E13
+test('F93: a dry run, or a run that selects nothing, does not replace the report of the last run', async () => {
+  const T0 = Date.parse('2026-11-01T10:00:00.000Z');
+  const order = (ahead) => serve((p) => (p === '/orders/42' ? { number: 42, created_at: new Date(T0 + ahead).toISOString() } : undefined));
+  const [a, b] = [await order(0), await order(1000)];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: order\n    path: /orders/42\n',
+  });
+  // In a project that has no report yet, the plan is written where a report would be.
+  const planned = await parity(['compare', '--dry-run'], { cwd: dir });
+  assert.equal(planned.code, 0, planned.all);
+  assert.equal(readReport(dir).run.dry_run, true);
+  assert.match(planned.stdout, /report {3}\.parity\/report\.json/);
+
+  const real = await parity(['compare'], { cwd: dir });
+  const id = /r-[0-9a-f]{8}/.exec(real.stdout)?.[0];
+  assert.ok(id, real.all);
+  const report = read(dir, '.parity/report.json');
+  assert.equal(JSON.parse(report).suggestions.length, 1);
+
+  const dry = await parity(['compare', '--dry-run'], { cwd: dir });
+  assert.equal(dry.code, 0, dry.all);
+  assert.match(dry.stdout, /Dry run — 1 scenario planned/);
+  assert.match(dry.stdout, /report {3}not written: \.parity\/report\.json holds the report of the last run and was left as it is \(--output FILE writes this one\)/);
+  assert.equal(read(dir, '.parity/report.json'), report, 'the report of the run is untouched');
+  // A filter that matches nothing compares nothing, and replaces nothing.
+  const nothing = await parity(['compare', '--filter', 'no-such-scenario'], { cwd: dir });
+  assert.equal(nothing.code, 4, nothing.all);
+  assert.match(nothing.stdout, /Nothing was compared/);
+  assert.match(nothing.stdout, /report {3}not written/);
+  assert.ok(!/view\s+parity report/.test(nothing.stdout));
+  assert.equal(read(dir, '.parity/report.json'), report);
+  // Told where to write, both write there.
+  const outputs = path.join(dir, 'outputs.txt');
+  assert.equal((await parity(['compare', '--dry-run', '-o', 'plan.json', '--outputs', outputs], { cwd: dir })).code, 0);
+  assert.equal(readReport(dir, 'plan.json').run.dry_run, true);
+  assert.match(readFileSync(outputs, 'utf8'), /^report=plan\.json$/m);
+  assert.equal((await parity(['compare', '--dry-run', '--outputs', outputs], { cwd: dir })).code, 0);
+  assert.match(readFileSync(outputs, 'utf8'), /^report=$/m, 'no report is named where none was written');
+  // So what the last run proposed can still be decided.
+  const accepted = await parity(['rules', 'accept', id], { cwd: dir });
+  assert.equal(accepted.code, 0, accepted.all);
+  // A run that sends requests always writes its report.
+  assert.equal((await parity(['compare'], { cwd: dir })).code, 0);
+  assert.notEqual(read(dir, '.parity/report.json'), report);
+});
+
+// F93 (d), E13
+test('F93: after -o, the footer names commands that read the report that was written', async () => {
+  const T0 = Date.parse('2026-11-01T10:00:00.000Z');
+  const order = (ahead) => serve((p) => (p === '/orders/42' ? { number: 42, created_at: new Date(T0 + ahead).toISOString() } : undefined));
+  const [a, b] = [await order(0), await order(1000)];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: order\n    path: /orders/42\n',
+  });
+  const footer = (out) => out.split('\n').filter((line) => /^\s+(report|view|rules)\s/.test(line)).map((line) => line.trim().replace(/\s+/g, ' '));
+  const run = await parity(['compare', '-o', 'out/run-1.json'], { cwd: dir });
+  assert.deepEqual(footer(run.stdout), ['report out/run-1.json', 'view parity report out/run-1.json --open', 'rules parity rules --report out/run-1.json']);
+  assert.ok(!existsSync(path.join(dir, '.parity/report.json')));
+  // The commands it names work as written.
+  const id = /r-[0-9a-f]{8}/.exec(run.stdout)?.[0];
+  const listed = await parity(['rules', '--report', 'out/run-1.json'], { cwd: dir });
+  assert.equal(listed.code, 0, listed.all);
+  assert.ok(listed.stdout.includes(id));
+  assert.equal((await parity(['report', 'out/run-1.json'], { cwd: dir })).code, 0);
+  // A path that needs quoting is quoted.
+  const spaced = await parity(['compare', '-o', 'my reports/run 1.json'], { cwd: dir });
+  assert.ok(footer(spaced.stdout).includes("view parity report 'my reports/run 1.json' --open"), spaced.stdout);
+  // Without -o the footer is as it was.
+  const plain = await parity(['compare'], { cwd: dir });
+  assert.deepEqual(footer(plain.stdout), ['report .parity/report.json', 'view parity report --open']);
+});
+
+// ───────────────────────────── E13: smaller things ─────────────────────────────
+
+test('E13: a command that does not exist points at the one that does; a missing configuration names a way out the command takes', async () => {
+  const dir = scratch();
+  const accept = await parity(['accept', 'r-12345678'], { cwd: dir });
+  assert.equal(accept.code, 3);
+  assert.match(accept.stderr, /unrecognized subcommand 'accept'/);
+  assert.match(accept.stderr, /tip: rules are decided under `parity rules`: parity rules accept <ID>/);
+  assert.ok(!/parity rules/.test((await parity(['frobnicate'], { cwd: dir })).stderr));
+
+  const propose = await parity(['propose'], { cwd: dir });
+  assert.equal(propose.code, 3);
+  assert.match(propose.stderr, /hint: run `parity init`, or pass sources directly: parity propose --openapi openapi\.yaml/);
+  assert.match((await parity(['compare'], { cwd: dir })).stderr, /parity compare --baseline <url> --candidate <url> --openapi openapi\.yaml/);
+  writeFileSync(path.join(dir, 'openapi.yaml'), OPENAPI);
+  assert.equal((await parity(['propose', '--openapi', 'openapi.yaml'], { cwd: dir })).code, 0, 'the way out that is named exists');
+});
+
+test('E13: an address without a scheme is called that, in init and in compare; one scenario is not "1 scenarios"', async () => {
+  const api = await itemsApi();
+  const bare = api.url.replace('http://', '');
+  const dir = scratch({ 'requests.yaml': REQUESTS });
+  const init = await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', bare], { cwd: dir });
+  assert.equal(init.code, 3);
+  assert.match(init.stderr, new RegExp(`error: the candidate address \`${bare}\` has no scheme\\n\\s+hint: write it as http://${bare}`));
+  assert.ok(!existsSync(path.join(dir, 'parity.yaml')));
+  const compare = await parity(['compare', '--baseline', bare, '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+  assert.equal(compare.code, 3);
+  assert.match(compare.stderr, /the baseline address `127\.0\.0\.1:\d+` has no scheme/);
+  assert.ok(!/relative URL without a base/.test(compare.stderr));
+  // The same words when the address is written in the file.
+  const written = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${bare}\n` });
+  const inFile = await parity(['validate'], { cwd: written });
+  assert.equal(inFile.code, 3);
+  assert.match(inFile.stderr, /error: parity\.yaml: the candidate address `127\.0\.0\.1:\d+` has no scheme\n\s+hint: write it as http:\/\//);
+
+  const validated = await parity(['validate', '--baseline', api.url, '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+  assert.equal(validated.code, 0, validated.all);
+  assert.match(validated.stdout, /1 scenario selected \(0 mutating\)/);
+  assert.match(validated.stdout, /requests\.yaml\s+1 scenario\n/);
+});

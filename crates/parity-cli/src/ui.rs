@@ -304,6 +304,16 @@ pub fn summary_line(style: &Style, report: &Report) -> String {
 
 /// The full human-readable result.
 pub fn print_report(style: &Style, report: &Report, verbose: bool) {
+    // Quiet: the outcome line and nothing else. It is the line the full output ends on.
+    if style.quiet {
+        let headline = style.bold(&render::headline(report));
+        style.line(&match (report.run.dry_run, report.policy.verdict) {
+            (true, _) => format!("  {headline}"),
+            (false, Verdict::Pass) => format!("  {} {headline}", style.green("✓")),
+            (false, Verdict::Fail) => format!("  {} {headline}", style.red("✗")),
+        });
+        return;
+    }
     let of = |outcome: Outcome| report.scenarios.iter().filter(move |s| s.outcome == outcome);
 
     if report.run.dry_run {
