@@ -963,12 +963,14 @@ impl Walker<'_> {
     /// separately by each environment (`Same`); or nothing (`Unresolved`).
     fn resource(&self, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) -> Option<Judgement> {
         let identity = self.rules.identity.as_ref()?;
-        identity.fields().iter().find_map(|field| match (b.get(field), c.get(field)) {
+        // The member that identifies it, in the baseline's spelling, on both sides.
+        let field = crate::identity::id_member(b, identity.fields()).ok().flatten()?;
+        match (b.get(field), c.get(field)) {
             (Some(x), Some(y)) if x != y => {
                 Some(identity.judge(x, y, true, false)).filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
             }
             _ => None,
-        })
+        }
     }
 
     fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
@@ -1085,10 +1087,11 @@ impl Walker<'_> {
                 .filter(|v| v.is_string() || v.is_number())
                 .cloned()
         };
-        let Some(field) = identity
-            .fields()
-            .iter()
-            .find(|field| b.iter().chain(c).all(|item| id_of(item, field).is_some()))
+        let Some(field) = b
+            .first()
+            .and_then(Value::as_object)
+            .and_then(|first| crate::identity::id_member(first, identity.fields()).ok().flatten())
+            .filter(|field| b.iter().chain(c).all(|item| id_of(item, field).is_some()))
         else {
             return false;
         };

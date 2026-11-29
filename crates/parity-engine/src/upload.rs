@@ -52,6 +52,7 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
                 crate::identity::Evidence::NaturalKey => "a declared natural key",
                 crate::identity::Evidence::SemanticKey => "a member that identifies by meaning, unique in its list",
                 crate::identity::Evidence::Content => "the whole content, unique in its list",
+                crate::identity::Evidence::Derived => "a further identifier of an established resource, seen consistently in two requests",
             }
             .to_string();
         }
