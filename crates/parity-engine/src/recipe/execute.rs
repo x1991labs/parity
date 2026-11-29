@@ -1,5 +1,6 @@
-use super::{digest, Frozen, Plan, Receipt, SCOPE};
+use super::{digest, DateObservation, Frozen, Plan, Readback, Receipt, SCOPE};
 use crate::config::{Config, Environment};
+use crate::redact::Redactor;
 use crate::report::exit;
 use crate::runner::{environment_headers, set_header, split_credentials};
 use crate::transport::{PreparedRequest, Side, Transport};
@@ -12,13 +13,14 @@ enum Stage {
     Select,
     Related,
     Vacant,
+    OtherVacant,
     Create,
     Before,
     Update,
     After,
 }
 use Stage::*;
-const PROGRAM: [Stage; 7] = [Select, Related, Vacant, Create, Before, Update, After];
+const PROGRAM: [Stage; 8] = [Select, Related, OtherVacant, Vacant, Create, Before, Update, After];
 
 impl Stage {
     fn name(self) -> &'static str {
@@ -26,6 +28,7 @@ impl Stage {
             Select => "select_related",
             Related => "read_related",
             Vacant => "require_absent",
+            OtherVacant => "require_isolation",
             Create => "create",
             Before => "read_before",
             Update => "transition",
@@ -40,7 +43,7 @@ impl Stage {
         }
     }
     fn expected(self) -> u16 {
-        if matches!(self, Vacant) {
+        if matches!(self, Vacant | OtherVacant) {
             404
         } else {
             200
@@ -48,14 +51,15 @@ impl Stage {
     }
     fn contract(self) -> &'static str {
         match self {
-        Select=>"Select exactly one row in the complete visible collection by the declared business selector.",
-        Related=>"Bind the selected side-local id after a separate item read corroborates the selector and collection.",
-        Vacant=>"Require a PocketBase not-found response for the deterministic test record on this side.",
-        Create=>"Create the test record in the initial state with the confirmed relation. Bind its acknowledged id only if it equals the requested id.",
-        Before=>"Read the newly created subject and expanded relation. Require the initial state, original text and selected related record.",
-        Update=>"Set the requested final state on the subject bound at creation. Check the returned subject.",
-        After=>"Read the same subject and expanded relation again. Verify final state, original text and related record.",
-    }
+            Select => "Select exactly one row in the complete visible collection by its business selector.",
+            Related => "Bind this side's related id after an independent read of the selected row.",
+            Vacant => "Require a not-found response for this side's reserved test id.",
+            OtherVacant => "Check that the other recipe reservation is also absent in this copy.",
+            Create => "Create a subject in the initial state with the bound relation and confirm its reserved id.",
+            Before => "Read the created subject and expanded relation. Check initial state, relation and text.",
+            Update => "Apply the goal state to the id acknowledged at creation and confirm the subject.",
+            After => "Read the same subject again. Check final state, expanded relation and retained text. Compare declared date literals exactly. Missing, redacted, mistyped or unequal date observations remain unresolved.",
+        }
     }
     fn path(self, plan: &Plan, related_id: &str, subject_id: &str) -> String {
         let (collection, id) = match self {
@@ -77,19 +81,45 @@ pub(super) fn instructions(p: &Plan) -> Value {
     Value::Array(
         PROGRAM
             .map(|stage| {
-                json!({"stage":stage.name(),"method":stage.method(),"route":stage.path(p,"{selected.id}","{subject.id}"),
-        "requires_status":stage.expected(),"contract":stage.contract()})
+                let subject = match stage {
+                    Vacant => "{reserved.id}",
+                    OtherVacant => "{other_reservation.id}",
+                    _ => "{created.id}",
+                };
+                json!({
+                    "stage": stage.name(),
+                    "method": stage.method(),
+                    "route": stage.path(p, "{selected.id}", subject),
+                    "requires_status": stage.expected(),
+                    "contract": stage.contract(),
+                })
             })
             .into(),
     )
 }
 
-pub(super) fn complete_trace(receipts: &[Receipt]) -> bool {
+pub(super) fn complete_trace(receipts: &[Receipt], plan: &Plan) -> bool {
     receipts.len() == PROGRAM.len()
-        && receipts
-            .iter()
-            .zip(PROGRAM)
-            .all(|(r, s)| r.stage == s.name() && r.status == s.expected())
+        && receipts.iter().zip(PROGRAM).all(|(receipt, stage)| {
+            let state = match stage {
+                Before => Some(&plan.from),
+                After => Some(&plan.to),
+                _ => None,
+            };
+            let proven = match (&receipt.readback, state) {
+                (Some(w), Some(expected)) => {
+                    w.subject_matches_creation
+                        && w.relation_matches_selection
+                        && w.expanded_row_matches_selector
+                        && w.observed_state.as_ref() == Some(expected)
+                        && w.changed_text_fields.is_empty()
+                        && w.date_observations.keys().eq(plan.observe_date_literals.iter())
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            receipt.stage == stage.name() && receipt.status == stage.expected() && proven
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,7 +148,7 @@ pub struct Difference {
     stage: &'static str,
     field: String,
     expected: String,
-    observed: &'static str,
+    observed: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,16 +179,81 @@ pub struct SideProof {
     subject_id: String,
 }
 
+impl SideProof {
+    fn date_literal(&self, stage: Stage, field: &str) -> Option<&str> {
+        let receipt = self.receipts.iter().find(|r| r.stage == stage.name())?;
+        match receipt.readback.as_ref()?.date_observations.get(field)? {
+            DateObservation::LiteralSha256(digest) => Some(digest.as_str()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ProofReport {
     schema: &'static str,
     recipe_sha256: String,
     scope: &'static str,
+    contract: Plan,
     pub outcome: Outcome,
     pub baseline: SideProof,
     pub candidate: Option<SideProof>,
     differences: Vec<Difference>,
     accepted_variation: Vec<&'static str>,
+    unresolved_date_fields: Vec<String>,
+}
+
+impl std::fmt::Display for ProofReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verdict = match self.outcome {
+            Outcome::Equivalent => "Verified equivalent",
+            Outcome::Changed => "Changed",
+            Outcome::PreconditionFailed => "Precondition failed",
+            Outcome::Inconclusive => "Inconclusive",
+            Outcome::InfrastructureError => "Infrastructure error",
+            Outcome::Unexercised => "Unexercised",
+        };
+        let p = &self.contract;
+        writeln!(f, "{verdict}  {}.{}  {} → {}", p.collection, p.state, p.from, p.to)?;
+        writeln!(
+            f,
+            "Related {} selected by {}",
+            p.related_collection,
+            serde_json::to_string(&p.related).unwrap()
+        )?;
+        for (side, result) in [("Baseline", Some(&self.baseline)), ("Candidate", self.candidate.as_ref())] {
+            let Some(proof) = result else {
+                writeln!(f, "{side} unexercised because the baseline proof failed.")?;
+                continue;
+            };
+            if let Some(failure) = &proof.stopped {
+                writeln!(f, "{side} stopped at {}. {}", failure.stage, failure.reason)?;
+            }
+            for d in &proof.differences {
+                writeln!(
+                    f,
+                    "{side} {}.{} expected {:?}, observed {:?}.",
+                    d.stage, d.field, d.expected, d.observed
+                )?;
+            }
+        }
+        for d in &self.differences {
+            writeln!(
+                f,
+                "Candidate {}.{} expected {:?}, observed {:?}.",
+                d.stage, d.field, d.expected, d.observed
+            )?;
+        }
+        if !self.unresolved_date_fields.is_empty() {
+            writeln!(
+                f,
+                "Unresolved date observations for {}. The recipe lacks evidence for a shared clock, lifetime or business date rule.",
+                self.unresolved_date_fields.join(", ")
+            )?;
+        }
+        writeln!(f, "{}", self.scope)?;
+        write!(f, "Restore both copies before replaying this recipe.")
+    }
 }
 
 fn record_id(v: &Value) -> Option<&str> {
@@ -172,6 +267,7 @@ struct Run<'a, T> {
     side: Side,
     transport: &'a T,
     plan: &'a Plan,
+    redactor: &'a Redactor,
 }
 
 impl<T: Transport> Run<'_, T> {
@@ -214,9 +310,16 @@ impl<T: Transport> Run<'_, T> {
         proof.receipts.push(Receipt {
             stage: s.name().into(),
             status: r.status,
+            readback: None,
         });
-        if r.status == 429 || self.config.execution.infrastructure_statuses.contains(&r.status) || r.status >= 500 {
+        if self.config.execution.infrastructure_statuses.contains(&r.status) {
             return Err(s.stop(Outcome::InfrastructureError, "The service could not complete this request."));
+        }
+        if r.status == 429 {
+            return Err(s.stop(
+                Outcome::Inconclusive,
+                "The service rate limited the observation. Restore both copies before retrying.",
+            ));
         }
         if matches!(r.status, 401 | 403) {
             return Err(s.stop(
@@ -226,6 +329,10 @@ impl<T: Transport> Run<'_, T> {
         }
         if r.status != s.expected() {
             return Err(match (s, r.status) {
+                (OtherVacant, 200) => s.stop(
+                    Outcome::PreconditionFailed,
+                    "The other reservation is already visible here. Use two isolated, restored copies.",
+                ),
                 (Vacant, 200) => s.stop(
                     Outcome::PreconditionFailed,
                     "The test subject already exists. Restore the disposable copy before replay.",
@@ -298,11 +405,19 @@ impl<T: Transport> Run<'_, T> {
                 "Independent item read did not corroborate the selected record.",
             ));
         }
-        let stamp = digest(&serde_json::to_vec(&(super::VERSION, p, self.side.as_str())).unwrap());
-        proof.subject_id = stamp[..15].into();
-        let absent = self.request(Vacant, proof, None).await?;
-        if absent["status"] != 404 || absent.get("message").and_then(Value::as_str).is_none() {
-            return Err(Vacant.stop(Outcome::Inconclusive, "Could not establish absence of the test subject."));
+        // Both addresses derive solely from the frozen program. Checking the peer
+        // reservation also catches two different URLs backed by the same visible data.
+        let peer = match self.side {
+            Side::Baseline => Side::Candidate,
+            Side::Candidate => Side::Baseline,
+        };
+        for (stage, slot) in [(OtherVacant, peer), (Vacant, self.side)] {
+            let stamp = digest(&serde_json::to_vec(&(super::VERSION, p, slot.as_str())).unwrap());
+            proof.subject_id = stamp[..15].into();
+            let absent = self.request(stage, proof, None).await?;
+            if absent["status"] != 404 || absent.get("message").and_then(Value::as_str).is_none() {
+                return Err(stage.stop(Outcome::Inconclusive, "Could not establish absence of a reserved test record."));
+            }
         }
         let mut data = json!({"id":proof.subject_id,&p.state:p.from,&p.relation:proof.related_id});
         for f in &p.text_fields {
@@ -317,7 +432,7 @@ impl<T: Transport> Run<'_, T> {
         }
         proof.subject_id = created["id"].as_str().unwrap().to_owned();
         let before = self.request(Before, proof, None).await?;
-        let before_diffs = p.inspect(Before, &before, proof, &p.from)?;
+        let before_diffs = p.inspect(Before, &before, proof, &p.from, self.redactor)?;
         if !before_diffs.is_empty() {
             proof.differences = before_diffs;
             return Err(Before.stop(
@@ -333,7 +448,7 @@ impl<T: Transport> Run<'_, T> {
             ));
         }
         let after = self.request(After, proof, None).await?;
-        proof.differences = p.inspect(After, &after, proof, &p.to)?;
+        proof.differences = p.inspect(After, &after, proof, &p.to, self.redactor)?;
         Ok(())
     }
 }
@@ -352,7 +467,7 @@ impl Plan {
         self.related.iter().all(|(k, v)| row.get(k) == Some(v))
     }
 
-    fn inspect(&self, s: Stage, body: &Value, proof: &SideProof, state: &str) -> Result<Vec<Difference>, Failure> {
+    fn inspect(&self, s: Stage, body: &Value, proof: &mut SideProof, state: &str, redactor: &Redactor) -> Result<Vec<Difference>, Failure> {
         let related = &body["expand"][&self.relation];
         if body["collectionName"] != self.collection || body["id"] != proof.subject_id {
             return Err(s.stop(
@@ -372,16 +487,49 @@ impl Plan {
                 "Independent evidence of the state, expanded relation or declared text is incomplete.",
             ));
         }
+        let observed_state = body[&self.state].as_str().filter(|v| *v == self.from || *v == self.to);
+        let date_observations = self
+            .observe_date_literals
+            .iter()
+            .map(|field| {
+                let observation = match body.get(field) {
+                    None => DateObservation::Missing,
+                    Some(Value::String(value)) => {
+                        let projected = json!({field: value});
+                        if redactor.body(&projected) == projected {
+                            DateObservation::LiteralSha256(digest(value.as_bytes()))
+                        } else {
+                            DateObservation::Redacted
+                        }
+                    }
+                    Some(_) => DateObservation::UnexpectedType,
+                };
+                (field.clone(), observation)
+            })
+            .collect();
+        let witness = Readback {
+            date_observations,
+            subject_matches_creation: true,
+            relation_matches_selection: body[&self.relation] == proof.related_id,
+            expanded_row_matches_selector: self.matches_selector(related),
+            observed_state: observed_state.map(str::to_owned),
+            changed_text_fields: self
+                .text_fields
+                .iter()
+                .filter(|field| body[*field] != marker(field))
+                .cloned()
+                .collect(),
+        };
         let mut differences = vec![];
-        let mut add = |field: &str, expected: String, observed| {
+        let mut add = |field: &str, expected: String, observed: &str| {
             differences.push(Difference {
                 stage: s.name(),
                 field: field.to_owned(),
                 expected,
-                observed,
+                observed: observed.into(),
             })
         };
-        if body[&self.relation] != proof.related_id || !self.matches_selector(related) {
+        if !witness.relation_matches_selection || !witness.expanded_row_matches_selector {
             add(
                 &self.relation,
                 "same record selected before creation, corroborated by expansion".into(),
@@ -392,27 +540,22 @@ impl Plan {
             add(
                 &self.state,
                 state.into(),
-                if body[&self.state] == self.from {
-                    "initial state persisted"
-                } else {
-                    "different state persisted"
-                },
+                witness.observed_state.as_deref().unwrap_or("value outside the two declared states"),
             );
         }
-        for f in &self.text_fields {
-            if body[f] != marker(f) {
-                add(
-                    f,
-                    "value placed on this record at creation".into(),
-                    "a different text value persisted",
-                );
-            }
+        for f in &witness.changed_text_fields {
+            add(
+                f,
+                "value placed on this record at creation".into(),
+                "a different text value persisted",
+            );
         }
+        proof.receipts.last_mut().expect("a successful request recorded this read").readback = Some(witness);
         Ok(differences)
     }
 }
 
-async fn side<T: Transport>(config: &Config, transport: &T, which: Side, plan: &Plan) -> SideProof {
+async fn side<T: Transport>(config: &Config, transport: &T, which: Side, plan: &Plan, redactor: &Redactor) -> SideProof {
     let env = match which {
         Side::Baseline => &config.environments.baseline,
         Side::Candidate => &config.environments.candidate,
@@ -421,6 +564,7 @@ async fn side<T: Transport>(config: &Config, transport: &T, which: Side, plan: &
         config,
         env,
         side: which,
+        redactor,
         transport,
         plan,
     };
@@ -431,7 +575,15 @@ async fn side<T: Transport>(config: &Config, transport: &T, which: Side, plan: &
 
 /// Fail before either side is touched. Query parameters controlling filtering,
 /// expansion or pagination could invalidate the completeness of the witness.
-pub fn check_environment(config: &Config, paired: bool) -> Result<(), &'static str> {
+fn check_environment(config: &Config, paired: bool) -> Result<(), &'static str> {
+    if let Some(allowed) = &config.generation.methods {
+        if PROGRAM
+            .iter()
+            .any(|stage| !allowed.iter().any(|method| method.eq_ignore_ascii_case(stage.method())))
+        {
+            return Err("The project method restriction excludes an operation required by this recipe.");
+        }
+    }
     if !config.state.is_empty() {
         return Err("This recipe requires externally restored copies. Configured state actions are unsupported.");
     }
@@ -469,7 +621,7 @@ pub async fn prove<T: Transport>(
 ) -> Result<Frozen, (i32, String)> {
     check_environment(config, false).map_err(|e| (exit::CONFIG, e.to_owned()))?;
     let plan = Plan::infer(schema, goal, redactor).map_err(|e| (exit::INCONCLUSIVE, e.to_owned()))?;
-    let proof = side(config, transport, Side::Baseline, &plan).await;
+    let proof = side(config, transport, Side::Baseline, &plan, redactor).await;
     if let Some(f) = proof.stopped.as_ref() {
         return Err((f.outcome.code(), serde_json::to_string(&proof).unwrap()));
     }
@@ -479,18 +631,26 @@ pub async fn prove<T: Transport>(
     Ok(Frozen::compile(plan, schema, goal, proof.receipts))
 }
 
-pub async fn compare<T: Transport>(config: &Config, transport: &T, frozen: &Frozen) -> Result<ProofReport, &'static str> {
+pub async fn compare<T: Transport>(
+    config: &Config,
+    transport: &T,
+    frozen: &Frozen,
+    redactor: &Redactor,
+) -> Result<ProofReport, &'static str> {
     check_environment(config, true)?;
-    let baseline = side(config, transport, Side::Baseline, &frozen.plan).await;
+    let frozen = &frozen.0;
+    let baseline = side(config, transport, Side::Baseline, &frozen.plan, redactor).await;
     let mut r = ProofReport {
         schema: "parity.recipe-report/v1",
         recipe_sha256: frozen.sha256.clone(),
         scope: SCOPE,
+        contract: frozen.plan.clone(),
         outcome: Outcome::Unexercised,
         baseline,
         candidate: None,
         differences: vec![],
         accepted_variation: vec![],
+        unresolved_date_fields: vec![],
     };
     if let Some(f) = &r.baseline.stopped {
         r.outcome = f.outcome;
@@ -500,7 +660,7 @@ pub async fn compare<T: Transport>(config: &Config, transport: &T, frozen: &Froz
         r.outcome = Outcome::Inconclusive;
         return Ok(r);
     }
-    let mut c = side(config, transport, Side::Candidate, &frozen.plan).await;
+    let mut c = side(config, transport, Side::Candidate, &frozen.plan, redactor).await;
     r.outcome = if let Some(f) = &c.stopped {
         f.outcome
     } else if c.differences.is_empty() {
@@ -516,6 +676,18 @@ pub async fn compare<T: Transport>(config: &Config, transport: &T, frozen: &Froz
         if r.baseline.related_id != c.related_id {
             r.accepted_variation
                 .push("Side-local ids of the independently selected prerequisite.");
+        }
+        for field in &frozen.plan.observe_date_literals {
+            // Identical literals support only literal equality. In particular a small
+            // offset is compatible with either clock skew or a changed expiry policy.
+            if ![Before, After].iter().all(
+                |stage| matches!((r.baseline.date_literal(*stage, field), c.date_literal(*stage, field)), (Some(a), Some(b)) if a == b),
+            ) {
+                r.unresolved_date_fields.push(field.clone());
+            }
+        }
+        if r.outcome == Outcome::Equivalent && !r.unresolved_date_fields.is_empty() {
+            r.outcome = Outcome::Inconclusive;
         }
         r.differences = std::mem::take(&mut c.differences);
     }

@@ -30,10 +30,13 @@ enum Action {
         #[arg(long)]
         recipe: PathBuf,
     },
-    /// Verify the frozen contract independently on two restored copies and print a JSON report
+    /// Verify the frozen contract on two restored copies and report the outcome
     Compare {
         #[arg(long)]
         recipe: PathBuf,
+        /// Print the machine-readable report with both sides' observations
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -102,10 +105,14 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             println!("Baseline transition verified and recipe saved. Restore the baseline before comparing.");
             Ok(exit::PASS)
         }
-        Action::Compare { recipe } => {
+        Action::Compare { recipe, json } => {
             let frozen = Frozen::open(&read(&recipe)?, &redactor).map_err(config_error)?;
-            let report = compare(&config, &transport, &frozen).await.map_err(config_error)?;
-            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            let report = compare(&config, &transport, &frozen, &redactor).await.map_err(config_error)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else {
+                println!("{report}");
+            }
             Ok(report.outcome.code())
         }
     }

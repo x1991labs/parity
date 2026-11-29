@@ -51,6 +51,8 @@ parity report --open      # the same result as a local HTML report
 [`examples/shop-api`](./examples/shop-api) lists every seeded difference and the scenario that
 finds it. For your own API, start with `parity init`.
 
+For a PocketBase API with a collection export and a two-state business transition, the experimental CLI can learn a workflow on a disposable baseline and replay it in CI. [Learn and replay a recipe](./docs/proven-recipes.md)
+
 ## In CI
 
 ```yaml

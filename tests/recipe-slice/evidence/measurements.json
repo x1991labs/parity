@@ -1,0 +1,311 @@
+{
+  "incumbentSource": "0c7f6f4389ce50e8c4a664180943e916b7253509",
+  "fixtureSource": "3683bd2f3e2604d65686d7c418e2e93bec8110f8",
+  "platform": [
+    "darwin",
+    "arm64",
+    "27.0.0"
+  ],
+  "node": "v26.13.0",
+  "binaries": {
+    "incumbent": "a674eb5ef2d2ef7b704021126da70decf5d672241e451fb5ef8df090039da260",
+    "recipe": "ba4618668ccde942d65491642869d97ea2c72c56c956f6f257dfeff7a0c30b82",
+    "pocketbase": "45299ddf90af5a52dbca4ea62c5020c9de6606f16dded91e6849d2d4b4c01de7"
+  },
+  "enrolledObjectives": 1,
+  "eligibleBusinessOperations": 4,
+  "plantedFaults": 3,
+  "inferenceCalls": 0,
+  "learningMs": 428,
+  "arms": {
+    "generated": {
+      "arm": "generated",
+      "cleanPairs": 20,
+      "verifiedClean": 0,
+      "cleanAlerts": 0,
+      "cleanScenarios": 840,
+      "cleanChanged": 0,
+      "inconclusiveScenarios": 480,
+      "cleanPairedOperations": [
+        "equipment_list"
+      ],
+      "cleanBindingsVerifiedOnBoth": 0,
+      "qualified": 0,
+      "applied": 0,
+      "unexercisedFaults": 3,
+      "appliedWithGreenExit": 0,
+      "samplesMs": [
+        37,
+        37,
+        35,
+        36,
+        37,
+        35,
+        36,
+        36,
+        36,
+        36,
+        36,
+        36,
+        36,
+        36,
+        37,
+        36,
+        36,
+        36,
+        36,
+        35
+      ],
+      "firstResultMsIncludingFixture": 545,
+      "medianReplayMs": 36,
+      "cleanVerdictPatterns": 1,
+      "firstVerifiedResultMsIncludingFixture": null,
+      "nonClean": [
+        {
+          "mode": "status",
+          "exit": 0,
+          "signals": [],
+          "applied": false,
+          "targeted": false
+        },
+        {
+          "mode": "equipment",
+          "exit": 0,
+          "signals": [],
+          "applied": false,
+          "targeted": false
+        },
+        {
+          "mode": "title",
+          "exit": 0,
+          "signals": [],
+          "applied": false,
+          "targeted": false
+        }
+      ]
+    },
+    "authored": {
+      "arm": "authored",
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "cleanAlerts": 0,
+      "cleanScenarios": 20,
+      "cleanChanged": 0,
+      "inconclusiveScenarios": 0,
+      "cleanPairedOperations": [
+        "equipment_list",
+        "checkout_create",
+        "checkout_complete",
+        "checkout_read"
+      ],
+      "cleanBindingsVerifiedOnBoth": 20,
+      "qualified": 3,
+      "applied": 3,
+      "unexercisedFaults": 0,
+      "appliedWithGreenExit": 0,
+      "samplesMs": [
+        13,
+        12,
+        13,
+        16,
+        20,
+        12,
+        13,
+        12,
+        12,
+        11,
+        13,
+        12,
+        12,
+        12,
+        13,
+        12,
+        12,
+        13,
+        12,
+        12
+      ],
+      "firstResultMsIncludingFixture": 334,
+      "medianReplayMs": 12,
+      "cleanVerdictPatterns": 1,
+      "firstVerifiedResultMsIncludingFixture": 334,
+      "nonClean": [
+        {
+          "mode": "status",
+          "exit": 1,
+          "signals": [
+            "$.status"
+          ],
+          "applied": true,
+          "targeted": true
+        },
+        {
+          "mode": "equipment",
+          "exit": 1,
+          "signals": [
+            "$.expand.equipment.code"
+          ],
+          "applied": true,
+          "targeted": true
+        },
+        {
+          "mode": "title",
+          "exit": 1,
+          "signals": [
+            "$.title"
+          ],
+          "applied": true,
+          "targeted": true
+        }
+      ]
+    },
+    "recipe": {
+      "arm": "recipe",
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "cleanAlerts": 0,
+      "cleanScenarios": 20,
+      "cleanChanged": 0,
+      "inconclusiveScenarios": 0,
+      "cleanPairedOperations": [
+        "equipment_list",
+        "checkout_create",
+        "checkout_complete",
+        "checkout_read"
+      ],
+      "cleanBindingsVerifiedOnBoth": 20,
+      "qualified": 3,
+      "applied": 3,
+      "unexercisedFaults": 0,
+      "appliedWithGreenExit": 0,
+      "samplesMs": [
+        14,
+        14,
+        14,
+        14,
+        14,
+        14,
+        14,
+        14,
+        14,
+        15,
+        14,
+        14,
+        14,
+        13,
+        14,
+        14,
+        14,
+        14,
+        14,
+        14
+      ],
+      "firstResultMsIncludingFixture": 928,
+      "medianReplayMs": 14,
+      "cleanVerdictPatterns": 1,
+      "firstVerifiedResultMsIncludingFixture": 928,
+      "nonClean": [
+        {
+          "mode": "status",
+          "exit": 1,
+          "signals": [
+            "status"
+          ],
+          "applied": true,
+          "targeted": true,
+          "verdict": "changed"
+        },
+        {
+          "mode": "equipment",
+          "exit": 1,
+          "signals": [
+            "equipment"
+          ],
+          "applied": true,
+          "targeted": true,
+          "verdict": "changed"
+        },
+        {
+          "mode": "title",
+          "exit": 1,
+          "signals": [
+            "title"
+          ],
+          "applied": true,
+          "targeted": true,
+          "verdict": "changed"
+        },
+        {
+          "mode": "drift",
+          "exit": 4,
+          "signals": [],
+          "applied": false,
+          "targeted": false,
+          "verdict": "precondition_failed"
+        },
+        {
+          "mode": "missing",
+          "exit": 4,
+          "signals": [],
+          "applied": false,
+          "targeted": false,
+          "verdict": "precondition_failed"
+        },
+        {
+          "mode": "wrongBaseline",
+          "exit": 4,
+          "signals": [],
+          "applied": false,
+          "targeted": false,
+          "verdict": "inconclusive"
+        },
+        {
+          "mode": "alias",
+          "exit": 4,
+          "signals": [],
+          "applied": false,
+          "targeted": false,
+          "verdict": "precondition_failed"
+        }
+      ]
+    }
+  },
+  "schemaTransfer": [
+    {
+      "mode": "learn",
+      "exit": 0,
+      "terminal": "Baseline transition verified and recipe saved. Restore the baseline before comparing."
+    },
+    {
+      "mode": "clean",
+      "exit": 0,
+      "terminal": "Verified equivalent  archive_intakes.phase  received → filed\nRelated archive_boxes selected by {\"sealed\":false,\"shelf\":\"B-17\"}\nOne created record, its selected relation, initial and final state and retained test text. Declared date fields have literal observations only. Other records, fields and headers are unexercised.\nRestore both copies before replaying this recipe."
+    },
+    {
+      "mode": "collision",
+      "exit": 1,
+      "terminal": "Changed  archive_intakes.phase  received → filed\nRelated archive_boxes selected by {\"sealed\":false,\"shelf\":\"B-17\"}\nCandidate read_after.batchLabel expected \"value placed on this record at creation\", observed \"a different text value persisted\".\nOne created record, its selected relation, initial and final state and retained test text. Declared date fields have literal observations only. Other records, fields and headers are unexercised.\nRestore both copies before replaying this recipe."
+    },
+    {
+      "mode": "clock",
+      "exit": 4,
+      "terminal": "Inconclusive  archive_intakes.phase  received → filed\nRelated archive_boxes selected by {\"sealed\":false,\"shelf\":\"B-17\"}\nUnresolved date observations for reviewOn. The recipe lacks evidence for a shared clock, lifetime or business date rule.\nOne created record, its selected relation, initial and final state and retained test text. Declared date fields have literal observations only. Other records, fields and headers are unexercised.\nRestore both copies before replaying this recipe."
+    }
+  ],
+  "legacyCompatibility": {
+    "cases": 12,
+    "comparisons": 200,
+    "incomplete": false,
+    "worse": 0,
+    "uncertain": 0,
+    "existingFailuresByProperty": {
+      "P-identical": 5,
+      "P-stable": 0,
+      "P-fault": 0,
+      "P-pass": 0,
+      "P-secret": 1,
+      "P-credentials": 1,
+      "P-requests": 0
+    }
+  }
+}

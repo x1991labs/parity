@@ -1,0 +1,130 @@
+{
+  "version": "parity.pocketbase-transition/v1",
+  "reset": "Restore disposable copies before replay. Both recipe-reserved test ids must be absent and exactly one related row must match the selector.",
+  "scope": "One created record, its selected relation, initial and final state and retained test text. Declared date fields have literal observations only. Other records, fields and headers are unexercised.",
+  "plan": {
+    "collection": "parity_checkouts",
+    "related_collection": "parity_equipment",
+    "relation": "equipment",
+    "state": "status",
+    "from": "requested",
+    "to": "checked_out",
+    "related": {
+      "active": true,
+      "code": "STUDIO-7"
+    },
+    "text_fields": [
+      "title"
+    ],
+    "observe_date_literals": []
+  },
+  "instructions": [
+    {
+      "stage": "select_related",
+      "method": "GET",
+      "route": "/api/collections/parity_equipment/records",
+      "requires_status": 200,
+      "contract": "Select exactly one row in the complete visible collection by its business selector."
+    },
+    {
+      "stage": "read_related",
+      "method": "GET",
+      "route": "/api/collections/parity_equipment/records/{selected.id}",
+      "requires_status": 200,
+      "contract": "Bind this side's related id after an independent read of the selected row."
+    },
+    {
+      "stage": "require_isolation",
+      "method": "GET",
+      "route": "/api/collections/parity_checkouts/records/{other_reservation.id}",
+      "requires_status": 404,
+      "contract": "Check that the other recipe reservation is also absent in this copy."
+    },
+    {
+      "stage": "require_absent",
+      "method": "GET",
+      "route": "/api/collections/parity_checkouts/records/{reserved.id}",
+      "requires_status": 404,
+      "contract": "Require a not-found response for this side's reserved test id."
+    },
+    {
+      "stage": "create",
+      "method": "POST",
+      "route": "/api/collections/parity_checkouts/records",
+      "requires_status": 200,
+      "contract": "Create a subject in the initial state with the bound relation and confirm its reserved id."
+    },
+    {
+      "stage": "read_before",
+      "method": "GET",
+      "route": "/api/collections/parity_checkouts/records/{created.id}",
+      "requires_status": 200,
+      "contract": "Read the created subject and expanded relation. Check initial state, relation and text."
+    },
+    {
+      "stage": "transition",
+      "method": "PATCH",
+      "route": "/api/collections/parity_checkouts/records/{created.id}",
+      "requires_status": 200,
+      "contract": "Apply the goal state to the id acknowledged at creation and confirm the subject."
+    },
+    {
+      "stage": "read_after",
+      "method": "GET",
+      "route": "/api/collections/parity_checkouts/records/{created.id}",
+      "requires_status": 200,
+      "contract": "Read the same subject again. Check final state, expanded relation and retained text. Compare declared date literals exactly. Missing, redacted, mistyped or unequal date observations remain unresolved."
+    }
+  ],
+  "schema_sha256": "f2a07e353639b0df73dcb0440291fc6f9150b1a4fd56237918081bfd3e10a479",
+  "goal_sha256": "35cad353b581a3bfe9c9b69ccc51ddd219c880dbc76b1202fb15a84617a78cf6",
+  "baseline_receipts": [
+    {
+      "stage": "select_related",
+      "status": 200
+    },
+    {
+      "stage": "read_related",
+      "status": 200
+    },
+    {
+      "stage": "require_isolation",
+      "status": 404
+    },
+    {
+      "stage": "require_absent",
+      "status": 404
+    },
+    {
+      "stage": "create",
+      "status": 200
+    },
+    {
+      "stage": "read_before",
+      "status": 200,
+      "readback": {
+        "subject_matches_creation": true,
+        "relation_matches_selection": true,
+        "expanded_row_matches_selector": true,
+        "observed_state": "requested",
+        "changed_text_fields": []
+      }
+    },
+    {
+      "stage": "transition",
+      "status": 200
+    },
+    {
+      "stage": "read_after",
+      "status": 200,
+      "readback": {
+        "subject_matches_creation": true,
+        "relation_matches_selection": true,
+        "expanded_row_matches_selector": true,
+        "observed_state": "checked_out",
+        "changed_text_fields": []
+      }
+    }
+  ],
+  "sha256": "fb2ffcbc3c3f7ae1523e65f6520505ce9c8d6dcb8b281ec39c27b25fef40f4e7"
+}

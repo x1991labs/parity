@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const VERSION: &str = "parity.pocketbase-transition/v1";
-const RESET: &str = "Restore disposable copies before replay. The side-local test record must be absent and exactly one related row must match the selector.";
-const SCOPE: &str = "One created record, its selected relation, initial and final state and retained test text. Other records, fields, headers and timestamps are unexercised.";
+const RESET: &str = "Restore disposable copies before replay. Both recipe-reserved test ids must be absent and exactly one related row must match the selector.";
+const SCOPE: &str = "One created record, its selected relation, initial and final state and retained test text. Declared date fields have literal observations only. Other records, fields and headers are unexercised.";
 
 fn digest(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
@@ -74,6 +74,7 @@ pub struct Plan {
     to: String,
     related: BTreeMap<String, Value>,
     text_fields: Vec<String>,
+    observe_date_literals: Vec<String>,
 }
 
 impl Plan {
@@ -82,6 +83,7 @@ impl Plan {
         if names
             .into_iter()
             .chain(&self.text_fields)
+            .chain(&self.observe_date_literals)
             .chain(self.related.keys())
             .any(|s| !identifier(s) || redactor.is_sensitive_field(s) || redactor.text(s) != *s)
         {
@@ -90,10 +92,11 @@ impl Plan {
         let field_names: BTreeSet<_> = self
             .text_fields
             .iter()
+            .chain(&self.observe_date_literals)
             .chain([&self.relation, &self.state])
             .map(String::as_str)
             .collect();
-        if field_names.len() != self.text_fields.len() + 2
+        if field_names.len() != self.text_fields.len() + self.observe_date_literals.len() + 2
             || field_names
                 .iter()
                 .any(|k| matches!(*k, "id" | "expand" | "collectionId" | "collectionName"))
@@ -121,6 +124,7 @@ impl Plan {
         for state in [&self.from, &self.to] {
             values[&self.state] = json!(state);
             if redactor.body(&values) != values
+                || redactor.body(&json!({"items": [&self.related]})) != json!({"items": [&self.related]})
                 || redactor.body(&json!({"expand": {&self.relation: &self.related}})) != json!({"expand": {&self.relation: &self.related}})
             {
                 return Err("The contract contains values covered by project redaction. Use synthetic test data.");
@@ -150,7 +154,8 @@ impl Plan {
         )?;
         for c in [subject, target] {
             let fields: BTreeSet<_> = c.fields.iter().map(|f| &f.name).collect();
-            if c.kind != "base"
+            if collections.iter().filter(|entry| entry.name == c.name).count() != 1
+                || c.kind != "base"
                 || fields.len() != c.fields.len()
                 || only(c.fields.iter().filter(|f| f.primary_key), "Missing unique primary key.")?.name != "id"
             {
@@ -190,6 +195,13 @@ impl Plan {
             text_fields.push(f.name.clone());
         }
         text_fields.sort();
+        let mut observe_date_literals: Vec<_> = subject
+            .fields
+            .iter()
+            .filter(|field| !field.hidden && matches!(field.kind.as_str(), "date" | "autodate"))
+            .map(|field| field.name.clone())
+            .collect();
+        observe_date_literals.sort();
         let p = Self {
             collection: subject.name.clone(),
             related_collection: target.name.clone(),
@@ -199,6 +211,7 @@ impl Plan {
             to: goal.to,
             related: goal.related,
             text_fields,
+            observe_date_literals,
         };
         p.validate(redactor)?;
         Ok(p)
@@ -210,11 +223,40 @@ impl Plan {
 pub struct Receipt {
     stage: String,
     status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readback: Option<Readback>,
 }
+
+/// Only contract facts leave the process. An unexpected application value may
+/// contain private data, so retain its failed predicate without copying it.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Readback {
+    subject_matches_creation: bool,
+    relation_matches_selection: bool,
+    expanded_row_matches_selector: bool,
+    observed_state: Option<String>,
+    changed_text_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    date_observations: BTreeMap<String, DateObservation>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum DateObservation {
+    Missing,
+    UnexpectedType,
+    Redacted,
+    LiteralSha256(String),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct Frozen(FrozenData);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Frozen {
+struct FrozenData {
     version: String,
     reset: String,
     scope: String,
@@ -228,7 +270,7 @@ pub struct Frozen {
 
 impl Frozen {
     fn compile(plan: Plan, schema: &[u8], goal: &[u8], receipts: Vec<Receipt>) -> Self {
-        let mut recipe = Self {
+        let mut recipe = FrozenData {
             version: VERSION.into(),
             reset: RESET.into(),
             scope: SCOPE.into(),
@@ -240,9 +282,26 @@ impl Frozen {
             sha256: String::new(),
         };
         recipe.sha256 = recipe.checksum();
-        recipe
+        Self(recipe)
     }
 
+    pub fn open(bytes: &[u8], redactor: &Redactor) -> Result<Self, &'static str> {
+        let recipe: FrozenData = serde_json::from_slice(bytes).map_err(|_| "Invalid frozen recipe.")?;
+        recipe.plan.validate(redactor)?;
+        if recipe.version != VERSION
+            || recipe.reset != RESET
+            || recipe.scope != SCOPE
+            || recipe.sha256 != recipe.checksum()
+            || recipe.instructions != execute::instructions(&recipe.plan)
+            || !execute::complete_trace(&recipe.baseline_receipts, &recipe.plan)
+        {
+            return Err("Recipe version, digest, instructions or baseline proof are invalid. Learn it again on a fresh baseline.");
+        }
+        Ok(Self(recipe))
+    }
+}
+
+impl FrozenData {
     fn checksum(&self) -> String {
         digest(
             &serde_json::to_vec(&(
@@ -257,20 +316,5 @@ impl Frozen {
             ))
             .unwrap(),
         )
-    }
-
-    pub fn open(bytes: &[u8], redactor: &Redactor) -> Result<Self, &'static str> {
-        let recipe: Self = serde_json::from_slice(bytes).map_err(|_| "Invalid frozen recipe.")?;
-        recipe.plan.validate(redactor)?;
-        if recipe.version != VERSION
-            || recipe.reset != RESET
-            || recipe.scope != SCOPE
-            || recipe.sha256 != recipe.checksum()
-            || recipe.instructions != execute::instructions(&recipe.plan)
-            || !execute::complete_trace(&recipe.baseline_receipts)
-        {
-            return Err("Recipe version, digest, instructions or baseline proof are invalid. Learn it again on a fresh baseline.");
-        }
-        Ok(recipe)
     }
 }

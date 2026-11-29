@@ -2,10 +2,61 @@
 
 ## Clean-sheet engine milestone
 
-Work started on an isolated branch from private main `0c7f6f4`. The existing
-integration candidate had uncommitted changes at `d68c23d` and remains independent.
-The first comparison uses the previously exposed native PocketBase equipment checkout
-fixture. The protocol and reproducible evaluation live under `tests/recipe-slice/`.
+The private clean-sheet branch exposes `parity recipe learn` and `parity recipe compare`.
+The existing isolated checkout was resumed from main `0c7f6f4`. The separate
+local integration candidate at `d68c23d` had uncommitted work. Main, the candidate
+and the other experiments were preserved.
+
+The first supported shape is a two-state PocketBase record with one required relation.
+The planner derives the routes, state field, prerequisites and request bindings from a
+collection export and a small business goal. It proves the transition on a baseline,
+then freezes a versioned local recipe with receipts for both independent item reads.
+CI replays it using the project's transport, credentials, mutation permissions and
+redaction. The verdict covers the named subject, its relation, state and retained
+test text. Declared date fields carry literal observations. A time interpretation
+requires evidence beyond a date's spelling or its proximity to another value.
+
+| Native equipment checkout | Incumbent generated | Incumbent hand-authored | Learned recipe |
+| --- | ---: | ---: | ---: |
+| Paired successful business operations | 1/4 | 4/4 | 4/4 |
+| Completed clean workflows with independent database evidence | 0/20 | 20/20 | 20/20 |
+| Clean pairs with both sides' original bindings verified | 0/20 | 20/20 | 20/20 |
+| Exact-field detections among eligible planted faults | 0/3 | 3/3 | 3/3 |
+| Faults that actually fired | 0/3 | 3/3 | 3/3 |
+| Clean runs raising an alert | 0/20 | 0/20 | 0/20 |
+| Inconclusive clean scenarios | 480/840 | 0/20 | 0/20 |
+
+The test operator supplied four HTTP steps and two extractions for the authored control.
+The learned arm took a goal with a collection, destination state and related-row selector.
+All three arms need externally restored copies. The OpenAPI projection and collection export expose different information. All 20 recipe controls gave the same verdict. The
+local first proof and comparison took 0.928 seconds including fixture startup and
+excluding installation, input preparation and customer setup. Median warm replay was
+14 ms. Inference calls were zero. Human onboarding time is unmeasured.
+
+The three candidate triggers independently reverted a state, redirected an equipment
+relation and overwrote a title. The CLI named the affected observation in each case.
+Separate controls stopped on shared storage, missing equipment, an unreset baseline
+and a baseline with the wrong final state. A new archive-intake schema on the same
+native service completed its own transition, reported an ordinary text field that
+had been overwritten with a resource ID and returned inconclusive for a one-second
+date shift. Those controls have separate denominators.
+
+A seeded 12-case sample of the permanent differential harness compared the existing
+`compare` path before and after. It found zero worse cases in 200 invocations. Both
+binaries still exhibited false alerts in five generated cases, imported a synthetic
+credential in one and rejected working credentials in one. These are existing
+incumbent-path findings. The sample cannot qualify the new planner.
+
+**Decision.** Retain the opt-in slice for development. Its advantage is deriving and
+proving a workflow an engineer previously had to author. The schema supplied the
+resource and state structure, and the developer supplied the intent. General goal
+discovery, broader API families, automated reset, independent customer-effort
+measurement and replacement qualification remain open. The untouched applications
+are reserved for independent acceptance.
+
+[CLI usage](../docs/proven-recipes.md) · [Reproduce the measurements](../tests/recipe-slice/README.md) · [Evaluation records](../tests/recipe-slice/evidence/measurements.json)
+
+## Prior engine and platform history
 
 Rewritten 29 November 2026, about 01:25 UTC (the "Now" section last updated 02:40), from a recovery pass that re-ran or re-read what is
 below (its reports are in `/tmp/parity-handover/`, not in the repository). Times are UTC. A line
