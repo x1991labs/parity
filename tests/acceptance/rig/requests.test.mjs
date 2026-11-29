@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { test } from 'node:test';
-import { proxy } from '../../../scripts/eval/harness.mjs';
+import { proxy, relayRecord } from '../../../scripts/eval/harness.mjs';
 import { ATTEMPTS, again, fetchRetry, must, request, retryAfter } from '../../../scripts/eval/rig.mjs';
 
 /** A server that answers with `answer(req, n, res)`, counting the requests it received. */
@@ -311,5 +311,280 @@ test('a write is never sent a second time by the proxy, whatever happens to its 
   } finally {
     through.close();
     await app.close();
+  }
+});
+
+// ───────────────────────────── what the proxy did with Parity's requests is on the record ─────────────────────────────
+
+/**
+ * An application that keeps connections properly, and does with the SECOND request of a
+ * connection what `second(socket, line, state, answer)` says. `received` lists every request
+ * it read; a DELETE it acted on is remembered, and a second one is answered 404.
+ */
+async function keepingServer(second) {
+  const state = { received: [], connections: 0, deleted: false };
+  const sockets = new Set();
+  const s = net.createServer((socket) => {
+    state.connections += 1;
+    sockets.add(socket);
+    let onThis = 0;
+    let text = '';
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      text += chunk.toString('latin1');
+      for (;;) {
+        const end = text.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const length = Number(/content-length: (\d+)/i.exec(text.slice(0, end))?.[1] ?? 0);
+        if (text.length < end + 4 + length) return;
+        const line = text.split('\r\n')[0];
+        text = text.slice(end + 4 + length);
+        onThis += 1;
+        state.received.push(line.replace(' HTTP/1.1', ''));
+        const answer = () => {
+          let status = '200 OK';
+          let body = JSON.stringify({ id: 4, name: 'north', n: state.received.length });
+          if (line.startsWith('DELETE')) {
+            if (state.deleted) { status = '404 Not Found'; body = JSON.stringify({ error: 'no such thing' }); } else { state.deleted = true; body = JSON.stringify({ deleted: true }); }
+          }
+          socket.write(`HTTP/1.1 ${status}\r\ncontent-type: application/json\r\nconnection: keep-alive\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+        };
+        if (onThis === 2 && second) { second(socket, line, state, answer); return; }
+        answer();
+      }
+    });
+  });
+  await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
+  return { url: `http://127.0.0.1:${s.address().port}`, state, close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); s.close(resolve); }) };
+}
+/** A request through the proxy; what came back, or that nothing did within `ms`. */
+const ask = (url, init = {}, ms = 3000) => Promise.race([
+  fetch(url, init).then(async (res) => ({ status: res.status, body: await res.text() })).catch((error) => ({ failed: String(error?.cause?.code ?? error?.cause?.message ?? error.message) })),
+  new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), ms)),
+]);
+const QUIET = { times: 0, by_route: [] };
+
+test('requests that are passed on and answered leave nothing on the record but their number', async () => {
+  const app = await server((req, n, res) => (n === 2 ? json(res, 429, { message: 'slow down' }) : n === 3 ? json(res, 500, { error: 'x' }) : json(res, 200, { n })));
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state);
+  try {
+    for (let i = 0; i < 5; i++) await (await fetch(`${through.url}/api/things/${i}`)).arrayBuffer();
+    // A 429 and a 500 are answers of the application: passed on, and not the proxy's doing.
+    assert.deepEqual(relayRecord(state), { connections: 'kept', requests: 5, sent_again: QUIET, not_answered_by_the_application: QUIET });
+    assert.equal(app.seen.length, 5);
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('a read sent again after a kept connection failed is on the record: the route, how often, why, and what was answered then', async () => {
+  // The application read the request and dropped the connection. The proxy cannot tell that
+  // from a connection the application had closed before the request arrived, so a read (which
+  // changes nothing in the application) is sent once more; and because it cannot tell, every
+  // such request is recorded, so that the results show whether and how often it happened.
+  const app = await keepingServer((socket) => socket.destroy());
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state);
+  try {
+    assert.equal((await ask(`${through.url}/api/things/4`)).status, 200);
+    const second = await ask(`${through.url}/api/things/4?expand=1`);
+    assert.equal(second.status, 200);
+    assert.deepEqual(app.state.received, ['GET /api/things/4', 'GET /api/things/4?expand=1', 'GET /api/things/4?expand=1']);
+    const record = relayRecord(state);
+    assert.equal(record.requests, 2);
+    assert.deepEqual(record.sent_again, { times: 1, by_route: [{ route: 'GET /api/things/4', times: 1, because: { 'socket hang up': 1 }, then_answered: { 200: 1 } }] });
+    assert.deepEqual(record.not_answered_by_the_application, QUIET);
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('a request that changes something is never sent twice: a DELETE or a PUT the application acted on and dropped is 502, as in round 1', async () => {
+  for (const method of ['DELETE', 'PUT']) {
+    const app = await keepingServer((socket, line, state) => { if (line.startsWith('DELETE')) state.deleted = true; socket.destroy(); });
+    const state = { seen: new Map() };
+    const through = await proxy(app.url, state);
+    try {
+      assert.equal((await ask(`${through.url}/api/things/4`)).status, 200);
+      const second = await ask(`${through.url}/api/things/4`, { method, ...(method === 'PUT' ? { body: '{"name":"south"}', headers: { 'content-type': 'application/json' } } : {}) });
+      // Not the 404 a second DELETE would get, and not a 200 the application never gave.
+      assert.deepEqual(second, { status: 502, body: '' }, method);
+      assert.deepEqual(app.state.received, ['GET /api/things/4', `${method} /api/things/4`], `${method}: received once`);
+      const record = relayRecord(state);
+      assert.deepEqual(record.sent_again, QUIET);
+      assert.deepEqual(record.not_answered_by_the_application, { times: 1, by_route: [{ route: `${method} /api/things/4`, times: 1, because: { 'no answer on a connection the proxy was reusing (socket hang up)': 1 }, passed_on_as: { 502: 1 } }] });
+    } finally {
+      through.close();
+      await app.close();
+    }
+  }
+});
+
+test('an answer that ends before it is complete is passed on as 502 at once, is recorded, and the request is not sent again', async () => {
+  const partial = 'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 200\r\n\r\n{"id":4,"na';
+  for (const [how, end] of [['closed', (socket) => socket.destroy()], ['reset', (socket) => socket.resetAndDestroy()]]) {
+    const app = await keepingServer((socket) => { socket.write(partial); setTimeout(() => end(socket), 5); });
+    const state = { seen: new Map() };
+    const through = await proxy(app.url, state);
+    try {
+      assert.equal((await ask(`${through.url}/api/things/4`)).status, 200);
+      const began = Date.now();
+      const second = await ask(`${through.url}/api/things/4`);
+      // Round 1's proxy answered 502 when the connection was reset in the middle of an answer
+      // and never answered at all when it was closed. Both are now what the first was.
+      assert.deepEqual(second, { status: 502, body: '' }, how);
+      assert.ok(Date.now() - began < 2000, `${how}: answered at once`);
+      // The application had begun to answer: the request is not sent a second time.
+      assert.deepEqual(app.state.received, ['GET /api/things/4', 'GET /api/things/4'], how);
+      const record = relayRecord(state);
+      assert.deepEqual(record.sent_again, QUIET, how);
+      assert.deepEqual(record.not_answered_by_the_application, { times: 1, by_route: [{ route: 'GET /api/things/4', times: 1, because: { 'the answer ended before it was complete': 1 }, passed_on_as: { 502: 1 } }] }, how);
+    } finally {
+      through.close();
+      await app.close();
+    }
+  }
+});
+
+test('an answer the proxy passes straight through and that ends early cuts Parity\'s connection as the application\'s was cut', async () => {
+  // Bytes that are not text are not held: the head of the answer has gone to Parity already.
+  const app = await keepingServer((socket) => { socket.write('HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 5000\r\n\r\n0123456789'); setTimeout(() => socket.destroy(), 5); });
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state);
+  try {
+    assert.equal((await ask(`${through.url}/files/1`)).status, 200);
+    const second = await ask(`${through.url}/files/1`);
+    assert.ok(second.failed, `the connection was cut: ${JSON.stringify(second)}`);
+    assert.deepEqual(relayRecord(state).not_answered_by_the_application, { times: 1, by_route: [{ route: 'GET /files/1', times: 1, because: { 'the answer ended before it was complete': 1 }, passed_on_as: { 'a cut connection': 1 } }] });
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('an answer of text too large to hold is 502 as before, and recorded', async () => {
+  const big = Buffer.alloc(9 * 1024 * 1024, 0x61);
+  const app = await server((req, n, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(big); });
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state);
+  try {
+    assert.equal((await ask(`${through.url}/dump`)).status, 502);
+    assert.deepEqual(relayRecord(state).not_answered_by_the_application.by_route, [{ route: 'GET /dump', times: 1, because: { 'an answer of text larger than the 8 MB the proxy holds': 1 }, passed_on_as: { 502: 1 } }]);
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('a dead application and a dropped first request are recorded as what they are: no answer, on a new connection', async () => {
+  const state = { seen: new Map() };
+  const through = await proxy(`http://127.0.0.1:${await closedPort()}`, state);
+  try {
+    assert.equal((await ask(`${through.url}/api/x`)).status, 502);
+    assert.deepEqual(relayRecord(state).not_answered_by_the_application, { times: 1, by_route: [{ route: 'GET /api/x', times: 1, because: { 'no answer on a new connection (connect ECONNREFUSED)': 1 }, passed_on_as: { 502: 1 } }] });
+  } finally {
+    through.close();
+  }
+  const app = await closingServer({ dropFirst: true });
+  const dropped = { seen: new Map() };
+  const second = await proxy(app.url, dropped);
+  try {
+    assert.equal((await ask(`${second.url}/api/things`)).status, 502);
+    assert.deepEqual(relayRecord(dropped).sent_again, QUIET);
+    assert.deepEqual(relayRecord(dropped).not_answered_by_the_application.by_route.map((entry) => [entry.route, entry.because]), [['GET /api/things', { 'no answer on a new connection (socket hang up)': 1 }]]);
+  } finally {
+    second.close();
+    await app.close();
+  }
+});
+
+test('the record of an application that closes its kept connections: every request sent again was a read, and was answered', async () => {
+  const app = await closingServer();
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state);
+  try {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+    const one = (i) => new Promise((resolve) => {
+      http.get(`${through.url}/api/bookmarks/${i % 5}`, { agent }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }).on('error', () => resolve('failed'));
+    });
+    const statuses = await Promise.all(Array.from({ length: 240 }, (_, i) => one(i)));
+    agent.destroy();
+    assert.deepEqual([...new Set(statuses)], [200]);
+    assert.equal(app.state.processed.length, 240, 'each request was acted on once');
+    const record = relayRecord(state);
+    assert.equal(record.requests, 240);
+    assert.deepEqual(record.not_answered_by_the_application, QUIET);
+    // With eight in flight the proxy does meet connections the application has closed.
+    assert.ok(record.sent_again.times > 0, 'the situation was met');
+    assert.equal(record.sent_again.by_route.reduce((n, entry) => n + entry.times, 0), record.sent_again.times);
+    for (const entry of record.sent_again.by_route) {
+      assert.match(entry.route, /^GET \/api\/bookmarks\/[0-4]$/);
+      assert.deepEqual(entry.then_answered, { 200: entry.times });
+    }
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+// ───────────────────────────── an application that ends every connection itself: a connection for each request ─────────────────────────────
+
+test('with a connection of its own for every request, nothing is ever sent twice to an application that closes its connections', async () => {
+  const app = await closingServer();
+  const state = { seen: new Map() };
+  const through = await proxy(app.url, state, { connections: 'own' });
+  try {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+    const one = (i) => new Promise((resolve) => {
+      http.get(`${through.url}/api/bookmarks/${i}`, { agent }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }).on('error', () => resolve('failed'));
+    });
+    const statuses = await Promise.all(Array.from({ length: 400 }, (_, i) => one(i)));
+    agent.destroy();
+    assert.deepEqual([...new Set(statuses)], [200]);
+    assert.equal(app.state.processed.length, 400);
+    assert.equal(app.state.connections, 400, 'a connection for each request');
+    assert.deepEqual(relayRecord(state), { connections: 'own', requests: 400, sent_again: QUIET, not_answered_by_the_application: QUIET });
+  } finally {
+    through.close();
+    await app.close();
+  }
+});
+
+test('with a connection of its own, the application is told what it is told on a kept one, and a dropped request is 502, once', async () => {
+  // The same request line and headers reach the application either way (`connection:
+  // keep-alive` included), so it answers the same; only the connection differs.
+  const told = {};
+  for (const connections of ['kept', 'own']) {
+    const app = await server((req, n, res) => json(res, 200, { n }));
+    const through = await proxy(app.url, { seen: new Map() }, { connections });
+    try {
+      await (await fetch(`${through.url}/api/x?y=1`, { headers: { authorization: 'Token abc', accept: 'application/json' } })).arrayBuffer();
+      told[connections] = app.seen[0].headers;
+    } finally {
+      through.close();
+      await app.close();
+    }
+  }
+  const { host: hostKept, ...kept } = told.kept;
+  const { host: hostOwn, ...own } = told.own;
+  assert.deepEqual(own, kept);
+  assert.equal(kept.connection, 'keep-alive');
+  for (const method of ['GET', 'DELETE']) {
+    const app = await keepingServer();
+    const dropping = await closingServer({ dropFirst: true });
+    const state = { seen: new Map() };
+    const through = await proxy(dropping.url, state, { connections: 'own' });
+    try {
+      assert.deepEqual(await ask(`${through.url}/api/things/4`, { method }), { status: 502, body: '' });
+      assert.equal(dropping.state.processed.length, 1, `${method}: received once`);
+      assert.deepEqual(relayRecord(state).sent_again, QUIET);
+    } finally {
+      through.close();
+      await dropping.close();
+      await app.close();
+    }
   }
 });

@@ -182,16 +182,70 @@ function applyFault(fault, status, body) {
  * address (an application that links to itself uses its own configured address, which is not
  * the proxy's; without this the rig itself would look like a difference). `state.fault`, when
  * set, is applied to the first matching JSON response; `state.seen` records what passed.
+ *
+ * Every request of Parity's is passed on once and what the application answers is passed
+ * back, a 429 or a 5xx like anything else. The connection to the application is the rig's
+ * own, and three things can happen on it that are not an answer. Each is recorded in
+ * `state.relay` (`relayRecord` gives it as it is saved with the results), so that the results
+ * show whether and how often the proxy did anything but pass on:
+ *
+ * - A connection the proxy was reusing fails before the application began to answer. That is
+ *   what a connection looks like that the application had kept and then closed (uWSGI's HTTP
+ *   front ends every connection two milliseconds after its answer), in which case the request
+ *   was never read; it is also what an application looks like that read the request and
+ *   dropped it, and the proxy cannot tell the two apart. A request that changes nothing in
+ *   the application (GET, HEAD, OPTIONS) is sent once more, on a connection of its own, and
+ *   that is recorded with its route. Without this Parity is handed a 502 the application
+ *   never gave, on one side only and not the same one from run to run. Anything else (PUT,
+ *   DELETE, POST, PATCH) is never sent twice: the application may have acted on it.
+ * - The application gives no answer, or its answer ends before it is complete. Parity is told
+ *   in the only ways a proxy has, as in round 1: 502 when nothing was passed on yet, and
+ *   otherwise its connection is cut as the application's was. Recorded with its route.
+ * - A text answer of more than 8 MB: 502, as in round 1. Recorded.
+ *
+ * `connections: 'own'` is for an application known to end every connection itself: each
+ * request then goes on a connection of its own, which is left for the application to close.
+ * No connection is reused, so no request is ever sent twice. It is not the general way,
+ * because for an application that keeps its connections it is the proxy that would close
+ * them, thousands in a few seconds, and the machine runs out of ports (on the evaluation
+ * machine: 16,250 of 60,000 requests in a row were answered; the rest could not be sent).
  */
-const SENT_TWICE_SAFELY = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
-export function proxy(upstream, state) {
+const SENT_TWICE_SAFELY = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** A connection used for one request: kept like any other afterwards, but by nobody, until the application closes it or five seconds pass. */
+const apart = () => new http.Agent({ keepAlive: true, timeout: 5000 });
+export function proxy(upstream, state, { connections = 'kept' } = {}) {
   const target = new URL(upstream);
+  const relay = (state.relay ??= { connections, requests: 0, sent_again: new Map(), unanswered: new Map() });
+  const note = (map, route, because) => {
+    const entry = map.get(route) ?? map.set(route, { times: 0, because: {} }).get(route);
+    entry.times += 1;
+    entry.because[because] = (entry.because[because] ?? 0) + 1;
+    return entry;
+  };
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
+      relay.requests += 1;
       const own = `http://${req.headers.host}`;
+      const route = `${req.method} ${req.url.split('?')[0]}`;
+      let sentAgain = null;
+      // The application gave no answer, or not a whole one.
+      const unanswered = (because) => {
+        if (res.writableEnded || res.destroyed) return;
+        const entry = note(relay.unanswered, route, because);
+        const as = res.headersSent ? 'a cut connection' : '502';
+        entry.passed_on_as ??= {};
+        entry.passed_on_as[as] = (entry.passed_on_as[as] ?? 0) + 1;
+        if (res.headersSent) res.destroy();
+        else res.writeHead(502).end();
+      };
       const answer = (origin) => {
+          if (sentAgain) {
+            sentAgain.then_answered ??= {};
+            sentAgain.then_answered[origin.statusCode] = (sentAgain.then_answered[origin.statusCode] ?? 0) + 1;
+          }
+          origin.on('close', () => { if (!origin.complete) unanswered('the answer ended before it was complete'); });
           // Only bodies the proxy may need to rewrite are held in memory, and only up to a
           // limit: an endpoint that streams gigabytes of random bytes is passed straight through.
           const kind = String(origin.headers['content-type'] ?? '');
@@ -205,8 +259,8 @@ export function proxy(upstream, state) {
           origin.on('data', (chunk) => {
             held += chunk.length;
             if (held > 8 * 1024 * 1024) {
+              unanswered('an answer of text larger than the 8 MB the proxy holds');
               origin.destroy();
-              if (!res.headersSent) res.writeHead(502).end();
               return;
             }
             parts.push(chunk);
@@ -220,7 +274,6 @@ export function proxy(upstream, state) {
             delete headers['transfer-encoding'];
             if (typeof headers.location === 'string') headers.location = headers.location.split(target.origin).join(own);
             const type = String(headers['content-type'] ?? '');
-            const route = `${req.method} ${req.url.split('?')[0]}`;
             // A compressed body is passed through untouched: rewriting it as text would corrupt it.
             if (/json|text|xml|html/.test(type) && !headers['content-encoding']) {
               let text = body.toString('utf8').split(target.origin).join(own).split(target.host).join(req.headers.host);
@@ -250,20 +303,21 @@ export function proxy(upstream, state) {
             res.end(body);
           });
       };
-      // The connection to the application is the rig's own. When a request that can be sent
-      // twice fails on a connection the proxy was reusing, before any answer, the application
-      // had closed a connection it had kept (uWSGI's HTTP front does so after every answer)
-      // and never read the request: it is sent once more, on a connection of its own. Nothing
-      // else is sent again: a failure on a new connection, any failure of a POST or a PATCH,
-      // and every answer the application gives (429 and 5xx included) reach Parity as before.
       const send = (again) => {
         const headers = { ...req.headers, host: target.host, 'accept-encoding': 'identity' };
-        // A connection of its own is not kept afterwards; the application is told what it was told before.
-        if (again) headers.connection ??= 'keep-alive';
-        const forward = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers, ...(again ? { agent: false } : {}) }, answer);
-        forward.on('error', () => {
-          if (!again && forward.reusedSocket && SENT_TWICE_SAFELY.has(req.method) && !res.headersSent) return send(true);
-          return res.headersSent ? res.destroy() : res.writeHead(502).end();
+        let began = false;
+        const forward = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers, ...(again || connections === 'own' ? { agent: apart() } : {}) }, (origin) => {
+          began = true;
+          answer(origin);
+        });
+        forward.on('error', (error) => {
+          if (began) return unanswered('the answer ended before it was complete');
+          const why = String(error?.message ?? error).replace(/ [0-9a-f.:]+:\d+$/, '');
+          if (!again && forward.reusedSocket && SENT_TWICE_SAFELY.has(req.method) && !res.headersSent) {
+            sentAgain = note(relay.sent_again, route, why);
+            return send(true);
+          }
+          return unanswered(`no answer on ${again ? 'the connection it was sent again on' : forward.reusedSocket ? 'a connection the proxy was reusing' : 'a new connection'} (${why})`);
         });
         forward.end(Buffer.concat(chunks));
       };
@@ -271,6 +325,22 @@ export function proxy(upstream, state) {
     });
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() })));
+}
+
+/**
+ * What a proxy did with Parity's requests besides passing them on, as it is saved with the
+ * results: how many requests there were, which were sent again and which the application did
+ * not answer, by route. Null for a state no proxy has used.
+ */
+export function relayRecord(state) {
+  const relay = state?.relay;
+  if (!relay) return null;
+  const part = (map) => {
+    const routes = [...map.entries()].map(([route, entry]) => ({ route, ...entry })).sort((x, y) => y.times - x.times || (x.route < y.route ? -1 : 1));
+    const listed = routes.slice(0, 200);
+    return { times: routes.reduce((n, entry) => n + entry.times, 0), by_route: listed, ...(routes.length > listed.length ? { routes_not_listed: routes.length - listed.length } : {}) };
+  };
+  return { connections: relay.connections, requests: relay.requests, sent_again: part(relay.sent_again), not_answered_by_the_application: part(relay.unanswered) };
 }
 
 // ───────────────────────────── running parity ─────────────────────────────
