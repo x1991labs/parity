@@ -443,6 +443,45 @@ async fn f39_a_replay_that_is_refused_once_is_asked_again() {
     assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
 }
 
+/// A time that both environments work out from their clocks at a coarser grain than a second
+/// (the start of a period) moves for both when the period ends. Asked again after the wait,
+/// the baseline is asked first and the candidate a moment later, so the end of a period can
+/// fall between the two: the candidate has then given another time where the baseline has
+/// not yet. That is not a candidate answering with the time of the request where the baseline
+/// holds a value. The baseline is asked once more, after the candidate, before anything is
+/// called a change, and here it shows that it moves too.
+#[tokio::test]
+async fn a_time_that_moves_for_both_just_as_they_are_asked_again_is_not_pinned_on_the_candidate() {
+    let written = |at: time::OffsetDateTime| {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            at.year(),
+            at.month() as u8,
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second()
+        )
+    };
+    let period = time::OffsetDateTime::now_utc();
+    let next = period + time::Duration::seconds(10);
+    // The baseline's first three answers fall in one period and its fourth in the next; the
+    // candidate's second answer, which is asked for just after the baseline's third, already
+    // falls in the next.
+    let api = Script::new(move |side, _, nth| {
+        let moved = if side == Side::Baseline { nth >= 3 } else { nth >= 1 };
+        (
+            200,
+            json!({"limit": 100, "window_start": written(if moved { next } else { period })}),
+        )
+    });
+    let report = compare(&config(QUIET), &read("/limits"), &api).await;
+    assert_eq!(verdict(&report.scenarios[0]), "inconclusive:nondeterministic");
+    assert_eq!(marks(&report), ["$.window_start nondeterministic clock"]);
+    assert_eq!(api.times_asked(Side::Baseline, "GET /limits"), 4);
+    assert_eq!(api.times_asked(Side::Candidate, "GET /limits"), 2);
+}
+
 /// F39 — what did not change: with the check off nothing is asked again; with it on only for
 /// differences a match is not asked again; and a scenario that writes is never sent twice.
 #[tokio::test]
