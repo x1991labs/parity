@@ -238,6 +238,14 @@ pub struct ScenarioResult {
     /// For an unchanged scenario: what the two environments agreed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<Matched>,
+    /// For a scenario unchanged on a success: it is one only because a step's `expect` names
+    /// the status both environments answered with (a redirect, an answer without content, "not
+    /// modified"). Nothing its operation's source promises was compared. What matched is what
+    /// its author declared, as with an error a step expects: it is counted with those
+    /// (`summary.declared`), and it is not the success a run passes on whatever else it holds
+    /// (`Summary::hollow`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_named_status: bool,
     /// For an unchanged scenario: on what the two answers were found equivalent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equivalence: Option<Equivalence>,
@@ -254,7 +262,10 @@ pub struct ScenarioResult {
 #[serde(rename_all = "snake_case")]
 pub enum Matched {
     /// Both environments gave the answer the operation promises, and the two are equal: its
-    /// content as promised, or no content where none is.
+    /// content as promised, or no content where none is. Or the answer the step's `expect`
+    /// names where the status is all that names it (a redirect, an answer without content):
+    /// the scenario then says so (`on_named_status`), and it counts toward a pass as a
+    /// declared status does and not as a substantive success.
     Success,
     /// Both returned the same error, and an error is what the scenario asked for.
     ExpectedError,
@@ -305,15 +316,27 @@ impl ScenarioResult {
         self.steps.iter().map(|s| s.differences.len()).sum()
     }
 
-    /// Unchanged, and every compared step answered with a status its `expect` names: what
-    /// matched is what the scenario's author said the behaviour under test is.
-    pub fn as_declared(&self) -> bool {
-        let mut compared = self
-            .steps
+    /// The compared steps that were answered.
+    fn answered(&self) -> impl Iterator<Item = &StepResult> {
+        self.steps
             .iter()
             .filter(|step| step.compared && step.phase != Phase::Teardown && step.baseline.as_ref().is_some_and(|e| e.response.is_some()))
-            .peekable();
+    }
+
+    /// Unchanged, and every compared step answered with a status its `expect` names: what
+    /// matched is what the scenario's author said the behaviour under test is, and nothing
+    /// else.
+    pub fn as_declared(&self) -> bool {
+        let mut compared = self.answered().peekable();
         self.outcome == Outcome::Unchanged && compared.peek().is_some() && compared.all(StepResult::as_declared)
+    }
+
+    /// Unchanged, and a compared step answered with a status its `expect` names: something
+    /// of what matched is what the scenario's author said to expect. (Another compared step
+    /// may name nothing: a `HEAD` request matched on its status beside a "not found" that is
+    /// expected.)
+    pub fn names_what_matched(&self) -> bool {
+        self.outcome == Outcome::Unchanged && self.answered().any(StepResult::as_declared)
     }
 }
 
@@ -387,20 +410,20 @@ pub struct Summary {
     /// How the unchanged scenarios break down. `unchanged` is their sum.
     #[serde(default)]
     pub matched: MatchedCounts,
-    /// Unchanged scenarios in which every compared step answered with a status its `expect`
-    /// names: matched on a success, on an expected error, or on that status alone. A run in
-    /// which nothing matched on a success can pass only on these (`Summary::hollow`): the
-    /// author said what the behaviour under test is, and that is what both environments did.
-    /// Naming a status says nothing about content: a scenario answered with a page under a
-    /// named status is inconclusive, and not counted.
+    /// Unchanged scenarios in which a compared step answered with a status its `expect` names,
+    /// matched on a success, on an expected error, or on that status alone. Without a
+    /// substantive success a run can pass only on these (`Summary::hollow`): the author said
+    /// what the behaviour under test is, and that is what both environments did. Naming a
+    /// status says nothing about content: a scenario answered with a page under a named status
+    /// is inconclusive, and not counted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub declared: usize,
-    /// Each environment gave every request of the run one and the same response, an error,
-    /// across at least two addresses: nothing in the run shows that either of them tells one
-    /// request from another. That is what two servers that do not serve the API look like, so
-    /// errors their steps expect do not make such a run a pass.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub same_error_to_everything: bool,
+    /// Of the scenarios matched on a success (`matched.success`), those that are one only
+    /// because a step's `expect` names the status that was answered (`on_named_status` on the
+    /// scenario). They are among `declared`. The rest are the substantive successes: the
+    /// answer the operation promises by what its source knows of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub success_on_named_status: usize,
     /// The unchanged scenarios again, by what their equivalence rests on.
     #[serde(default)]
     pub equivalence: EquivalenceCounts,
@@ -523,13 +546,16 @@ impl Summary {
                     }
                     // Declared, and matched on what was declared: an answer that is not the
                     // operation's under a named status is not what its author named.
-                    if scenario.as_declared()
+                    if scenario.names_what_matched()
                         && matches!(
                             scenario.matched,
                             Some(Matched::Success | Matched::ExpectedError | Matched::StatusOnly) | None
                         )
                     {
                         s.declared += 1;
+                    }
+                    if scenario.on_named_status && matches!(scenario.matched, Some(Matched::Success)) {
+                        s.success_on_named_status += 1;
                     }
                 }
                 Outcome::Changed => s.changed += 1,
@@ -599,15 +625,13 @@ pub enum Hollow {
     NoScenarios,
     /// No scenario was compared: every one was inconclusive, an error or skipped.
     NothingCompared,
-    /// Nothing matched on a success, and requests that were meant to work were answered by
-    /// both environments with the same error, or the same redirect that nothing names.
+    /// Nothing matched on a substantive success, and requests that were meant to work were
+    /// answered by both environments with the same error, or the same redirect that nothing
+    /// names.
     NotExercised,
-    /// Nothing matched on a success or on a status its author named: only errors the
-    /// scenarios were generated to provoke, or statuses with nothing behind them.
+    /// Nothing matched on a substantive success or on a status its author named: only errors
+    /// the scenarios were generated to provoke, or statuses with nothing behind them.
     NothingVerified,
-    /// What matched are errors their steps expect, and both environments gave every request
-    /// of the run one and the same error.
-    SameErrorToEverything,
 }
 
 impl Hollow {
@@ -624,19 +648,26 @@ impl Hollow {
                 if summary.matched.not_exercised() == 1 { "was" } else { "were" },
             ),
             Hollow::NotExercised | Hollow::NothingVerified => NOTHING.to_string(),
-            Hollow::SameErrorToEverything => format!(
-                "{NOTHING}. {} matched on an error {} (`expect`), and both environments answered every request of the run with one and the same error, which is also what two servers that do not serve the API do. Check the environment URLs, or add a request that both environments answer successfully",
-                plural(summary.declared, "scenario", "scenarios"),
-                if summary.declared == 1 { "its step names" } else { "their steps name" },
-            ),
         }
     }
 }
 
 impl Summary {
+    /// Unchanged scenarios matched on a substantive success: both environments gave the
+    /// answer the operation promises by what its source knows of it (its content, or none
+    /// where none is promised), and the two are equal. A success that is one only because a
+    /// step's `expect` names the status is not among them: it is a declared expectation.
+    pub fn substantive(&self) -> usize {
+        self.matched.success.saturating_sub(self.success_on_named_status)
+    }
+
     /// The pass rule: whether what the scenarios add up to may be called a pass, once no
     /// policy has failed the run. A run passes only when something substantive was compared
     /// and matched, and nothing says that the comparison is hollow.
+    ///
+    /// It is decided from what became of the scenarios and from nothing else: not from the
+    /// bytes of any answer, and not from how the answers to different requests compare with
+    /// each other. Two runs in which every scenario ends the same end the same.
     ///
     /// Read from the top; the first line that applies decides.
     ///
@@ -645,11 +676,15 @@ impl Summary {
     /// | scenarios reported as changed | yes: the run compared something and reported it, and whether changes fail a run is what `policy.unexpected_changes` says |
     /// | no scenarios | no |
     /// | no scenario unchanged (all inconclusive, errors or skipped) | no: nothing was compared |
-    /// | a scenario unchanged on a success | yes |
+    /// | a scenario unchanged on a substantive success | yes |
     /// | a scenario unchanged on an error, or a redirect, that nothing declares, where the request was meant to work | no: equal errors never add up to a pass, whatever else matched on a status its author named |
     /// | no scenario unchanged on a status its author named (`expect`) | no: errors the scenarios were generated to provoke, and statuses with nothing behind them, verify nothing on their own |
-    /// | both environments answered every request with one and the same error | no: the errors that were expected are what a server gives where the API is not served |
-    /// | otherwise: scenarios unchanged on errors their steps expect, told apart by both environments | yes |
+    /// | otherwise: scenarios unchanged on statuses their steps name (an error, a redirect, an answer without content), and no request that was meant to work answered alike with an error or a redirect | yes: what was compared is what the author said the behaviour under test is |
+    ///
+    /// The last line is what the rule cannot see behind: two servers that serve nothing answer
+    /// a request that expects "not found" exactly as two working copies do, with the same
+    /// status and often the same document. Such a run passes, as it always did; it is told
+    /// from a working pair only by a request that both environments answer successfully.
     ///
     /// No policy changes any "no": `inconclusive: ignore` is about scenarios, not about a run
     /// with nothing in it. Inconclusive scenarios and environment errors beside a pass are
@@ -661,14 +696,12 @@ impl Summary {
             Some(Hollow::NoScenarios)
         } else if self.unchanged == 0 {
             Some(Hollow::NothingCompared)
-        } else if self.matched.success > 0 {
+        } else if self.substantive() > 0 {
             None
         } else if self.matched.not_exercised() > 0 {
             Some(Hollow::NotExercised)
         } else if self.declared == 0 {
             Some(Hollow::NothingVerified)
-        } else if self.same_error_to_everything {
-            Some(Hollow::SameErrorToEverything)
         } else {
             None
         }
@@ -1002,7 +1035,7 @@ mod tests {
             differences: changed,
             requests: 0,
             declared: 0,
-            same_error_to_everything: false,
+            success_on_named_status: 0,
             matched: MatchedCounts {
                 success: unchanged,
                 ..Default::default()

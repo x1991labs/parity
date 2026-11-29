@@ -164,6 +164,9 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
             mutating: _,
             state_verified: _,
             matched: _,
+            // Whether a success rests on a status the step's `expect` names: a fact about
+            // the project's own words, like the match class.
+            on_named_status: _,
             equivalence: _,
             noise_check: _,
             reason,

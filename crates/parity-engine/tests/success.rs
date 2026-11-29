@@ -2036,25 +2036,16 @@ async fn a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors() {
 }
 
 /// F61 — an error the scenario's author named with `expect` is the behaviour under test: the
-/// author said so, the report records it, and a run of such scenarios passes, when the two
-/// environments tell the requests apart.
-///
-/// It does not when both environments answer every request of the run with one and the same
-/// error. That is also what two servers that do not serve the API do, and nothing in such a
-/// run tells the two cases apart: the run says so, and what would settle it.
+/// author said so, the report records it, and a run of such scenarios passes.
 #[tokio::test]
 async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass() {
+    let servers = Servers::both(|_| reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"));
     let declared = parse_requests(
         "requests:\n  - { name: Users need credentials, path: /users, expect: { status: 401 } }\n  - { name: Orders need credentials, path: /orders, expect: { status: [401, 403] } }\n",
         Path::new("r.yaml"),
         "r.yaml",
     )
     .unwrap();
-    // Two environments that tell the two requests apart.
-    let servers = Servers::both(|path| match path {
-        "/users" => reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
-        _ => reply(403, Some("application/json"), b"{\"error\":\"orders are for staff\"}"),
-    });
     let report = execute(&config(""), &declared, &servers).await;
     let v = as_json(&report);
     assert_eq!(
@@ -2065,7 +2056,6 @@ async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass(
         v["summary"]["declared"], 2,
         "the report says the match rests on the author's declaration"
     );
-    assert!(v["summary"].get("same_error_to_everything").is_none(), "{}", v["summary"]);
     assert_eq!(v["scenarios"][1]["steps"][0]["expected_status"], json!([401, 403]));
     assert_eq!(
         (report.policy.exit_code, report.policy.verdict),
@@ -2074,47 +2064,103 @@ async fn an_error_the_author_declared_is_what_lets_a_run_without_successes_pass(
         report.policy
     );
     assert_eq!(headline(&report), "No behavioural changes across 2 scenarios");
+}
 
-    // One and the same error for everything, from both: the errors are as expected, and the
-    // run verified nothing that two dead servers would not show.
-    for same in [
-        reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"),
-        reply(401, None, b""),
-    ] {
-        let servers = Servers::both(move |_| same.clone());
-        let report = execute(
-            &config("policy: { inconclusive: ignore, unexpected_errors: ignore }\n"),
-            &declared,
-            &servers,
-        )
-        .await;
-        let v = as_json(&report);
-        assert_eq!(v["summary"]["matched"]["expected_error"], 2);
-        assert_eq!(v["summary"]["declared"], 2);
-        assert_eq!(v["summary"]["same_error_to_everything"], true);
-        assert_eq!(
-            (report.policy.exit_code, report.policy.verdict),
-            (exit::INCONCLUSIVE, Verdict::Fail),
-            "{:?}",
-            report.policy
-        );
-        assert_eq!(
-            headline(&report),
-            "Nothing was verified: both environments answered every request with the same error"
-        );
-        let said = &report.policy.violations[0];
-        assert!(
-            said.contains("both environments answered every request of the run with one and the same error")
-                && said.contains("2 scenarios matched on an error their steps name (`expect`)")
-                && said.contains("add a request that both environments answer successfully"),
-            "{said}"
-        );
+/// The verdict of a run is decided from what became of its scenarios, and from nothing else.
+/// A suite of requests that expect "not found", against two copies of one API: whatever the
+/// error document holds, every scenario matches on the error its step names, and the run
+/// ends the same. A document that is the same for every request, one that repeats the
+/// address, one that names which of two instances answered (a member the project tells the
+/// comparison to ignore), one that carries a number of its own in a header: none of it is
+/// behaviour, and none of it moves the exit code. Where the instances take turns, which
+/// request meets which instance depends on the order the requests happen to arrive in, so a
+/// verdict read from those bytes differs between two runs of the same project.
+#[tokio::test]
+async fn the_verdict_of_a_run_of_declared_errors_does_not_depend_on_what_the_error_documents_hold() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let suite = written_requests(&[
+        "{ name: no such user, path: /users/999, expect: { status: 404 } }",
+        "{ name: no such order, path: /orders/999, expect: { status: 404 } }",
+        "{ name: no such product, path: /products/999, expect: { status: 404 } }",
+    ]);
+    let not_found = |body: Value| reply(404, Some("application/json"), body.to_string().as_bytes());
+    let turns = Arc::new(AtomicUsize::new(0));
+    let numbered = Arc::new(AtomicUsize::new(0));
+    let shapes: Vec<(&str, Arc<Servers>)> = vec![
+        (
+            "one document for every request",
+            Servers::both(move |_| not_found(json!({"error": "not found"}))),
+        ),
+        (
+            "a document that repeats the address",
+            Servers::both(move |path| not_found(json!({"error": "not found", "path": path}))),
+        ),
+        ("no document at all", Servers::both(|_| reply(404, None, b""))),
+        (
+            // Each environment is met by one instance throughout: one response per environment.
+            "the instance that answered is named, and each environment met one instance",
+            Servers::new(move |side, _| {
+                not_found(json!({"error": "not found", "node": if side == Side::Baseline { "api-1" } else { "api-2" }}))
+            }),
+        ),
+        (
+            // The instances take turns over the requests as they arrive.
+            "the instance that answered is named, and the instances took turns",
+            Servers::new(move |_, _| {
+                let turn = turns.fetch_add(1, Ordering::SeqCst);
+                not_found(json!({"error": "not found", "node": format!("api-{}", turn % 2 + 1)}))
+            }),
+        ),
+        (
+            // The first three requests meet one instance and the rest the other.
+            "the instance that answered is named, and changed half way",
+            {
+                let seen = Arc::new(AtomicUsize::new(0));
+                Servers::new(move |_, _| {
+                    let turn = seen.fetch_add(1, Ordering::SeqCst);
+                    not_found(json!({"error": "not found", "node": format!("api-{}", turn / 3 % 2 + 1)}))
+                })
+            },
+        ),
+        (
+            "a number of its own for every answer, in a header",
+            Servers::new(move |_, _| {
+                let mut answer = not_found(json!({"error": "not found"}));
+                answer
+                    .headers
+                    .push(("x-request-id".to_string(), format!("r-{}", numbered.fetch_add(1, Ordering::SeqCst))));
+                answer
+            }),
+        ),
+    ];
+    let rules = "comparison:\n  ignore: [$.node]\n";
+    for policy in ["", "policy: { inconclusive: fail, unexpected_errors: fail }\n"] {
+        let mut ends = Vec::new();
+        for (shape, servers) in &shapes {
+            let report = execute(&config(&format!("{rules}{policy}")), &suite, servers).await;
+            assert!(
+                verdicts(&report).iter().all(|(_, verdict)| verdict == "unchanged:expected_error"),
+                "{shape}: {:?}",
+                verdicts(&report)
+            );
+            let v = as_json(&report);
+            assert_eq!(v["summary"]["declared"], 3, "{shape}");
+            ends.push((
+                *shape,
+                report.policy.exit_code,
+                report.policy.verdict,
+                headline(&report),
+                report.policy.violations.clone(),
+            ));
+        }
+        for (shape, code, verdict, first_line, violations) in &ends {
+            assert_eq!(
+                (*code, *verdict, first_line.as_str(), violations.len()),
+                (exit::PASS, Verdict::Pass, "No behavioural changes across 3 scenarios", 0),
+                "{shape} under `{policy}`: {violations:?}"
+            );
+        }
     }
-
-    // One request alone is not "every request alike": it passes, as it did.
-    let servers = Servers::both(|_| reply(401, Some("application/json"), b"{\"error\":\"unauthorized\"}"));
-    let report = execute(&config(""), &declared[..1], &servers).await;
-    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
 }
 
 /// The defect this rule was repaired for — two environments that serve nothing, and one
@@ -2228,6 +2274,286 @@ async fn a_declared_error_does_not_rescue_a_run_in_which_requests_meant_to_work_
     );
 }
 
+/// The same defect where the status that is named is not an error. A redirect, an answer
+/// without content and "not modified" are a success only because the step's `expect` names
+/// the status: what matched is what its author declared, as with an error a step expects, and
+/// not the substance of any operation. Such a match lets a run of nothing else pass, as an
+/// expected error does; it does not rescue a run in which requests that were meant to work
+/// got the same error or the same redirect from both environments (F14 for the redirect, F59
+/// for the status with nothing behind it). Under every policy.
+#[tokio::test]
+async fn a_status_that_is_named_does_not_rescue_a_run_in_which_requests_meant_to_work_were_not_exercised() {
+    let policies = [
+        "",
+        "policy: { inconclusive: ignore }\n",
+        "policy: { unexpected_changes: ignore, environment_errors: ignore, inconclusive: ignore, unexpected_errors: ignore }\n",
+    ];
+    // Two environments that redirect everything to a sign-in page; one request names the redirect.
+    let wall = written_requests(&[
+        "{ name: read 1, path: /things/1 }",
+        "{ name: read 2, path: /things/2 }",
+        "{ name: read 3, path: /things/3 }",
+        "{ name: account, path: /account, expect: { status: 302 } }",
+    ]);
+    for policy in policies {
+        let servers = Servers::both(|_| redirect(302, "/login"));
+        let report = execute(&config(policy), &wall, &servers).await;
+        let v = as_json(&report);
+        let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+        assert_eq!(by["read 1"], "unchanged:redirect");
+        // The scenario is what it was: unchanged on the answer its step names. It says what
+        // that rests on.
+        assert_eq!(by["account"], "unchanged:success");
+        assert_eq!(v["scenarios"][3]["on_named_status"], true);
+        assert!(v["scenarios"][0].get("on_named_status").is_none());
+        assert_eq!(v["summary"]["matched"]["success"], 1);
+        assert_eq!(v["summary"]["success_on_named_status"], 1);
+        assert_eq!(v["summary"]["declared"], 1);
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "under `{policy}`: {:?}",
+            report.policy
+        );
+        assert_eq!(headline(&report), "Nothing was verified: 3 scenarios matched only on a redirect");
+        assert!(
+            report.policy.violations.iter().any(|said| said
+                .contains("no scenario matched on a successful response; nothing about working behaviour was verified")
+                && said.contains("1 scenario matched on a status its step names (`expect`)")
+                && said.contains("3 requests that were meant to work got the same error or redirect from both environments")),
+            "{:?}",
+            report.policy.violations
+        );
+    }
+
+    // Two working copies. Each status is named by one request and is what both answer; beside
+    // it one read fails alike in both, and nothing else of the run succeeds.
+    let api = |path: &str| match path {
+        "/go" => redirect(302, "/things/1"),
+        "/ping" => reply(200, None, b""),
+        "/done" => reply(204, None, b""),
+        "/cached" => reply(304, None, b""),
+        "/health" => document(json!({"status": "ok"})),
+        _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+    };
+    for (path, status) in [("/go", 302), ("/ping", 200), ("/done", 204), ("/cached", 304)] {
+        let named = format!("{{ name: named, path: {path}, expect: {{ status: {status} }} }}");
+        let alone = written_requests(&[&named]);
+        let beside_a_failure = written_requests(&[&named, "{ name: gone, path: /things/999 }"]);
+        let beside_an_expected_error = written_requests(&[&named, "{ name: gone, path: /things/999, expect: { status: 404 } }"]);
+        let beside_a_success = written_requests(&[&named, "{ name: gone, path: /things/999 }", "{ name: health, path: /health }"]);
+        for policy in policies {
+            // On its own it is what its author said to expect, and the run passes on it.
+            let report = execute(&config(policy), &alone, &Servers::both(api)).await;
+            let v = as_json(&report);
+            assert_eq!(verdicts(&report)[0].1, "unchanged:success", "{path}");
+            assert_eq!(v["scenarios"][0]["on_named_status"], true, "{path}");
+            assert_eq!(v["summary"]["declared"], 1, "{path}");
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::PASS, Verdict::Pass),
+                "{path} alone under `{policy}`: {:?}",
+                report.policy
+            );
+            assert_eq!(headline(&report), "No behavioural changes across 1 scenario", "{path}");
+
+            // Beside a request that was meant to work and failed alike in both: never a pass.
+            let report = execute(&config(policy), &beside_a_failure, &Servers::both(api)).await;
+            assert_eq!(as_json(&report)["summary"]["matched"]["unexpected_error"], 1, "{path}");
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::INCONCLUSIVE, Verdict::Fail),
+                "{path} beside a failure under `{policy}`: {:?}",
+                report.policy
+            );
+            assert_eq!(
+                headline(&report),
+                "Nothing was verified: 1 scenario matched only on error responses",
+                "{path}"
+            );
+
+            // Beside an error another step expects: two declared statuses, and a pass.
+            let report = execute(&config(policy), &beside_an_expected_error, &Servers::both(api)).await;
+            assert_eq!(as_json(&report)["summary"]["declared"], 2, "{path}");
+            assert_eq!(report.policy.exit_code, exit::PASS, "{path}: {:?}", report.policy);
+        }
+        // Beside a substantive success the run passes, as it did, and says what was not exercised.
+        let report = execute(&config(""), &beside_a_success, &Servers::both(api)).await;
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::PASS, Verdict::Pass),
+            "{path}"
+        );
+        assert_eq!(
+            headline(&report),
+            "No behavioural changes across 3 scenarios; 1 matched only on an unexpected error",
+            "{path}"
+        );
+    }
+
+    // A status that is named where the answer is the operation's document is a substantive
+    // success, as it was: the name is not what makes it one. Beside a failure the run passes
+    // with a warning, as a run with a success does.
+    let scenarios = written_requests(&[
+        "{ name: health, path: /health, expect: { status: 200 } }",
+        "{ name: gone, path: /things/999 }",
+    ]);
+    let report = execute(&config(""), &scenarios, &Servers::both(api)).await;
+    let v = as_json(&report);
+    assert!(v["scenarios"][0].get("on_named_status").is_none(), "{}", v["scenarios"][0]);
+    assert!(v["summary"].get("success_on_named_status").is_none(), "{}", v["summary"]);
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+
+    // So is a redirect that the description names for the operation: its source promises it.
+    let default = config(VALID_ONLY);
+    let described_redirect = generated(
+        "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /go: { get: { responses: { '302': { description: moved } } } }\n  /things/999: { get: { responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n",
+        &default,
+    );
+    let report = execute(&default, &described_redirect, &Servers::both(api)).await;
+    let v = as_json(&report);
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["GET /go · valid request"], "unchanged:success");
+    assert_eq!(by["GET /things/999 · valid request"], "unchanged:unexpected_error");
+    assert!(v["summary"].get("success_on_named_status").is_none(), "{}", v["summary"]);
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+}
+
+/// A scenario matched on a status its author named when one of its compared steps did, and
+/// the others are no failure: a "not found" that is expected, or a redirect that is, beside
+/// a `HEAD` request that names nothing. The run passes on it, as it did before a `HEAD`
+/// answer stopped being a success of its own (F59), and is not said to hold "errors built to
+/// provoke".
+#[tokio::test]
+async fn a_scenario_matches_on_what_its_author_named_when_one_of_its_steps_did() {
+    let api = |path: &str| match path {
+        "/go" => redirect(302, "/things/1"),
+        "/health" => document(json!({"status": "ok"})),
+        _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+    };
+    for (first, matched, by_name) in [
+        ("GET /things/999\n    expect: { status: 404 }", "unchanged:expected_error", false),
+        ("GET /go\n    expect: { status: 302 }", "unchanged:success", true),
+    ] {
+        let scenarios = workflow(&format!(
+            "name: named, then a look\nsteps:\n  - request: {first}\n  - request: HEAD /health\n"
+        ));
+        let report = execute(&config(""), &scenarios, &Servers::both(api)).await;
+        let v = as_json(&report);
+        assert_eq!(verdicts(&report)[0].1, matched, "{first}");
+        assert_eq!(v["scenarios"][0]["on_named_status"].as_bool().unwrap_or(false), by_name, "{first}");
+        assert_eq!(v["summary"]["declared"], 1, "{first}: {}", v["summary"]);
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::PASS, Verdict::Pass),
+            "{first}: {:?}",
+            report.policy
+        );
+        assert_eq!(headline(&report), "No behavioural changes across 1 scenario", "{first}");
+    }
+    // Where a step of the same scenario that was meant to work fails alike in both, the
+    // scenario is an unexpected error, and what its other step names changes nothing.
+    let scenarios = workflow(
+        "name: named, then a failure\nsteps:\n  - request: GET /things/999\n    expect: { status: 404 }\n  - request: GET /orders/1\n",
+    );
+    let report = execute(&config(""), &scenarios, &Servers::both(api)).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:unexpected_error");
+    assert!(as_json(&report)["summary"].get("declared").is_none());
+    assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+}
+
+/// The guard the engine had before this package, at the seam with what the package added: a
+/// scenario in which a request that was meant to work got the same undeclared error from both
+/// environments is counted as that, whatever another of its steps was answered with. Found
+/// "not the operation" for a page in another step, it left the count of equal errors, and a
+/// run in which nothing succeeded passed beside one expected error.
+#[tokio::test]
+async fn a_scenario_in_which_a_request_failed_alike_is_counted_as_that_whatever_its_other_steps_were_answered_with() {
+    let mixed = |path: &str| match path {
+        "/app" => page(),
+        _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+    };
+    let expected = written_requests(&["{ name: nothing here, path: /nothing/here, expect: { status: 404 } }"]);
+    for steps in [
+        "  - request: GET /app\n  - request: GET /things/1\n",
+        "  - request: GET /things/1\n  - request: GET /app\n",
+        "  - request: GET /app\n  - request: GET /things/1\n  - request: GET /app\n",
+    ] {
+        let mut scenarios = workflow(&format!("name: a page and a failure\nsteps:\n{steps}"));
+        scenarios.extend(expected.clone());
+        for policy in [
+            "",
+            "policy: { inconclusive: ignore }\n",
+            "policy: { unexpected_changes: ignore, environment_errors: ignore, inconclusive: ignore, unexpected_errors: ignore }\n",
+        ] {
+            let report = execute(&config(policy), &scenarios, &Servers::both(mixed)).await;
+            let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+            assert_eq!(by["a page and a failure"], "unchanged:unexpected_error", "{steps}");
+            assert_eq!(by["nothing here"], "unchanged:expected_error", "{steps}");
+            assert_eq!(
+                (report.policy.exit_code, report.policy.verdict),
+                (exit::INCONCLUSIVE, Verdict::Fail),
+                "{steps} under `{policy}`: {:?}",
+                report.policy
+            );
+            assert_eq!(
+                headline(&report),
+                "Nothing was verified: 1 scenario matched only on error responses",
+                "{steps}"
+            );
+        }
+    }
+    // Without the failure the scenario is what it was: a page in place of an answer.
+    let mut scenarios = workflow("name: a page\nsteps:\n  - request: GET /app\n  - request: GET /app\n");
+    scenarios.extend(expected.clone());
+    let report = execute(&config(""), &scenarios, &Servers::both(mixed)).await;
+    assert_eq!(verdicts(&report)[0].1, "inconclusive:not_the_operation");
+
+    // A scenario generated from a description: an update that both environments answer with
+    // the same page, then the read of what was updated, which fails alike in both. Where the
+    // description names JSON for the update without the schema of a document, the scenario
+    // went on to the read before this package, and goes on to it now: the failure is seen and
+    // counted. Where it gives that schema, the scenario stopped at the page, and still does.
+    let thing = "{ type: object, required: [id], properties: { id: { type: integer }, name: { type: string } } }";
+    let description = |update: &str| {
+        format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /things:\n    post:\n      requestBody: {{ required: true, content: {{ application/json: {{ schema: {{ type: object, required: [name], properties: {{ name: {{ type: string }} }} }} }} }} }}\n      responses: {{ '201': {{ description: made, content: {{ application/json: {{ schema: {thing} }} }} }} }}\n  /things/{{id}}:\n    parameters: [{{ name: id, in: path, required: true, schema: {{ type: integer }} }}]\n    get:\n      responses: {{ '200': {{ description: ok, content: {{ application/json: {{ schema: {thing} }} }} }} }}\n    put:\n      requestBody: {{ required: true, content: {{ application/json: {{ schema: {{ type: object, required: [name], properties: {{ name: {{ type: string }} }} }} }} }} }}\n      responses: {{ '200': {{ description: ok, content: {{ application/json: {update} }} }} }}\n    delete:\n      responses: {{ '204': {{ description: gone }} }}\n"
+        )
+    };
+    let servers = || {
+        Servers::new(|_, request| match (request.method.as_str(), path_of(request).as_str()) {
+            ("POST", "/things") => reply(201, Some("application/json"), b"{\"id\":7,\"name\":\"made\"}"),
+            ("PUT", _) => page(),
+            ("DELETE", _) => reply(204, None, b""),
+            _ => reply(404, Some("application/json"), b"{\"error\":\"not found\"}"),
+        })
+    };
+    let default = config(VALID_ONLY);
+    for (update, went_on) in [("{}", true), (&format!("{{ schema: {thing} }}"), false)] {
+        let mut scenarios: Vec<Scenario> = generated(&description(update), &default)
+            .into_iter()
+            .filter(|scenario| scenario.name.starts_with("PUT /things/{id}"))
+            .collect();
+        assert_eq!(scenarios.len(), 1, "{update}");
+        assert_eq!(scenarios[0].steps.len(), 2, "the update, and the read of what it updated");
+        scenarios.extend(expected.clone());
+        let servers = servers();
+        let report = execute(&default, &scenarios, &servers).await;
+        let read_back = servers
+            .sent(Side::Baseline)
+            .iter()
+            .any(|request| request.method == "GET" && path_of(request) == "/things/7");
+        assert_eq!(read_back, went_on, "{update}: {:?}", verdicts(&report));
+        let (outcome, code) = if went_on {
+            ("unchanged:unexpected_error", exit::INCONCLUSIVE)
+        } else {
+            ("inconclusive:not_the_operation", exit::PASS)
+        };
+        assert_eq!(verdicts(&report)[0].1, outcome, "{update}");
+        assert_eq!(report.policy.exit_code, code, "{update}: {:?}", report.policy);
+    }
+}
+
 /// F87 — no policy makes a run that compared nothing a pass: not `inconclusive: ignore`, not
 /// every policy set to `ignore`. The same goes for a run in which nothing matched on a
 /// success. `unexpected_changes: warn` still lets a run with reported changes exit 0: that
@@ -2284,14 +2610,16 @@ fn no_policy_makes_an_empty_run_a_pass() {
 }
 
 /// What a run holds, by kind of scenario: each kind is in a cell of the pass rule's table or
-/// is not. `alike` is not a scenario: both environments gave every request of the run one and
-/// the same error.
+/// is not.
 #[derive(Debug, Clone, Copy)]
 struct Cell {
-    /// Unchanged on a substantive success.
+    /// Unchanged on a substantive success: the answer its operation promises.
     success: bool,
     /// Unchanged on an error status its step names with `expect`, answered by both.
     declared: bool,
+    /// Unchanged on a success that is one only because its step names the status: a redirect,
+    /// an answer without content.
+    named: bool,
     /// Unchanged on an error nothing declares, where the request was meant to work.
     unexpected: bool,
     /// Unchanged on a redirect nothing names: not exercised, as an unexpected error is not.
@@ -2299,13 +2627,12 @@ struct Cell {
     /// Unchanged on an error the scenario was generated to provoke, or on one whose validity
     /// nothing settles.
     provoked: bool,
-    /// Unchanged on a status alone.
+    /// Unchanged on a status alone that nobody named.
     status_only: bool,
     /// Inconclusive: not the operation, nothing compared, or any other reason.
     inconclusive: bool,
     changed: bool,
     errors: bool,
-    alike: bool,
 }
 
 impl Cell {
@@ -2316,21 +2643,27 @@ impl Cell {
         Cell {
             success: has(0),
             declared: has(1),
-            unexpected: has(2),
-            redirect: has(3),
-            provoked: has(4),
-            status_only: has(5),
-            inconclusive: has(6),
-            changed: has(7),
-            errors: has(8),
-            alike: has(9),
+            named: has(2),
+            unexpected: has(3),
+            redirect: has(4),
+            provoked: has(5),
+            status_only: has(6),
+            inconclusive: has(7),
+            changed: has(8),
+            errors: has(9),
         }
     }
 
     /// The summary of a run with one scenario of each kind the cell holds.
     fn summary(self) -> Summary {
         let n = usize::from;
-        let unchanged = n(self.success) + n(self.declared) + n(self.unexpected) + n(self.redirect) + n(self.provoked) + n(self.status_only);
+        let unchanged = n(self.success)
+            + n(self.declared)
+            + n(self.named)
+            + n(self.unexpected)
+            + n(self.redirect)
+            + n(self.provoked)
+            + n(self.status_only);
         serde_json::from_value(json!({
             "total": unchanged + n(self.inconclusive) + n(self.changed) + n(self.errors),
             "unchanged": unchanged,
@@ -2341,15 +2674,15 @@ impl Cell {
             "differences": n(self.changed),
             "requests": 0,
             "matched": {
-                "success": n(self.success),
+                "success": n(self.success) + n(self.named),
                 "expected_error": n(self.declared) + n(self.provoked),
                 "unsettled_error": 0,
                 "unexpected_error": n(self.unexpected),
                 "redirect": n(self.redirect),
                 "status_only": n(self.status_only),
             },
-            "declared": n(self.declared),
-            "same_error_to_everything": self.alike,
+            "declared": n(self.declared) + n(self.named),
+            "success_on_named_status": n(self.named),
         }))
         .unwrap()
     }
@@ -2368,10 +2701,13 @@ impl Cell {
 /// 4. scenarios unchanged on an undeclared error or redirect, and `unexpected_errors: fail`
 /// 5. scenarios changed
 /// 6. any scenario unchanged, on whatever
-/// 7. a scenario unchanged on a success
+/// 7. a scenario unchanged on a substantive success
 /// 8. a scenario unchanged on an undeclared error or an undeclared redirect
-/// 9. a scenario unchanged on an error its step names with `expect`
-/// 10. both environments answered every request with one and the same error
+/// 9. a scenario unchanged on a status its step names with `expect`: an error, or a success
+///    that is one only by that name
+///
+/// The rule reads what became of the scenarios and nothing else: there is no column for what
+/// any answer held.
 ///
 /// Against the engine before this package (`main`), run cell by cell through both programs
 /// in `tests/e2e/pass-rule.test.mjs`: no row is more lenient, and the rows marked with a
@@ -2380,18 +2716,17 @@ impl Cell {
 fn the_pass_rule_cell_by_cell() {
     const TABLE: &[(&str, i32, &str)] = &[
         // What a policy fails, the most actionable first.
-        ("Y---------", exit::CHANGES, "changes fail the run"),
-        ("nY--------", exit::ENVIRONMENT, "environment errors fail the run"),
-        ("nnY-------", exit::INCONCLUSIVE, "inconclusive scenarios fail the run"),
-        ("nnnY------", exit::INCONCLUSIVE, "undeclared errors fail the run"),
+        ("Y--------", exit::CHANGES, "changes fail the run"),
+        ("nY-------", exit::ENVIRONMENT, "environment errors fail the run"),
+        ("nnY------", exit::INCONCLUSIVE, "inconclusive scenarios fail the run"),
+        ("nnnY-----", exit::INCONCLUSIVE, "undeclared errors fail the run"),
         // What no policy decides.
-        ("nnnnY-----", exit::PASS, "changes were reported and the policy lets them through: the run compared something"),
-        ("nnnnnn----", exit::INCONCLUSIVE, "nothing was compared, whatever the policies ignore (F87)"),
-        ("nnnnnYY---", exit::PASS, "something matched on a success"),
-        ("nnnnnYnY--", exit::INCONCLUSIVE, "no success, and requests meant to work failed alike in both: never a pass, declared errors or not (the guard the engine had; F14 for redirects, F87 under `inconclusive: ignore`)"),
-        ("nnnnnYnnn-", exit::INCONCLUSIVE, "no success and nothing its author declared: provoked errors and statuses alone verify nothing (F61, F59)"),
-        ("nnnnnYnnYY", exit::INCONCLUSIVE, "declared errors, and both environments answer everything with one and the same error (F61)"),
-        ("nnnnnYnnYn", exit::PASS, "errors their steps expect, from two environments that tell requests apart"),
+        ("nnnnY----", exit::PASS, "changes were reported and the policy lets them through: the run compared something"),
+        ("nnnnnn---", exit::INCONCLUSIVE, "nothing was compared, whatever the policies ignore (F87)"),
+        ("nnnnnYY--", exit::PASS, "something matched on a substantive success"),
+        ("nnnnnYnY-", exit::INCONCLUSIVE, "no substantive success, and requests meant to work failed alike in both: never a pass, whatever a step names (the guard the engine had; F14 for redirects, named or not; F59 for a status with nothing behind it that is named; F87 under `inconclusive: ignore`)"),
+        ("nnnnnYnnn", exit::INCONCLUSIVE, "no substantive success and nothing its author named: provoked errors and statuses alone verify nothing (F61, F59)"),
+        ("nnnnnYnnY", exit::PASS, "statuses their steps name, and no request meant to work that failed alike"),
     ];
     let actions = [PolicyAction::Fail, PolicyAction::Warn, PolicyAction::Ignore];
     let mut used = vec![0usize; TABLE.len()];
@@ -2408,7 +2743,8 @@ fn the_pass_rule_cell_by_cell() {
             };
             let fails = |action: PolicyAction| action == PolicyAction::Fail;
             let unexercised = cell.unexpected || cell.redirect;
-            let unchanged = cell.success || cell.declared || unexercised || cell.provoked || cell.status_only;
+            let author_named = cell.declared || cell.named;
+            let unchanged = cell.success || author_named || unexercised || cell.provoked || cell.status_only;
             let columns = [
                 cell.changed && fails(changes),
                 cell.errors && fails(errors),
@@ -2418,8 +2754,7 @@ fn the_pass_rule_cell_by_cell() {
                 unchanged,
                 cell.success,
                 unexercised,
-                cell.declared,
-                cell.alike,
+                author_named,
             ];
             let row = TABLE
                 .iter()
@@ -2443,17 +2778,40 @@ fn the_pass_rule_cell_by_cell() {
                 "{cell:?} {policy:?} {result:?}"
             );
             // The rule again, said without the table. A run passes only on something
-            // substantive that was compared: a success; or errors their steps expect, with no
-            // request that was meant to work failing alike in both and two environments that
-            // tell requests apart; or changes its policy lets through.
-            let substantive = cell.success || (cell.declared && !unexercised && !cell.alike) || cell.changed;
+            // substantive that was compared: a substantive success; or statuses their steps
+            // name, with no request that was meant to work failing alike in both; or changes
+            // its policy lets through.
+            let substantive = cell.success || (author_named && !unexercised) || cell.changed;
             if result.exit_code == exit::PASS {
                 assert!(substantive, "a pass that compared nothing: {cell:?} {policy:?}");
             }
             // The guard the engine had before this package, kept whole: no success and an
-            // unexpected error is never a pass, under any policy, whatever is declared.
+            // unexpected error is never a pass, under any policy, whatever is declared. A
+            // redirect or an answer without content that a step names counted as a success
+            // then, so the guard as it was is asked about the runs without one of those; with
+            // one, the run is not a pass either, which is where the rule is stricter (F14, F59).
             if !cell.changed && !cell.success && cell.unexpected {
                 assert_ne!(result.exit_code, exit::PASS, "{cell:?} {policy:?}");
+            }
+            // What is inconclusive, in error or matched on a status alone never turns a pass
+            // into a failure or a failure into a pass on its own: only a policy that fails
+            // the run for it does.
+            let without = Cell {
+                inconclusive: false,
+                errors: false,
+                status_only: false,
+                provoked: false,
+                ..cell
+            };
+            let anything_left =
+                without.success || without.declared || without.named || without.unexpected || without.redirect || without.changed;
+            let failed_by_policy = (cell.errors && fails(errors)) || (cell.inconclusive && fails(inconclusive));
+            if anything_left && !failed_by_policy {
+                let alone = PolicyResult::evaluate(&policy, &without.summary(), None, false, false);
+                assert_eq!(
+                    result.exit_code, alone.exit_code,
+                    "what compared nothing changed the verdict: {cell:?} {policy:?}"
+                );
             }
         }
     }
@@ -3506,7 +3864,6 @@ async fn both_environments_are_not_said_to_answer_everything_alike_when_one_refu
         "{:?}",
         report.policy.warnings
     );
-    assert_eq!(as_json(&report)["summary"].get("same_error_to_everything"), None);
 
     // Where both do answer everything with one "not found", it is said.
     let dead = Servers::both(|_| shop("/gone"));

@@ -7,7 +7,7 @@
 //! renderer escapes for its target format.
 
 use crate::diff::Difference;
-use crate::report::{Hollow, Matched, Outcome, Report, ScenarioResult, StateStatus, Verdict};
+use crate::report::{Matched, Outcome, Report, ScenarioResult, StateStatus, Verdict};
 
 const MAX_SCENARIOS_PER_SECTION: usize = 25;
 const MAX_DIFFERENCES_PER_SCENARIO: usize = 12;
@@ -78,11 +78,6 @@ pub fn headline(report: &Report) -> String {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
-    } else if s.hollow() == Some(Hollow::SameErrorToEverything) {
-        // Errors their steps expect, from two environments that gave every request of the run
-        // one and the same error: that is what a pair of servers that do not serve the API
-        // looks like, and not a result worth the words "no changes".
-        "Nothing was verified: both environments answered every request with the same error".to_string()
     } else if s.hollow().is_some() {
         // Equal errors, equal redirects and equal statuses with nothing behind them are not a
         // result worth the words "no changes", whatever matched on a status its author named

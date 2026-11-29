@@ -176,6 +176,12 @@ export interface ScenarioResult {
   state_verified?: boolean;
   /** For an unchanged scenario: what the two environments agreed on. Absent in reports from older CLIs. */
   matched?: Matched;
+  /**
+   * For a scenario matched on a success: it is one only because a step's `expect` names the status
+   * both environments answered with (a redirect, an answer without content). What matched is what
+   * its author declared, and not the substance of an operation. Written when true.
+   */
+  on_named_status?: boolean;
   /** For a scenario with differences: whether they were checked against the baseline's own variation. */
   noise_check?: NoiseCheck;
   steps: StepResult[];
@@ -186,7 +192,11 @@ export interface ScenarioResult {
  * but they are not evidence that the behaviour behind them is the same.
  */
 export type Matched =
-  /** Both environments gave the answer the operation promises (its content, or none where none is), and the two are equal. */
+  /**
+   * Both environments gave the answer the operation promises (its content, or none where none is),
+   * and the two are equal. Or the answer the step's `expect` names where the status is all that
+   * names it (a redirect, an answer without content): the scenario then has `on_named_status`.
+   */
   | 'success'
   /** Both returned the same error, and an error is what the scenario asked for. */
   | 'expected_error'
@@ -263,20 +273,20 @@ export interface Summary {
    */
   matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number; redirect?: number; status_only?: number };
   /**
-   * Unchanged scenarios in which every compared step answered with a status its `expect` names,
+   * Unchanged scenarios in which a compared step answered with a status its `expect` names,
    * matched on a success, on an expected error or on that status alone. A run in which nothing
-   * matched on a success can pass only on these, and does not when a request that was meant to
-   * work got the same error or redirect from both environments, or when
-   * `same_error_to_everything` is set. Naming a status says nothing about content: a page under a
-   * named status is `not_the_operation`, and is not counted here. Written when not zero.
+   * matched on a substantive success can pass only on these, and does not when a request that was
+   * meant to work got the same error or redirect from both environments. Naming a status says
+   * nothing about content: a page under a named status is `not_the_operation`, and is not counted
+   * here. Written when not zero.
    */
   declared?: number;
   /**
-   * Each environment gave every request of the run one and the same response, an error, across at
-   * least two addresses: nothing shows that either tells one request from another. Errors their
-   * steps expect do not make such a run a pass. Written when true.
+   * Of `matched.success`, the scenarios that are a success only because a step's `expect` names
+   * the status that was answered (`on_named_status` on the scenario). They are among `declared`;
+   * the rest are the substantive successes. Written when not zero.
    */
-  same_error_to_everything?: boolean;
+  success_on_named_status?: number;
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';
