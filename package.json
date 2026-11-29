@@ -9,6 +9,7 @@
     "test:web": "npm test -w @x1991/parity-web",
     "test:e2e": "node --test tests/e2e/*.test.mjs",
     "test:self": "node tests/self/run.mjs",
+    "test:action": "node --test tests/action/*.test.mjs",
     "demo:baseline": "node examples/shop-api/server.mjs --variant baseline --port 8080",
     "demo:candidate": "node examples/shop-api/server.mjs --variant candidate --port 8081"
   },

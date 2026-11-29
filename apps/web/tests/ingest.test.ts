@@ -9,7 +9,8 @@ import { flushBackground } from '../src/server/background.ts';
 import { dataKey, decryptJson, encryptJson } from '../src/server/crypto.ts';
 import { query } from '../src/server/db.ts';
 import { config } from '../src/server/env.ts';
-import { canonicalJson, scrubCredentialShapes, stripUrlCredentials } from '../src/server/ingest.ts';
+import { canonicalJson, ingestReport, scrubCredentialShapes, stripUrlCredentials } from '../src/server/ingest.ts';
+import { authenticateToken } from '../src/server/tokens.ts';
 import {
   actor,
   auditActions,
@@ -370,6 +371,622 @@ describe('ingest', () => {
     expect(stored.differences[1]).toMatchObject({ baseline: 10, candidate: 12 });
     for (const secret of ['live-secret', 'hunter2', 'sid=one', 'sid=two', 'key-1']) expect(detail.text).not.toContain(secret);
     expect(stripUrlCredentials('not a url @')).toBe('not a url @');
+  });
+
+  // A report can come from a newer engine than this server knows, or from anything that holds
+  // a token. `request.url` is not the only place an address is recorded: newer engines add the
+  // address as the scenario wrote it (`written`) and what it was resolved through (`resolved`);
+  // a redirect, a referrer and a transport error quote addresses too.
+  test('URL credentials are stripped from every part of an exchange that carries an address, known to this server or not', async () => {
+    const { admin, token } = await workspace();
+    const login = 'someone:hunter2hunter2';
+    const leaky = step('get', [difference('d1')]);
+    const sent = leaky.candidate!.request! as unknown as Record<string, unknown>;
+    sent.url = `https://${login}@candidate.example.test/api/boards/b-7`;
+    sent.written = `https://${login}@candidate.example.test/api/boards/b-11`;
+    sent.resolved = [
+      `\`b-11\` → \`b-7\` (boards[name=Launch], listed at https://${login}@candidate.example.test/api/boards)`,
+      { through: `https://${login}@candidate.example.test/api/boards?name=Launch`, pairs: [[`https://${login}@candidate.example.test/api/boards/b-7`]] },
+      '`u-1` → `u-9` (users[email=jo@example.test])',
+    ];
+    sent.headers = { referer: `https://${login}@candidate.example.test/app`, accept: 'application/json' };
+    // A member no version of this server has heard of.
+    sent.forwarded_from = `https://${login}@proxy.example.test/`;
+    leaky.candidate!.response!.headers = { location: `https://${login}@candidate.example.test/api/boards/b-7/`, 'content-type': 'application/json' };
+    const other = leaky.baseline! as unknown as Record<string, unknown>;
+    other.error = { kind: 'connect', message: `error sending request for url (https://${login}@baseline.example.test/api/boards/b-11)` };
+    other.retried_at = [`https://${login}@baseline.example.test/api/boards/b-11`];
+
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('leaky', [leaky])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    expect(detail.status).toBe(200);
+    for (const leaked of ['hunter2hunter2', 'someone:', 'someone@']) expect(detail.text, leaked).not.toContain(leaked);
+
+    const stored = detail.body.result.steps[0];
+    expect(stored.candidate.request).toMatchObject({
+      url: 'https://candidate.example.test/api/boards/b-7',
+      written: 'https://candidate.example.test/api/boards/b-11',
+      resolved: [
+        '`b-11` → `b-7` (boards[name=Launch], listed at https://candidate.example.test/api/boards)',
+        { through: 'https://candidate.example.test/api/boards?name=Launch', pairs: [['https://candidate.example.test/api/boards/b-7']] },
+        // An address in a label that is not a URL is left exactly as it was.
+        '`u-1` → `u-9` (users[email=jo@example.test])',
+      ],
+      headers: { referer: 'https://candidate.example.test/app', accept: 'application/json' },
+      forwarded_from: 'https://proxy.example.test/',
+    });
+    expect(stored.candidate.response.headers.location).toBe('https://candidate.example.test/api/boards/b-7/');
+    expect(stored.baseline.error).toEqual({ kind: 'connect', message: 'error sending request for url (https://baseline.example.test/api/boards/b-11)' });
+    expect(stored.baseline.retried_at).toEqual(['https://baseline.example.test/api/boards/b-11']);
+    // Bodies are content, not addresses: they keep the rules they already had (sensitive members, credential shapes).
+    expect(stored.baseline.response.body).toEqual({ total: 10 });
+  });
+
+  test('stripping URL credentials: one address, an address inside a text, and what must be left alone', () => {
+    // One address: as before, through the URL parser.
+    expect(stripUrlCredentials('https://user:hunter2@baseline.example.test/orders/1')).toBe('https://baseline.example.test/orders/1');
+    expect(stripUrlCredentials('https://ci:pw@baseline.example.test')).toBe('https://baseline.example.test/');
+    expect(stripUrlCredentials('https://token-only@api.example.test/v1')).toBe('https://api.example.test/v1');
+    // A password with an unencoded `@`: everything up to the last one is the login.
+    expect(stripUrlCredentials('see https://user:p@ss@host.example.test/x for details')).toBe('see https://host.example.test/x for details');
+    // An address the URL parser refuses is not a reason to keep its password.
+    expect(stripUrlCredentials('https://user:hunter2@host.example.test:not-a-port/x')).toBe('https://host.example.test:not-a-port/x');
+    // Several addresses in one text, other schemes, an address inside a query string.
+    expect(stripUrlCredentials('from postgres://app:pw@db.internal:5432/app to https://u:p@[::1]:8443/ok')).toBe('from postgres://db.internal:5432/app to https://[::1]:8443/ok');
+    expect(stripUrlCredentials('https://a.example.test/login?next=https://u:p@b.example.test/')).toBe('https://a.example.test/login?next=https://b.example.test/');
+    // Not credentials: an `@` in a path or a query, an email address, text with no address at all.
+    for (const untouched of [
+      'https://candidate.example.test/@jo/profile',
+      'https://candidate.example.test/search?q=jo@example.test',
+      'mailto:jo@example.test',
+      'users[email=jo@example.test]',
+      'see https://docs.example.test and write to jo@example.test',
+      'not a url @',
+      '',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+    // Linear in the length of the text: a megabyte of letters with one `@` at the end.
+    const started = performance.now();
+    expect(stripUrlCredentials(`${'a'.repeat(1_000_000)}://${'b'.repeat(1_000_000)} @`)).toHaveLength(2_000_005);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  test('stripping URL credentials: a doubled scheme, a password with a separator in it, an address with no scheme, an encoded address', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // An address pasted after a scheme, as `https://{{base}}/api` gives when `base` is an address already.
+      [`https://https://user:${PW}@host.example.test/api`, 'https://https://host.example.test/api'],
+      [`tried https://https://user:${PW}@host.example.test/api and gave up`, 'tried https://https://host.example.test/api and gave up'],
+      [`x://y://user:${PW}@host`, 'x://y://host'],
+      // A password with an unencoded `/`, `?`, `#` or `\`. No address reads `name:word` where a port
+      // would be, so the login runs to the next `@`.
+      [`https://user:hun/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun?${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun#${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun\\${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun&${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:12a/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun/te@${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      // No scheme: where an address can begin, `//` begins one.
+      [`//user:${PW}@host.example.test/x`, '//host.example.test/x'],
+      [`redirect to //user:${PW}@host.example.test/x now`, 'redirect to //host.example.test/x now'],
+      [`url=//user:${PW}@host.example.test/x`, 'url=//host.example.test/x'],
+      // More slashes than two, and slashes escaped as JSON escapes them.
+      [`tried https:///user:${PW}@host.example.test/x`, 'tried https:///host.example.test/x'],
+      [`{"url":"https:\\/\\/user:${PW}@host.example.test\\/x"}`, '{"url":"https:\\/\\/host.example.test\\/x"}'],
+      // An address percent-encoded into a query string, in either case; and one with only its `@` encoded.
+      [`https://app.example.test/login?next=https%3A%2F%2Fuser%3A${PW}%40host.example.test%2Fx&from=mail`, 'https://app.example.test/login?next=https%3A%2F%2Fhost.example.test%2Fx&from=mail'],
+      [`see ?next=https%3a%2f%2fuser%3a${PW}%40host.example.test%2fx for more`, 'see ?next=https%3a%2f%2fhost.example.test%2fx for more'],
+      [`https://app.example.test/login?next=https://user:${PW}%40host.example.test/x`, 'https://app.example.test/login?next=https://host.example.test/x'],
+      [`https://user%40corp.example.test:${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      // Other schemes, a header that lists addresses, an address in brackets.
+      [`redis://:${PW}@cache.internal:6379/0`, 'redis://cache.internal:6379/0'],
+      [`<https://user:${PW}@host.example.test/x?page=2>; rel="next"`, '<https://host.example.test/x?page=2>; rel="next"'],
+      [`[docs](https://user:${PW}@host.example.test/x)`, '[docs](https://host.example.test/x)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // Inside a text, whatever the password holds: the text of an address ends at white space or a
+    // quote, and a login that is still open there runs on to its `@`.
+    for (const odd of ['^', '[', ']', '|', '{', '}', '"', ' ', '\\', '`', '<', '>', "'", ',', ';', '(', ')', '/', '?', '#', '&', '%2F', '\t']) {
+      const given = `failed: https://user:hun${odd}${PW}@host.example.test/x (timeout)`;
+      expect(stripUrlCredentials(given), given).toBe('failed: https://host.example.test/x (timeout)');
+      // The same address alone goes through the URL parser where it can; either way the password is gone.
+      expect(stripUrlCredentials(`https://user:hun${odd}${PW}@host.example.test/x`), odd).not.toContain(PW);
+    }
+  });
+
+  test('stripping URL credentials: an `@` that is not a login is left exactly as it was', () => {
+    for (const untouched of [
+      // A port, and an `@` further on.
+      'http://localhost:8080/users/jo@example.test',
+      'https://[::1]:8443/users/jo@example.test',
+      'https://[2001:db8::1]/users/jo@example.test',
+      'postgres://db.internal:5432/app?application_name=jo@example.test',
+      'docker://registry.example.test:5000/image@sha256:0123abcd',
+      // An address inside a query string, followed by another parameter.
+      'https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test',
+      'https://a.example.test/cb?redirect=https://app.example.test:8443&email=jo@example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A%2F%2Fapp.example.test%2Fcb&login_hint=jo%40example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A%2F%2Fapp.example.test&login_hint=jo%40example.test',
+      'https://candidate.example.test/users/jo%40example.test',
+      // Two slashes that do not begin an address.
+      'https://a.example.test//jo@example.test',
+      'a//b@c',
+      '\\\\fileserver\\share\\jo@example.test',
+      '// ask jo@example.test before changing this',
+      // A word no port can be after two slashes that are not a scheme's: nothing reads on from there.
+      'see //localhost:PORT/docs or ask jo@example.test',
+      // An address followed by the punctuation of a sentence, and an `@` later in it.
+      'error sending request for url (http://localhost:3000): connection refused; write to ops@example.test',
+      'listening on http://127.0.0.1:8080, http://[::1]:8080. Questions: ops@example.test',
+      "tried 'http://localhost:3000'; ops@example.test knows why",
+      'see https://docs.example.test, or ask jo@example.test',
+      // A template that has not been filled in.
+      'https://candidate.example.test/users/{{email}}@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // What the text alone cannot settle is pinned here so that it is known, not discovered.
+  test('stripping URL credentials: what cannot be told from a valid address is left, and what is doubtful is removed', () => {
+    // `host:port/path` with an `@` in the path, and a password that starts with digits and holds a
+    // `/`, are the same text. It is read as the address it is valid as.
+    expect(stripUrlCredentials('https://user:123/hunter2PW@host.example.test/x')).toBe('https://user:123/hunter2PW@host.example.test/x');
+    // Likewise a user name with a `/` in it: `host/path:…@…`.
+    expect(stripUrlCredentials('https://us/er:hunter2PW@host.example.test/x')).toBe('https://us/er:hunter2PW@host.example.test/x');
+    // The other way round, more goes than was a login: a text that says `host:word` where no
+    // address can, and has an `@` later on the same line, loses what lies between.
+    expect(stripUrlCredentials('use http://localhost:PORT and write to ops@example.test')).toBe('use http://example.test');
+    expect(stripUrlCredentials('use http://localhost:PORT\nand write to ops@example.test')).toBe('use http://localhost:PORT\nand write to ops@example.test');
+    // The same after a login that was found: what follows it has to be somewhere a request could go.
+    expect(stripUrlCredentials('use http://ci:pw@localhost:PORT and write to ops@example.test')).toBe('use http://example.test');
+    expect(stripUrlCredentials('use http://ci:pw@localhost:PORT and nothing more')).toBe('use http://localhost:PORT and nothing more');
+    // A list of hosts, as a connection string has them, is no port either. Alone it stays as it is;
+    // with an `@` later on the line it is taken for a login that is still open.
+    expect(stripUrlCredentials('could not reach mongodb://app:hunter2PW@db1.internal:27017,db2.internal:27017/app')).toBe('could not reach mongodb://db1.internal:27017,db2.internal:27017/app');
+    expect(stripUrlCredentials('could not reach mongodb://app:hunter2PW@db1.internal:27017,db2.internal:27017/app (ask ops@example.test)')).toBe('could not reach mongodb://example.test)');
+
+    // A port can be empty, and anything that ends an authority can follow one. So a password that
+    // begins with `/`, `?`, `#` or `\`, or has only digits before one of them, is the same text as
+    // a port and then a path, a query or a fragment with an `@` in it: `http://localhost:8080/@me`.
+    for (const port of ['', '123']) {
+      for (const separator of ['/', '?', '#', '\\']) {
+        for (const given of [`https://user:${port}${separator}hunter2PW@host.example.test/x`, `tried https://user:${port}${separator}hunter2PW@host.example.test/x twice`]) {
+          expect(stripUrlCredentials(given), given).toBe(given);
+        }
+      }
+    }
+    // The same with no name before the colon. A port alone is not an address, and it is how a
+    // listening address is often written; it is left, also when it was a login with no user name.
+    for (const given of ['listening on http://:8080/ (ask ops@example.test)', 'redis://:123/hunter2PW@cache.internal:6379/0']) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
+    // Likewise where the text of the address ends straight after the colon.
+    expect(stripUrlCredentials('GET https://user: hunter2PW@host.example.test/x failed')).toBe('GET https://user: hunter2PW@host.example.test/x failed');
+    // A password with an `@` in it and a `/` further on is the same text as a shorter login, a
+    // host and a path: the login goes as far as that `@`.
+    expect(stripUrlCredentials('tried https://user:a@b/hunter2PW@host.example.test/x twice')).toBe('tried https://b/hunter2PW@host.example.test/x twice');
+    // Only after a `://` written as itself does a login run on past the authority. In an encoded
+    // address (where `&` ends it too) and in one with no scheme, a password that holds what ends
+    // the authority is not found.
+    for (const given of [
+      'next=https%3A%2F%2Fuser%3Aab%2Fhunter2PW%40host.example.test%2Fx',
+      'GET https://proxy.example.test/fetch/https:%2F%2Fuser:&hunter2PW@host.example.test%2Fx 502',
+      'see //user:ab/hunter2PW@host.example.test/x',
+    ]) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
+    // In a query string `&` ends a value, so `user:` and `user:1` there are an address with a port
+    // and the rest is the next parameter. With a word no port can be, it is a login again.
+    for (const given of ['https://a.example.test/cb?u=https://user:&hunter2PW@host.example.test/x', 'https://a.example.test/cb?u=https://user:1&hunter2PW@host.example.test/x', 'https://a.example.test/cb?u=https://us&er:hunter2PW@host.example.test/x']) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
+    expect(stripUrlCredentials('https://a.example.test/cb?u=https://user:hun&hunter2PW@host.example.test/x')).toBe('https://a.example.test/cb?u=https://host.example.test/x');
+    // And the other way round: with no `?` before it, an address followed by `&` and an `@` is read
+    // as the login it is valid as, also when it was the first of two parameters.
+    expect(stripUrlCredentials('redirect=https://app.example.test&email=jo@example.test')).toBe('redirect=https://example.test');
+  });
+
+  // `&` may stand unencoded in a user name and in a password. It ends an address only where it
+  // ends a value: in a query string.
+  test('stripping URL credentials: an `&` in a login is part of the login, unless the address stands in a query string', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      [`failed: https://user:&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:1&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:!&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:${PW}&@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://us&er:${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://&:${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`error sending request for url (postgres://app:&${PW}@db.internal:5432/app): connection refused`, 'error sending request for url (postgres://db.internal:5432/app): connection refused'],
+      [`DATABASE_URL=postgres://app:&${PW}@db.internal:5432/app`, 'DATABASE_URL=postgres://db.internal:5432/app'],
+      [`https://https://user:&${PW}@host.example.test/api`, 'https://https://host.example.test/api'],
+      [`redirect to //user:&${PW}@host.example.test/x now`, 'redirect to //host.example.test/x now'],
+      // A query string that came earlier in the text says nothing about a later address.
+      [`GET https://a.example.test/search?q=1&p=2 failed; retried https://user:&${PW}@host.example.test/x`, 'GET https://a.example.test/search?q=1&p=2 failed; retried https://host.example.test/x'],
+      // The address's own query string comes after its login.
+      [`failed: https://user:&${PW}@host.example.test/x?a=1&b=jo@example.test (timeout)`, 'failed: https://host.example.test/x?a=1&b=jo@example.test (timeout)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // In a query string the `&` ends the address, as it did.
+    for (const untouched of [
+      'https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test',
+      'see https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test for more',
+      'https://a.example.test?redirect=https://app.example.test:8443&email=jo@example.test',
+      'https://a.example.test/cb?a=1&redirect=//app.example.test&email=jo@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // Whatever RFC 3986 lets a user name and a password hold unencoded, a login made of it is a
+  // login to every URL parser. Quoted in a text it has to go, and nothing else with it.
+  test('stripping URL credentials: a login that a URL parser accepts is removed wherever the address is quoted', () => {
+    // A fixed pseudo-random sequence (mulberry32): the same cases on every run.
+    let state = 0x1129;
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const allowed = [..."abcXYZ019-._~!$&'()*+,;="];
+    const word = (longest: number): string => Array.from({ length: Math.floor(next() * (longest + 1)) }, () => pick(allowed)).join('');
+    const PW = 'hunter2PW';
+    const quoted: ((address: string) => string)[] = [
+      (address) => `failed: ${address} (timeout)`,
+      (address) => `GET ${address}`,
+      (address) => `error sending request for url (${address}): connection refused`,
+      (address) => `"${address}"`,
+      (address) => `<${address}>; rel="next"`,
+      (address) => `tried ${address} and ${address}`,
+      (address) => `{"url":"${address}","attempt":2}`,
+      (address) => `DATABASE_URL=${address}`,
+    ];
+    let withAmpersand = 0;
+    for (let i = 0; i < 20_000; i += 1) {
+      const user = next() < 0.15 ? '' : `u${word(3)}`;
+      const password = `${word(3)}${PW}${word(3)}`;
+      const scheme = pick(['https://', 'http://', 'postgres://', 'redis://', 'amqp://']);
+      const rest = `${pick(['host.example.test', 'localhost:8080', '[::1]:8443', '10.0.0.1'])}${pick(['', '/', '/x?y=1&z=2', '/x#f', '/users/@me'])}`;
+      const address = `${scheme}${user}:${password}@${rest}`;
+      // It is a login to the URL parser, and alone it goes through the parser.
+      const parsed = new URL(address);
+      expect(decodeURIComponent(parsed.password), address).toBe(password);
+      expect(stripUrlCredentials(address), address).not.toContain(PW);
+      // Quoted, also behind a second scheme, exactly the login goes.
+      const doubled = next() < 0.2 ? 'https://' : '';
+      const wrap = pick(quoted);
+      const given = wrap(`${doubled}${address}`);
+      expect(stripUrlCredentials(given), given).toBe(wrap(`${doubled}${scheme}${rest}`));
+      if (`${user}:${password}`.includes('&')) withAmpersand += 1;
+    }
+    expect(withAmpersand).toBeGreaterThan(3_000);
+  });
+
+  // Each of the three characters that open an address can be written as itself or percent-encoded,
+  // and encoders differ in which they encode.
+  test('stripping URL credentials: an address whose `://` is encoded in part, as different encoders write it', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // Python's quote() leaves `/` alone.
+      [`next=https%3A//user%3A${PW}%40host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      [`https://a.example.test/login?next=https%3A//user%3A${PW}%40host.example.test/x&from=mail`, 'https://a.example.test/login?next=https%3A//host.example.test/x&from=mail'],
+      [`next=https%3A//user%3A${PW}@host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      [`next=https%3A//user:${PW}@host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      // Go's PathEscape leaves `:` and `@` alone.
+      [`GET https://proxy.example.test/fetch/https:%2F%2Fuser:${PW}@host.example.test%2Fx 502`, 'GET https://proxy.example.test/fetch/https:%2F%2Fhost.example.test%2Fx 502'],
+      [`next=https:%2F%2Fuser:${PW}@host.example.test%2Fx`, 'next=https:%2F%2Fhost.example.test%2Fx'],
+      [`next=https:%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=https:%2F%2Fhost.example.test%2Fx'],
+      [`next=https:%2f%2fuser:${PW}@host.example.test%2fx`, 'next=https:%2f%2fhost.example.test%2fx'],
+      // One slash of the two, either one; backslashes; more slashes than two.
+      [`next=https:/%2Fuser:${PW}@host.example.test/x`, 'next=https:/%2Fhost.example.test/x'],
+      [`next=https:%2F/user:${PW}@host.example.test/x`, 'next=https:%2F/host.example.test/x'],
+      [`next=https%3A%5C%5Cuser%3A${PW}%40host.example.test%2Fx`, 'next=https%3A%5C%5Chost.example.test%2Fx'],
+      [`next=https%3A%2F%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=https%3A%2F%2F%2Fhost.example.test%2Fx'],
+      // No scheme, encoded: where an address can begin.
+      [`next=%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=%2F%2Fhost.example.test%2Fx'],
+      [`https://a.example.test/login?next=%2F%2Fuser%3A${PW}%40host.example.test%2Fx&from=mail`, 'https://a.example.test/login?next=%2F%2Fhost.example.test%2Fx&from=mail'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    for (const untouched of [
+      // An encoded address ends where its encoded `/` or the next parameter begins.
+      'https://a.example.test/cb?redirect_uri=https%3A//app.example.test/cb&login_hint=jo%40example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A//app.example.test&login_hint=jo%40example.test',
+      'https://a.example.test/cb?u=https:%2F%2Fapp.example.test%2Fusers%2Fjo@example.test',
+      'https://a.example.test/cb?u=https:%2F%2Fapp.example.test&login_hint=jo@example.test',
+      'https://a.example.test/cb?path=%2F%2Fserver%2Fshare%2Fjo%40example.test',
+      'https://a.example.test/cb?path=%2F%2Fserver&owner=jo%40example.test',
+      // A word no port can be, in an encoded address: nothing reads on from there to the next `@`.
+      'https://a.example.test/cb?next=https%3A%2F%2Fapp.example.test%3A{{port}}%2Fcb&login_hint=jo%40example.test',
+      // Two encoded slashes that do not begin an address.
+      'q=a%2F%2Fb%40c',
+      'https://a.example.test/files%2F%2Fjo%40example.test',
+      'at 12%3A30 ask jo@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // An `@` ends a login only if a host follows it. `user:ab/@/pw@host` and `jo@example.test:pa/ss@host`
+  // each have an `@` inside the login; taking the first for its end left the rest of the password.
+  test('stripping URL credentials: a login goes on while what follows its `@` is not somewhere a request could go', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // No host after the `@`: the password holds an `@` and then a character that ends an authority.
+      [`https://user:ab/@/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:ab/@/${PW}@host.example.test/x failed (timeout)`, 'GET https://host.example.test/x failed (timeout)'],
+      [`https://user:ab?@#${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:ab?@#${PW}@host.example.test/x failed (timeout)`, 'GET https://host.example.test/x failed (timeout)'],
+      [`https://user:p@/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:p@?${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user:a/@/@/b@#${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      // A colon straight after the `@` is a port with no host before it, whatever the port.
+      [`GET https://user:a/@:/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user:a/@:8080/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user@:8080/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      // A word no port can be after the `@`: the user name is an e-mail address, and the password
+      // holds a character that ends an authority.
+      [`smtp://jo@example.test:pa/${PW}@mail.example.test:587`, 'smtp://mail.example.test:587'],
+      [`could not send: smtp://jo@example.test:pa/${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+      [`could not send: smtp://jo%40example.test:pa?${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+      [`could not send: smtp://jo@example.test:pa ${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // With no further `@` on the line there is nothing more to take.
+    expect(stripUrlCredentials('GET https://user:pw@/x failed')).toBe('GET https:///x failed');
+    expect(stripUrlCredentials('https://user:pw@host.example.test:not-a-port/x')).toBe('https://host.example.test:not-a-port/x');
+    expect(stripUrlCredentials('git clone ssh://git@git.example.test:org/repo.git')).toBe('git clone ssh://git.example.test:org/repo.git');
+  });
+
+  // After `://`, whatever stands where a login would: a login that a second pass would find is
+  // one the first pass missed. (The pieces never put two slashes side by side, so the only
+  // addresses in a text are the ones that begin with a scheme.)
+  test('stripping URL credentials: a second pass finds nothing the first one left', () => {
+    let state = 0x4711;
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const pieces = ['user', 'a', '1', '80', ':', ':', '/x', '\\x', '?', '#', '&', '=', '@', '@', '%40', '%3A', '%2Fx', ' ', '"', '<', '(', ')', '[', ']', ',', ';', '.', '!', 'hunter2PW', 'x.test', '{{port}}', '+', "'"];
+    const quoted: ((address: string) => string)[] = [
+      (address) => address,
+      (address) => `failed: ${address} (timeout)`,
+      (address) => `error sending request for url (${address}): connection refused`,
+      (address) => `"${address}"`,
+      (address) => `tried ${address} and ${address}`,
+      (address) => `https://a.example.test/cb?next=${address}&from=mail`,
+    ];
+    let changed = 0;
+    for (let i = 0; i < 40_000; i += 1) {
+      const login = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(pieces)).join('');
+      const address = `${pick(['https://', 'postgres://', 'https://https://'])}${login}@${pick(['host.example.test', 'localhost:8080', '[::1]:8443'])}${pick(['', '/x', '/x?y=1&z=2', '/users/@me'])}`;
+      const text = pick(quoted)(address);
+      const once = stripUrlCredentials(text);
+      expect(stripUrlCredentials(once), text).toBe(once);
+      if (once !== text) changed += 1;
+    }
+    // Not vacuous: more than half of these texts hold a login that is found.
+    expect(changed).toBeGreaterThan(20_000);
+  });
+
+  test('stripping URL credentials stays linear on a text made to be slow', () => {
+    const started = performance.now();
+    // Every address looks like an open login, and there is no `@` on the line to close it.
+    const open = `${'tried https://user:pass/word '.repeat(40_000)}\n@`;
+    expect(stripUrlCredentials(open)).toBe(open);
+    // The same with the `@` at the very end of the line: one login, from the first address to it.
+    expect(stripUrlCredentials(`${'tried https://user:pass/word '.repeat(40_000)}@host`)).toBe('tried https://host');
+    // Nothing but slashes, and nothing but encoded ones.
+    const slashes = `${'//'.repeat(200_000)} ${'%3A%2F%2F'.repeat(100_000)} @`;
+    expect(stripUrlCredentials(slashes)).toBe(slashes);
+    expect(performance.now() - started).toBeLessThan(1_500);
+
+    const again = performance.now();
+    // Openers that are encoded in part, one after another.
+    const mixed = `${'%3A//'.repeat(100_000)} ${':%2F%2F'.repeat(100_000)} ${'=%2F%2F'.repeat(100_000)} @`;
+    expect(stripUrlCredentials(mixed)).toBe(mixed);
+    // Every login is followed by no host, or by a word no port can be, so each runs on into the next.
+    expect(stripUrlCredentials('https://a@/ '.repeat(40_000))).toBe('https:/// ');
+    expect(stripUrlCredentials(`${'https://u:p@h:w/ '.repeat(40_000)}\n@`)).toBe('https://h:w/ \n@');
+    // The same with no `@` left on the line after the first: each address is looked at once.
+    const closed = `tried https://u:p@${'https://h:w/ '.repeat(40_000)}\n@`;
+    expect(stripUrlCredentials(closed)).toBe(closed.replace('u:p@', ''));
+    expect(performance.now() - again).toBeLessThan(1_500);
+  });
+
+  // One upload, a different password in every place a string can be. A list of places is what
+  // left `request.written` out, so this goes through the whole report: the head, every scenario,
+  // step, exchange and difference, members this server has never heard of, the names of
+  // members, and what is nested deep.
+  test('URL credentials are stripped from every string of a report outside the bodies it carries', async () => {
+    const { admin, token } = await workspace();
+    const expected = { gone: [] as string[], kept: [] as string[] };
+    const login = (place: string, kept = false): string => {
+      const password = `pw-${place}-${expected.gone.length + expected.kept.length}`;
+      (kept ? expected.kept : expected.gone).push(password);
+      return `https://someone:${password}@${place.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.example.test/x`;
+    };
+    const nest = (levels: number, leaf: unknown): unknown => {
+      let value = leaf;
+      for (let i = 0; i < levels; i += 1) value = i % 2 === 0 ? { in: value } : [value];
+      return value;
+    };
+
+    const leaky = step('get', [
+      difference('d-header', { location: 'header', path: 'location', baseline: login('difference header baseline'), candidate: login('difference header candidate'), message: `Header \`location\` changed from "${login('difference header message')}" to something else.` }),
+      difference('d-status', { location: 'status', path: login('difference path'), baseline: 200, candidate: 500, message: `status changed (${login('difference status message')})` }),
+      // Taken from a body, and shown beside that body: treated as the body is.
+      difference('d-body', { location: 'body', path: '$.callback', baseline: login('difference body baseline', true), candidate: login('difference body candidate', true), message: `\`$.callback\` changed from "${login('difference body message', true)}".` }),
+    ]) as unknown as Record<string, any>;
+    leaky.id = `step ${login('step id')}`;
+    leaky.name = `GET ${login('step name')}`;
+    leaky.reason = `skipped: ${login('step reason')}`;
+    leaky.note = { seen: [login('step unknown member')] };
+    leaky.extracted = { baseline: { next: login('extracted baseline') }, candidate: { next: { href: login('extracted candidate') }, [login('extracted name')]: 1 } };
+    Object.assign(leaky.candidate.request, {
+      url: login('request url'),
+      written: login('request written'),
+      resolved: [`listed at ${login('resolved text')}`, { [login('resolved member name')]: login('resolved member') }, nest(70, login('resolved seventy levels down'))],
+      headers: { referer: login('request header'), [login('request header name')]: 'x' },
+      forwarded_from: login('request unknown member'),
+      body: { callback: login('request body', true) },
+      body_text: `callback=${login('request body text', true)}`,
+    });
+    Object.assign(leaky.candidate.response, { headers: { location: login('response header') }, body: { callback: login('response body', true) }, body_text: login('response body text', true), via: login('response unknown member') });
+    Object.assign(leaky.baseline, { error: { kind: 'connect', message: `error sending request for url (${login('error message')})` }, retried_at: [login('exchange unknown member')] });
+
+    const report = makeReport({
+      scenarios: [
+        scenario(`request:GET ${login('scenario id')}`, [leaky as never], {
+          name: `Reads ${login('scenario name')}`,
+          description: `Checks ${login('scenario description')} twice.`,
+          source: { kind: 'request', file: login('scenario source file'), operation: `GET ${login('scenario source operation')}`, variation: login('scenario source variation') },
+          tags: ['orders', login('scenario tag').slice(0, 100)],
+          reason: `changed at ${login('scenario reason')}`,
+          ...({ notes: [{ [login('scenario unknown member name')]: login('scenario unknown member') }] } as object),
+        }),
+      ],
+    }) as unknown as Record<string, any>;
+    Object.assign(report.run.baseline, { url: login('baseline url'), revision: login('baseline revision') });
+    report.run.candidate.url = login('candidate url');
+    report.run.nonce = login('run nonce');
+    report.run.git = { repository: login('git repository'), ref: login('git ref'), pull_request: 7, workflow_run_url: login('git workflow run url'), actor: login('git unknown member') };
+    report.policy.violations = [`1 scenario changed at ${login('policy violation')}`];
+    report.policy.warnings = [login('policy unknown member')];
+    report.state = { status: 'differs', message: `state differs at ${login('state message')}` };
+    report.comparison.ignore = ['$.request_id', `$['${login('comparison ignore')}']`];
+    report.comparison.array_rules = [{ path: login('comparison unknown member'), order: 'ordered' }];
+    report.notes = { [login('report unknown member name')]: login('report unknown member') };
+
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    expect(detail.status).toBe(200);
+    const rows = JSON.stringify([
+      await query('SELECT to_jsonb(r) AS row FROM parity.runs r'),
+      await query('SELECT to_jsonb(s) AS row FROM parity.scenarios s'),
+      await query('SELECT to_jsonb(d) AS row FROM parity.run_differences d'),
+    ]);
+    const everywhere = `${run.text}\n${detail.text}\n${rows}`;
+    expect(expected.gone.length).toBeGreaterThan(45);
+    expect(expected.gone.filter((password) => everywhere.includes(password))).toEqual([]);
+    // What is kept is the content of the exchange and what a difference quotes from it, and only that.
+    expect(expected.kept.filter((password) => !detail.text.includes(password))).toEqual([]);
+    expect(expected.kept).toHaveLength(7);
+    // None of it is in a plain column or in the list of a run: no login of any kind is.
+    expect(`${run.text}\n${rows}`).not.toContain('someone:');
+
+    // Stripped, not dropped: each place still says where it pointed.
+    expect(run.body.run).toMatchObject({ baseline: { url: 'https://baseline-url.example.test/x', revision: 'https://baseline-revision.example.test/x' }, candidate: { url: 'https://candidate-url.example.test/x' } });
+    expect(rows).toContain('https://git-workflow-run-url.example.test/x');
+    expect(rows).toContain('1 scenario changed at https://policy-violation.example.test/x');
+    const stored = detail.body.result;
+    expect(stored).toMatchObject({ id: 'request:GET https://scenario-id.example.test/x', name: 'Reads https://scenario-name.example.test/x', tags: ['orders', 'https://scenario-tag.example.test/x'] });
+    expect(stored.steps[0]).toMatchObject({ name: 'GET https://step-name.example.test/x', extracted: { baseline: { next: 'https://extracted-baseline.example.test/x' }, candidate: { next: { href: 'https://extracted-candidate.example.test/x' }, 'https://extracted-name.example.test/x': 1 } } });
+    expect(stored.steps[0].candidate.request.resolved[1]).toEqual({ 'https://resolved-member-name.example.test/x': 'https://resolved-member.example.test/x' });
+    expect(JSON.stringify(stored.steps[0].candidate.request.resolved[2])).toBe(JSON.stringify(nest(70, 'https://resolved-seventy-levels-down.example.test/x')));
+    expect(stored.steps[0].differences[0]).toMatchObject({ baseline: 'https://difference-header-baseline.example.test/x', candidate: 'https://difference-header-candidate.example.test/x', message: 'Header `location` changed from "https://difference-header-message.example.test/x" to something else.' });
+  });
+
+  test('sanitising a report does not change the report its sender holds, so sending the same one again is still a duplicate', async () => {
+    const { token } = await workspace();
+    const auth = (await authenticateToken(token.secret))!;
+    const leaky = step('get', [difference('d1')]) as unknown as Record<string, any>;
+    leaky.candidate.request.url = 'https://someone:hunter2hunter2@candidate.example.test/api';
+    leaky.candidate.retried_at = ['https://someone:hunter2hunter2@candidate.example.test/api', { via: ['https://someone:hunter2hunter2@proxy.example.test/'] }];
+    leaky.note = { seen: ['https://someone:hunter2hunter2@candidate.example.test/api'] };
+    const report = makeReport({ scenarios: [scenario('leaky', [leaky as never])] }) as unknown as Record<string, any>;
+    report.policy.warnings = ['see https://someone:hunter2hunter2@candidate.example.test/api'];
+    report.notes = { seen: ['https://someone:hunter2hunter2@candidate.example.test/api'] };
+    const before = structuredClone(report);
+
+    const first = await ingestReport(auth, report, { origin: 'https://parity.example.test' });
+    expect(first.status).toBe(201);
+    expect(report).toEqual(before);
+    const second = await ingestReport(auth, report, { origin: 'https://parity.example.test' });
+    expect(second).toMatchObject({ status: 200, body: { duplicate: true, run: { id: first.body.run.id } } });
+  });
+
+  test('nothing is too deep to be sanitised: what the sanitiser will not follow is refused, not stored as it came', async () => {
+    const { admin, token } = await workspace();
+    const nest = (levels: number, leaf: unknown): unknown => {
+      let value = leaf;
+      for (let i = 0; i < levels; i += 1) value = { in: value };
+      return value;
+    };
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    // Deeper than any real response, and well within what is followed.
+    const deep = step('get', [difference('d1', { baseline: nest(70, { password: 'hunter2-in-a-difference' }) as never, candidate: 12 })]);
+    deep.baseline!.response!.body = nest(70, { password: 'hunter2-deep-member', note: 'Authorization: Bearer abcdefghijklmnop0123456789', [jwt]: true }) as never;
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('deep', [deep])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    for (const leaked of ['hunter2-deep-member', 'hunter2-in-a-difference', 'abcdefghijklmnop0123456789', 'eyJhbGci']) expect(detail.text, leaked).not.toContain(leaked);
+    let leaf = detail.body.result.steps[0].baseline.response.body;
+    for (let i = 0; i < 70; i += 1) leaf = leaf.in;
+    // A credential is recognised by its shape as a member's name too, as the engine does.
+    expect(leaf).toEqual({ password: '[REDACTED]', note: 'Authorization: Bearer [REDACTED]', '[REDACTED]': true });
+
+    // Deeper than the engine can write a report at all: refused, wherever the depth is.
+    const runs = await count('parity.runs');
+    for (const place of ['body', 'difference', 'member', 'head'] as const) {
+      const tooDeep = step('get', [difference('d1', place === 'difference' ? { baseline: nest(600, 1) as never } : {})]) as unknown as Record<string, any>;
+      if (place === 'body') tooDeep.baseline.response.body = nest(600, 1);
+      if (place === 'member') tooDeep.candidate.request.resolved = [nest(600, 'x')];
+      const report = makeReport({ scenarios: [scenario('too-deep', [tooDeep as never])] }) as unknown as Record<string, any>;
+      if (place === 'head') report.notes = nest(600, 'x');
+      const refused = await ingest(token.secret, report);
+      expect(refused.status, place).toBe(400);
+      expect(refused.body.error, place).toMatchObject({ code: 'invalid_request', message: 'Invalid report: it is nested too deeply' });
+    }
+    expect(await count('parity.runs')).toBe(runs);
+  });
+
+  test('credential-shaped values in the head of a report are redacted as they are in a scenario', async () => {
+    const { admin, token } = await workspace();
+    const key = 'ghp_0123456789abcdefghijABCDEFGHIJ012345';
+    const report = makeReport() as unknown as Record<string, any>;
+    report.policy.violations = ['1 scenario changed (sent with Authorization: Bearer abcdefghijklmnop0123456789)'];
+    report.policy.warnings = [`rotate ${key}`];
+    report.run.git.ref = `refs/heads/${key}`;
+    report.comparison.ignore = [`$['${key}']`];
+    report.notes = { [key]: key };
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const rows = JSON.stringify(await query('SELECT to_jsonb(r) AS row FROM parity.runs r'));
+    for (const leaked of [key, 'abcdefghijklmnop0123456789']) expect(`${run.text}\n${rows}`, leaked).not.toContain(leaked);
+    expect(rows).toContain('1 scenario changed (sent with Authorization: Bearer [REDACTED])');
+    expect(rows).toContain('refs/heads/[REDACTED]');
+    // An ordinary report's head is stored exactly as it was sent.
+    const plain = makeReport();
+    const stored = await ingest(token.secret, plain);
+    const row = (await query<{ policy: unknown; comparison: unknown; repository: string; ref: string }>('SELECT policy, comparison, repository, ref FROM parity.runs WHERE id = $1', [stored.body.run.id]))[0]!;
+    expect(row).toEqual({ policy: plain.policy, comparison: plain.comparison, repository: plain.run.git!.repository, ref: plain.run.git!.ref });
+  });
+
+  test('two scenarios whose identifiers are the same once sanitised are refused as duplicates, not stored as a conflict', async () => {
+    const { token } = await workspace();
+    const twins = [scenario('request:GET https://someone:one@host.example.test/x', [step('a')]), scenario('request:GET https://someone:two@host.example.test/x', [step('b')])];
+    const res = await ingest(token.secret, makeReport({ scenarios: twins }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'invalid_request', message: 'Invalid report: scenario ids must be unique within a run' });
+    expect(await count('parity.runs')).toBe(0);
   });
 
   test('an over-limit scenario has its bodies stripped and is marked truncated', async () => {

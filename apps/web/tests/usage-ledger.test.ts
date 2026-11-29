@@ -30,9 +30,15 @@ import {
   settleUsage,
   spentInPeriod,
   heldOpen,
+  heldBeyondCredits,
+  periodEnd,
+  setSpendingLimit,
   verifyOpenReservations,
   voidCredit,
   refusalError,
+  type CreditBalance,
+  type LedgerEntry,
+  type OpenHold,
   type ReserveResult,
 } from '../src/server/usage-ledger.ts';
 import { actor, auditActions, authOf, call, colleague, resetDb, setPlan, setRoleOverride, shutdown, unique, type Actor } from './helpers.ts';
@@ -282,13 +288,20 @@ describe('hard spending limit', () => {
   });
 });
 
+/**
+ * The embedded database has one connection, so nothing is concurrent on it and there is nothing
+ * to prove. The two tests that need separate database sessions are therefore SKIPPED, and
+ * reported as skipped, unless the suite runs on real PostgreSQL (PARITY_TEST_DATABASE_URL).
+ * Where skipping would hide the proof (CI sets PARITY_TEST_REQUIRE_POSTGRES=1) they run
+ * regardless, and fail if the database is not the real one.
+ */
+const REAL_POSTGRES = Boolean(process.env.PARITY_TEST_DATABASE_URL);
+const onSeparateSessions = REAL_POSTGRES || process.env.PARITY_TEST_REQUIRE_POSTGRES === '1' ? test : test.skip;
+const NOT_REAL_POSTGRES = 'this test proves nothing without real PostgreSQL: set PARITY_TEST_DATABASE_URL';
+
 describe('atomic reservations under concurrency', () => {
-  test('40 concurrent reservations on separate connections cannot hold more than the limit', async () => {
-    if ((await getDb()).driver !== 'pg') {
-      // The embedded database has one connection: there is nothing concurrent to prove on it.
-      console.warn('skipped: needs PARITY_TEST_DATABASE_URL (real PostgreSQL)');
-      return;
-    }
+  onSeparateSessions('40 concurrent reservations on separate connections cannot hold more than the limit', async () => {
+    expect((await getDb()).driver, NOT_REAL_POSTGRES).toBe('pg');
     const org = await proOrg();
     const limit = 10_000; // room for exactly 10 reservations of 20 runner-seconds
     await setLimit(org.orgId, limit);
@@ -304,9 +317,8 @@ describe('atomic reservations under concurrency', () => {
     expect(await verifyOpenReservations()).toEqual([]);
   });
 
-  test('the race is real: the reservations ran in several database sessions at once', async () => {
-    const db = await getDb();
-    if (db.driver !== 'pg') return;
+  onSeparateSessions('the race is real: the reservations ran in several database sessions at once', async () => {
+    expect((await getDb()).driver, NOT_REAL_POSTGRES).toBe('pg');
     const org = await proOrg();
     await setLimit(org.orgId, 10_000);
     // Hold the account lock from a separate session, start the reservations, and watch them
@@ -661,6 +673,593 @@ describe('append-only audit trail', () => {
     await expect(insert(10, 500, 100, 500)).rejects.toMatchObject({ code: '23514' }); // credit + billable ≠ amount
     await expect(insert(10, 500, 600, -100)).rejects.toMatchObject({ code: '23514' }); // negative billable
     expect(await insert(10, 500, 100, 400)).toBe(1);
+  });
+});
+
+/**
+ * Everything that must add up for one workspace, whatever happened to it. Every test in the two
+ * blocks below ends here: the customer is within the limit and the ledger balances.
+ */
+async function expectBalanced(orgId: string, limit: number, period = MARCH): Promise<void> {
+  const settlements = await query<LedgerEntry>(`SELECT * FROM x1991.usage_ledger WHERE org_id = $1 AND kind = 'settlement' ORDER BY seq`, [orgId]);
+  for (const s of settlements) {
+    // What was used is whole units at the reserved rate, paid by credits and by the customer and by nothing else.
+    expect(s.amount_micro_usd, s.id).toBe(s.units * s.rate_micro_usd);
+    expect(s.credit_micro_usd + s.billable_micro_usd, s.id).toBe(s.amount_micro_usd);
+    expect(s.billable_micro_usd, s.id).toBeGreaterThanOrEqual(0);
+    expect(s.units, s.id).toBeLessThanOrEqual(s.measured_units);
+    // The credit a settlement claims is exactly the credit entries written with it.
+    const applied = await query<{ n: number }>(`SELECT COALESCE(SUM(credit_micro_usd), 0)::bigint AS n FROM x1991.usage_ledger WHERE reservation_id = $1 AND kind = 'credit_applied'`, [s.reservation_id]);
+    expect(applied[0]!.n, s.id).toBe(s.credit_micro_usd);
+    // Never more than was held for the run, corrections included.
+    const reservation = await query<{ held_micro_usd: number }>(`SELECT held_micro_usd FROM x1991.usage_ledger WHERE id = $1 AND kind = 'reservation'`, [s.reservation_id]);
+    const corrections = await query<{ n: number }>(`SELECT COALESCE(SUM(billable_micro_usd), 0)::bigint AS n FROM x1991.usage_ledger WHERE corrects_id = $1 AND kind = 'adjustment'`, [s.id]);
+    expect(s.amount_micro_usd + corrections[0]!.n, s.id).toBeLessThanOrEqual(reservation[0]!.held_micro_usd);
+  }
+  // No credit is spent twice: what was applied and what was voided never exceed the grant.
+  for (const credit of await creditBalances(orgId, 'parity')) {
+    expect(credit.remaining_micro_usd, credit.id).toBeGreaterThanOrEqual(0);
+    expect(credit.remaining_micro_usd, credit.id).toBeLessThanOrEqual(credit.amount_micro_usd);
+  }
+  // The working set of open holds is the ledger's.
+  expect(await verifyOpenReservations()).toEqual([]);
+  const open = await query<{ n: number }>(
+    `SELECT COALESCE(SUM(r.held_micro_usd), 0)::bigint AS n FROM x1991.usage_ledger r
+      WHERE r.org_id = $1 AND r.kind = 'reservation'
+        AND NOT EXISTS (SELECT 1 FROM x1991.usage_ledger c WHERE c.reservation_id = r.id AND c.kind IN ('settlement', 'release'))`,
+    [orgId],
+  );
+  expect(await heldOpen(orgId, 'parity')).toBe(open[0]!.n);
+  // The statement is the spend, and the spend is within the limit.
+  const spent = await spentInPeriod(orgId, 'parity', period);
+  expect((await computeStatement(orgId, period, periodEnd(period) - 1)).total_micro_usd).toBe(spent);
+  expect(spent).toBeLessThanOrEqual(limit);
+}
+
+/** A completed run of `seconds`, reported when it ends. */
+const finish = (orgId: string, reservationId: string, seconds: number, extra: Partial<Parameters<typeof settleUsage>[0]> = {}) =>
+  settleUsage({ orgId, product: 'parity', reservationId, startedAt: T0, endedAt: T0 + seconds * 1000, outcome: 'completed', now: T0 + seconds * 1000, ...extra });
+
+const promo = (orgId: string, microUsd: number, now = T0 - 1) => grantCredit({ orgId, product: 'parity', amountMicroUsd: microUsd, expiresAt: null, reason: 'promo', now });
+
+describe('the hard limit holds where the bill is written', () => {
+  test('a credit voided while a run holds a reservation: the run is billed up to the limit and no further', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const credit = await promo(org.orgId, 2_000);
+    // 100 runner-seconds are 5,000 µ$: admitted only because of the 2,000 µ$ credit.
+    const r = ok(await reserve(org.orgId, 100, { subjectId: 'mrun_voided' }));
+    expect(r.heldMicroUsd).toBe(5_000);
+    expect(await voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'granted to the wrong workspace', now: T0 + 1 })).toMatchObject({ amount_micro_usd: 2_000 });
+
+    const s = await finish(org.orgId, r.reservation.id, 100);
+    // 3,000 µ$ is what the limit allows: 60 of the 100 seconds. The other 40 are measured, recorded and not billed.
+    expect(s.entry).toMatchObject({ units: 60, measured_units: 100, amount_micro_usd: 3_000, credit_micro_usd: 0, billable_micro_usd: 3_000 });
+    expect(s.entry.metadata).toMatchObject({ limit_unbilled_units: 40, limit_micro_usd: 3_000, spent_before_micro_usd: 0 });
+    expect(s.entry.reason).toBe('The monthly spending limit of $0.003 leaves room for 60 s of this run; the other 40 s are not billed.');
+    expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(3_000);
+    await expectBalanced(org.orgId, 3_000);
+
+    // The run's own page says what happened, and it is not called waived: 60 seconds were billed.
+    const cost = await call('GET', `/api/orgs/${org.orgId}/managed-usage/runs/mrun_voided`, { cookie: org.cookie });
+    expect(cost.body).toMatchObject({ status: 'settled', reserved_units: 100, billed_units: 60, measured_units: 100, billable_micro_usd: 3_000, waived: null, explanation: expect.stringMatching(/the other 40 s are not billed/) });
+  });
+
+  test('nothing is held back from a run that fits: credit and limit used to the last micro-dollar', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    await promo(org.orgId, 2_000);
+    const r = ok(await reserve(org.orgId, 100));
+    const s = await finish(org.orgId, r.reservation.id, 100);
+    expect(s.entry).toMatchObject({ units: 100, measured_units: 100, amount_micro_usd: 5_000, credit_micro_usd: 2_000, billable_micro_usd: 3_000 });
+    expect(s.entry.metadata.limit_unbilled_units).toBeUndefined();
+    expect(s.entry.reason).toBe('Billed for 100 s of execution.');
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('two runs settling at once after their credit was voided share what the limit leaves, and no more', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const credit = await promo(org.orgId, 2_000);
+    const a = ok(await reserve(org.orgId, 50));
+    const b = ok(await reserve(org.orgId, 50));
+    await voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'mistake', now: T0 + 1 });
+    const settled = await Promise.all([a, b].map((r) => finish(org.orgId, r.reservation.id, 50)));
+    // Whichever is written first is billed in full (2,500); the other gets the 500 that is left.
+    expect(settled.map((s) => s.entry.billable_micro_usd).sort((x, y) => x - y)).toEqual([500, 2_500]);
+    expect(settled.map((s) => s.entry.units).sort((x, y) => x - y)).toEqual([10, 50]);
+    expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(3_000);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('two runs that fit, settling at once, are both billed in full', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 5_000);
+    const holds = [ok(await reserve(org.orgId, 50)), ok(await reserve(org.orgId, 50))];
+    const settled = await Promise.all(holds.map((r) => finish(org.orgId, r.reservation.id, 50)));
+    expect(settled.map((s) => [s.entry.units, s.entry.billable_micro_usd])).toEqual([[50, 2_500], [50, 2_500]]);
+    await expectBalanced(org.orgId, 5_000);
+  });
+
+  test('a later run that uses up an older credit does not push an earlier run above the limit', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const older = await promo(org.orgId, 1_000, T0 - 2);
+    const first = ok(await reserve(org.orgId, 80, { now: T0 })); // 4,000 = the credit + the limit
+    const newer = await promo(org.orgId, 2_000, T0 + 1_000); // granted while the first run is in progress
+    const second = ok(await reserve(org.orgId, 40, { now: T0 + 2_000 })); // 2,000: fits because of the new credit
+    // The second run finishes first and, in consumption order, takes the older credit the first run was counting on.
+    const s2 = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: second.reservation.id, startedAt: T0 + 2_000, endedAt: T0 + 42_000, outcome: 'completed', now: T0 + 42_000 });
+    expect(s2.credits).toEqual([{ creditId: older.id, microUsd: 1_000 }, { creditId: newer.id, microUsd: 1_000 }]);
+    // The credit granted after the first run was reserved does not pay for it; the limit still holds.
+    const s1 = await finish(org.orgId, first.reservation.id, 80);
+    expect(s1.entry).toMatchObject({ units: 60, measured_units: 80, credit_micro_usd: 0, billable_micro_usd: 3_000 });
+    expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(3_000);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('a limit that is lower when the run settles than when it was reserved is the one that counts', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 5_000);
+    const r = ok(await reserve(org.orgId, 100));
+    // However it came to be lower (the plan's maximum after a downgrade, an operator): written straight to the account.
+    await setLimit(org.orgId, 1_000);
+    const s = await finish(org.orgId, r.reservation.id, 100);
+    expect(s.entry).toMatchObject({ units: 20, measured_units: 100, billable_micro_usd: 1_000 });
+    expect(s.entry.metadata).toMatchObject({ limit_unbilled_units: 80, limit_micro_usd: 1_000 });
+    await expectBalanced(org.orgId, 1_000);
+  });
+
+  test('a workspace moved to Free while a run is in progress has no limit to be billed under: credits pay, the customer does not', async () => {
+    const org = await proOrg();
+    await promo(org.orgId, 1_000);
+    const r = ok(await reserve(org.orgId, 100));
+    await setPlan(org.orgId, 'free');
+    const s = await finish(org.orgId, r.reservation.id, 100);
+    expect(s.entry).toMatchObject({ units: 20, measured_units: 100, amount_micro_usd: 1_000, credit_micro_usd: 1_000, billable_micro_usd: 0 });
+    await expectBalanced(org.orgId, 0);
+  });
+
+  test('a limit raised while a run is in progress lets that run be billed in full', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 1_000);
+    const small = ok(await reserve(org.orgId, 20)); // 1,000: all the limit there is
+    await setLimit(org.orgId, 5_000);
+    const large = ok(await reserve(org.orgId, 80)); // 4,000 under the raised limit
+    expect((await finish(org.orgId, large.reservation.id, 80)).entry.billable_micro_usd).toBe(4_000);
+    expect((await finish(org.orgId, small.reservation.id, 20)).entry).toMatchObject({ units: 20, billable_micro_usd: 1_000 });
+    await expectBalanced(org.orgId, 5_000);
+  });
+
+  describe('lowering the limit while runs are in progress', () => {
+    // The route with a fixed clock, so that "spent this month" does not depend on the calendar.
+    const setTo = async (who: Actor, limit: number | null, now = T0 + 1_000) =>
+      setSpendingLimit(await authOf(who.userId, who.orgId), who.orgId, { limit_micro_usd: limit }, null, now);
+    const limitOf = async (orgId: string) => (await query<{ hard_limit_micro_usd: number | null }>(`SELECT hard_limit_micro_usd FROM x1991.usage_accounts WHERE org_id = $1 AND product = 'parity'`, [orgId]))[0]!.hard_limit_micro_usd;
+
+    test('the limit cannot go beneath what the runs in progress have reserved; the refusal carries the numbers', async () => {
+      const org = await proOrg();
+      expect((await setTo(org, 6_000)).limit_micro_usd).toBe(6_000);
+      await run(org.orgId, 20); // 1,000 spent
+      const r = ok(await reserve(org.orgId, 100)); // 5,000 held: all that is left
+
+      for (const lower of [5_999, 1_000, 0]) {
+        await expect(setTo(org, lower), String(lower)).rejects.toMatchObject({
+          status: 409,
+          code: 'limit_below_reserved',
+          message: expect.stringMatching(/reserved up to \$0\.005 .* cannot go below \$0\.006/),
+          extra: { spent_micro_usd: 1_000, held_micro_usd: 5_000, credits_micro_usd: 0, lowest_limit_micro_usd: 6_000 },
+        });
+      }
+      expect(await limitOf(org.orgId)).toBe(6_000);
+      expect((await auditActions(org.orgId)).filter((a) => a === 'usage.limit_changed')).toHaveLength(1);
+      // Over HTTP it is a 409 with the same numbers in the body.
+      const refused = await call('PUT', `/api/orgs/${org.orgId}/managed-usage/limit`, { cookie: org.cookie, body: { limit_micro_usd: 0 } });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toMatchObject({ code: 'limit_below_reserved', held_micro_usd: 5_000, credits_micro_usd: 0 });
+      // Back to the plan's default ($5) is a raise here, and a raise is never refused.
+      expect((await setTo(org, null)).limit_micro_usd).toBe(5 * USD);
+      expect((await setTo(org, 6_000)).limit_micro_usd).toBe(6_000);
+
+      // When the run has settled, the limit can be lowered, even beneath what is already spent.
+      await finish(org.orgId, r.reservation.id, 100);
+      expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(6_000);
+      expect((await setTo(org, 1_000, T0 + 200_000)).limit_micro_usd).toBe(1_000);
+      expect(await limitOf(org.orgId)).toBe(1_000);
+      expect(await reserve(org.orgId, 1, { now: T0 + 300_000 })).toMatchObject({ ok: false, reason: 'spending_limit_reached' });
+    });
+
+    test('it can be lowered as far as the reservations still fit, which already stops new runs; credits count', async () => {
+      const org = await proOrg();
+      await promo(org.orgId, 2_000);
+      const r = ok(await reserve(org.orgId, 100)); // 5,000 held under the default limit
+      await expect(setTo(org, 2_999)).rejects.toMatchObject({ status: 409, code: 'limit_below_reserved', extra: { spent_micro_usd: 0, held_micro_usd: 5_000, credits_micro_usd: 2_000, lowest_limit_micro_usd: 3_000 } });
+      expect((await setTo(org, 3_000)).limit_micro_usd).toBe(3_000);
+      expect(await reserve(org.orgId, 1, { now: T0 + 2_000 })).toMatchObject({ ok: false, reason: 'spending_limit_reached', details: { available_micro_usd: 0 } });
+      const s = await finish(org.orgId, r.reservation.id, 100);
+      expect(s.entry).toMatchObject({ units: 100, credit_micro_usd: 2_000, billable_micro_usd: 3_000 });
+      await expectBalanced(org.orgId, 3_000);
+    });
+
+    test('a hold that credits cover in full does not stand in the way', async () => {
+      const org = await proOrg();
+      await promo(org.orgId, 5_000);
+      const r = ok(await reserve(org.orgId, 100));
+      expect((await setTo(org, 0)).limit_micro_usd).toBe(0);
+      expect((await finish(org.orgId, r.reservation.id, 100)).entry).toMatchObject({ units: 100, credit_micro_usd: 5_000, billable_micro_usd: 0 });
+      await expectBalanced(org.orgId, 0);
+    });
+
+    // A settlement uses only the credits that were usable when its run was reserved. The check
+    // that guards the limit has to count credits by the same rule, hold by hold.
+    test('a credit granted after a run was reserved cannot pay for that run, so it does not let the limit go beneath it', async () => {
+      const org = await proOrg();
+      await setLimit(org.orgId, 5_000);
+      const r = ok(await reserve(org.orgId, 100)); // 5,000 held: the whole limit
+      await expect(setTo(org, 0, T0 + 100)).rejects.toMatchObject({ status: 409, code: 'limit_below_reserved' });
+      const late = await promo(org.orgId, 5_000, T0 + 500); // granted while the run is in progress
+
+      for (const lower of [0, 4_999]) {
+        const refused = await setTo(org, lower).then(() => null, (err: unknown) => err as { status: number; code: string; message: string; extra: unknown });
+        expect(refused, String(lower)).toMatchObject({ status: 409, code: 'limit_below_reserved', extra: { spent_micro_usd: 0, held_micro_usd: 5_000, credits_micro_usd: 0, lowest_limit_micro_usd: 5_000 } });
+        expect(refused!.message).toMatch(/reserved up to \$0\.005 .* cannot go below \$0\.005 until they finish \(\$0\.00 spent this month, \$0\.00 in credits those runs can use\)\. Nothing was changed\./);
+        // The new credit can pay for a new run, so the refusal does not say that new runs are stopped.
+        expect(refused!.message).not.toMatch(/stops new runs/);
+      }
+      // Over HTTP, as an admin asks for it.
+      const put = await call('PUT', `/api/orgs/${org.orgId}/managed-usage/limit`, { cookie: org.cookie, body: { limit_micro_usd: 0 } });
+      expect(put.status).toBe(409);
+      expect(put.body.error).toMatchObject({ code: 'limit_below_reserved', held_micro_usd: 5_000, credits_micro_usd: 0, lowest_limit_micro_usd: 5_000 });
+      expect(await limitOf(org.orgId)).toBe(5_000);
+      // The run is billed in full, by the limit it was admitted under; the credit is whole, for the next run.
+      const s = await finish(org.orgId, r.reservation.id, 100);
+      expect(s.entry).toMatchObject({ units: 100, measured_units: 100, amount_micro_usd: 5_000, credit_micro_usd: 0, billable_micro_usd: 5_000 });
+      expect(s.entry.metadata.limit_unbilled_units).toBeUndefined();
+      expect((await creditBalances(org.orgId, 'parity')).map((c) => [c.id, c.remaining_micro_usd])).toEqual([[late.id, 5_000]]);
+      await expectBalanced(org.orgId, 5_000);
+      // With the run settled the limit can go to zero.
+      expect((await setTo(org, 0, T0 + 200_000)).limit_micro_usd).toBe(0);
+    });
+
+    test('a credit that has expired since a run was reserved still pays for that run, so it still counts for it', async () => {
+      const org = await proOrg();
+      await setLimit(org.orgId, 5_000);
+      await grantCredit({ orgId: org.orgId, product: 'parity', amountMicroUsd: 5_000, expiresAt: T0 + 500, reason: 'short promo', now: T0 - 1 });
+      const r = ok(await reserve(org.orgId, 100));
+      // At T0 + 1 s the credit is no longer usable for a new run, and it is still what pays for this one.
+      expect((await setTo(org, 0)).limit_micro_usd).toBe(0);
+      expect((await finish(org.orgId, r.reservation.id, 100)).entry).toMatchObject({ units: 100, credit_micro_usd: 5_000, billable_micro_usd: 0 });
+      await expectBalanced(org.orgId, 0);
+    });
+
+    test('a credit granted between two reservations counts for the later run only; whichever finishes first, both are billed in full', async () => {
+      for (const order of [['a', 'b'], ['b', 'a']] as const) {
+        const org = await proOrg();
+        await setLimit(org.orgId, 8_000);
+        const runs = { a: { hold: ok(await reserve(org.orgId, 100, { now: T0 })), startedAt: T0, seconds: 100 } } as Record<'a' | 'b', { hold: ReturnType<typeof ok>; startedAt: number; seconds: number }>;
+        await promo(org.orgId, 5_000, T0 + 500); // more than the second run needs, and of no use to the first
+        runs.b = { hold: ok(await reserve(org.orgId, 40, { now: T0 + 1_000 })), startedAt: T0 + 1_000, seconds: 40 };
+        // 5,000 + 2,000 held. The credit covers the second run's 2,000; the first run's 5,000 is the limit's to pay.
+        await expect(setTo(org, 4_999, T0 + 2_000), order.join()).rejects.toMatchObject({ status: 409, code: 'limit_below_reserved', extra: { spent_micro_usd: 0, held_micro_usd: 7_000, credits_micro_usd: 2_000, lowest_limit_micro_usd: 5_000 } });
+        expect((await setTo(org, 5_000, T0 + 2_000)).limit_micro_usd).toBe(5_000);
+
+        const settled = {} as Record<'a' | 'b', LedgerEntry>;
+        for (const which of order) {
+          const { hold, startedAt, seconds } = runs[which];
+          settled[which] = (await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: hold.reservation.id, startedAt, endedAt: startedAt + seconds * 1000, outcome: 'completed', now: T0 + 200_000 })).entry;
+        }
+        expect(settled.a, order.join()).toMatchObject({ units: 100, credit_micro_usd: 0, billable_micro_usd: 5_000 });
+        expect(settled.b, order.join()).toMatchObject({ units: 40, credit_micro_usd: 2_000, billable_micro_usd: 0 });
+        await expectBalanced(org.orgId, 5_000);
+      }
+    });
+
+    test('runs that share only some of their credits: after a lowering that was accepted, every order of finishing bills every run in full', async () => {
+      const orders = [['a', 'b', 'c'], ['a', 'c', 'b'], ['b', 'a', 'c'], ['b', 'c', 'a'], ['c', 'a', 'b'], ['c', 'b', 'a']] as const;
+      for (const order of orders) {
+        const org = await proOrg();
+        await setLimit(org.orgId, 20_000);
+        const runs = {} as Record<'a' | 'b' | 'c', { hold: ReturnType<typeof ok>; startedAt: number; seconds: number }>;
+        await promo(org.orgId, 2_000, T0 - 2); // usable by all three runs
+        runs.a = { hold: ok(await reserve(org.orgId, 100, { now: T0 })), startedAt: T0, seconds: 100 };
+        await promo(org.orgId, 3_000, T0 + 500); // usable by the second and the third
+        runs.b = { hold: ok(await reserve(org.orgId, 60, { now: T0 + 1_000 })), startedAt: T0 + 1_000, seconds: 60 };
+        await grantCredit({ orgId: org.orgId, product: 'parity', amountMicroUsd: 1_000, expiresAt: T0 + 90 * 86_400_000, reason: 'expires, so it is used first', now: T0 + 1_500 }); // the third only
+        runs.c = { hold: ok(await reserve(org.orgId, 40, { now: T0 + 2_000 })), startedAt: T0 + 2_000, seconds: 40 };
+        // 5,000 + 3,000 + 2,000 held. Counted: the one credit every one of them can use. A later run that has
+        // cover of its own can use an older credit up before the first run settles, so the others are not
+        // counted. That is less than credits will pay here in fact; it errs towards keeping the limit.
+        await expect(setTo(org, 7_999, T0 + 3_000), order.join()).rejects.toMatchObject({ status: 409, extra: { held_micro_usd: 10_000, credits_micro_usd: 2_000, lowest_limit_micro_usd: 8_000 } });
+        expect((await setTo(org, 8_000, T0 + 3_000)).limit_micro_usd).toBe(8_000);
+
+        for (const which of order) {
+          const { hold, startedAt, seconds } = runs[which];
+          const s = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: hold.reservation.id, startedAt, endedAt: startedAt + seconds * 1000, outcome: 'completed', now: T0 + 200_000 });
+          expect(s.entry.units, `${order.join()}: ${which}`).toBe(seconds);
+          expect(s.entry.metadata.limit_unbilled_units, `${order.join()}: ${which}`).toBeUndefined();
+        }
+        await expectBalanced(org.orgId, 8_000);
+      }
+    });
+  });
+});
+
+describe('what the open holds can still need from the limit', () => {
+  const credit = (seq: number, grantedAt: number, expiresAt: number | null, remaining: number): CreditBalance => ({ id: `crd_${seq}`, amount_micro_usd: remaining, remaining_micro_usd: remaining, expires_at: expiresAt, granted_at: grantedAt, reason: '', seq });
+  const hold = (reservedAt: number, held: number): OpenHold => ({ created_at: reservedAt, held_micro_usd: held });
+
+  /** What the limit has to pay when these holds settle in full, in this order: credits applied as a settlement applies them. */
+  function limitPays(order: OpenHold[], credits: CreditBalance[]): number {
+    const left = [...credits].sort((a, b) => (a.expires_at ?? Infinity) - (b.expires_at ?? Infinity) || a.seq - b.seq).map((c) => ({ ...c }));
+    let billable = 0;
+    for (const h of order) {
+      let unpaid = h.held_micro_usd;
+      for (const c of left) {
+        if (c.granted_at > h.created_at || (c.expires_at !== null && c.expires_at <= h.created_at)) continue;
+        const part = Math.min(unpaid, c.remaining_micro_usd);
+        c.remaining_micro_usd -= part;
+        unpaid -= part;
+      }
+      billable += unpaid;
+    }
+    return billable;
+  }
+  const orders = <T>(items: T[]): T[][] => (items.length <= 1 ? [items] : items.flatMap((item, i) => orders([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest])));
+
+  test('credits every hold can use are counted once, for all of them; a credit a hold cannot use is not counted for it', () => {
+    expect(heldBeyondCredits([], [credit(1, 0, null, 5_000)])).toBe(0);
+    expect(heldBeyondCredits([hold(10, 5_000)], [])).toBe(5_000);
+    expect(heldBeyondCredits([hold(10, 5_000), hold(20, 5_000)], [credit(1, 0, null, 6_000)])).toBe(4_000);
+    // More credit than is held is not a negative need.
+    expect(heldBeyondCredits([hold(10, 5_000)], [credit(1, 0, null, 9_000)])).toBe(0);
+    // Granted after the reservation; expired before it; used up.
+    expect(heldBeyondCredits([hold(10, 5_000)], [credit(1, 11, null, 9_000)])).toBe(5_000);
+    expect(heldBeyondCredits([hold(10, 5_000)], [credit(1, 0, 10, 9_000)])).toBe(5_000);
+    expect(heldBeyondCredits([hold(10, 5_000)], [credit(1, 0, null, 0)])).toBe(5_000);
+    // Expired since the reservation: it still pays for that run.
+    expect(heldBeyondCredits([hold(10, 5_000)], [credit(1, 0, 11, 9_000)])).toBe(0);
+    // Two runs with nothing in common: each is covered, or not, by its own credit.
+    expect(heldBeyondCredits([hold(10, 5_000), hold(30, 2_000)], [credit(1, 0, 20, 4_000), credit(2, 25, null, 9_000)])).toBe(1_000);
+    // The order the holds are given in does not matter.
+    expect(heldBeyondCredits([hold(30, 2_000), hold(10, 5_000)], [credit(2, 25, null, 9_000), credit(1, 0, 20, 4_000)])).toBe(1_000);
+  });
+
+  test('by brute force: never less than the limit has to pay in the worst order of finishing, and exactly that when the holds can use the same credits', () => {
+    // A fixed pseudo-random sequence (mulberry32): the same cases on every run.
+    let state = 0x1991;
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = (n: number): number => Math.floor(next() * n);
+    let cases = 0;
+    let uniform = 0;
+    let mixed = 0;
+    let exact = 0;
+    for (let i = 0; i < 4_000; i += 1) {
+      const holds = Array.from({ length: 1 + pick(4) }, () => hold(pick(8) * 10 + 5, (1 + pick(6)) * 500));
+      const credits = Array.from({ length: pick(5) }, (_, seq) => {
+        const grantedAt = pick(8) * 10;
+        return credit(seq, grantedAt, pick(3) === 0 ? null : grantedAt + (1 + pick(6)) * 10, pick(7) * 500);
+      });
+      const bound = heldBeyondCredits(holds, credits);
+      const worst = Math.max(...orders(holds).map((order) => limitPays(order, credits)));
+      const label = JSON.stringify({ holds, credits });
+      expect(bound, label).toBeGreaterThanOrEqual(worst);
+      expect(bound, label).toBeLessThanOrEqual(holds.reduce((sum, h) => sum + h.held_micro_usd, 0));
+      const usableBy = (h: OpenHold): string => credits.filter((c) => c.remaining_micro_usd > 0 && c.granted_at <= h.created_at && (c.expires_at === null || c.expires_at > h.created_at)).map((c) => c.id).join();
+      if (new Set(holds.map(usableBy)).size === 1) {
+        expect(bound, label).toBe(worst);
+        uniform += 1;
+      } else {
+        mixed += 1;
+      }
+      if (bound === worst) exact += 1;
+      cases += 1;
+    }
+    // The cases are not all of one kind, and the bound is the exact figure in most of them.
+    expect({ cases, uniform: uniform > 1_000, mixed: mixed > 1_000, mostlyExact: exact > cases * 0.8 }).toEqual({ cases: 4_000, uniform: true, mixed: true, mostlyExact: true });
+  });
+});
+
+describe('neighbouring cases: late, long, zero, negative, fractional, repeated', () => {
+  test('a hold past its expiry that the sweep has not reached still settles, within its reservation and the limit', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const r = ok(await reserve(org.orgId, 60)); // expires at T0 + 60 s + the grace period
+    const late = T0 + 2 * 3_600_000;
+    // Still open, so still counted: nothing else could take its place in the meantime.
+    expect(await reserve(org.orgId, 1, { now: late })).toMatchObject({ ok: false, reason: 'spending_limit_reached' });
+    const s = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: r.reservation.id, startedAt: T0, endedAt: T0 + 60_000, outcome: 'completed', now: late });
+    expect(s).toMatchObject({ duplicate: false, entry: { units: 60, billable_micro_usd: 3_000 } });
+    expect(await releaseExpiredReservations(late + 1)).toBe(0);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('a hold released by the sweep and settled late bills nothing, also when its room has gone to another run', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const lost = ok(await reserve(org.orgId, 60));
+    const later = T0 + 3_600_000;
+    expect(await releaseExpiredReservations(later)).toBe(1);
+    const next = ok(await reserve(org.orgId, 60, { now: later })); // the room the lost run gave back
+    const late = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: lost.reservation.id, startedAt: T0, endedAt: T0 + 60_000, outcome: 'completed', now: later + 1 });
+    expect(late).toMatchObject({ duplicate: true, entry: { kind: 'release', billable_micro_usd: 0 } });
+    const s = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: next.reservation.id, startedAt: later, endedAt: later + 60_000, outcome: 'completed', now: later + 60_000 });
+    expect(s.entry.billable_micro_usd).toBe(3_000);
+    expect(await query(`SELECT 1 FROM x1991.usage_ledger WHERE org_id = $1 AND kind = 'settlement'`, [org.orgId])).toHaveLength(1);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('more seconds than reserved, under a limit that has shrunk as well: each cap is recorded and neither is billed', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const r = ok(await reserve(org.orgId, 60));
+    await setLimit(org.orgId, 2_000);
+    const s = await finish(org.orgId, r.reservation.id, 95);
+    expect(s.entry).toMatchObject({ units: 40, measured_units: 95, amount_micro_usd: 2_000, billable_micro_usd: 2_000 });
+    expect(s.entry.metadata).toMatchObject({ unbilled_units: 35, limit_unbilled_units: 20 });
+    expect(s.entry.reason).toBe(
+      'Billed for the reserved maximum of 60 s; the run executed for 95 s and the excess is not billed. The monthly spending limit of $0.002 leaves room for 40 s of this run; the other 20 s are not billed.',
+    );
+    await expectBalanced(org.orgId, 2_000);
+  });
+
+  test('more seconds than reserved never takes the month above a limit the reservation filled', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const r = ok(await reserve(org.orgId, 60));
+    const s = await finish(org.orgId, r.reservation.id, 900);
+    expect(s.entry).toMatchObject({ units: 60, measured_units: 900, billable_micro_usd: 3_000 });
+    expect(s.entry.metadata).toMatchObject({ unbilled_units: 840 });
+    expect(s.entry.metadata.limit_unbilled_units).toBeUndefined();
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('a run reported as ending before it started, or lasting no time, costs nothing and still closes its hold', async () => {
+    const org = await proOrg();
+    const backwards = ok(await reserve(org.orgId, 60));
+    const instant = ok(await reserve(org.orgId, 60));
+    const a = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: backwards.reservation.id, startedAt: T0 + 5_000, endedAt: T0, outcome: 'completed', now: T0 + 5_000 });
+    const b = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: instant.reservation.id, startedAt: T0, endedAt: T0, outcome: 'completed', now: T0 });
+    for (const s of [a, b]) {
+      expect(s.entry).toMatchObject({ kind: 'settlement', units: 0, measured_units: 0, amount_micro_usd: 0, credit_micro_usd: 0, billable_micro_usd: 0 });
+      expect(s.entry.metadata.execution_ms).toBe(0);
+    }
+    expect(await heldOpen(org.orgId, 'parity')).toBe(0);
+    await expectBalanced(org.orgId, 5 * USD);
+  });
+
+  test('zero, negative and fractional amounts are refused before anything is written', async () => {
+    const org = await proOrg();
+    const s = await run(org.orgId, 20);
+    const written = async () => (await query(`SELECT 1 FROM x1991.usage_ledger WHERE org_id = $1`, [org.orgId])).length;
+    const before = await written();
+    for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(grantCredit({ orgId: org.orgId, product: 'parity', amountMicroUsd: bad, expiresAt: null, reason: 'x', now: T0 }), `credit ${bad}`).rejects.toThrow();
+      expect(await reserve(org.orgId, bad), `estimate ${bad}`).toMatchObject({ ok: false, reason: 'invalid_estimate' });
+      // A negative correction is a refund, and that is a real thing; one larger than the bill is not.
+      const correction = bad === -1 ? -(s.entry.billable_micro_usd + 1) : bad;
+      await expect(adjustUsage({ orgId: org.orgId, product: 'parity', correctsId: s.entry.id, billableDeltaMicroUsd: correction, reason: 'x', now: T0 }), `correction ${correction}`).rejects.toThrow();
+    }
+    await expect(setRate({ product: 'parity', meter: 'runner_second', unit: 'second', rateMicroUsd: -1, effectiveFrom: T0 + 1 })).rejects.toThrow();
+    await expect(setRate({ product: 'parity', meter: 'runner_second', unit: 'second', rateMicroUsd: 0.5, effectiveFrom: T0 + 1 })).rejects.toThrow();
+    expect(await written()).toBe(before);
+    expect((await currentRate('parity', 'runner_second', T0 + 2)).rate_micro_usd).toBe(RATE);
+  });
+
+  test('a correction that adds a charge cannot take the month above the limit', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const r = ok(await reserve(org.orgId, 60)); // 3,000 held
+    const s = await finish(org.orgId, r.reservation.id, 20); // 1,000 billed of it
+    await run(org.orgId, 30, T0 + 30_000); // another 1,500: 2,500 spent, 500 left under the limit
+    const charge = (delta: number) => adjustUsage({ orgId: org.orgId, product: 'parity', correctsId: s.entry.id, billableDeltaMicroUsd: delta, reason: 'the run was under-measured', now: T0 + 60_000 });
+    // 1,501 would still be within what was reserved for the run; it is the limit that refuses it.
+    await expect(charge(501)).rejects.toThrow(/above the spending limit/);
+    expect(await charge(500)).toMatchObject({ kind: 'adjustment', billable_micro_usd: 500 });
+    await expect(charge(1)).rejects.toThrow(/above the spending limit/);
+    // A refund makes room again, and no further.
+    expect(await charge(-500)).toMatchObject({ billable_micro_usd: -500 });
+    await expect(charge(501)).rejects.toThrow(/above the spending limit/);
+    expect(await charge(500)).toMatchObject({ billable_micro_usd: 500 });
+    expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(3_000);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('a correction that adds a charge cannot bill a run beyond what was reserved for it', async () => {
+    const org = await proOrg(); // the default limit of $5 is far away
+    const r = ok(await reserve(org.orgId, 60)); // 3,000 held
+    const s = await finish(org.orgId, r.reservation.id, 10); // 500 billed
+    const charge = (delta: number) => adjustUsage({ orgId: org.orgId, product: 'parity', correctsId: s.entry.id, billableDeltaMicroUsd: delta, reason: 'the run was under-measured', now: T0 + 60_000 });
+    await expect(charge(2_501)).rejects.toThrow(/beyond its reservation/);
+    expect(await charge(2_500)).toMatchObject({ billable_micro_usd: 2_500 });
+    await expect(charge(1)).rejects.toThrow(/beyond its reservation/);
+    await expectBalanced(org.orgId, 5 * USD);
+  });
+
+  test('rounding a fraction of a second up never takes a run past its reservation or the limit', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 50); // one runner-second
+    const r = ok(await reserve(org.orgId, 1));
+    const s = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: r.reservation.id, startedAt: T0, endedAt: T0 + 1_001, outcome: 'completed', now: T0 + 1_001 });
+    expect(s.entry).toMatchObject({ units: 1, measured_units: 2, billable_micro_usd: 50 });
+    await expectBalanced(org.orgId, 50);
+  });
+
+  test('when the limit leaves less than one whole second, that second is not billed: rounding is in the customer’s favour', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 5_000);
+    const r = ok(await reserve(org.orgId, 100));
+    await setLimit(org.orgId, 1_234); // 24 whole seconds and 34 µ$ over
+    const s = await finish(org.orgId, r.reservation.id, 100);
+    expect(s.entry).toMatchObject({ units: 24, billable_micro_usd: 1_200 });
+    expect(s.entry.metadata).toMatchObject({ limit_unbilled_units: 76 });
+    await expectBalanced(org.orgId, 1_234);
+  });
+
+  test('timestamps with fractions of a millisecond still give whole seconds and whole micro-dollars', async () => {
+    const org = await proOrg();
+    const r = ok(await reserve(org.orgId, 60));
+    const s = await settleUsage({ orgId: org.orgId, product: 'parity', reservationId: r.reservation.id, queuedAt: T0 - 0.75, startedAt: T0 + 0.5, endedAt: T0 + 1_000.25, outcome: 'completed', now: T0 + 2_000 });
+    expect(s.entry).toMatchObject({ units: 1, measured_units: 1, amount_micro_usd: 50, billable_micro_usd: 50 });
+    for (const value of [s.entry.units, s.entry.measured_units, s.entry.amount_micro_usd, s.entry.billable_micro_usd]) expect(Number.isSafeInteger(value)).toBe(true);
+    await expectBalanced(org.orgId, 5 * USD);
+  });
+
+  test('replays: a settlement the limit cut short is not rewritten, re-billed or topped up by being sent again', async () => {
+    const org = await proOrg();
+    await setLimit(org.orgId, 3_000);
+    const credit = await promo(org.orgId, 2_000);
+    const r = ok(await reserve(org.orgId, 100));
+    await voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'mistake', now: T0 + 1 });
+    const first = await finish(org.orgId, r.reservation.id, 100);
+    expect(first.entry).toMatchObject({ units: 60, billable_micro_usd: 3_000 });
+    // The limit is raised afterwards: a replay must not bill the 40 seconds the first settlement left out.
+    await setLimit(org.orgId, 5 * USD);
+    const again = await finish(org.orgId, r.reservation.id, 100);
+    const racing = await Promise.all(Array.from({ length: 6 }, () => finish(org.orgId, r.reservation.id, 100)));
+    for (const replay of [again, ...racing]) expect(replay).toMatchObject({ duplicate: true, credits: [], entry: { id: first.entry.id, units: 60, billable_micro_usd: 3_000 } });
+    expect(await query(`SELECT 1 FROM x1991.usage_ledger WHERE org_id = $1 AND kind IN ('settlement', 'release')`, [org.orgId])).toHaveLength(1);
+    expect(await spentInPeriod(org.orgId, 'parity', MARCH)).toBe(3_000);
+    await expectBalanced(org.orgId, 3_000);
+  });
+
+  test('replays: a credit voided twice, or six times at once, is taken back once', async () => {
+    const org = await proOrg();
+    const credit = await promo(org.orgId, 3_000);
+    await run(org.orgId, 20); // uses 1,000 of it
+    const voids = await Promise.all(Array.from({ length: 6 }, () => voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'mistake', now: T0 + 1 })));
+    expect(voids.filter((v) => v !== null)).toHaveLength(1);
+    expect(voids.find((v) => v !== null)).toMatchObject({ kind: 'credit_void', amount_micro_usd: 2_000 });
+    expect(await voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'again', now: T0 + 2 })).toBeNull();
+    expect(await query(`SELECT 1 FROM x1991.usage_ledger WHERE org_id = $1 AND kind = 'credit_void'`, [org.orgId])).toHaveLength(1);
+    expect((await creditBalances(org.orgId, 'parity'))[0]).toMatchObject({ amount_micro_usd: 3_000, remaining_micro_usd: 0 });
+    await expect(voidCredit({ orgId: org.orgId, product: 'parity', creditId: 'crd_nope', reason: 'x', now: T0 })).rejects.toMatchObject({ status: 404 });
+    await expectBalanced(org.orgId, 5 * USD);
+  });
+
+  test('a void and a settlement that race: whichever is written first, the credit is used once and the limit holds', async () => {
+    for (let round = 0; round < 4; round++) {
+      const org = await proOrg();
+      await setLimit(org.orgId, 3_000);
+      const credit = await promo(org.orgId, 2_000);
+      const r = ok(await reserve(org.orgId, 100));
+      const both: [Promise<unknown>, Promise<unknown>] = [
+        voidCredit({ orgId: org.orgId, product: 'parity', creditId: credit.id, reason: 'mistake', now: T0 + 1 }),
+        finish(org.orgId, r.reservation.id, 100),
+      ];
+      // Start them in either order.
+      await Promise.all(round % 2 === 0 ? both : [both[1], both[0]]);
+      const settled = (await query<LedgerEntry>(`SELECT * FROM x1991.usage_ledger WHERE org_id = $1 AND kind = 'settlement'`, [org.orgId]))[0]!;
+      const balance = (await creditBalances(org.orgId, 'parity'))[0]!;
+      // Either the credit paid 2,000 of a full bill, or it was taken back first and the bill stops at the limit.
+      expect([[100, 2_000, 3_000], [60, 0, 3_000]]).toContainEqual([settled.units, settled.credit_micro_usd, settled.billable_micro_usd]);
+      expect(balance.remaining_micro_usd).toBe(0);
+      await expectBalanced(org.orgId, 3_000);
+    }
   });
 });
 

@@ -48,18 +48,212 @@ function redactHeaders(headers: Record<string, string>): void {
   }
 }
 
-/** Removes `user:password@` from a URL; leaves anything unparsable untouched. */
+const AT = 0x40;
+const COLON = 0x3a;
+const AMPERSAND = 0x26;
+const QUESTION = 0x3f;
+
+const isSlash = (code: number): boolean => code === 0x2f || code === 0x5c;
+/** Where an address quoted in a text ends, whatever it holds: white space, a control character, a quote, an angle bracket. */
+const endsAddress = (code: number): boolean => code <= 0x20 || code === 0x7f || code === 0x22 || code === 0x3c || code === 0x3e || code === 0x60;
+/** Where its authority ends before that: `/`, `\`, `?`, `#`. */
+const endsAuthority = (code: number): boolean => isSlash(code) || code === QUESTION || code === 0x23;
+/** Where an address with no scheme can begin: at the start, after white space, a quote, `(`, `<`, `=`, `,`, `[` or `{`. */
+const precedesAddress = (code: number): boolean => endsAddress(code) || code === 0x27 || code === 0x28 || code === 0x3d || code === 0x2c || code === 0x5b || code === 0x7b;
+/** `%XX` at `i`, for one character given as two hex digits. */
+const escapeAt = (text: string, i: number, hex: string): boolean =>
+  text.charCodeAt(i) === 0x25 && text.charCodeAt(i + 1) === hex.charCodeAt(0) && (text.charCodeAt(i + 2) | 0x20) === (hex.charCodeAt(1) | 0x20);
+/** How much of the text the slash at `i` takes: 1 as itself, 3 percent-encoded (`%2F`, `%5C`), 0 where there is none. */
+const slashAt = (text: string, i: number): number => (isSlash(text.charCodeAt(i)) ? 1 : escapeAt(text, i, '2F') || escapeAt(text, i, '5C') ? 3 : 0);
+/** What may stand where a port stands: digits or nothing, and then only the punctuation that ends a sentence or closes a bracket. */
+const PORT = /^\d*[)\]}.,;:!?'*]*$/;
+
+/**
+ * Removes the login from every address in a text, whatever else the text holds and whether or
+ * not a URL parser would accept the address. One pass, linear in the length of the text.
+ *
+ * An address is looked for after `://` and, where an address with no scheme can begin, after
+ * `//` (`//user:pw@host`). Each of those characters may be percent-encoded, alone or with the
+ * others (`%3A%2F%2F`, `%3A//`, `:%2F%2F`): encoders differ in which they encode, and if any
+ * of them is, the address is an encoded one. Any number of slashes, forward or back, opens it,
+ * as it does for a browser.
+ *
+ * The authority runs to the first `/`, `\`, `?` or `#`, or to where the address ends in the
+ * text. In an encoded address their encoded forms end it too, and `%3A` counts as `:`. An `&`
+ * ends it only where an `&` ends a value: in an encoded address, and in one that stands in a
+ * query string (after a `?` in the same word). Anywhere else `&` is a character a user name
+ * and a password may hold, and is read as one.
+ *
+ *  1. The login is everything up to the last `@` of the authority, so a password with an
+ *     unencoded `@` goes too. `%40` counts as `@`.
+ *  2. What is left after that has to be somewhere a request could go. It is not if it reads
+ *     `name:word`, where `word` is not a port, or if the `@` has no host after it (nothing, or
+ *     a colon straight away). Then the login is still open: its password holds a character
+ *     that ends an authority, and it runs on to the next `@` on the line, where the same
+ *     question is asked again. This is the only rule that reads past the authority, and only
+ *     after a `://` that is not encoded.
+ *
+ * What it cannot tell apart it reads as the valid address:
+ *
+ *  - `//host:123/a@b` is a port and a path, also when it was a password of digits and then a
+ *    `/`. The same for `?`, `#` and `\`, and for no digits at all: a port may be empty, so a
+ *    password that begins with one of those four, or with what ends the address in the text
+ *    (a space, a quote), is read as `//host:` and what follows it. A port with no name before
+ *    it (`//:8080/a@b`) is read the same way, though it is no address: it is how a listening
+ *    address is often written.
+ *  - `//host/a:b@c` is a path and `//host a:b@c` a host and the words after it, also when it
+ *    was a user name with a `/` or a space in it.
+ *  - `//user:a@b/c@d` is the login `user:a` at the host `b`, also when the password was `a@b/c`.
+ *  - In a query string, `//host:1&a@b` is an address with a port and then the next parameter.
+ *
+ * And more than a login goes in two cases. Rule 2 takes everything up to the next `@` from a
+ * text that says `//host:word` in passing (a placeholder where the port goes, a list of further
+ * hosts) and has an `@` later on the same line. And a first parameter with no `?` before it
+ * (`redirect=https://host&email=a@b`) is the same text as the login `host&email=a`, and is
+ * read as that.
+ *
+ * Not looked for inside a text: `scheme:/x` and `scheme:x`, which a browser reads as addresses
+ * (alone, they go through the URL parser, which reads them too); `//` after a letter or after
+ * `)`, `;` or `|`; an address encoded twice, or escaped in some other way than with `%`. Rule 2
+ * does not read on in an address that has no scheme, is encoded, or begins with `[`, so there
+ * a password that holds what ends the authority is not found.
+ */
+function stripLogins(text: string): string {
+  let out = '';
+  let copied = 0;
+  /** No `@` from the last place rule 2 searched up to here: it need not search that stretch again. */
+  let searched = 0;
+  /** A `?` since the last character that ends an address: what stands here is in a query string. */
+  let query = false;
+  let i = 0;
+  while (i < text.length - 1) {
+    const code = text.charCodeAt(i);
+    if (code === QUESTION) query = true;
+    else if (endsAddress(code)) query = false;
+    const first = slashAt(text, i);
+    const second = first === 0 ? 0 : slashAt(text, i + first);
+    // The colon of a scheme before the two slashes, as itself (1) or encoded (3), or none (0).
+    const colonBefore = second === 0 ? 0 : i > 0 && text.charCodeAt(i - 1) === COLON ? 1 : i > 2 && escapeAt(text, i - 3, '3A') ? 3 : 0;
+    const scheme = colonBefore !== 0;
+    if (second === 0 || (!scheme && !precedesAddress(i === 0 ? 0x20 : text.charCodeAt(i - 1)))) {
+      i += 1;
+      continue;
+    }
+    const encoded = colonBefore === 3 || first === 3 || second === 3;
+    let start = i + first + second;
+    for (let more = slashAt(text, start); more === 1 || (more === 3 && encoded); more = slashAt(text, start)) start += more;
+    const endsAtAmpersand = encoded || query;
+
+    // Rule 1: the authority, the last `@` in it, and the first `:` after that.
+    let end = start;
+    let login = -1;
+    let colon = -1;
+    const authority = (): void => {
+      while (end < text.length) {
+        const at = text.charCodeAt(end);
+        if (endsAddress(at) || endsAuthority(at) || (at === AMPERSAND && endsAtAmpersand)) return;
+        if (encoded && (escapeAt(text, end, '2F') || escapeAt(text, end, '5C') || escapeAt(text, end, '3F') || escapeAt(text, end, '23'))) return;
+        if (at === AT || escapeAt(text, end, '40')) {
+          login = at === AT ? end + 1 : end + 3;
+          colon = -1;
+        } else if (colon === -1 && (at === COLON || (encoded && escapeAt(text, end, '3A')))) {
+          colon = at === COLON ? end + 1 : end + 3;
+        }
+        end += 1;
+      }
+    };
+    authority();
+
+    // Rule 2, for as long as it applies. An address in brackets (`[::1]:8080`) has its colons inside them.
+    while (scheme && !encoded) {
+      const host = login === -1 ? start : login;
+      const hostless = login !== -1 && (host === end || text.charCodeAt(host) === COLON);
+      const open = hostless || (colon !== -1 && text.charCodeAt(host) !== 0x5b && !PORT.test(text.slice(colon, end)));
+      if (!open || end < searched) break;
+      let next = end;
+      while (next < text.length) {
+        const at = text.charCodeAt(next);
+        if (at === 0x0a || at === 0x0d || at === AT || escapeAt(text, next, '40')) break;
+        next += 1;
+      }
+      if (next === text.length || text.charCodeAt(next) === 0x0a || text.charCodeAt(next) === 0x0d) {
+        searched = next;
+        break;
+      }
+      end = next;
+      authority();
+    }
+
+    if (login !== -1) {
+      out += text.slice(copied, start);
+      copied = login;
+    }
+    i = end;
+  }
+  return copied === 0 ? text : out + text.slice(copied);
+}
+
+/**
+ * Removes `user:password@` from a URL, and from every URL quoted inside a longer text (a note,
+ * an error message, a redirect). A single address goes through the URL parser, as it always
+ * did; whatever that leaves, or refuses to parse, is handled as text.
+ */
 export function stripUrlCredentials(value: string): string {
-  if (!value.includes('@')) return value;
+  if (!value.includes('@') && !value.includes('%40')) return value;
+  let out = value;
   try {
     const url = new URL(value);
-    if (!url.username && !url.password) return value;
-    url.username = '';
-    url.password = '';
-    return url.toString();
+    if (url.username || url.password) {
+      url.username = '';
+      url.password = '';
+      out = url.toString();
+    }
   } catch {
-    return value;
+    // Not one address: a text that may quote several, or one the parser refuses.
   }
+  return stripLogins(out);
+}
+
+/**
+ * How deep a report may nest. The engine cannot write one deeper than about 130 levels (its
+ * JSON library stops at 128), so anything near this is not a report. Every pass below follows
+ * a value this far and refuses the report beyond it: nothing is stored that was not looked at.
+ */
+const MAX_NESTING = 512;
+
+const nestedTooDeeply = (): HttpError => badRequest('Invalid report: it is nested too deeply');
+
+/**
+ * `change` applied to every string of a JSON value: the values, and the names of members.
+ * Nothing is changed in place. A value in which nothing changed is returned as it was, so
+ * `result !== value` says whether anything did, and the sender's own object is never touched.
+ * `keep(holder, name)` names members that are left exactly as they are.
+ */
+function mapStrings(value: unknown, change: (text: string) => string, keep?: (holder: object, name: string) => boolean, depth = 0): unknown {
+  if (typeof value === 'string') return change(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > MAX_NESTING) throw nestedTooDeeply();
+  if (Array.isArray(value)) {
+    let items: unknown[] | null = null;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = mapStrings(value[i], change, keep, depth + 1);
+      if (item !== value[i]) (items ??= value.slice())[i] = item;
+    }
+    return items ?? value;
+  }
+  const object = value as Record<string, unknown>;
+  const names = Object.keys(object);
+  let members: [string, unknown][] | null = null;
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i]!;
+    const kept = keep?.(object, name) === true;
+    const renamed = kept ? name : change(name);
+    const member = kept ? object[name] : mapStrings(object[name], change, keep, depth + 1);
+    if (members === null && (renamed !== name || member !== object[name])) members = names.slice(0, i).map((earlier) => [earlier, object[earlier]]);
+    members?.push([renamed, member]);
+  }
+  // Own members whatever their names: a member called `__proto__` stays a member.
+  return members ? Object.fromEntries(members) : value;
 }
 
 /**
@@ -76,7 +270,8 @@ function isSensitiveField(name: string): boolean {
 
 /** Replaces every sensitive member inside a JSON value. Returns whether anything changed. */
 function redactMembers(value: unknown, depth = 0): { value: unknown; changed: boolean } {
-  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
+  if (value === null || typeof value !== 'object') return { value, changed: false };
+  if (depth > MAX_NESTING) throw nestedTooDeeply();
   let changed = false;
   if (Array.isArray(value)) {
     const out = value.map((item) => {
@@ -129,46 +324,21 @@ export function scrubCredentialShapes(text: string): string {
   return out;
 }
 
-/** Scrubs credential-shaped text from every string of a JSON value. Returns whether anything changed. */
-function scrubShapes(value: unknown, depth = 0): { value: unknown; changed: boolean } {
-  if (typeof value === 'string') {
-    const scrubbed = scrubCredentialShapes(value);
-    return { value: scrubbed, changed: scrubbed !== value };
-  }
-  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
-  let changed = false;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      const result = scrubShapes(value[i], depth + 1);
-      if (result.changed) {
-        value[i] = result.value;
-        changed = true;
-      }
-    }
-    return { value, changed };
-  }
-  const object = value as Record<string, unknown>;
-  for (const key of Object.keys(object)) {
-    const result = scrubShapes(object[key], depth + 1);
-    if (result.changed) {
-      object[key] = result.value;
-      changed = true;
-    }
-  }
-  return { value, changed };
-}
-
 /** The last member name of a JSONPath such as `$.account.api_key` or `$['api key']`. */
 function lastMember(path: string): string | undefined {
   const match = /(?:\.([A-Za-z_][\w-]*)|\['((?:[^'\\]|\\.)*)'\])(?:\[\d+\])*$/.exec(path);
   return match ? (match[1] ?? match[2]) : undefined;
 }
 
+/** The content of an exchange, as opposed to the record of where it went. */
+const BODY_MEMBERS = new Set(['body', 'body_text']);
+/** What a difference quotes from that content. */
+const QUOTED_MEMBERS = new Set(['baseline', 'candidate', 'message']);
+
 function sanitizeExchange(exchange: Exchange | undefined): void {
   if (!exchange) return;
   if (exchange.request) {
     redactHeaders(exchange.request.headers);
-    exchange.request.url = stripUrlCredentials(exchange.request.url);
     if (exchange.request.body !== undefined) exchange.request.body = redactMembers(exchange.request.body).value as never;
   }
   if (exchange.response) {
@@ -181,12 +351,22 @@ function sanitizeExchange(exchange: Exchange | undefined): void {
  * Defence in depth: the CLI redacts already, the server does it again. A
  * report can come from an older CLI or from anything that holds a project
  * token, so nothing here relies on the sender having done it.
+ *
+ * Returns the scenario to store. It is the one given unless a string in it changed.
  */
-function sanitizeScenario(scenario: Scenario): void {
+function sanitizeScenario(scenario: Scenario): Scenario {
+  /** The requests and responses of the exchanges, and the differences found in a body. */
+  const parts = new Set<object>();
+  const fromBody = new Set<object>();
   for (const step of scenario.steps) {
     sanitizeExchange(step.baseline);
     sanitizeExchange(step.candidate);
+    for (const exchange of [step.baseline, step.candidate]) {
+      if (exchange?.request) parts.add(exchange.request);
+      if (exchange?.response) parts.add(exchange.response);
+    }
     for (const difference of step.differences) {
+      if (difference.location === 'body') fromBody.add(difference);
       const sensitive =
         (difference.location === 'header' && SENSITIVE_HEADERS.has(difference.path.toLowerCase())) ||
         (difference.location === 'body' && isSensitiveField(lastMember(difference.path) ?? ''));
@@ -209,9 +389,9 @@ function sanitizeScenario(scenario: Scenario): void {
       }
       for (const side of ['baseline', 'candidate'] as const) {
         if (!(side in difference)) continue;
-        const result = scrubShapes(difference[side]);
-        if (result.changed) {
-          difference[side] = result.value as never;
+        const scrubbed = mapStrings(difference[side], scrubCredentialShapes);
+        if (scrubbed !== difference[side]) {
+          difference[side] = scrubbed as never;
           changed = true;
         }
       }
@@ -227,8 +407,18 @@ function sanitizeScenario(scenario: Scenario): void {
       }
     }
   }
-  // Last, every remaining string of the scenario: names, URLs, bodies, notes, messages.
-  scrubShapes(scenario);
+  // Then every string of the scenario, by two rules that go by what a string is not and never
+  // by a list of places: a list is what left `request.written` out.
+  //
+  // A login in an address is removed from everything except content: the bodies of the
+  // exchanges, and what a difference found in a body quotes from one (its two values and its
+  // message; they are shown beside that body and are treated as it is). That covers names,
+  // descriptions, sources, tags, reasons, identifiers, addresses as sent, as written and as
+  // resolved, headers, extracted values, errors, the other differences, the names of members,
+  // and any member a newer sender adds, at any depth.
+  const located = mapStrings(scenario, stripUrlCredentials, (holder, name) => (parts.has(holder) && BODY_MEMBERS.has(name)) || (fromBody.has(holder) && QUOTED_MEMBERS.has(name)));
+  // A credential that is one by its shape is removed from every string there is, content included.
+  return mapStrings(located, scrubCredentialShapes) as Scenario;
 }
 
 function stripBodies(exchange: Exchange | undefined): void {
@@ -440,7 +630,12 @@ export interface ReportHead {
   bodyHash: string;
 }
 
-/** CPU only. Validates everything except the scenarios and hashes the report as it was sent. */
+/**
+ * CPU only. Validates everything except the scenarios and hashes the report as it was sent.
+ * The head it returns is sanitised as a scenario is: every string of it, the names of members
+ * and members this server does not know included, has lost any login in an address and
+ * anything that is a credential by its shape. Much of the head is stored in plain columns.
+ */
 export function readReportHead(raw: unknown): ReportHead {
   const rawObject = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   const rawScenarios = rawObject && Array.isArray(rawObject.scenarios) ? (rawObject.scenarios as unknown[]) : null;
@@ -448,10 +643,12 @@ export function readReportHead(raw: unknown): ReportHead {
     throw tooLarge(`A report may contain at most ${config.limits.ingestScenarios} scenarios`);
   }
   // Everything except the scenarios (a shallow copy: the scenarios are validated one by one later).
-  const report = parse(reportHeadSchema, rawObject && rawScenarios ? { ...rawObject, scenarios: [] } : raw, 'Invalid report');
+  const parsed = parse(reportHeadSchema, rawObject && rawScenarios ? { ...rawObject, scenarios: [] } : raw, 'Invalid report');
   if (!rawObject || !rawScenarios) throw badRequest('Invalid report'); // unreachable: the schema rejects these shapes
   // Hash of what was sent (before sanitising), so a byte-different resend of the same report matches.
-  return { report, rawScenarios, bodyHash: reportBodyHash(rawObject, rawScenarios) };
+  const bodyHash = reportBodyHash(rawObject, rawScenarios);
+  const report = mapStrings(parsed, (text) => scrubCredentialShapes(stripUrlCredentials(text))) as ParsedReportHead;
+  return { report, rawScenarios, bodyHash };
 }
 
 export interface PreparedScenarios {
@@ -476,13 +673,14 @@ export async function prepareScenarios(rawScenarios: unknown[], target: { runId:
   const packer = new ArtifactPacker(target.prefix, config.limits.chunkBytes);
   const scenarioLimit = config.limits.scenarioBytes;
   for (let position = 0; position < rawScenarios.length; position++) {
-    const scenario = parseScenario(rawScenarios[position], position);
+    const parsed = parseScenario(rawScenarios[position], position);
     if (target.consume) rawScenarios[position] = null;
+    const scenario = sanitizeScenario(parsed);
+    // By the identifier that is stored: two that differ only in what sanitising removes are one.
     if (seen.has(scenario.id)) {
       throw new HttpError(400, 'invalid_request', 'Invalid report: scenario ids must be unique within a run');
     }
     seen.add(scenario.id);
-    sanitizeScenario(scenario);
     const stored = serialiseScenario(scenario, scenarioLimit);
     await packer.add(stored.json, stored.bytes);
 
@@ -622,9 +820,9 @@ async function ingestParsedReport(auth: IngestAuth, raw: unknown, options: Inges
         summary.differences,
         summary.requests,
         String(run.seed),
-        stripUrlCredentials(run.baseline.url),
+        run.baseline.url,
         run.baseline.revision ?? '',
-        stripUrlCredentials(run.candidate.url),
+        run.candidate.url,
         run.candidate.revision ?? '',
         run.git?.pull_request ?? null,
         run.git?.repository ?? null,

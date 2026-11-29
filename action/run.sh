@@ -32,7 +32,17 @@ else
 fi
 
 # Extra arguments are split like a shell would split them, but never evaluated.
-if [[ -n "${PARITY_INPUT_ARGS:-}" ]]; then
+# White space alone is no argument: GNU xargs runs its command once on empty input, which
+# would hand Parity one empty argument.
+if [[ "${PARITY_INPUT_ARGS:-}" =~ [^[:space:]] ]]; then
+  # Text that cannot be split (a quote left open) stops here. Carrying on without the
+  # arguments would run a different check from the one that was asked for, under its name.
+  if ! printf '%s' "$PARITY_INPUT_ARGS" | xargs printf '%s\0' > /dev/null 2>&1; then
+    echo '::error title=Parity::The `args` input could not be split into arguments (is a quote left open?). Nothing was run.'
+    echo "exit_code=3" >> "$GITHUB_OUTPUT"
+    echo "verdict=fail" >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
   while IFS= read -r -d '' word; do
     args+=("$word")
   done < <(printf '%s' "$PARITY_INPUT_ARGS" | xargs printf '%s\0')
