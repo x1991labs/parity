@@ -453,6 +453,108 @@ describe('ingest', () => {
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 
+  test('stripping URL credentials: a doubled scheme, a password with a separator in it, an address with no scheme, an encoded address', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // An address pasted after a scheme, as `https://{{base}}/api` gives when `base` is an address already.
+      [`https://https://user:${PW}@host.example.test/api`, 'https://https://host.example.test/api'],
+      [`tried https://https://user:${PW}@host.example.test/api and gave up`, 'tried https://https://host.example.test/api and gave up'],
+      [`x://y://user:${PW}@host`, 'x://y://host'],
+      // A password with an unencoded `/`, `?`, `#` or `\`. No address reads `name:word` where a port
+      // would be, so the login runs to the next `@`.
+      [`https://user:hun/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun?${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun#${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun\\${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun&${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:12a/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`https://user:hun/te@${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      // No scheme: where an address can begin, `//` begins one.
+      [`//user:${PW}@host.example.test/x`, '//host.example.test/x'],
+      [`redirect to //user:${PW}@host.example.test/x now`, 'redirect to //host.example.test/x now'],
+      [`url=//user:${PW}@host.example.test/x`, 'url=//host.example.test/x'],
+      // More slashes than two, and slashes escaped as JSON escapes them.
+      [`tried https:///user:${PW}@host.example.test/x`, 'tried https:///host.example.test/x'],
+      [`{"url":"https:\\/\\/user:${PW}@host.example.test\\/x"}`, '{"url":"https:\\/\\/host.example.test\\/x"}'],
+      // An address percent-encoded into a query string, in either case; and one with only its `@` encoded.
+      [`https://app.example.test/login?next=https%3A%2F%2Fuser%3A${PW}%40host.example.test%2Fx&from=mail`, 'https://app.example.test/login?next=https%3A%2F%2Fhost.example.test%2Fx&from=mail'],
+      [`see ?next=https%3a%2f%2fuser%3a${PW}%40host.example.test%2fx for more`, 'see ?next=https%3a%2f%2fhost.example.test%2fx for more'],
+      [`https://app.example.test/login?next=https://user:${PW}%40host.example.test/x`, 'https://app.example.test/login?next=https://host.example.test/x'],
+      [`https://user%40corp.example.test:${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      // Other schemes, a header that lists addresses, an address in brackets.
+      [`redis://:${PW}@cache.internal:6379/0`, 'redis://cache.internal:6379/0'],
+      [`<https://user:${PW}@host.example.test/x?page=2>; rel="next"`, '<https://host.example.test/x?page=2>; rel="next"'],
+      [`[docs](https://user:${PW}@host.example.test/x)`, '[docs](https://host.example.test/x)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // Inside a text, whatever the password holds: the text of an address ends at white space or a
+    // quote, and a login that is still open there runs on to its `@`.
+    for (const odd of ['^', '[', ']', '|', '{', '}', '"', ' ', '\\', '`', '<', '>', "'", ',', ';', '(', ')', '/', '?', '#', '&', '%2F', '\t']) {
+      const given = `failed: https://user:hun${odd}${PW}@host.example.test/x (timeout)`;
+      expect(stripUrlCredentials(given), given).toBe('failed: https://host.example.test/x (timeout)');
+      // The same address alone goes through the URL parser where it can; either way the password is gone.
+      expect(stripUrlCredentials(`https://user:hun${odd}${PW}@host.example.test/x`), odd).not.toContain(PW);
+    }
+  });
+
+  test('stripping URL credentials: an `@` that is not a login is left exactly as it was', () => {
+    for (const untouched of [
+      // A port, and an `@` further on.
+      'http://localhost:8080/users/jo@example.test',
+      'https://[::1]:8443/users/jo@example.test',
+      'https://[2001:db8::1]/users/jo@example.test',
+      'postgres://db.internal:5432/app?application_name=jo@example.test',
+      'docker://registry.example.test:5000/image@sha256:0123abcd',
+      // An address inside a query string, followed by another parameter.
+      'https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test',
+      'https://a.example.test/cb?redirect=https://app.example.test:8443&email=jo@example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A%2F%2Fapp.example.test%2Fcb&login_hint=jo%40example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A%2F%2Fapp.example.test&login_hint=jo%40example.test',
+      'https://candidate.example.test/users/jo%40example.test',
+      // Two slashes that do not begin an address.
+      'https://a.example.test//jo@example.test',
+      'a//b@c',
+      '\\\\fileserver\\share\\jo@example.test',
+      '// ask jo@example.test before changing this',
+      // An address followed by the punctuation of a sentence, and an `@` later in it.
+      'error sending request for url (http://localhost:3000): connection refused; write to ops@example.test',
+      'listening on http://127.0.0.1:8080, http://[::1]:8080. Questions: ops@example.test',
+      "tried 'http://localhost:3000'; ops@example.test knows why",
+      'see https://docs.example.test, or ask jo@example.test',
+      // A template that has not been filled in.
+      'https://candidate.example.test/users/{{email}}@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // What the text alone cannot settle is pinned here so that it is known, not discovered.
+  test('stripping URL credentials: what cannot be told from a valid address is left, and what is doubtful is removed', () => {
+    // `host:port/path` with an `@` in the path, and a password that starts with digits and holds a
+    // `/`, are the same text. It is read as the address it is valid as.
+    expect(stripUrlCredentials('https://user:123/hunter2PW@host.example.test/x')).toBe('https://user:123/hunter2PW@host.example.test/x');
+    // Likewise a user name with a `/` in it: `host/path:…@…`.
+    expect(stripUrlCredentials('https://us/er:hunter2PW@host.example.test/x')).toBe('https://us/er:hunter2PW@host.example.test/x');
+    // The other way round, more goes than was a login: a text that says `host:word` where no
+    // address can, and has an `@` later on the same line, loses what lies between.
+    expect(stripUrlCredentials('use http://localhost:PORT and write to ops@example.test')).toBe('use http://example.test');
+    expect(stripUrlCredentials('use http://localhost:PORT\nand write to ops@example.test')).toBe('use http://localhost:PORT\nand write to ops@example.test');
+  });
+
+  test('stripping URL credentials stays linear on a text made to be slow', () => {
+    const started = performance.now();
+    // Every address looks like an open login, and there is no `@` on the line to close it.
+    const open = `${'tried https://user:pass/word '.repeat(40_000)}\n@`;
+    expect(stripUrlCredentials(open)).toBe(open);
+    // The same with the `@` at the very end of the line: one login, from the first address to it.
+    expect(stripUrlCredentials(`${'tried https://user:pass/word '.repeat(40_000)}@host`)).toBe('tried https://host');
+    // Nothing but slashes, and nothing but encoded ones.
+    const slashes = `${'//'.repeat(200_000)} ${'%3A%2F%2F'.repeat(100_000)} @`;
+    expect(stripUrlCredentials(slashes)).toBe(slashes);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
   test('an over-limit scenario has its bodies stripped and is marked truncated', async () => {
     const { admin, token } = await workspace();
     process.env.PARITY_INGEST_MAX_SCENARIO_BYTES = '4096';
