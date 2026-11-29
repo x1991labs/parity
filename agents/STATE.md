@@ -7,6 +7,12 @@ finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md
 amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
 `REMEDIATION.md` (the programme up to the first freeze).
 
+## Temporal semantics experiment
+
+`research/time/reference.test.mjs` models a clock offset and a changed lifetime that expose
+identical expiry traces. A same-issuance reference separates the two. The experiment does not
+change production comparison rules.
+
 ## Now: 29 November 2026, late morning (UTC)
 
 - **`main`** holds the records, the owner's protocol amendment and, since 09:30, the verified
