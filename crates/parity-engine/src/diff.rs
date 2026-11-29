@@ -1032,22 +1032,23 @@ impl Correlation {
     }
 
     /// What a difference that no established pair explains has to do with an identifier this
-    /// scenario created. `named` says the member at `path` is named as holding an identifier.
+    /// scenario created.
     ///
     /// * The identifier a lone request created, in that request's own answer: where it was
     ///   found, wherever else exactly those two stand, inside the created resource's address,
     ///   and inside any other text that is one text but for the two (a receipt's link).
     /// * Exactly the two identifiers a request created, in its own answer or in the answer to
-    ///   a later request built from them, at a member that could hold an identifier (see
-    ///   [`Created`]) and that nothing ties to the created resource.
+    ///   a later request built from them, at a member that nothing ties to the created
+    ///   resource (see [`Created`]).
     /// * In the same answers, two texts that are one text but for those identifiers, where
-    ///   one of them is a text too short to name one thing wherever it stands.
-    fn open_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, named: bool, rules: &CompiledComparison) -> Option<Open> {
-        let could_be_one = baseline.is_string() || named;
-        // Where an environment answers with a value the scenario itself sent under this
-        // member, that is the scenario's value coming back, and no reference. A number under
-        // a member not named as an identifier could be a reference only in the answer to a
-        // request built from the identifier.
+    ///   one of them is a number or a text too short to name one thing wherever it stands.
+    ///
+    /// Under a member of any name: an order's `number` that is its `id`, a `handle` that is
+    /// the user's identifier and a `rank` that happens to be the row's number are all exactly
+    /// the two created identifiers, and nothing in the run tells them apart. Not where an
+    /// environment answers with a value the scenario itself sent at that place: that is the
+    /// scenario's value coming back, and no reference.
+    fn open_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, rules: &CompiledComparison) -> Option<Open> {
         let unstated = member_of(path).is_some() && !self.stated_at(path, baseline, candidate);
         let moved = match baseline {
             Value::String(text) => rules.in_candidate_terms(text),
@@ -1056,8 +1057,7 @@ impl Correlation {
         let about = self.created.iter().find_map(|pair| {
             let exactly = pair.baseline == *baseline && pair.candidate == *candidate && pair.baseline != pair.candidate;
             if !pair.name.is_empty() {
-                let here = if could_be_one { pair.reached(self.step) } else { pair.in_use };
-                return (exactly && here && unstated).then(|| Open::Reference(pair.held()));
+                return (exactly && pair.reached(self.step) && unstated).then(|| Open::Reference(pair.held()));
             }
             if pair.step != self.step {
                 return None;
@@ -1067,7 +1067,8 @@ impl Correlation {
                 (Value::String(b), Value::String(c)) => pair.readdresses(b, c, moved.as_deref()) || pair.quotes(b, c, moved.as_deref()),
                 _ => false,
             };
-            ((exactly && (could_be_one || path == pair.pointer.as_slice())) || in_address).then(|| Open::Unconfirmed(pair.held()))
+            let own = path == pair.pointer.as_slice();
+            ((exactly && (own || unstated)) || in_address).then(|| Open::Unconfirmed(pair.held()))
         });
         about.or_else(|| match (baseline, candidate) {
             (Value::String(b), Value::String(c)) if unstated => self.quoted_in_text(b, c, rules).map(Open::Quoted),
@@ -1999,16 +2000,7 @@ impl Walker<'_> {
     /// which nothing can confirm; or the two created identifiers at a member nothing ties to
     /// the created resource.
     fn open(&mut self, path: &[PathElem], b: &Value, c: &Value) -> bool {
-        let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
-        let named = path
-            .iter()
-            .rev()
-            .find_map(|elem| match elem {
-                PathElem::Key(key) => Some(key),
-                PathElem::Index(_) => None,
-            })
-            .is_some_and(|key| crate::identity::identifier_named(key, fields));
-        match self.corr.open_at(path, b, c, named, self.rules) {
+        match self.corr.open_at(path, b, c, self.rules) {
             Some(Open::Unconfirmed(held)) => self.held(held, path, b, c),
             Some(Open::Reference(held)) => {
                 let message = format!(
@@ -2110,7 +2102,7 @@ impl Walker<'_> {
                 let lone = !created
                     && judgement != Some(Judgement::Same)
                     && !self.paired(x, y)
-                    && matches!(self.corr.open_at(path, x, y, true, self.rules), Some(Open::Unconfirmed(_)));
+                    && matches!(self.corr.open_at(path, x, y, self.rules), Some(Open::Unconfirmed(_)));
                 path.pop();
                 if lone {
                     return None;
@@ -3138,15 +3130,28 @@ mod tests {
         assert!(corr.created("order_id", &json!(17), &json!(23), key("id"), Some("order"), address));
 
         // The creating answer, before anything confirms the identifier: neither equal nor a
-        // change at the identifier, and an honest comparison everywhere else.
-        let d = compare_json(&json!({"id": 17, "quantity": 17}), &json!({"id": 23, "quantity": 23}), &r, &corr);
+        // change at the identifier. Exactly the two identifiers under another member (an
+        // order's number, or a quantity that happens to be the row's) are a reference or a
+        // coincidence, never the same thing; and any other number there is a change.
+        let d = compare_json(
+            &json!({"id": 17, "quantity": 17, "lines": 17}),
+            &json!({"id": 23, "quantity": 23, "lines": 24}),
+            &r,
+            &corr,
+        );
         assert_eq!(
             kinds(&d),
-            vec![(DifferenceKind::ValueChanged, "$.id"), (DifferenceKind::ValueChanged, "$.quantity")]
+            vec![
+                (DifferenceKind::ValueChanged, "$.id"),
+                (DifferenceKind::ValueChanged, "$.quantity"),
+                (DifferenceKind::ValueChanged, "$.lines")
+            ]
         );
         assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
         assert!(d[0].message.contains("created"), "{}", d[0].message);
-        assert_eq!(d[1].unsettled, None);
+        assert_eq!(d[1].unsettled, Some(Unsettled::Identity));
+        assert!(d[1].message.contains("nothing ties"), "{}", d[1].message);
+        assert_eq!(d[2].unsettled, None);
         assert!(corr.awaits_confirmation());
 
         // A later request addressed to the order, answered by both: confirmed.
@@ -3575,9 +3580,10 @@ mod tests {
     /// F01: where one environment answers with the value the scenario itself sent under a
     /// member, that is the scenario's value coming back, not a reference: a size of 3 that
     /// was asked for and is stored as 4 is a change, whether or not the scenario created rows
-    /// 3 and 4. A member the scenario sent some other value in (`rack_id: 1`) is not that.
-    /// And in the creating answer, whose request carried no identifier, a number is an
-    /// identifier only where it is named as one.
+    /// 3 and 4. A member the scenario sent some other value in (`rack_id: 1`) is not that,
+    /// and neither is one the scenario sent nothing in (`rank`): exactly the two rows'
+    /// numbers there are a reference or a coincidence, in the creating answer as in the
+    /// answer that reads the row back.
     #[test]
     fn a_number_the_scenario_sent_is_not_a_reference() {
         let r = rules(Comparison::default());
@@ -3609,7 +3615,7 @@ mod tests {
             vec![
                 ("$.id".to_string(), Some(Unsettled::Identity)),
                 ("$.size".to_string(), None),
-                ("$.rank".to_string(), None),
+                ("$.rank".to_string(), Some(Unsettled::Identity)),
                 ("$.group_id".to_string(), Some(Unsettled::Identity)),
                 ("$.shelf_id".to_string(), None),
                 ("$.rack_id".to_string(), Some(Unsettled::Identity)),
@@ -3822,10 +3828,14 @@ mod tests {
                 let d = compare_json(&json!({"id": 3, "level": level}), &json!({"id": 4, "level": level}), &r, &corr);
                 assert_eq!(plain(&d), vec![("$.id".to_string(), Some(Unsettled::Identity))], "{level}");
             }
+            // Sent as 3 and stored as 4: a change. Not sent: exactly the two rows' numbers
+            // under a word, which is a reference or a coincidence, and never the same thing.
+            let expected = if sent { None } else { Some(Unsettled::Identity) };
             let d = compare_json(&json!({"id": 3, "level": 3}), &json!({"id": 4, "level": 4}), &r, &corr);
             assert_eq!(
                 plain(&d),
-                vec![("$.id".to_string(), Some(Unsettled::Identity)), ("$.level".to_string(), None)]
+                vec![("$.id".to_string(), Some(Unsettled::Identity)), ("$.level".to_string(), expected)],
+                "sent {sent}"
             );
             // The read-back, addressed to the level and confirming its identifier.
             read_back(&mut corr);
@@ -3834,9 +3844,6 @@ mod tests {
                 assert!(d.is_empty(), "sent {sent}, level {level}: {d:?}");
             }
             let d = compare_json(&json!({"id": 3, "level": 3}), &json!({"id": 4, "level": 4}), &r, &corr);
-            // Sent as 3 and stored as 4: a change. Not sent: exactly the two rows' numbers
-            // under a word, which is a reference or a coincidence, and never the same thing.
-            let expected = if sent { None } else { Some(Unsettled::Identity) };
             assert_eq!(plain(&d), vec![("$.level".to_string(), expected)], "sent {sent}");
         }
         // The same under a member named as the kind's identifier, where the scenario itself
