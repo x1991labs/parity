@@ -394,10 +394,11 @@ async fn credentials_reach_only_their_own_host_and_appear_nowhere_else() {
     }
 
     assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
-    // Each credential reached its own environment and only that one. (A request without any
-    // credential is allowed: the preflight may ask an operation once that way.)
-    assert_only_own_credentials(&baseline.hits(), "tok_base_SECRET_7f3a9c", &["tok_cand"]);
-    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_b81e02", &["tok_base"]);
+    // Each credential reached its own environment and only that one, and the scenario's own
+    // request carried it. (Before the scenario, a request without any credential is allowed:
+    // the preflight may ask an operation once that way.)
+    assert_only_own_credentials(&baseline.hits(), "tok_base_SECRET_7f3a9c", &["tok_cand"], &["/whoami"]);
+    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_b81e02", &["tok_base"], &["/whoami"]);
     // The servers echoed the credential back in the body; the result must still not hold it.
     let serialised = serde_json::to_string(&result).unwrap();
     for (_, secret) in &secrets {
@@ -405,6 +406,60 @@ async fn credentials_reach_only_their_own_host_and_appear_nowhere_else() {
     }
     assert!(serialised.contains("/whoami"));
     assert!(world.work.entries().is_empty());
+}
+
+/// A request as a test server records it, for the tests of the assertion below.
+fn seen(path: &str, authorization: Option<&str>) -> support::Hit {
+    support::Hit {
+        method: "GET".to_string(),
+        path: path.to_string(),
+        headers: authorization
+            .map(|value| ("authorization".to_string(), value.to_string()))
+            .into_iter()
+            .collect(),
+        body: Vec::new(),
+        peer: "127.0.0.1:1".parse().unwrap(),
+    }
+}
+
+#[test]
+#[should_panic(expected = "a scenario's own request did not carry this environment's credential")]
+fn the_credential_assertion_notices_scenarios_sent_without_the_credential_the_check_was_sent_with() {
+    // The credential check asked `/orders` with the credential and once without. Then the two
+    // scenarios ran, and their requests went out with no credential at all. Every request is
+    // "this environment's credential or none", and one carried it: that is not enough.
+    let hits = [
+        seen("/orders", Some("Bearer tok_own")),
+        seen("/orders", None),
+        seen("/whoami", None),
+        seen("/orders", None),
+    ];
+    assert_only_own_credentials(&hits, "tok_own", &["tok_other"], &["/whoami", "/orders"]);
+}
+
+#[test]
+#[should_panic(expected = "a scenario's own request did not carry this environment's credential")]
+fn the_credential_assertion_notices_one_scenario_sent_without_its_credential() {
+    let hits = [
+        seen("/orders", Some("Bearer tok_own")),
+        seen("/whoami", Some("Bearer tok_own")),
+        seen("/orders", None),
+    ];
+    assert_only_own_credentials(&hits, "tok_own", &["tok_other"], &["/whoami", "/orders"]);
+}
+
+#[test]
+fn the_credential_assertion_accepts_a_check_that_asked_once_without_credentials() {
+    // What the engine may do: ask an operation once without credentials, before any scenario.
+    let hits = [
+        seen("/orders", Some("Bearer tok_own")),
+        seen("/orders", None),
+        seen("/whoami", Some("Bearer tok_own")),
+        seen("/orders", Some("Bearer tok_own")),
+    ];
+    assert_only_own_credentials(&hits, "tok_own", &["tok_other"], &["/whoami", "/orders"]);
+    // A run stopped before any scenario has no scenario request to look at.
+    assert_only_own_credentials(&hits[..2], "tok_own", &["tok_other"], &[]);
 }
 
 #[tokio::test]
@@ -474,8 +529,9 @@ async fn two_tenants_running_at_once_share_nothing() {
     // Tenant isolation, strictly: every request a tenant's server saw belongs to that tenant's
     // job, carries that environment's own credential or none at all, and holds nothing of the
     // other tenant (its tokens, its host names, its job) and nothing of the tenant's own other
-    // environment's token. A request without credentials is allowed (the preflight may send
-    // one); a request with anyone else's credential is not.
+    // environment's token. A request without credentials is allowed before the scenarios (the
+    // preflight may send one); a request with anyone else's credential is not, and each
+    // scenario's own request carries its environment's.
     for (server, own, job, foreign) in [
         (&a_base, "tok_ACME_base_1", "job_a", ["GLOBEX", "globex", "job_b", "tok_ACME_cand"]),
         (&a_cand, "tok_ACME_cand_1", "job_a", ["GLOBEX", "globex", "job_b", "tok_ACME_base"]),
@@ -483,7 +539,7 @@ async fn two_tenants_running_at_once_share_nothing() {
         (&b_cand, "tok_GLOBEX_cand_2", "job_b", ["ACME", "acme", "job_a", "tok_GLOBEX_base"]),
     ] {
         let hits = server.hits();
-        assert_only_own_credentials(&hits, own, &foreign);
+        assert_only_own_credentials(&hits, own, &foreign, &["/whoami", "/orders"]);
         assert!(hits.iter().all(|hit| hit.header("x-parity-run") == Some(job)));
         for path in ["/whoami", "/orders"] {
             assert!(hits.iter().any(|hit| hit.path == path), "{job}: {path} was not requested");
@@ -1166,8 +1222,8 @@ async fn credentials_an_environment_rejects_stop_the_run_before_any_scenario_and
     let serialised = serde_json::to_string(&result).unwrap();
     assert!(!serialised.contains("tok_base_WRONG_9876") && !serialised.contains("tok_cand_SECRET_5555"));
     // Each environment was sent its own credential or none, never the other's.
-    assert_only_own_credentials(&baseline.hits(), "tok_base_WRONG_9876", &["tok_cand"]);
-    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_5555", &["tok_base"]);
+    assert_only_own_credentials(&baseline.hits(), "tok_base_WRONG_9876", &["tok_cand"], &[]);
+    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_5555", &["tok_base"], &[]);
 }
 
 #[tokio::test]

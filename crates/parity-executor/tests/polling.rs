@@ -151,10 +151,10 @@ async fn jobs_arrive_and_results_leave_over_outbound_polls_with_no_listening_soc
     assert!(result["usage"]["runner_ms"].as_u64().unwrap() >= 2_000, "{}", result["usage"]);
     assert_eq!(result["report"]["schema"], "parity.report/v1");
     assert!(!result.to_string().contains("tok_poll_SECRET"));
-    // Each environment was sent its own credential or none, never the other's (in whichever
-    // order the engine's credential check and the scenarios made their requests).
-    world::assert_only_own_credentials(&baseline.hits(), "tok_poll_SECRET_base", &["tok_poll_SECRET_cand"]);
-    world::assert_only_own_credentials(&candidate.hits(), "tok_poll_SECRET_cand", &["tok_poll_SECRET_base"]);
+    // Each environment was sent its own credential or none, never the other's, whatever the
+    // engine's credential check asked first; and each of the twenty scenarios carried it.
+    world::assert_only_own_credentials(&baseline.hits(), "tok_poll_SECRET_base", &["tok_poll_SECRET_cand"], &paths);
+    world::assert_only_own_credentials(&candidate.hits(), "tok_poll_SECRET_cand", &["tok_poll_SECRET_base"], &paths);
 
     // The service's own log names the run and its tenant, and holds no credential and no
     // part of the plan or the report.

@@ -203,8 +203,19 @@ impl World {
     }
 }
 
-/// A plan with one inline request per path, bearer credentials optional per environment.
+/// A plan with one inline request per path (a plain GET), bearer credentials optional per
+/// environment.
 pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], auth: bool) -> String {
+    let requests: Vec<String> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| format!("{{name: request-{index}, path: {path}}}"))
+        .collect();
+    config_of(baseline, candidate, &requests, auth)
+}
+
+/// The same plan with its requests written out by the caller, each as one inline mapping.
+pub fn config_of(baseline: (&str, u16), candidate: (&str, u16), requests: &[String], auth: bool) -> String {
     let mut text = String::from("version: 1\nenvironments:\n");
     for (label, (host, port), token) in [
         ("baseline", baseline, "BASELINE_TOKEN"),
@@ -221,8 +232,8 @@ pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], aut
     // credentials is the engine's business and changes with it: no test here counts them
     // (see `assert_accounted` and `assert_only_own_credentials`).
     text.push_str("identity:\n  discover: 0\nexecution:\n  nondeterminism_check: \"off\"\n  concurrency: 1\nsources:\n  - requests:\n");
-    for (index, path) in paths.iter().enumerate() {
-        text.push_str(&format!("      - {{name: request-{index}, path: {path}}}\n"));
+    for request in requests {
+        text.push_str(&format!("      - {request}\n"));
     }
     text
 }
@@ -245,13 +256,24 @@ pub fn assert_accounted(result: &RunResult, seen_by_servers: usize, scenario_req
     assert!(counted <= limit, "{counted} requests against a limit of {limit}");
 }
 
-/// What matters about credentials, whatever the preflight asks and in whatever order: every
-/// request a server saw carried `own` as its bearer token or no credential at all (the engine
-/// may ask an operation once without credentials, to learn whether it answers anyone); at
-/// least one carried `own`; and nothing in `foreign` (another environment's or another
-/// tenant's token, name or job) appears anywhere in any request: not in a header, not in the
-/// path, not in a body.
-pub fn assert_only_own_credentials(hits: &[crate::support::Hit], own: &str, foreign: &[&str]) {
+/// What matters about credentials, whatever the preflight asks and in whatever order:
+///
+/// * every request a server saw carried `own` as its bearer token or no credential at all (the
+///   engine may ask an operation once without credentials, to learn whether it answers anyone);
+/// * nothing in `foreign` (another environment's or another tenant's token, name or job)
+///   appears anywhere in any request: not in a header, not in the path, not in a body;
+/// * at least one request carried `own`;
+/// * and **every request of a scenario carried `own`**. "Its own credential or none" is the
+///   rule for the check's reads only: a run that sent the credential with the check and left
+///   it off the scenarios would compare two anonymous answers and call them the API's.
+///
+/// `scenario_paths` are the paths of the scenarios that ran, in the plan's order; empty when
+/// the run was stopped before any. Their requests are the LAST ones the server saw, in that
+/// order. That much is assumed of the engine and no more: the credential check comes before
+/// any scenario, and these plans run one scenario at a time (`concurrency: 1`), each sending
+/// one request to each environment, with nothing replayed afterwards. How many requests came
+/// before them is not assumed.
+pub fn assert_only_own_credentials(hits: &[crate::support::Hit], own: &str, foreign: &[&str], scenario_paths: &[&str]) {
     assert!(!hits.is_empty(), "the server saw no request");
     let expected = format!("Bearer {own}");
     for hit in hits {
@@ -269,6 +291,26 @@ pub fn assert_only_own_credentials(hits: &[crate::support::Hit], own: &str, fore
         hits.iter().any(|hit| hit.header("authorization") == Some(expected.as_str())),
         "no request carried this environment's own credential"
     );
+    assert!(
+        hits.len() >= scenario_paths.len(),
+        "{} requests for {} scenarios",
+        hits.len(),
+        scenario_paths.len()
+    );
+    let of_scenarios = &hits[hits.len() - scenario_paths.len()..];
+    let asked: Vec<&str> = of_scenarios.iter().map(|hit| hit.path.as_str()).collect();
+    assert_eq!(
+        asked, scenario_paths,
+        "the last requests a server saw are the scenarios', in the plan's order"
+    );
+    for hit in of_scenarios {
+        assert!(
+            hit.header("authorization") == Some(expected.as_str()),
+            "a scenario's own request did not carry this environment's credential: {} {} was sent without it",
+            hit.method,
+            hit.path
+        );
+    }
 }
 
 pub async fn run(supervisor: &Supervisor, envelope: &Envelope) -> RunResult {

@@ -336,12 +336,20 @@ function expectAccounted(row: any, seen: Hit[], scenarioRequests: number): void 
 }
 
 /**
- * What matters about credentials, whatever the preflight asks and in whatever order: every request
- * a server saw carried that environment's own credential or NONE (the engine may ask an operation
- * once without credentials, to learn whether it answers anyone); at least one carried it; and no
- * request carried any other credential of these tests, in any header or in its path.
+ * What matters about credentials, whatever the preflight asks and in whatever order:
+ *   - every request a server saw carried that environment's own credential or NONE (the engine may ask
+ *     an operation once without credentials, to learn whether it answers anyone);
+ *   - no request carried any other credential of these tests, in any header or in its path;
+ *   - at least one carried the environment's own;
+ *   - and EVERY REQUEST OF A SCENARIO carried it. "Its own credential or none" is the rule for the check's
+ *     reads only: a run that sent the credential with its check and left it off its scenarios would compare
+ *     two anonymous answers and call them the API's.
+ * `scenarioPaths` are the paths of the scenarios that ran, in the plan's order; empty when the run was
+ * stopped before any. Their requests are the LAST the server saw, in that order: the check comes before any
+ * scenario, and these plans run one scenario at a time with nothing replayed afterwards. How many requests
+ * came before them is not assumed.
  */
-function expectOwnCredentialsOnly(hits: Hit[], own: string): void {
+function expectOwnCredentialsOnly(hits: Hit[], own: string, scenarioPaths: string[]): void {
   expect(hits.length).toBeGreaterThan(0);
   for (const hit of hits) {
     expect([null, `Bearer ${own}`]).toContain(hit.authorization);
@@ -350,6 +358,10 @@ function expectOwnCredentialsOnly(hits: Hit[], own: string): void {
     expect(others).not.toMatch(/tok_e2e_SECRET/);
   }
   expect(hits.some((hit) => hit.authorization === `Bearer ${own}`)).toBe(true);
+  expect(hits.length).toBeGreaterThanOrEqual(scenarioPaths.length);
+  const ofScenarios = hits.slice(hits.length - scenarioPaths.length);
+  expect(ofScenarios.map((hit) => hit.path)).toEqual(scenarioPaths);
+  for (const hit of ofScenarios) expect(hit.authorization, `the scenario's own request for ${hit.path}`).toBe(`Bearer ${own}`);
 }
 const pathsOf = (hits: Hit[]): Set<string> => new Set(hits.map((hit) => hit.path));
 
@@ -447,6 +459,24 @@ const finished = (id: string): Promise<any> => until(`run ${id} to finish`, asyn
   return row.finished_at !== null ? row : null;
 });
 
+describe('what the assertions of this file can see', () => {
+  const seen = (path: string, authorization: string | null): Hit => ({ method: 'GET', path, host: `${BASE_HOST}:443`, authorization, userAgent: null, cookie: null, run: 'mrun_x' });
+  const own = 'tok_e2e_SECRET_own_0001';
+  // What the engine's credential check may send before any scenario: a read with the credential, and the same read without.
+  const check = [seen('/orders', `Bearer ${own}`), seen('/orders', null)];
+
+  test('a run that sends the credential with its check and leaves it off its scenarios is noticed', () => {
+    expect(() => expectOwnCredentialsOnly([...check, seen('/orders', `Bearer ${own}`), seen('/health', `Bearer ${own}`)], own, ['/orders', '/health'])).not.toThrow();
+    // Every request here is "this environment's credential or none", and one carried it. That is not enough:
+    expect(() => expectOwnCredentialsOnly([...check, seen('/orders', null), seen('/health', null)], own, ['/orders', '/health'])).toThrow();
+    expect(() => expectOwnCredentialsOnly([...check, seen('/orders', `Bearer ${own}`), seen('/health', null)], own, ['/orders', '/health'])).toThrow();
+    // A run stopped before any scenario has no scenario request to look at.
+    expect(() => expectOwnCredentialsOnly(check, own, [])).not.toThrow();
+    // And what it always noticed: another credential, anywhere.
+    expect(() => expectOwnCredentialsOnly([...check, seen('/orders', 'Bearer tok_e2e_SECRET_other')], own, [])).toThrow();
+  });
+});
+
 describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real control-plane routes', () => {
   test('a job is collected, verified, run against two servers, and the result is stored and settled', async () => {
     const w = await world();
@@ -472,9 +502,10 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
       expect(target.hits.slice(-3).map((h) => h.path)).toEqual(['/orders', '/health', '/status']);
     }
     expect(row.failure_reason).toBe('');
-    // Each credential reached its own server and only that one, under the name the workspace verified.
-    expectOwnCredentialsOnly(w.base.hits, BASE_TOKEN);
-    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN);
+    // Each credential reached its own server and only that one, under the name the workspace verified, and
+    // each scenario's own request carried it.
+    expectOwnCredentialsOnly(w.base.hits, BASE_TOKEN, ['/orders', '/health', '/status']);
+    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN, ['/orders', '/health', '/status']);
     expect(w.base.hits.every((h) => h.host === `${BASE_HOST}:${w.base.port}` && h.method === 'GET' && h.run === id)).toBe(true);
     expect(w.cand.hits.every((h) => h.host === `${CAND_HOST}:${w.cand.port}` && h.method === 'GET' && h.run === id)).toBe(true);
     expect(w.base.hits[0]!.userAgent).toMatch(/managed execution/);
@@ -623,7 +654,8 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the 
     // This run asked for the outline: the real executor returned where things differed and no returned value.
     expect((await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie })).body.run.coverage).toMatchObject({ shared: 'outline' });
     // After the one probe request to each: the preflight's reads and the scenarios', for the plan's two paths
-    // and nothing else, each with its own environment's credential or (a read of the preflight's) none.
+    // and nothing else, each with its own environment's credential or (a read of the preflight's) none; the
+    // scenarios' own requests, which come last, each with the credential.
     const ofRun = { base: w.base.hits.slice(1), cand: w.cand.hits.slice(1) };
     expectAccounted(row, [...ofRun.base, ...ofRun.cand], 4);
     for (const hits of [ofRun.base, ofRun.cand]) {
@@ -631,8 +663,8 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the 
       expect(hits.slice(-2).map((h) => h.path)).toEqual(['/orders', '/health']);
       expect(hits.every((h) => h.run === row.id)).toBe(true);
     }
-    expectOwnCredentialsOnly(ofRun.base, BASE_TOKEN);
-    expectOwnCredentialsOnly(ofRun.cand, CAND_TOKEN);
+    expectOwnCredentialsOnly(ofRun.base, BASE_TOKEN, ['/orders', '/health']);
+    expectOwnCredentialsOnly(ofRun.cand, CAND_TOKEN, ['/orders', '/health']);
     expect(ofRun.cand.every((h) => h.host === `${PREVIEW_HOST}:${w.cand.port}`)).toBe(true);
     // The job carried each destination's own expiry: hours for the preview, days for the custom domain.
     const units = Math.ceil(row.metered_ms! / 1000);
@@ -773,8 +805,8 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     expect(pathsOf(w.base.hits).size).toBeLessThan(30);
     expect(pathsOf(w.cand.hits).size).toBeLessThan(30);
     // Each environment was sent its own credential or none: the wrong token went to the baseline only.
-    expectOwnCredentialsOnly(w.base.hits, 'tok_e2e_SECRET_wrong_0000');
-    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN);
+    expectOwnCredentialsOnly(w.base.hits, 'tok_e2e_SECRET_wrong_0000', []);
+    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN, []);
     // Customer-attributable. The reason names the environment (in this application's words, from the structure
     // of the engine's report), carries the engine's own diagnostic whatever its wording, says what applies in
     // managed execution, and does not pass on the engine's hint at switching the check off.
