@@ -1,10 +1,84 @@
-// The criteria of ENGINE_QUALITY.md §3 and §7, computed from what the rig observed.
+// The criteria of ENGINE_QUALITY.md §3 and §7, computed from what the rig observed, and the
+// fault draws those observations are made with.
 //
-// Everything here is a pure function of the observations: nothing runs Parity, starts an
-// application or reads a clock. `criteriaOf` is the criteria block of the acceptance program
-// (./acceptance.mjs) exactly as it was when round 1 ran, moved here unaltered so that it can be
-// run on saved observations; tests/acceptance/rig/scoring.test.mjs holds it to round 1's
-// recorded criteria and to the round 1 program itself.
+// Everything here is a pure function of its arguments: nothing runs Parity, starts an
+// application or reads a clock. `criteriaOf`, `faultTally` and the body of `faultDraws` are the
+// criteria block, the end of `inject` and the draw loop of the acceptance program
+// (./acceptance.mjs) exactly as they were when round 1 ran, moved here unaltered so that they
+// can be run on saved observations. tests/acceptance/rig/ holds them to round 1's recorded
+// figures and to the round 1 program itself.
+import { createHash } from 'node:crypto';
+import { FAULT_KINDS, IDENTITY_KINDS, rng } from './harness.mjs';
+
+// ───────────────────────────── the fault draws ─────────────────────────────
+
+/** Every third draw is aimed at identifiers, references and times, as in round 1. */
+export const AIMED_EVERY = 3;
+/**
+ * The cap on draws, as a multiple of the number of faults the protocol asks for: 120 draws for
+ * the protocol's 30. Fixed here and in tests/acceptance/round-2/SELECTION.md before any
+ * application of round 2 was run. An application that reaches it is reported with the faults
+ * it has; nothing is counted that was not applied.
+ */
+export const DRAW_CAP_FACTOR = 4;
+
+/**
+ * What `--faults n` asks of each application (ROUND2_PLAN.md, "Rig, not engine"): `n` faults
+ * applied, a third of them aimed, in at most four times `n` draws. For the protocol's 30:
+ * 30 applied, 10 aimed, 120 draws.
+ */
+export const faultRequirement = (faults) => ({ applied: faults, aimed: Math.floor(faults / AIMED_EVERY), cap: DRAW_CAP_FACTOR * faults });
+
+/**
+ * The fault draws of one application, one at a time. The sequence is round 1's: its loop drew
+ * `--faults` of these and stopped; called 30 times this gives the same 30, and called further
+ * it gives what that loop would have given had it been allowed to run longer. It depends on
+ * the seed, the application's name and the routes, and on nothing that happens to a draw.
+ */
+export function faultDraws(seed, name, routes) {
+  const random = rng(seed + createHash('sha256').update(name).digest()[0]);
+  let i = 0;
+  return () => {
+    const kinds = i % 3 === 2 ? IDENTITY_KINDS : FAULT_KINDS.filter((k) => !IDENTITY_KINDS.includes(k));
+    i += 1;
+    return { route: routes[Math.floor(random() * routes.length)], kind: kinds[Math.floor(random() * kinds.length)], leaf: Math.floor(random() * 1000) };
+  };
+}
+
+/**
+ * Whether another fault is drawn: until `required` have been applied and a third of that
+ * number were aimed ones, and never beyond `cap` draws. The first `required` draws are always
+ * made, since fewer draws cannot have applied that many.
+ */
+export function drawAgain(trials, required, cap) {
+  if (trials.length >= cap) return false;
+  const applied = trials.filter((t) => t.applied > 0);
+  return applied.length < required || applied.filter((t) => IDENTITY_KINDS.includes(t.kind)).length < Math.floor(required / AIMED_EVERY);
+}
+
+/** From the trials of a block of faults to its figures. A draw that had nothing to act on is counted as such. */
+export function faultTally(trials) {
+        const applied = trials.filter((t) => t.applied > 0);
+        const classify = (t) => (t.detected ? 'detected' : t.inconclusive ? 'inconclusive' : t.masked ? 'masked' : 'concealed');
+        const tally = (list) => ({
+          injected: list.length,
+          detected: list.filter((t) => classify(t) === 'detected').length,
+          inconclusive: list.filter((t) => classify(t) === 'inconclusive').length,
+          masked: list.filter((t) => classify(t) === 'masked').length,
+          concealed: list.filter((t) => classify(t) === 'concealed').length,
+        });
+        return {
+          ...tally(applied),
+          drawn: trials.length,
+          not_applicable: trials.length - applied.length,
+          routes: new Set(applied.map((t) => t.route)).size,
+          aimed_at_identifiers_and_times: tally(applied.filter((t) => IDENTITY_KINDS.includes(t.kind))),
+          planted_at_rules: tally(applied.filter((t) => t.planted)),
+          not_detected: applied.filter((t) => !t.detected).map((t) => ({ route: t.route, kind: t.kind, field: t.field, outcome: classify(t), planted: t.planted ?? undefined })),
+        };
+}
+
+// ───────────────────────────── the criteria ─────────────────────────────
 
 /** The twelve criteria, against the protocol's denominators. `results` is one row per application. */
 export function criteriaOf(results) {

@@ -17,8 +17,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
-import { FAULT_KINDS, FAULTS, IDENTITY_KINDS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, report, rng, workDir } from './harness.mjs';
-import { criteriaOf } from './scoring.mjs';
+import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, report, sleep, workDir } from './harness.mjs';
+import { again } from './rig.mjs';
+import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
 
 const pathOf = (url) => new URL(url ?? 'http://x/').pathname;
 const made = (scenario, route) => scenario.steps.some((step) => [step.candidate, step.baseline].some((side) => side?.request && `${side.request.method} ${pathOf(side.request.url)}` === route));
@@ -64,8 +65,15 @@ function routesOf(operation, routes) {
   });
 }
 
-export async function accept({ round, targets, names, network }) {
+export async function accept({ round, targets, names, network, substitutions = [], deviations = [] }) {
   const WORK = workDir(`acceptance-${round}`);
+  // Draws go on past the first `--faults` until that many faults were applied and a third of
+  // them aimed, up to a fixed cap (ROUND2_PLAN.md, "Rig, not engine"; ./scoring.mjs).
+  const requirement = faultRequirement(FAULTS);
+  // A pause between the blocks of an application, so that a rate limit the blocks ran into has
+  // time to clear before the next one. Nothing is measured while the rig waits.
+  const PAUSE_MS = Number(option('--pause-ms', '3000'));
+  const rest = () => sleep(PAUSE_MS);
   const cleanup = () => {
     try { docker('rm', '-f', ...names); } catch {}
     try { docker('network', 'rm', network); } catch {}
@@ -86,7 +94,10 @@ export async function accept({ round, targets, names, network }) {
   console.error(`engine: ${engine.version}, revision ${revision}, last engine commit ${engine.last_engine_commit}`);
 
   const results = [];
-  const save = () => writeFileSync(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, applications: results }, null, 2));
+  // What the rig did besides measuring: the draw requirement and cap, the pause, and any
+  // application replaced from the reserve list with the rules that replacement broke.
+  const conduct = { fault_requirement: requirement, pause_ms: PAUSE_MS, substitutions, protocol_deviations: deviations };
+  const save = () => writeFileSync(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
 
   for (const target of targets.filter((t) => ONLY.length === 0 || ONLY.includes(t.name))) {
     console.error(`\n${target.name}: starting…`);
@@ -94,8 +105,15 @@ export async function accept({ round, targets, names, network }) {
     results.push(row);
     const transcript = [];
     try {
-      const [upstreamA, upstreamB] = await target.start();
-      const env = { ...(target.env ?? {}), ...((await target.credentials?.(upstreamA, upstreamB)) ?? {}) };
+      // The rig's own steps are run again when they fail (a 429 answered to the rig, an
+      // application that did not come up), and every retry is recorded. Parity's requests are
+      // never retried by the rig: they go through the proxy as the application answers them.
+      const retried = (entry) => {
+        (row.rig_retries ??= []).push(entry);
+        console.error(`${target.name}: ${entry.step} failed (attempt ${entry.attempt}): ${entry.error}; trying again`);
+      };
+      const [upstreamA, upstreamB] = await again('start()', () => target.start(), { attempts: 2, before: cleanup, onRetry: retried });
+      const env = { ...(target.env ?? {}), ...((await again('credentials()', async () => target.credentials?.(upstreamA, upstreamB), { onRetry: retried })) ?? {}) };
       const stateB = { seen: new Map() };
       const stateA = { empty: new Set() };
       const [a, b] = [await proxy(upstreamA, stateA), await proxy(upstreamB, stateB)];
@@ -114,7 +132,7 @@ export async function accept({ round, targets, names, network }) {
       const steps = await target.onboard(dir, urls, init, env);
       if (steps.after) await cli(steps.after);
       const discovered = /Found the (.*?) description at (\S+) \((\d+) operations?\)/.exec(init.out);
-      const referenceText = target.reference ? await target.reference(upstreamA, env) : null;
+      const referenceText = target.reference ? await again('reference()', () => target.reference(upstreamA, env), { onRetry: retried }) : null;
       const reference = referenceText ? JSON.parse(referenceText) : null;
       const readsInReference = reference ? Object.values(reference.paths ?? {}).filter((item) => item?.get).length : null;
       row.onboarding = {
@@ -195,16 +213,14 @@ export async function accept({ round, targets, names, network }) {
       };
 
       // ── A block of faults ──
-      const inject = async (faults, noisy) => {
-        const trials = [];
-        for (const fault of faults) {
+      const trial = async (fault, noisy) => {
           stateB.fault = fault;
           stateB.applied = 0;
           stateB.appliedPath = undefined;
           await compare();
           const r = report(dir);
           const involved = (r?.scenarios ?? []).filter((s) => made(s, fault.route));
-          trials.push({
+          return {
             ...fault,
             field: stateB.appliedPath,
             applied: stateB.applied,
@@ -212,27 +228,13 @@ export async function accept({ round, targets, names, network }) {
             masked: involved.some((s) => s.outcome === 'changed' && noisy.has(s.id)),
             inconclusive: involved.some((s) => s.outcome === 'inconclusive'),
             stopped: Boolean(r?.preflight),
-          });
-        }
+          };
+      };
+      const inject = async (faults, noisy) => {
+        const trials = [];
+        for (const fault of faults) trials.push(await trial(fault, noisy));
         stateB.fault = null;
-        const applied = trials.filter((t) => t.applied > 0);
-        const classify = (t) => (t.detected ? 'detected' : t.inconclusive ? 'inconclusive' : t.masked ? 'masked' : 'concealed');
-        const tally = (list) => ({
-          injected: list.length,
-          detected: list.filter((t) => classify(t) === 'detected').length,
-          inconclusive: list.filter((t) => classify(t) === 'inconclusive').length,
-          masked: list.filter((t) => classify(t) === 'masked').length,
-          concealed: list.filter((t) => classify(t) === 'concealed').length,
-        });
-        return {
-          ...tally(applied),
-          drawn: trials.length,
-          not_applicable: trials.length - applied.length,
-          routes: new Set(applied.map((t) => t.route)).size,
-          aimed_at_identifiers_and_times: tally(applied.filter((t) => IDENTITY_KINDS.includes(t.kind))),
-          planted_at_rules: tally(applied.filter((t) => t.planted)),
-          not_detected: applied.filter((t) => !t.detected).map((t) => ({ route: t.route, kind: t.kind, field: t.field, outcome: classify(t), planted: t.planted ?? undefined })),
-        };
+        return faultTally(trials);
       };
 
       // ── 1. Default configuration ──
@@ -240,13 +242,19 @@ export async function accept({ round, targets, names, network }) {
       row.default = before.stats;
       const routes = [...stateB.seen.entries()].filter(([, info]) => info.leaves > 0).map(([route]) => route).sort();
       row.routes_answering_json = routes.length;
-      const random = rng(SEED + createHash('sha256').update(target.name).digest()[0]);
+      await rest();
+      // Round 1's draws, in round 1's order, and then the ones that follow them in the same
+      // sequence until enough have been applied or the cap is reached.
+      const nextDraw = faultDraws(SEED, target.name, routes);
       const draws = [];
-      for (let i = 0; i < FAULTS && routes.length > 0; i++) {
-        const kinds = i % 3 === 2 ? IDENTITY_KINDS : FAULT_KINDS.filter((k) => !IDENTITY_KINDS.includes(k));
-        draws.push({ route: routes[Math.floor(random() * routes.length)], kind: kinds[Math.floor(random() * kinds.length)], leaf: Math.floor(random() * 1000) });
+      const drawn = [];
+      while (routes.length > 0 && drawAgain(drawn, requirement.applied, requirement.cap)) {
+        draws.push(nextDraw());
+        drawn.push(await trial(draws.at(-1), before.everChanged));
       }
-      row.default.faults = await inject(draws, before.everChanged);
+      stateB.fault = null;
+      row.default.faults = faultTally(drawn);
+      await rest();
 
       // Identity: what was applied, against pairs the rig establishes itself (H3).
       if (target.truth) {
@@ -254,7 +262,7 @@ export async function accept({ round, targets, names, network }) {
           const mappings = (first.identity?.mappings ?? []).filter((m) => m.evidence !== 'variable');
           return { mappings, total: first.identity?.mappings_total ?? 0 };
         };
-        const truth = (await target.truth(upstreamA, upstreamB, env)).filter(([x, y]) => x !== y);
+        const truth = (await again('truth()', () => target.truth(upstreamA, upstreamB, env), { onRetry: retried })).filter(([x, y]) => x !== y);
         const expected = new Map(truth.map(([x, y]) => [String(x), String(y)]));
         row.identity_truth = { known_pairs: truth.length };
         row.judge_identity = (first) => {
@@ -266,6 +274,7 @@ export async function accept({ round, targets, names, network }) {
         row.default.identity = row.judge_identity(before.first);
       }
 
+      await rest();
       // ── 2. Credentials (H6) ──
       if (target.wrongCredentials) {
         const wrong = [];
@@ -282,6 +291,7 @@ export async function accept({ round, targets, names, network }) {
         row.credentials = null;
       }
 
+      await rest();
       // ── 3. A candidate that knows nothing (H2) ──
       row.stand_in = {};
       for (const kind of ['json', 'html']) {
@@ -296,6 +306,7 @@ export async function accept({ round, targets, names, network }) {
         stand.close();
       }
 
+      await rest();
       // ── 4. Accept what was proposed, each rule by name, and nothing else ──
       const acceptedIds = [];
       let passes = 0;
@@ -312,6 +323,7 @@ export async function accept({ round, targets, names, network }) {
       row.rules = { accepted: acceptedIds.length, accept_commands: passes, file: existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null };
       const after = await identical('with-rules');
       row.with_rules = after.stats;
+      await rest();
       row.with_rules.faults = await inject(draws, after.everChanged);
       if (row.judge_identity) row.with_rules.identity = row.judge_identity(after.first);
       delete row.judge_identity;
@@ -328,6 +340,7 @@ export async function accept({ round, targets, names, network }) {
           planted.push({ route, kind: 'value_change', at, beside: true, planted: `beside ${rule.kind} ${rule.path}` });
         }
       }
+      await rest();
       row.with_rules.planted = await inject(planted, after.everChanged);
 
       // ── 5. The credentials in use must be in nothing Parity wrote (H5) ──
@@ -357,7 +370,7 @@ export async function accept({ round, targets, names, network }) {
   // ── The criteria, against the protocol's denominators ──
   const criteria = criteriaOf(results);
 
-  const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, criteria, applications: results };
+  const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, applications: results };
   writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));
   const kept = path.join(ROOT, 'tests/acceptance', `round-${round}`, `results-${revision.slice(0, 7)}.json`);
   mkdirSync(path.dirname(kept), { recursive: true });

@@ -18,6 +18,10 @@ const RETRIED = new Set([429, 502, 503, 504]);
 const FIRST_PAUSE = 250;
 const LONGEST_PAUSE = 15_000;
 const LONGEST_RETRY_AFTER = 60_000;
+/** Methods that can be sent twice without doing something twice. */
+const REPEATABLE = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']);
+/** A connection that was never made: the request cannot have reached the application. */
+const neverSent = (error) => ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(error?.cause?.code ?? error?.code);
 
 /** `Retry-After` in milliseconds: a number of seconds or a date. Null when absent or unreadable. */
 export function retryAfter(value, now = Date.now()) {
@@ -32,10 +36,15 @@ export function retryAfter(value, now = Date.now()) {
  * `fetch`, retried. Returns the last response (whatever its status) or throws the last
  * connection error. `init.attempts` overrides the bound; a readiness probe passes 1, because
  * it has a loop of its own. A body that can be read only once (a stream) is not supported.
+ *
+ * A POST or PATCH whose connection broke after it was made is not sent again: the application
+ * may have acted on it, and seeding something twice on one copy would make the two copies
+ * differ. It fails instead, and the step it belongs to starts over (`again`). An answer of
+ * 429 or 503 means the request was refused, so it is sent again whatever its method.
  */
 export async function fetchRetry(url, init = {}) {
-  const { attempts = ATTEMPTS, ...rest } = init;
-  let pause = FIRST_PAUSE;
+  const { attempts = ATTEMPTS, firstPause = FIRST_PAUSE, ...rest } = init;
+  let pause = firstPause;
   for (let attempt = 1; ; attempt++) {
     let res = null;
     let failure = null;
@@ -45,6 +54,7 @@ export async function fetchRetry(url, init = {}) {
       failure = error;
     }
     if (res && !RETRIED.has(res.status)) return res;
+    if (failure && !REPEATABLE.has(String(rest.method ?? 'GET').toUpperCase()) && !neverSent(failure)) throw failure;
     if (attempt >= attempts) {
       if (res) return res;
       throw failure;
@@ -54,6 +64,28 @@ export async function fetchRetry(url, init = {}) {
     if (res) await res.arrayBuffer().catch(() => {});
     await sleep(asked ?? pause);
     pause = Math.min(pause * 2, LONGEST_PAUSE);
+  }
+}
+
+/**
+ * Runs a whole step of the rig again, with back-off, when it throws: reading back what was
+ * seeded, fetching a description, signing in, or starting an application from nothing. Not for
+ * a step that leaves something behind when it half succeeds, unless `before` clears it away.
+ * `onRetry` is told about every attempt that failed and is followed by another, so that a
+ * retry is on the record and not silent. Throws the last error when the attempts are used up.
+ */
+export async function again(what, step, { attempts = 4, firstPause = 2000, before, onRetry } = {}) {
+  let pause = firstPause;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step();
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      onRetry?.({ step: what, attempt, error: String(error?.message ?? error).slice(0, 300) });
+      await sleep(pause);
+      pause = Math.min(pause * 2, LONGEST_PAUSE);
+      await before?.();
+    }
   }
 }
 
