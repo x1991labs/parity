@@ -19,9 +19,23 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim_end().to_string())
 }
 
+/// What is compiled, found without asking git: this crate sits two directories below the
+/// workspace, in a checkout and in a source archive alike.
+fn compiled(manifest: &Path) -> Vec<PathBuf> {
+    manifest
+        .ancestors()
+        .nth(2)
+        .map(|top| ["crates", "Cargo.toml", "Cargo.lock"].map(|part| top.join(part)).to_vec())
+        .unwrap_or_default()
+}
+
 /// The revision, and the files whose change means it has to be worked out again.
+///
+/// `unknown` is worked out again as well, whenever what is compiled changes: it is the answer
+/// for the sources that were built when git could not be asked, and not for the ones built
+/// after that.
 fn revision(manifest: &Path) -> (String, Vec<PathBuf>) {
-    let unknown = || ("unknown".to_string(), Vec::new());
+    let unknown = || ("unknown".to_string(), compiled(manifest));
     // A source archive unpacked inside somebody else's repository is not that repository's
     // commit: the answer counts only if this crate's manifest is tracked.
     if git(manifest, &["ls-files", "--error-unmatch", "--", "Cargo.toml"]).is_none() {
@@ -63,6 +77,10 @@ fn main() {
     let (revision, watched) = revision(&manifest);
     println!("cargo:rustc-env=PARITY_BUILD_REVISION={revision}");
     println!("cargo:rerun-if-changed=build.rs");
+    if revision == "unknown" {
+        // git is found through PATH: one that changes may be one that has it.
+        println!("cargo:rerun-if-env-changed=PATH");
+    }
     // A path that does not exist would make every build run this again.
     for path in watched.iter().filter(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", path.display());

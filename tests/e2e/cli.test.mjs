@@ -1109,3 +1109,275 @@ test('F95: an address taken from an unset variable stops a dry run by name, not 
   // And set, it is used.
   assert.equal((await parity(['compare'], { cwd: dir, env: { BASELINE_URL: api.url } })).code, 0);
 });
+
+// ───────────────────────────── an address is whole, or it is not known yet ─────────────────────────────
+
+// F95 and principle G, found by the second review: an address with one of its parts taken from
+// a variable that is not set is not the address that is left when the part is taken out.
+test('F95: an address partly written with an unset variable is not known yet: the variable is named, what is left of the address is never judged or printed, and a flag stands in for it', async () => {
+  const api = await itemsApi();
+  const port = new URL(api.url).port;
+  const secret = 'hunter2Zq9hunter2Zq9';
+  const shapes = [
+    // [the address as written, the variable that is not set, what is set]
+    ['http://${API_HOST}:8080', 'API_HOST', {}],
+    ['http://${API_HOST}', 'API_HOST', {}],
+    ['${SCHEME}://127.0.0.1:9', 'SCHEME', {}],
+    ['https://deploy:${API_PASSWORD}@${API_HOST}', 'API_HOST', { API_PASSWORD: secret }],
+    ['https://${API_USER}@${API_HOST}/v1?key=${API_PASSWORD}', 'API_HOST', { API_USER: 'deploy', API_PASSWORD: secret }],
+    // With the gap in them these two would still read as addresses: of somewhere else.
+    ['http://127.0.0.1:${API_PORT}', 'API_PORT', {}],
+    ['https://${PR}.preview.example.test', 'PR', {}],
+  ];
+  for (const [address, variable, env] of shapes) {
+    const dir = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${address}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+    const sent = api.log.length;
+    const named = `environment variable not set: ${variable}, which the baseline environment needs \\(url\\)`;
+    const runs = {};
+    for (const args of [['validate'], ['validate', '--json'], ['rules'], ['propose'], ['compare', '--dry-run'], ['compare'], ['compare', '--ci']]) {
+      const run = await parity(args, { cwd: dir, env });
+      runs[args.join(' ')] = run;
+      assert.ok(!run.all.includes(secret), `${address}, parity ${args.join(' ')}: the value of a variable that is set is printed: ${run.all}`);
+      assert.ok(!/is not a valid URL|empty host|relative URL|has no scheme|no URL configured/.test(run.all), `${address}, parity ${args.join(' ')}: ${run.all}`);
+    }
+    // A command that sends nothing goes on without the address, and `validate` says what the comparison will need.
+    for (const command of ['validate', 'validate --json', 'rules', 'propose']) assert.equal(runs[command].code, 0, `${address}, parity ${command}: ${runs[command].all}`);
+    assert.match(runs.validate.stderr, new RegExp(`warning: ${named}\\. \`parity compare\` stops until it is set`), address);
+    assert.deepEqual(JSON.parse(runs['validate --json'].stdout).unset_variables, [{ name: variable, used_by: ['environments.baseline.url'] }], address);
+    // A command that says or uses where requests go stops, naming the variable and the ways out.
+    for (const command of ['compare --dry-run', 'compare', 'compare --ci']) {
+      assert.equal(runs[command].code, 3, `${address}, parity ${command}: ${runs[command].all}`);
+      assert.match(runs[command].stderr, new RegExp(`^error: parity\\.yaml: ${named}\\n\\s+hint: export the variable, give it a default with \\$\\{NAME:-default\\}, or pass the address with --baseline or --candidate`), `${address}, parity ${command}`);
+    }
+    assert.equal(api.log.length, sent, `${address}: nothing was sent`);
+    // Given on the command line, the address needs no variable: the plan is made and the comparison runs.
+    const planned = await parity(['compare', '--dry-run', '--baseline', api.url, '-o', 'plan.json'], { cwd: dir, env });
+    assert.equal(planned.code, 0, `${address}: ${planned.all}`);
+    const compared = await parity(['compare', '--baseline', api.url], { cwd: dir, env });
+    assert.equal(compared.code, 0, `${address}: ${compared.all}`);
+    assert.equal(readReport(dir).summary.unchanged, 1, address);
+    assert.ok(api.log.length > sent);
+    assert.ok(!planned.all.includes(secret) && !compared.all.includes(secret) && !read(dir, '.parity/report.json').includes(secret), address);
+    // Written again from the template, the address stays as it is written, and nothing is asked of what is left of it.
+    const forced = await parity(['init', '--force'], { cwd: dir, env });
+    assert.equal(forced.code, 0, `${address}: ${forced.all}`);
+    assert.ok(!forced.all.includes(secret), forced.all);
+    assert.match(forced.stdout, /which is not set: the baseline was not asked for its API description/, address);
+    assert.ok(read(dir, 'parity.yaml').includes(`url: ${address}\n`) || read(dir, 'parity.yaml').includes(`url: ${JSON.stringify(address)}\n`), read(dir, 'parity.yaml'));
+  }
+  // With the variable set the address is whole, and is used.
+  const whole = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: http://\${API_HOST}:${port}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+  assert.equal((await parity(['compare'], { cwd: whole })).code, 3);
+  const asked = api.log.length;
+  const set = await parity(['compare'], { cwd: whole, env: { API_HOST: '127.0.0.1' } });
+  assert.equal(set.code, 0, set.all);
+  assert.equal(readReport(whole).summary.unchanged, 1);
+  assert.ok(api.log.length > asked, 'the address the variable completes is the one that was asked');
+  // A mistake in an address that is whole is still a mistake, in every command.
+  const wrong = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: "\${API_HOST:-127.0.0.1}:${port}"\n    auth:\n      bearer: \${API_TOKEN}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+  for (const args of [['validate'], ['rules'], ['compare', '--dry-run']]) {
+    const run = await parity(args, { cwd: wrong });
+    assert.equal(run.code, 3, run.all);
+    assert.match(run.stderr, new RegExp(`^error: parity\\.yaml: the baseline address \`127\\.0\\.0\\.1:${port}\` has no scheme`));
+  }
+});
+
+// Principle G, found by the second review: the check that names an address without its
+// credentials let any address with a `${` in it through, to words that repeat it whole.
+test('G: a `${` that is left in an address is part of the address: it is judged and named like any other, without its credentials', async () => {
+  const secret = 'hunter2Zq9hunter2Zq9';
+  // In the file: a part from a variable that is set, and an escaped `$${` further on.
+  const inFile = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline:\n    url: "${API_USER}@127.0.0.1:9/$${x}"\n  candidate:\n    url: http://127.0.0.1:9\nsources:\n  - requests: ./requests.yaml\n', 'requests.yaml': REQUESTS });
+  for (const args of [['validate'], ['rules'], ['propose'], ['compare', '--dry-run'], ['compare', '--ci']]) {
+    const run = await parity(args, { cwd: inFile, env: { API_USER: secret } });
+    assert.equal(run.code, 3, `parity ${args.join(' ')}: ${run.all}`);
+    assert.ok(!run.all.includes(secret), `parity ${args.join(' ')}: ${run.all}`);
+    assert.match(run.stderr, /^error: parity\.yaml: the baseline address `127\.0\.0\.1:9\/\$\{x\}` has no scheme\n\s+hint: start it with http:\/\/ or https:\/\//, `parity ${args.join(' ')}`);
+  }
+  // On the command line, where nothing is a variable.
+  const flags = scratch({ 'requests.yaml': REQUESTS });
+  for (const args of [['validate'], ['compare', '--dry-run'], ['compare', '--ci']]) {
+    const run = await parity([...args, '--baseline', `${secret}@127.0.0.1:9/\${x}`, '--candidate', 'http://127.0.0.1:9', '--requests', 'requests.yaml'], { cwd: flags });
+    assert.equal(run.code, 3, `parity ${args.join(' ')}: ${run.all}`);
+    assert.ok(!run.all.includes(secret), `parity ${args.join(' ')}: ${run.all}`);
+    assert.match(run.stderr, /^error: the baseline address `127\.0\.0\.1:9\/\$\{x\}` has no scheme/, `parity ${args.join(' ')}`);
+  }
+  // An address in order that has one in its path is an address.
+  assert.equal((await parity(['validate', '--baseline', 'http://127.0.0.1:9/${x}', '--candidate', 'http://127.0.0.1:9', '--requests', 'requests.yaml'], { cwd: flags })).code, 0);
+
+  // `init` writes an address as it is given and judges it as it resolves, before it writes anything.
+  const fresh = scratch();
+  const refused = await parity(['init', '--no-discover', '--baseline', `\${PARITY_E2E_SURELY_UNSET_USER:-deploy}:${secret}@127.0.0.1:9`], { cwd: fresh });
+  assert.equal(refused.code, 3, refused.all);
+  assert.ok(!refused.all.includes(secret), refused.all);
+  assert.match(refused.stderr, /^error: the baseline address `127\.0\.0\.1:9` has no scheme/);
+  assert.deepEqual(readdirSync(fresh), [], 'nothing was written with an address that cannot be used');
+  // Given as a variable, the address is written as the variable and asked as it resolves.
+  const api = await serve((p) => (p === '/openapi.json' ? description(['/items']) : p === '/items' ? { items: [] } : undefined));
+  const byName = scratch();
+  const asked = await parity(['init', '--baseline', '${BASE_A}', '--candidate', '${BASE_B}'], { cwd: byName, env: { BASE_A: api.url } });
+  assert.equal(asked.code, 0, asked.all);
+  assert.match(asked.stdout, new RegExp(`Found the OpenAPI description at ${api.url}/openapi\\.json \\(1 operation\\)`));
+  assert.ok(read(byName, 'parity.yaml').includes('url: ${BASE_A}\n') && read(byName, 'parity.yaml').includes('url: ${BASE_B}\n'), read(byName, 'parity.yaml'));
+  // Not set, it is not asked, and the text of the reference is not taken for an address.
+  const unset = scratch();
+  const notAsked = await parity(['init', '--baseline', '${BASE_A}', '--candidate', '${BASE_B}'], { cwd: unset });
+  assert.equal(notAsked.code, 0, notAsked.all);
+  assert.match(notAsked.stdout, /The baseline address is \$\{BASE_A\}, which is not set: the baseline was not asked for its API description\./);
+  assert.ok(!/is not a URL|relative URL/.test(notAsked.all), notAsked.all);
+  // The same when a configuration is there already.
+  const again = await parity(['init', '--baseline', '${BASE_A}'], { cwd: unset });
+  assert.equal(again.code, 3, again.all);
+  assert.match(again.stderr, /^error: --baseline takes the address from a variable that is not set \(\$\{BASE_A\}\)\n\s+hint: set the variable, or pass the address itself/);
+});
+
+// E13, found by the second review: the check for a missing scheme refused what a URL parser
+// reads as an http address, and told the person to write `http://http:/host`.
+test('E13: an address that says http without the slashes is the address it always was; the hint never puts a scheme before a scheme', async () => {
+  const api = await itemsApi();
+  const dir = scratch({ 'requests.yaml': REQUESTS });
+  for (const form of [api.url.replace('http://', 'http:/'), api.url.replace('http://', 'http:'), api.url.replace('http://', 'HTTP:/')]) {
+    const validated = await parity(['validate', '--baseline', form, '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+    assert.equal(validated.code, 0, `${form}: ${validated.all}`);
+    const sent = api.log.length;
+    const compared = await parity(['compare', '--baseline', form, '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+    assert.equal(compared.code, 0, `${form}: ${compared.all}`);
+    assert.ok(api.log.length >= sent + 2, `${form}: both environments were asked`);
+    // Written in the file, the same.
+    const written = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: "${form}"\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+    assert.equal((await parity(['validate'], { cwd: written })).code, 0, form);
+  }
+  // A scheme with nothing after it has a scheme, and is refused for what it lacks.
+  const empty = await parity(['validate', '--baseline', 'http:', '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+  assert.equal(empty.code, 3, empty.all);
+  assert.match(empty.stderr, /^error: the baseline address `http:` is not a valid URL/);
+  assert.ok(!/has no scheme|http:\/\/http/.test(empty.stderr), empty.stderr);
+  // A host and a port are still not a scheme and an address.
+  const bare = await parity(['validate', '--baseline', `localhost:${new URL(api.url).port}`, '--candidate', api.url, '--requests', 'requests.yaml'], { cwd: dir });
+  assert.equal(bare.code, 3);
+  assert.match(bare.stderr, /the baseline address `localhost:\d+` has no scheme\n\s+hint: write it as http:\/\/localhost:\d+ /);
+});
+
+// F79 (d), found by the second review: `--force` writes a configuration again with the
+// addresses it has. One that names none was given the usual local ones, and whatever answered
+// there was asked for a description, with the project's credential when one was named.
+test('F79: init --force on a configuration that names no address does not give it the usual local ones, and asks nothing of them', async () => {
+  const api = await itemsApi();
+  const config = 'version: 1\nsources:\n  - requests: ./requests.yaml\n';
+  const dir = scratch({ 'parity.yaml': config, 'requests.yaml': REQUESTS });
+  const untouched = (where, text) => {
+    assert.equal(read(where, 'parity.yaml'), text, 'the configuration is as it was');
+    assert.deepEqual(readdirSync(where).sort(), ['parity.yaml', 'requests.yaml'], 'nothing was written or kept beside it');
+  };
+  // Without asking anybody: the file is not written again with addresses the project never named.
+  const forced = await parity(['init', '--force', '--no-discover'], { cwd: dir });
+  assert.equal(forced.code, 3, forced.all);
+  assert.match(forced.stderr, /^error: \.\/parity\.yaml names no baseline or candidate address, so there is none to write it again with\n\s+hint: pass --baseline URL and --candidate URL: the usual local addresses are for a new project/);
+  untouched(dir, config);
+  // With a credential it stops before anything is asked: the token goes nowhere.
+  const withToken = await parity(['init', '--force', '--bearer-env', 'API_TOKEN'], { cwd: dir, env: { API_TOKEN: 'disc-token-0123456789abcdef' } });
+  assert.equal(withToken.code, 3, withToken.all);
+  assert.match(withToken.stderr, /names no baseline or candidate address/);
+  assert.ok(!/localhost/.test(withToken.stdout), withToken.all);
+  untouched(dir, config);
+  // One address named: the other is the one to pass.
+  const half = `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`;
+  const one = scratch({ 'parity.yaml': half, 'requests.yaml': REQUESTS });
+  const missing = await parity(['init', '--force', '--no-discover'], { cwd: one });
+  assert.equal(missing.code, 3, missing.all);
+  assert.match(missing.stderr, /^error: \.\/parity\.yaml names no candidate address, so there is none to write it again with\n\s+hint: pass --candidate URL: /);
+  untouched(one, half);
+  // Passed, it is written, beside the one the project had.
+  const given = await parity(['init', '--force', '--no-discover', '--candidate', api.url], { cwd: one });
+  assert.equal(given.code, 0, given.all);
+  assert.equal(read(one, 'parity.yaml').split(`url: ${api.url}\n`).length - 1, 2, read(one, 'parity.yaml'));
+  assert.ok(!read(one, 'parity.yaml').includes('localhost:808'));
+  assert.equal(read(one, 'parity.yaml.bak'), half);
+  // A project that has no configuration yet is a new one: it is given the usual addresses, as before.
+  const fresh = scratch();
+  assert.equal((await parity(['init', '--no-discover'], { cwd: fresh })).code, 0);
+  assert.ok(read(fresh, 'parity.yaml').includes('url: http://localhost:8080\n') && read(fresh, 'parity.yaml').includes('url: http://localhost:8081\n'));
+});
+
+// F44, found by the reviews: a source was compared with what is listed as the two are
+// written, so a file listed under another name for it was added a second time and the
+// configuration stopped loading; and an import that could not be listed never said that the
+// configuration does not load.
+test('F44: a file the configuration already reads under another name is not listed twice; an import that cannot be listed says when the configuration does not load', async () => {
+  const api = await itemsApi();
+  const head = `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${api.url}\n`;
+  const calls = `curl ${api.url}/items\n`;
+  const names = (dir) => ({
+    'its full path': path.join(dir, 'tests/parity/requests/calls.yaml'),
+    'a path through ..': 'tests/parity/../parity/requests/calls.yaml',
+    'a variable with a default': '${REQUESTS_DIR:-./tests/parity/requests}/calls.yaml',
+  });
+  for (const title of Object.keys(names('.'))) {
+    const dir = scratch({ 'calls.sh': calls });
+    // The import as it is made before there is a configuration.
+    assert.equal((await parity(['import', 'calls.sh'], { cwd: dir })).code, 0);
+    const config = `${head}sources:\n  - requests: ${names(dir)[title]}\n`;
+    writeFileSync(path.join(dir, 'parity.yaml'), config);
+    assert.equal(JSON.parse((await parity(['validate', '--json'], { cwd: dir })).stdout).scenarios, 1, title);
+    const again = await parity(['import', 'calls.sh'], { cwd: dir });
+    assert.equal(again.code, 0, `${title}: ${again.all}`);
+    assert.match(again.stdout, /parity\.yaml\s+already reads \.\/tests\/parity\/requests\/calls\.yaml/, title);
+    assert.equal(read(dir, 'parity.yaml'), config, `${title}: the file is as it was`);
+    assert.equal(JSON.parse((await parity(['validate', '--json'], { cwd: dir })).stdout).scenarios, 1, `${title}: the configuration still loads, with the file read once`);
+  }
+
+  // A workflows directory named by a variable, in a configuration that does not load yet:
+  // the requests are still kept out of the directory the variable names.
+  const mistaken = scratch({ 'tests/parity/flow.yaml': WORKFLOW, 'calls.sh': calls, 'parity.yaml': `${head}sources:\n  - workflows: \${FLOWS}\npolcy:\n  inconclusive: warn\n` });
+  const placed = await parity(['import', 'calls.sh'], { cwd: mistaken, env: { FLOWS: './tests/parity/' } });
+  assert.equal(placed.code, 3, placed.all);
+  assert.match(placed.stdout, /\+ tests\/requests\/calls\.yaml/);
+  assert.ok(!existsSync(path.join(mistaken, 'tests/parity/requests/calls.yaml')));
+  writeFileSync(path.join(mistaken, 'parity.yaml'), read(mistaken, 'parity.yaml').replace('polcy:\n  inconclusive: warn\n', ''));
+  const mended = await parity(['validate', '--json'], { cwd: mistaken, env: { FLOWS: './tests/parity/' } });
+  assert.equal(mended.code, 0, mended.all);
+  assert.equal(JSON.parse(mended.stdout).scenarios, 2, 'mending the mistake is all that was left');
+
+  // Where the file cannot be added to and does not load either, both are said, and it is not a success.
+  for (const [title, sources, why] of [['a null', 'sources: ~\n', /sources: invalid type/], ['not YAML', 'sources: [\n', /parity\.yaml/]]) {
+    const dir = scratch({ 'parity.yaml': `${head}${sources}`, 'calls.sh': calls });
+    const unlisted = await parity(['import', 'calls.sh'], { cwd: dir });
+    assert.equal(unlisted.code, 3, `${title}: ${unlisted.all}`);
+    assert.match(unlisted.stdout, /parity\.yaml was not changed: .*Add under `sources:`\n\s+- requests: \.\/tests\/parity\/requests\/calls\.yaml/, title);
+    assert.match(unlisted.stderr, /^error: the import is in place and not listed, and the configuration does not load as it is: /, title);
+    assert.match(unlisted.stderr, why, title);
+    assert.equal(read(dir, 'parity.yaml'), `${head}${sources}`, `${title}: the file is exactly as it was`);
+    assert.ok(existsSync(path.join(dir, 'tests/parity/requests/calls.yaml')), 'the scenario file itself was written');
+  }
+});
+
+// F93 (c), found by the first review: with -q nothing said that the report on disk is not
+// this run's, and a command that reads the default report next shows another run's result.
+test('F93: asked for the outcome only, a run that compared nothing still says that the report on disk is an earlier run\'s', async () => {
+  const { config } = await changing();
+  const dir = scratch({ 'parity.yaml': config, 'requests.yaml': REQUESTS });
+  // Where there is no report yet, this run's is written, and there is nothing more to say.
+  const first = await parity(['compare', '--filter', 'no-such-scenario', '-q'], { cwd: dir });
+  assert.equal(first.code, 4, first.all);
+  assert.match(first.stdout, /^\s+✗ Nothing was compared\n$/);
+  assert.equal(first.stderr, '');
+  assert.equal(readReport(dir).scenarios.length, 0);
+
+  assert.equal((await parity(['compare', '-q'], { cwd: dir })).code, 1);
+  const report = read(dir, '.parity/report.json');
+  const nothing = await parity(['compare', '--filter', 'no-such-scenario', '-q'], { cwd: dir });
+  assert.equal(nothing.code, 4, nothing.all);
+  assert.equal(nothing.stdout, first.stdout, 'the outcome line is the one line on standard output');
+  assert.equal(nothing.stderr, 'warning: report not written: .parity/report.json holds the report of the last run and was left as it is (--output FILE writes this one)\n');
+  assert.equal(read(dir, '.parity/report.json'), report, 'the report of the last run that compared something is kept');
+  // Told where to write, it writes there and has nothing to add.
+  const told = await parity(['compare', '--filter', 'no-such-scenario', '-q', '-o', 'empty.json'], { cwd: dir });
+  assert.equal(told.code, 4);
+  assert.equal(told.stderr, '');
+  assert.equal(readReport(dir, 'empty.json').scenarios.length, 0);
+  // A plan was asked for as a plan: one line, as before.
+  const dry = await parity(['compare', '--dry-run', '-q'], { cwd: dir });
+  assert.equal(dry.code, 0, dry.all);
+  assert.equal(dry.stderr, '');
+  assert.equal(read(dir, '.parity/report.json'), report);
+});

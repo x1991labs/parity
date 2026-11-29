@@ -132,7 +132,8 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
     let name = stem(&args.file);
     let config_path = args.dir.join("parity.yaml");
     // What the configuration already reads as workflows decides where a requests file may go.
-    // A configuration that does not load yet still says what it lists.
+    // A configuration that does not load yet still says what it lists, and a directory it
+    // names with a variable is the directory the variable names.
     let roots = project::load(&config_path)
         .map(|project| sources::workflow_roots(&project.config))
         .unwrap_or_else(|_| {
@@ -140,7 +141,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|(key, _)| key == "workflows")
-                .map(|(_, listed)| args.dir.join(listed))
+                .map(|(_, listed)| project::listed_location(&args.dir, &listed))
                 .collect()
         });
     let in_project = args.file != "-"
@@ -307,11 +308,14 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
     for file in &planned {
         listed &= report_source(style, &config_path, file, &args);
     }
-    if !listed || !config_path.exists() {
+    if !config_path.exists() {
         return exit::PASS;
     }
-    // The sources are listed. Whether they can be read is known only by reading them.
+    // Whether the configuration and its sources can be read is known only by reading them:
+    // with the import listed, and just as much when the file could not be added to.
     match project::load(&config_path).and_then(|project| sources::load(&project.config)) {
+        // What was said above stands: the import is in place, and the line to add was named.
+        Ok(_) if !listed => exit::PASS,
         Ok(loaded) => {
             let as_is = !matches!(kind, Kind::Har | Kind::Curl);
             for file in &planned {
@@ -342,7 +346,11 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 project::command(&args.dir, "validate")
             );
             style.error(
-                &format!("the import is in place, but the configuration does not load: {error}"),
+                &if listed {
+                    format!("the import is in place, but the configuration does not load: {error}")
+                } else {
+                    format!("the import is in place and not listed, and the configuration does not load as it is: {error}")
+                },
                 Some(error.hint.as_deref().unwrap_or(&check)),
             );
             exit::CONFIG

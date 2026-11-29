@@ -294,22 +294,29 @@ struct Target {
 }
 
 impl Target {
-    /// The address that was given; failing that the one the present configuration has;
-    /// failing that the usual local one.
-    fn of(given: &Option<String>, present: Option<&project::Address>, usual: &str) -> Target {
+    /// The address that was given; failing that the one the present configuration has. The
+    /// usual local one is for a project that has no configuration yet, and for no other: a
+    /// configuration that names no address (`None`) is not given somebody else's.
+    ///
+    /// An address that is given is written as it was given and reached as it resolves, like
+    /// one the configuration holds: `${BASELINE_URL}` stays a variable in the file.
+    fn of(given: &Option<String>, present: Option<&project::Address>, usual: &str) -> Option<Target> {
         match (given, present) {
-            (Some(url), _) => Target {
+            (Some(url), _) => Some(Target {
                 written: url.trim().to_string(),
-                reached: Some(url.trim().to_string()),
-            },
-            (None, Some(address)) if !address.written.is_empty() => Target {
+                reached: project::resolve(url.trim())
+                    .map(|url| url.trim().to_string())
+                    .filter(|url| !url.is_empty()),
+            }),
+            (None, Some(address)) if !address.written.is_empty() => Some(Target {
                 written: address.written.clone(),
                 reached: address.resolved.clone(),
-            },
-            _ => Target {
+            }),
+            (None, Some(_)) => None,
+            (None, None) => Some(Target {
                 written: usual.to_string(),
                 reached: Some(usual.to_string()),
-            },
+            }),
         }
     }
 
@@ -549,7 +556,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     let config_path = args.dir.join("parity.yaml");
     let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
     for (name, url) in [("baseline", &args.baseline), ("candidate", &args.candidate)] {
-        if let Err(error) = url.as_deref().map_or(Ok(()), |url| project::check_address(name, url)) {
+        if let Err(error) = url.as_deref().map_or(Ok(()), |url| project::check_written_address(name, url)) {
             style.config_error(&error);
             return exit::CONFIG;
         }
@@ -597,6 +604,31 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     }
     let baseline = Target::of(&args.baseline, present.as_ref().map(|(baseline, _)| baseline), USUAL_BASELINE);
     let candidate = Target::of(&args.candidate, present.as_ref().map(|(_, candidate)| candidate), USUAL_CANDIDATE);
+    // A configuration that names no address is a project whose addresses are given when it is
+    // compared. Written again, it is not moved to the usual local ones, and nothing of it,
+    // least of all a credential, is sent to whatever answers there.
+    let (baseline, candidate) = match (baseline, candidate) {
+        (Some(baseline), Some(candidate)) => (baseline, candidate),
+        (baseline, candidate) => {
+            let unnamed: Vec<&str> = [("baseline", baseline.is_none()), ("candidate", candidate.is_none())]
+                .into_iter()
+                .filter(|(_, unnamed)| *unnamed)
+                .map(|(name, _)| name)
+                .collect();
+            style.error(
+                &format!(
+                    "{} names no {} address, so there is none to write it again with",
+                    config_path.display(),
+                    unnamed.join(" or ")
+                ),
+                Some(&format!(
+                    "pass {}: the usual local addresses are for a new project, and are not assumed for one that has a configuration. Nothing was changed",
+                    unnamed.iter().map(|name| format!("--{name} URL")).collect::<Vec<_>>().join(" and ")
+                )),
+            );
+            return exit::CONFIG;
+        }
+    };
     for (name, target) in [("baseline", &baseline), ("candidate", &candidate)] {
         if let Err(error) = target.reached.as_deref().map_or(Ok(()), |url| project::check_address(name, url)) {
             style.config_error(&error.in_file(&config_path));
@@ -757,7 +789,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                 path.is_empty()
                     || !now_listed
                         .iter()
-                        .any(|(now_key, now)| project::reads_source(now_key, now, key, path))
+                        .any(|(now_key, now)| project::reads_source(&args.dir, now_key, now, key, path))
             })
             .collect();
         if !left_out.is_empty() {
@@ -880,9 +912,23 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             "it lists an API description, so there is nothing to ask the baseline for. {rest}"
         ));
     }
-    // The baseline that is asked is the project's own: the one its configuration names.
-    let asked_address = match (&args.baseline, &baseline.resolved) {
-        (Some(given), _) => given.trim().to_string(),
+    // The baseline that is asked is the project's own: the one its configuration names. An
+    // address that is given is asked instead, as it resolves.
+    let given = args.baseline.as_deref().map(str::trim);
+    let asked_address = match (given, &baseline.resolved) {
+        (Some(given), _) => match project::resolve(given).filter(|url| !url.trim().is_empty()) {
+            Some(resolved) => resolved.trim().to_string(),
+            None => {
+                style.error(
+                    &format!(
+                        "--baseline takes the address from a variable that is not set ({})",
+                        project::shown_address(given)
+                    ),
+                    Some("set the variable, or pass the address itself"),
+                );
+                return exit::CONFIG;
+            }
+        },
         (None, Some(resolved)) => resolved.clone(),
         (None, None) => {
             style.error(
@@ -1260,20 +1306,20 @@ mod tests {
     }
 
     // F79 (d): the addresses of a project are the ones its configuration has. The usual local
-    // ones are for a project that has none.
+    // ones are for a project that has no configuration.
     #[test]
     fn the_addresses_given_come_first_then_those_of_the_configuration_then_the_usual_ones() {
         let present = project::Address {
             written: "${BASELINE_URL}".to_string(),
             resolved: Some("http://deploy:hunter2hunter2@127.0.0.1:3001".to_string()),
         };
-        let given = Target::of(&Some(" http://127.0.0.1:9 ".to_string()), Some(&present), USUAL_BASELINE);
+        let given = Target::of(&Some(" http://127.0.0.1:9 ".to_string()), Some(&present), USUAL_BASELINE).unwrap();
         assert_eq!(
             (given.written.as_str(), given.reached.as_deref()),
             ("http://127.0.0.1:9", Some("http://127.0.0.1:9"))
         );
         // What is written again is what was written, not what it resolves to: a variable stays a variable.
-        let kept = Target::of(&None, Some(&present), USUAL_BASELINE);
+        let kept = Target::of(&None, Some(&present), USUAL_BASELINE).unwrap();
         assert_eq!(kept.written, "${BASELINE_URL}");
         assert_eq!(kept.reached.as_deref(), Some("http://deploy:hunter2hunter2@127.0.0.1:3001"));
         assert_eq!(kept.shown(), "http://127.0.0.1:3001", "and it is named without its credentials");
@@ -1281,18 +1327,46 @@ mod tests {
             written: "${BASELINE_URL}".to_string(),
             resolved: None,
         };
-        let unreached = Target::of(&None, Some(&unset), USUAL_BASELINE);
+        let unreached = Target::of(&None, Some(&unset), USUAL_BASELINE).unwrap();
         assert_eq!(
             (unreached.reached.as_deref(), unreached.shown().as_str()),
             (None, "${BASELINE_URL}")
         );
-        for none in [None, Some(&project::Address::default())] {
-            let usual = Target::of(&None, none, USUAL_BASELINE);
-            assert_eq!(
-                (usual.written.as_str(), usual.reached.as_deref()),
-                (USUAL_BASELINE, Some(USUAL_BASELINE))
-            );
-        }
+        // A project that has no configuration yet is given the usual local address.
+        let usual = Target::of(&None, None, USUAL_BASELINE).unwrap();
+        assert_eq!(
+            (usual.written.as_str(), usual.reached.as_deref()),
+            (USUAL_BASELINE, Some(USUAL_BASELINE))
+        );
+        // One whose configuration names no address is not: the usual address may be somebody
+        // else's, and the project never named it. Given an address, it has one.
+        assert!(Target::of(&None, Some(&project::Address::default()), USUAL_BASELINE).is_none());
+        let named = Target::of(
+            &Some("http://127.0.0.1:9".to_string()),
+            Some(&project::Address::default()),
+            USUAL_BASELINE,
+        );
+        assert_eq!(named.unwrap().reached.as_deref(), Some("http://127.0.0.1:9"));
+        // An address given as a variable is written as the variable and reached as it resolves:
+        // nothing is asked while the variable is not set, and the text of the reference never is.
+        let variable = Target::of(
+            &Some("http://${PARITY_TEST_SURELY_UNSET_HOST}:8080".to_string()),
+            None,
+            USUAL_BASELINE,
+        )
+        .unwrap();
+        assert_eq!(
+            (variable.written.as_str(), variable.reached.as_deref()),
+            ("http://${PARITY_TEST_SURELY_UNSET_HOST}:8080", None)
+        );
+        let defaulted = Target::of(
+            &Some("${PARITY_TEST_SURELY_UNSET_URL:-http://127.0.0.1:9}".to_string()),
+            None,
+            USUAL_BASELINE,
+        )
+        .unwrap();
+        assert_eq!(defaulted.written, "${PARITY_TEST_SURELY_UNSET_URL:-http://127.0.0.1:9}");
+        assert_eq!(defaulted.reached.as_deref(), Some("http://127.0.0.1:9"));
     }
 
     // F79: scenario files that are already there are sources, each read as what it is.

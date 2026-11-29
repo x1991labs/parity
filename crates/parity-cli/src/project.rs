@@ -251,6 +251,11 @@ fn interpolate(value: &mut Value, unset: &[Unset], env: &dyn Fn(&str) -> Option<
 /// not on the text, a reference is found however the file writes it: quoted, with an escape,
 /// or folded over two lines. The first half, which reports a mistake at its line, has been
 /// done by the caller on the file as it is written.
+///
+/// One value is not read with a gap in it: an environment's address. `http://${API_HOST}:8080`
+/// without the variable is not the address `http://:8080`, it is an address that is not known
+/// yet, exactly as `${BASELINE_URL}` is. It is left empty, so that nothing judges, names or
+/// prints what remains of it: what remains can be the credentials it carries.
 fn without_unset_values(
     mut tree: Value,
     unset: &[Unset],
@@ -260,6 +265,18 @@ fn without_unset_values(
 ) -> Result<Config, ConfigError> {
     let mut secrets = Vec::new();
     interpolate(&mut tree, unset, env, &mut secrets);
+    for name in ["baseline", "candidate"] {
+        if !unset.iter().any(|variable| variable.is_address_of(name)) {
+            continue;
+        }
+        let address = tree
+            .get_mut("environments")
+            .and_then(|all| all.get_mut(name))
+            .and_then(|own| own.get_mut("url"));
+        if let Some(address) = address {
+            *address = Value::String(String::new());
+        }
+    }
     let mut config: Config = serde_yaml_ng::from_value(tree).map_err(|e| ConfigError::from_yaml(e, path))?;
     config.base_dir = base_dir;
     config.secrets = secrets;
@@ -319,19 +336,26 @@ fn is_scheme(text: &str) -> bool {
     text.starts_with(|c: char| c.is_ascii_alphabetic()) && text.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
 }
 
-/// Whether an address starts by saying how it is reached: `http://`, `https://`.
+/// Whether an address starts by saying how it is reached: `http://`, `https://`, or any other
+/// scheme written before `//`. `http:` and `https:` say it without the slashes too: a URL
+/// parser reads `http:/host` and `http:host` as `http://host`, and so they have always been
+/// addresses here. `localhost:8080` and `deploy:password@host` do not say it.
 fn has_scheme(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(scheme, _)| is_scheme(scheme))
+    url.split_once(':').is_some_and(|(scheme, rest)| {
+        is_scheme(scheme) && (rest.starts_with("//") || scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    })
 }
 
 /// An address has to say how it is reached, and where. Without a scheme, `127.0.0.1:8080`
 /// and `api.example.test` are not addresses to a URL parser, and its complaint helps nobody.
 ///
 /// Everything the engine would refuse in an address is refused here first, because what is
-/// said about an address here never repeats the credentials it carries.
+/// said about an address here never repeats the credentials it carries. The address is the
+/// one requests would go to, with its variables replaced: whatever is in it is judged as part
+/// of it, a `${` included.
 pub fn check_address(name: &str, url: &str) -> Result<(), ConfigError> {
     let url = url.trim();
-    if url.is_empty() || url.contains("${") {
+    if url.is_empty() {
         return Ok(());
     }
     let shown = shown_address(url);
@@ -356,6 +380,16 @@ pub fn check_address(name: &str, url: &str) -> Result<(), ConfigError> {
         return Err(ConfigError::new(format!("the {name} address `{shown}` has no host")));
     }
     Ok(())
+}
+
+/// The same, for an address as it is written where it may take parts from variables
+/// (`${BASELINE_URL}`, `http://${API_HOST}:8080`): it is judged as it resolves. While one of
+/// its variables is not set there is no address to judge.
+pub fn check_written_address(name: &str, written: &str) -> Result<(), ConfigError> {
+    match resolve(written) {
+        Some(url) => check_address(name, &url),
+        None => Ok(()),
+    }
 }
 
 /// An environment's address in a configuration file.
@@ -412,8 +446,8 @@ pub fn parse(raw: &str, path: &Path, base_dir: PathBuf) -> Result<Project, Confi
                 .and_then(|all| all.get(name))
                 .and_then(|own| own.get("url"))
                 .and_then(Value::as_str);
-            if let Some(url) = written.and_then(resolve) {
-                check_address(name, &url).map_err(|error| error.in_file(path))?;
+            if let Some(written) = written {
+                check_written_address(name, written).map_err(|error| error.in_file(path))?;
             }
         }
     }
@@ -601,19 +635,49 @@ fn normal(path: &str) -> PathBuf {
         .collect()
 }
 
+/// Where a path leads, so that two paths written differently can be told to name one place:
+/// from the working directory when it is relative, without its `.` parts, and with links
+/// followed as far as the path exists. What does not exist yet is taken as it is written.
+pub fn located(path: &Path) -> PathBuf {
+    let mut head = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut beyond = Vec::new();
+    let real = loop {
+        match head.canonicalize() {
+            Ok(real) => break real,
+            Err(_) => match head.file_name().map(|name| name.to_os_string()) {
+                Some(name) if head.pop() => beyond.push(name),
+                // It ends in `..`, or nothing of it exists: as written.
+                _ => break head.clone(),
+            },
+        }
+    };
+    beyond.into_iter().rev().fold(real, |mut whole, name| {
+        whole.push(name);
+        whole
+    })
+}
+
+/// Where a path listed in a configuration leads. It is written from the directory of the
+/// configuration, and may take parts from variables.
+pub fn listed_location(base: &Path, listed: &str) -> PathBuf {
+    located(&base.join(resolve(listed).unwrap_or_else(|| listed.to_string())))
+}
+
 /// Whether a `sources` entry already reads `path`: the same file under the same key, or, for
 /// workflows, a directory above it (a workflows directory is read with everything under it).
-fn reads(entry: &Value, key: &str, path: &str) -> bool {
+fn reads(base: &Path, entry: &Value, key: &str, path: &str) -> bool {
     entry
         .get(key)
         .and_then(Value::as_str)
-        .is_some_and(|listed| reads_source(key, listed, key, path))
+        .is_some_and(|listed| reads_source(base, key, listed, key, path))
 }
 
 /// Whether a source listed as `listed_key: listed` reads what `key: path` names: the same
-/// file under the same key, or, for workflows, a directory above it.
-pub fn reads_source(listed_key: &str, listed: &str, key: &str, path: &str) -> bool {
-    let (listed, wanted) = (normal(listed), normal(path));
+/// file under the same key, or, for workflows, a directory above it. Both are paths as a
+/// configuration in the directory `base` lists them, and are compared by where they lead: a
+/// file listed by its full path, or by a variable, is the same file.
+pub fn reads_source(base: &Path, listed_key: &str, listed: &str, key: &str, path: &str) -> bool {
+    let (listed, wanted) = (listed_location(base, listed), listed_location(base, path));
     listed_key == key && (listed == wanted || (key == "workflows" && wanted.starts_with(&listed)))
 }
 
@@ -693,7 +757,8 @@ pub fn add_source(config_path: &Path, key: &str, path: &str, by: &str) -> Edit {
         Some(Value::Sequence(entries)) => entries.as_slice(),
         _ => &[],
     };
-    if listed.iter().any(|entry| reads(entry, key, path)) {
+    let base = base_dir(config_path);
+    if listed.iter().any(|entry| reads(&base, entry, key, path)) {
         return Edit::Present;
     }
     // The configuration that is meant: the one in the file, with this source first.
@@ -830,10 +895,10 @@ pub fn listed_sources(config_path: &Path) -> Option<Vec<(String, String)>> {
     )
 }
 
-/// Whether `path` is `root` or lies under it, comparing the paths as written.
+/// Whether `path` is `root` or lies under it, by where the two lead: a directory named by its
+/// full path, or through a link, is the same directory.
 pub fn within(path: &Path, root: &Path) -> bool {
-    let plain = |path: &Path| -> PathBuf { path.components().filter(|part| !matches!(part, Component::CurDir)).collect() };
-    plain(path).starts_with(plain(root))
+    located(path).starts_with(located(root))
 }
 
 /// Whether two paths written differently (`./a/b`, `a/b/`) name the same place.
@@ -1467,6 +1532,253 @@ rules: my.rules.yaml
             .starts_with("the baseline address `http://127.0.0.1:port` is not a valid URL: "));
         assert!(said(&format!("http://deploy:{secret}@")).starts_with("the baseline address `http://` is not a valid URL: "));
         assert!(said(&format!("http://deploy:{secret}@/v1")).starts_with("the baseline address `http:///v1` "));
+    }
+
+    // E13: what a URL parser reads as an http address has always been one here. It is not
+    // refused for the slashes it leaves out, and never told to put a scheme before its scheme.
+    #[test]
+    fn an_address_that_says_http_without_the_slashes_is_still_an_address() {
+        for url in [
+            "http:/127.0.0.1:9",
+            "http:127.0.0.1:9",
+            "http:\\\\127.0.0.1:9",
+            "HTTPS:/api.example.test/v1",
+            "https:api.example.test",
+        ] {
+            assert!(check_address("baseline", url).is_ok(), "{url}");
+        }
+        // With nothing after it, it has a scheme and no host, and that is what is said.
+        for url in ["http:", "https:/", "http:///"] {
+            let error = check_address("baseline", url).err().unwrap_or_else(|| panic!("{url} was accepted"));
+            let text = format!("{error} | {}", error.hint.clone().unwrap_or_default());
+            assert!(!text.contains("has no scheme") && !text.contains("http://http"), "{url}: {text}");
+        }
+        // A host and a port are still not a scheme and an address.
+        for url in ["localhost:8080", "api.example.test:443/v1", "https.example.test:8443", "httpd:8080"] {
+            let error = check_address("baseline", url).err().unwrap_or_else(|| panic!("{url} was accepted"));
+            assert!(error.to_string().ends_with("has no scheme"), "{url}: {error}");
+        }
+    }
+
+    // Principle G: an address is judged as requests would use it. A `${` that is left in it is
+    // part of it, and does not send it past this check to words that repeat it whole.
+    #[test]
+    fn an_address_with_a_literal_reference_in_it_is_judged_like_any_other() {
+        let secret = "hunter2hunter2hunter2";
+        for url in [
+            format!("{secret}@127.0.0.1:9/${{x}}"),
+            format!("deploy:{secret}@127.0.0.1:9/${{x}}"),
+            format!("127.0.0.1:9/${{x}}?api_key={secret}"),
+        ] {
+            let error = check_address("baseline", &url)
+                .err()
+                .unwrap_or_else(|| panic!("{url} was accepted"));
+            let text = format!("{error} | {}", error.hint.clone().unwrap_or_default());
+            assert!(text.starts_with("the baseline address `127.0.0.1:9/${x}` has no scheme"), "{text}");
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(check_address("baseline", &format!("https://deploy:{secret}@api.example.test/${{x}}")).is_ok());
+        // Written with variables, an address is judged as it resolves, and not at all while
+        // one of them is missing.
+        assert!(check_written_address("baseline", "${PARITY_TEST_SURELY_UNSET_URL}").is_ok());
+        assert!(check_written_address("baseline", "http://${PARITY_TEST_SURELY_UNSET_HOST}:8080").is_ok());
+        assert!(check_written_address("baseline", "${PARITY_TEST_SURELY_UNSET_URL:-http://127.0.0.1:9}").is_ok());
+        let error = check_written_address(
+            "baseline",
+            &format!("${{PARITY_TEST_SURELY_UNSET_USER:-deploy}}:{secret}@127.0.0.1:9"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "the baseline address `127.0.0.1:9` has no scheme");
+        // An escaped `$${` is a literal `${` in the address that is judged.
+        let error = check_written_address("baseline", &format!("{secret}@127.0.0.1:9/$${{x}}"))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "the baseline address `127.0.0.1:9/${x}` has no scheme");
+    }
+
+    // F95, principle G: an address with a part that is not set is an address that is not known
+    // yet. It is not read with a gap in it: nothing judges what is left, and nothing prints it.
+    #[test]
+    fn an_address_with_a_part_that_is_not_set_is_not_an_address_yet() {
+        let secret = "hunter2Zq9hunter2Zq9";
+        let env = |name: &str| match name {
+            "API_PASSWORD" => Some(secret.to_string()),
+            "TENANT_KEY" => Some("tenant-0123456789".to_string()),
+            _ => None,
+        };
+        let path = Path::new("parity.yaml");
+        for (address, missing) in [
+            ("http://${API_HOST}:8080", vec!["API_HOST"]),
+            ("http://${API_HOST}", vec!["API_HOST"]),
+            ("${SCHEME}://127.0.0.1:9", vec!["SCHEME"]),
+            ("https://deploy:${API_PASSWORD}@${API_HOST}", vec!["API_HOST"]),
+            (
+                "https://deploy:${API_PASSWORD}@${API_HOST}:${API_PORT}/v1",
+                vec!["API_HOST", "API_PORT"],
+            ),
+            // These would still read as addresses with the gap in them, of somewhere else.
+            ("http://127.0.0.1:${API_PORT}", vec!["API_PORT"]),
+            ("https://${PR}.preview.example.test", vec!["PR"]),
+            ("http://127.0.0.1:9/${TENANT}", vec!["TENANT"]),
+            ("${BASELINE_URL}", vec!["BASELINE_URL"]),
+        ] {
+            let raw = format!(
+                "version: 1\nenvironments:\n  baseline:\n    url: \"{address}\"\n    headers:\n      x-key: \"k-${{TENANT_KEY}}\"\n  candidate:\n    url: http://b.test\n"
+            );
+            let tree: Value = serde_yaml_ng::from_str(&raw).unwrap();
+            let unset = unset_in(&tree, &env);
+            assert_eq!(unset.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), missing, "{address}");
+            assert!(unset.iter().all(|u| u.is_address_of("baseline") && u.read.is_empty()), "{address}");
+            let config =
+                without_unset_values(tree, &unset, &env, path, PathBuf::from(".")).unwrap_or_else(|error| panic!("{address}: {error}"));
+            assert_eq!(config.environments.baseline.url, "", "{address}");
+            assert_eq!(config.environments.candidate.url, "http://b.test");
+            // Everything else is read as before, and what the address carried is still a secret.
+            assert_eq!(
+                config.environments.baseline.headers.get("x-key").map(String::as_str),
+                Some("k-tenant-0123456789")
+            );
+            assert_eq!(
+                config.secrets.contains(&secret.to_string()),
+                address.contains("${API_PASSWORD}"),
+                "{address}"
+            );
+        }
+        // The candidate's address, and both at once.
+        let raw = "version: 1\nenvironments:\n  baseline:\n    url: http://${PARITY_TEST_SURELY_UNSET_HOST}:8080\n  candidate:\n    url: http://${PARITY_TEST_SURELY_UNSET_HOST}:8081\n";
+        let project = parse(raw, path, std::env::temp_dir().join("parity-project-no-rules")).unwrap();
+        assert_eq!(project.config.environments.baseline.url, "");
+        assert_eq!(project.config.environments.candidate.url, "");
+        assert_eq!(
+            unset_message(&project.unset),
+            "environment variable not set: PARITY_TEST_SURELY_UNSET_HOST, which the baseline and candidate environments need (url)"
+        );
+        // Given on the command line, an address needs none of the variables the file takes it from.
+        let mut unset = project.unset.clone();
+        address_given(&mut unset, "baseline");
+        assert!(unset[0].is_address_of("candidate") && !unset[0].is_address_of("baseline"));
+        address_given(&mut unset, "candidate");
+        assert!(unset.is_empty());
+        // A mistake in an address that is whole is still a mistake.
+        let wrong = "version: 1\nenvironments:\n  baseline:\n    url: \"${PARITY_TEST_SURELY_UNSET_HOST:-127.0.0.1}:8080\"\n    auth:\n      bearer: ${PARITY_TEST_SURELY_UNSET_TOKEN}\n  candidate:\n    url: http://b.test\n";
+        assert_eq!(
+            parse(wrong, path, PathBuf::from(".")).err().unwrap().to_string(),
+            "parity.yaml: the baseline address `127.0.0.1:8080` has no scheme"
+        );
+    }
+
+    // F95: wherever a run alone uses a value, the configuration loads without it, whole or as
+    // a part of the value. No reading of what is left stops a command that sends nothing.
+    #[test]
+    fn every_place_a_run_alone_uses_can_be_left_unset() {
+        let raw = r#"version: 1
+environments:
+  baseline:
+    url: https://${USER_NAME}:${PASSWORD}@${HOST}:${PORT}/${BASE}?key=${KEY}
+    auth:
+      basic: { username: "${USER_NAME}", password: "${PASSWORD}" }
+    headers:
+      x-key: ${KEY}
+      x-part: "k-${KEY}-v"
+    query:
+      tenant: ${TENANT}
+    variables:
+      account: ${ACCOUNT}
+  candidate:
+    url: ${CANDIDATE_URL}
+    auth:
+      header: { name: "${HEADER_NAME}", value: "${KEY}" }
+sources:
+  - requests:
+      - name: order
+        path: /orders/42
+        headers: { authorization: "Bearer ${INLINE_TOKEN}" }
+        query: { key: "${INLINE_KEY}" }
+        body: { secret: { nested: ["${INLINE_BODY}"] } }
+      - name: note
+        method: POST
+        path: /notes
+        body_text: ${INLINE_TEXT}
+state:
+  reset:
+    - command: ./reset.sh ${DATABASE_URL}
+    - request:
+        path: /reset
+        headers: { x-admin: "${ADMIN}" }
+        body: { token: "${RESET_BODY}" }
+"#;
+        // No name here is one the environment of the tests could happen to hold.
+        let raw = raw.replace("${", "${PARITY_TEST_SURELY_UNSET_");
+        let project = parse(&raw, Path::new("parity.yaml"), std::env::temp_dir().join("parity-project-no-rules"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(project.unset.len(), 17, "{:?}", project.unset);
+        assert!(project.unset.iter().all(|variable| variable.read.is_empty()));
+        assert_eq!(project.config.environments.baseline.url, "");
+        assert_eq!(project.config.environments.candidate.url, "");
+        assert_eq!(project.config.sources.len(), 1);
+        assert!(project.config.secrets.is_empty(), "nothing stands in for a value");
+    }
+
+    // F44: a source is the file it reads, however the configuration names it. Listed by its
+    // full path, through a variable or through a link, it is listed, and is not added again.
+    #[test]
+    fn a_source_listed_by_another_name_for_the_same_file_is_already_listed() {
+        let path = scratch("same-file", "version: 1\n");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(dir.join("tests/parity/requests")).unwrap();
+        std::fs::write(dir.join("tests/parity/requests/calls.yaml"), "requests:\n  - path: /items\n").unwrap();
+        let full = dir.join("tests/parity/requests/calls.yaml");
+        let listings = [
+            format!("{}", full.display()),
+            "tests/parity/requests/../requests/calls.yaml".to_string(),
+            "${PARITY_TEST_SURELY_UNSET_DIR:-./tests/parity}/requests/calls.yaml".to_string(),
+        ];
+        for listed in &listings {
+            let before = format!("version: 1\nsources:\n  - requests: {}\n", scalar(listed));
+            std::fs::write(&path, &before).unwrap();
+            assert_eq!(
+                add_source(&path, "requests", "./tests/parity/requests/calls.yaml", "parity import"),
+                Edit::Present,
+                "{listed}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            // Another file is another source.
+            assert_eq!(
+                add_source(&path, "requests", "./tests/parity/requests/other.yaml", "parity import"),
+                Edit::Added,
+                "{listed}"
+            );
+        }
+        // A workflows directory named by its full path reads the files under it.
+        std::fs::write(
+            &path,
+            format!("version: 1\nsources:\n  - workflows: {}\n", dir.join("tests/parity").display()),
+        )
+        .unwrap();
+        assert_eq!(
+            add_source(&path, "workflows", "./tests/parity/session.workflows.yaml", "parity import"),
+            Edit::Present
+        );
+        assert!(within(
+            &dir.join("tests/parity/requests/calls.yaml"),
+            &dir.join("tests").join(".").join("parity")
+        ));
+        assert!(!within(&dir.join("tests/requests/calls.yaml"), &dir.join("tests/parity")));
+        assert_eq!(
+            listed_location(&dir, "${PARITY_TEST_SURELY_UNSET_DIR:-./tests/parity}/"),
+            located(&dir.join("tests/parity"))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("tests/parity"), dir.join("scenarios")).unwrap();
+            std::fs::write(&path, "version: 1\nsources:\n  - requests: ./scenarios/requests/calls.yaml\n").unwrap();
+            assert_eq!(
+                add_source(&path, "requests", "./tests/parity/requests/calls.yaml", "parity import"),
+                Edit::Present
+            );
+            assert!(within(&dir.join("scenarios/requests/new.yaml"), &dir.join("tests/parity")));
+        }
     }
 
     // F79: the address `init` asks is the one the configuration holds, as it resolves now.

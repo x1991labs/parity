@@ -817,19 +817,18 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             failed = true;
         }
     }
+    // Said when this run's report was not written: the one on disk is another run's.
+    let left = format!(
+        "not written: {} holds the report of the last run and was left as it is (--output FILE writes this one)",
+        output.display().to_string().trim_start_matches("./")
+    );
     if !style.quiet {
         style.line("");
         for line in &written {
             style.line(&format!("  {}", style.dim(line)));
         }
         if kept {
-            style.line(&format!(
-                "  {}",
-                style.dim(&format!(
-                    "report   not written: {} holds the report of the last run and was left as it is (--output FILE writes this one)",
-                    output.display().to_string().trim_start_matches("./")
-                ))
-            ));
+            style.line(&format!("  {}", style.dim(&format!("report   {left}"))));
         }
         // What is named here reads the report that was just written, wherever that is.
         let named = args.output.as_deref().map(|path| format!(" {}", typed(path))).unwrap_or_default();
@@ -843,6 +842,11 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             ));
         }
         style.line("");
+    } else if kept && !report.run.dry_run {
+        // Only the outcome was asked for, and a plan that was asked for is known to be one.
+        // A run that compared nothing is a run: that the report on disk is not its report is
+        // in no line of the outcome and in no file, so it is said here.
+        style.warn(&format!("report {left}"));
     }
     if args.ci && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
         ui::github_annotations(&report);
