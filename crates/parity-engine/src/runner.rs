@@ -2157,7 +2157,10 @@ fn secret_parameter(redactor: &Redactor, name: &str) -> bool {
 /// candidate knows that resource under another one. A value is looked at only where the
 /// request itself says which kind of resource it names:
 ///
-/// * a whole segment of the address, after the segment of that kind (`/boards/17`: a board);
+/// * a whole segment of the address, after the segment of that kind (`/boards/17`: a board).
+///   In a request that writes, a pair made by a key is used only under the address of the
+///   list it was made from: `DELETE /admin/users/17` is not sent to anything on the strength
+///   of a key declared for `/users`;
 /// * a query parameter, a header or a member of a JSON body named as the identifier of that
 ///   kind (`board_id`), or named for the kind and holding a value that can only be an
 ///   identifier (`board: brd_7c1f…`).
@@ -2197,11 +2200,17 @@ fn resolve_identifiers(
     // is named, when the candidate is to be sent its own. `named` says the place itself calls
     // the value an identifier (a parameter named `board_id`): a segment of an address may
     // also be a word of the route (`/users/me`).
-    let mut settle = |kind: Option<usize>, written: &str, named: bool| -> Option<String> {
+    // `under` is the address before the segment, for a segment of the address of a request
+    // that writes: there a pair made from a list applies at that list's own address only.
+    let mut settle = |kind: Option<usize>, written: &str, named: bool, under: Option<&str>| -> Option<String> {
         if written.is_empty() || written.contains("{{") {
             return None;
         }
-        match identity.resolve_in(kind, written, named) {
+        let resolution = match under {
+            Some(under) => identity.resolve_for_writing(kind, under, written),
+            None => identity.resolve_in(kind, written, named),
+        };
+        match resolution {
             Resolution::Counterpart(counterpart, label) => {
                 if !for_candidate {
                     return None;
@@ -2250,14 +2259,16 @@ fn resolve_identifiers(
         None => (request.path.as_str(), None),
     };
     let segments: Vec<&str> = address.split('/').collect();
+    let writes = !crate::scenario::is_safe_method(&request.method);
     let mut path: String = segments
         .iter()
         .enumerate()
         .map(|(at, segment)| {
             let place = at.checked_sub(1).and_then(|before| identity.segment_place(segments[before]));
+            let under = writes.then(|| segments[..at].join("/"));
             place
                 .zip(literal(&Value::String(segment.to_string())))
-                .and_then(|(kind, written)| settle(kind, &written, false))
+                .and_then(|(kind, written)| settle(kind, &written, false, under.as_deref()))
                 .unwrap_or_else(|| segment.to_string())
         })
         .collect::<Vec<_>>()
@@ -2275,7 +2286,7 @@ fn resolve_identifiers(
         }
         let written = literal(value)?;
         let kind = identity.parameter_place(name, &written)?;
-        settle(kind, &written, true).map(Value::String)
+        settle(kind, &written, true, None).map(Value::String)
     };
     settled.query = request
         .query

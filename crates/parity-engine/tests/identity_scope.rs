@@ -457,6 +457,63 @@ async fn a_request_about_another_resource_is_sent_as_written_whatever_users_are_
 }
 
 // F05
+/// A request that writes is sent to the candidate's own resource only at the address of the
+/// list its pair was made from. Under another address that merely ends in the same word,
+/// nothing says the same resources are held there, and a write is not sent to a resource
+/// chosen on a word: to neither environment, and it is not called a change.
+#[tokio::test]
+async fn a_write_is_resolved_only_at_the_address_of_the_list_its_pair_was_made_from() {
+    let api = || {
+        Api::new(|call| {
+            let ids = if call.side == Side::Baseline { [17, 18] } else { [23, 24] };
+            let users = json!([
+                {"id": ids[0], "email": "ada@example.test"},
+                {"id": ids[1], "email": "bob@example.test"},
+            ]);
+            // Other things, at an address that ends in the same word, numbered alike in both.
+            let accounts = json!([{"id": 17, "login": "root"}, {"id": 18, "login": "ops"}]);
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match (call.method.as_str(), segments.as_slice()) {
+                ("GET", ["users"]) => ok(users),
+                ("GET", ["admin", "users"]) => ok(accounts),
+                ("PUT", ["users", _]) | ("DELETE", ["admin", "users", _]) => ok(json!({"ok": true})),
+                ("POST", ["users", _, "notes"]) => Answer::Json(201, json!({"saved": true})),
+                _ => missing(),
+            }
+        })
+    };
+    let written = "requests:\n  - { name: rename a user, method: PUT, path: /users/17, body: { name: Ada } }\n  - { name: note on a user, method: POST, path: /users/17/notes, body: { text: hello } }\n  - { name: remove an account, method: DELETE, path: /admin/users/17 }\n";
+    for (way, config) in ways_to_pair_users() {
+        let api = api();
+        let run = compare(&api, &config, &requests(written)).await;
+        let candidate = api.received(Side::Candidate);
+        // At the list's own address, and under one of its items, the candidate's own user.
+        assert!(candidate.contains(&"PUT /users/23".to_string()), "{way}: {candidate:?}");
+        assert!(candidate.contains(&"POST /users/23/notes".to_string()), "{way}: {candidate:?}");
+        assert_eq!(run.outcome("rename a user"), "unchanged", "{way}\n{}", run.summary());
+        let removals = |side: Side| -> Vec<String> { api.received(side).into_iter().filter(|sent| sent.starts_with("DELETE")).collect() };
+        if way == "stated pair" {
+            // A pair stated outright for `users` is that resource wherever it is addressed.
+            assert_eq!(removals(Side::Candidate), ["DELETE /admin/users/23"], "{way}");
+            continue;
+        }
+        assert!(removals(Side::Baseline).is_empty(), "{way}: {:?}", removals(Side::Baseline));
+        assert!(removals(Side::Candidate).is_empty(), "{way}: {:?}", removals(Side::Candidate));
+        assert_eq!(
+            run.outcome("remove an account"),
+            "inconclusive:identity_unresolved",
+            "{way}\n{}",
+            run.summary()
+        );
+        let reason = run.scenario("remove an account")["reason"].as_str().unwrap().to_string();
+        assert!(
+            reason.contains("`/admin/users`") && reason.contains("`/users`") && reason.contains("writes"),
+            "{way}: {reason}"
+        );
+    }
+}
+
+// F05
 #[tokio::test]
 async fn a_fault_in_another_resource_is_reported_before_and_after_users_are_paired() {
     let scenarios = reads(&["/users", "/boards/17"]);
@@ -2302,9 +2359,10 @@ fn directory(own: bool, trouble: Option<(Trouble, &'static [Side], usize)>, faul
         match (call.method.as_str(), call.path.as_str()) {
             ("GET", "/users") => ok(users),
             ("GET", "/users/me") => ok(json!({"id": ids[0], "name": "Ada", "team": if wrong { "guests" } else { "core" }})),
-            ("GET", "/users/search") => ok(json!({"results": users, "total": if wrong { 99 } else { 2 }})),
+            ("GET", "/users/search") => ok(json!({"results": ["Ada", "Bob"], "total": if wrong { 99 } else { 2 }})),
             ("GET", "/users/count") => ok(json!({"count": if wrong { 3 } else { 2 }})),
             ("POST", "/users/login") => ok(json!({"signed_in": !wrong})),
+            ("DELETE", "/users/usr_2") => ok(json!({"removed": true})),
             ("GET", "/health") => ok(json!({"ok": true})),
             ("GET", path) => users
                 .as_array()
@@ -2317,7 +2375,7 @@ fn directory(own: bool, trouble: Option<(Trouble, &'static [Side], usize)>, faul
     })
 }
 
-const DIRECTORY: &str = "requests:\n  - { name: list, path: /users }\n  - { name: me, path: /users/me }\n  - { name: search, path: /users/search, query: { q: A } }\n  - { name: count, path: /users/count }\n  - { name: one user, path: /users/usr_1 }\n  - { name: sign in, method: POST, path: /users/login, body: { name: Ada } }\n  - { name: health, path: /health }\n";
+const DIRECTORY: &str = "requests:\n  - { name: list, path: /users }\n  - { name: me, path: /users/me }\n  - { name: search, path: /users/search, query: { q: A } }\n  - { name: count, path: /users/count }\n  - { name: one user, path: /users/usr_1 }\n  - { name: user by number, path: /users/17 }\n  - { name: remove a user, method: DELETE, path: /users/usr_2 }\n  - { name: sign in, method: POST, path: /users/login, body: { name: Ada } }\n  - { name: health, path: /health }\n";
 
 // F38
 /// What depends on a list that could not be read is a request that names one of its resources
@@ -2342,24 +2400,42 @@ async fn a_list_that_could_not_be_read_withholds_only_the_requests_that_name_one
             assert_eq!(run.outcome("health"), "unchanged", "{label}");
             assert_eq!(run.outcome("list"), "unchanged", "{label}: read by its own scenario");
             assert_eq!(run.report.policy.exit_code, faulted.report.policy.exit_code, "{label}");
-            // The one request that names a user by an identifier is not sent.
+            // So is the user that both environments were seen to serve under that very
+            // identifier: `usr_1` is the same string in both, as it would be in their lists.
+            assert_eq!(run.outcome("one user"), "unchanged", "{label}\n{}", run.summary());
+            // What names a user by an identifier about which nothing is known is not sent.
+            // A number can only be an identifier, and no list says whose.
             assert_eq!(
-                run.outcome("one user"),
+                run.outcome("user by number"),
                 "inconclusive:identity_unresolved",
                 "{label}\n{}",
                 run.summary()
             );
-            let reason = run.scenario("one user")["reason"].as_str().unwrap().to_string();
-            assert!(
-                reason.contains("`usr_1`") && reason.contains("could not be read"),
-                "{label}: {reason}"
-            );
+            let reason = run.scenario("user by number")["reason"].as_str().unwrap().to_string();
+            assert!(reason.contains("`17`") && reason.contains("could not be read"), "{label}: {reason}");
             for side in [Side::Baseline, Side::Candidate] {
                 assert_eq!(
-                    api.received(side).iter().filter(|sent| *sent == "GET /users/usr_1").count(),
+                    api.received(side).iter().filter(|sent| *sent == "GET /users/17").count(),
                     1,
                     "{label}: only the read made beforehand, as written, to see what exists"
                 );
+            }
+            // And an identifier that the environment which did answer lists, where the other
+            // was not heard: nothing says the other has that user under it.
+            if sides.len() == 1 {
+                assert_eq!(
+                    run.outcome("remove a user"),
+                    "inconclusive:identity_unresolved",
+                    "{label}\n{}",
+                    run.summary()
+                );
+                for side in [Side::Baseline, Side::Candidate] {
+                    assert!(
+                        !api.received(side).contains(&"DELETE /users/usr_2".to_string()),
+                        "{label}: {:?}",
+                        api.received(side)
+                    );
+                }
             }
             assert!(run.problems().iter().any(|p| p.contains("/users")), "{label}: {:?}", run.problems());
         }
@@ -2387,6 +2463,16 @@ async fn a_list_that_could_not_be_read_withholds_only_the_requests_that_name_one
     let api = directory(false, Some((Trouble::Status(503), &[Side::Candidate], 2)), false);
     let run = compare(&api, &config("identity: { environments: shared }\n", false), &scenarios).await;
     assert_eq!(run.outcome("one user"), "unchanged", "{}", run.summary());
+    assert!(
+        api.received(Side::Candidate).contains(&"DELETE /users/usr_2".to_string()),
+        "{:?}",
+        api.received(Side::Candidate)
+    );
+    assert_eq!(
+        api.received(Side::Candidate).iter().filter(|sent| *sent == "GET /users/17").count(),
+        2,
+        "the read made beforehand and the scenario's own"
+    );
 }
 
 // F38

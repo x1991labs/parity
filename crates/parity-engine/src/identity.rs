@@ -687,6 +687,8 @@ pub struct IdentityMap {
     /// Pairs made by a key that are contradicted by how the candidate refers to the resource
     /// elsewhere, and by nothing that says which of the two places is wrong.
     disputed: HashSet<usize>,
+    /// The addresses of the lists declared for each kind of resource.
+    keyed_at: HashMap<usize, HashSet<String>>,
     /// `identity.environments: shared` was written by a person.
     stated_shared: bool,
     /// Nothing could be read that says whether the environments share identifiers.
@@ -1455,6 +1457,37 @@ impl IdentityMap {
         resolution
     }
 
+    /// The same, for a segment of the address of a request that writes, `under` being the
+    /// address before the segment (`/admin/users` for `DELETE /admin/users/17`).
+    ///
+    /// A pair made by a key belongs to the list it was made from. That another address ends in
+    /// the same word does not establish that it holds the same resources, and a request that
+    /// changes something is not sent to a resource chosen on a word: there, a number or a short
+    /// value that would be replaced is not resolved, and the request is not sent. A value that
+    /// names its resource by itself (a UUID) is the same resource at any address, and a pair
+    /// stated outright belongs to the resource it was stated for, wherever that is addressed.
+    pub fn resolve_for_writing(&self, kind: Option<usize>, under: &str, written: &str) -> Resolution {
+        let (resolution, index) = self.lookup(kind, written, false);
+        if let (Resolution::Counterpart(..), Some(index)) = (&resolution, index) {
+            let under = under.trim_end_matches('/');
+            let here = |address: &str| address.trim_end_matches('/') == under;
+            if let Some(origin) = self.origin[index].as_deref().filter(|_| !collision_proof(written)) {
+                let declared_here = kind
+                    .and_then(|kind| self.keyed_at.get(&kind))
+                    .is_some_and(|addresses| addresses.iter().any(|address| here(address)));
+                if !here(origin) && !declared_here {
+                    return Resolution::Unresolved(format!(
+                        "which is paired for the list at `{origin}`, in a request that writes under `{under}`. Nothing establishes that `{under}` holds the same resources, and a request that changes something is not sent to a resource chosen because two addresses end in the same word (declare the list at `{under}` under `identity.resources` to say what it holds),"
+                    ));
+                }
+            }
+        }
+        if let Some(counter) = index.and_then(|i| self.uses.get(i)) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        resolution
+    }
+
     /// Whether a value in such a place *contains* an identifier that would have to be resolved
     /// (`/boards/7c1f….json`). Nothing is replaced inside a longer value, so the request
     /// cannot be sent to the candidate as its equivalent.
@@ -2150,6 +2183,11 @@ impl<'a> Builder<'a> {
         // Where the list is nested in the answer, the request is not thereby one that lists it.
         if rule.items.as_deref().map(keys_of).map_or(true, |keys| keys.len() <= 1) {
             self.map.collections.insert(pathname(&source).to_string());
+            self.map
+                .keyed_at
+                .entry(kind)
+                .or_default()
+                .insert(pathname(&source).trim_end_matches('/').to_string());
         }
         self.collections.push(Collection {
             source: source.clone(),
@@ -2258,13 +2296,18 @@ impl<'a> Builder<'a> {
         for collection in collections.iter().filter(|c| c.list && c.key.is_none() && c.top()) {
             self.map.collections.insert(pathname(&collection.source).to_string());
         }
+        // An address whose read failed is still one that lists resources, as far as an answer
+        // under it goes: `/users/me` and `/users/usr_1` are users, whatever `/users` said.
+        let mut failed: Vec<String> = self.map.failed.keys().cloned().collect();
+        failed.sort();
+        for address in &failed {
+            self.map.collections.insert(address.trim_end_matches('/').to_string());
+        }
         for collection in collections.iter_mut().filter(|c| c.key.is_none()) {
             collection.kind = self.kind_of(collection);
         }
         // A list that could not be read: nothing is known about the identifiers of its kind,
         // unless another read showed the same list.
-        let mut failed: Vec<String> = self.map.failed.keys().cloned().collect();
-        failed.sort();
         for address in failed {
             let Some(last) = segments(&address)
                 .last()
@@ -2275,13 +2318,18 @@ impl<'a> Builder<'a> {
             };
             let name = noun(last);
             let kind = self.map.kinds.register(&name, std::slice::from_ref(&name));
-            if collections.iter().any(|c| c.kind == kind && c.list) {
+            let list = address.trim_end_matches('/');
+            // (Another read of that address, not another address that answers with resources
+            // of the same kind: a search that found two users is not the list of users.)
+            let read_otherwise = collections
+                .iter()
+                .any(|c| c.kind == kind && c.list && c.top() && pathname(&c.source).trim_end_matches('/') == list);
+            if read_otherwise {
                 continue;
             }
             // What is known to be an identifier of one of its resources all the same: what
             // the environment that did answer lists, and what an address under the list was
             // answered with as the identifier of the resource served there.
-            let list = address.trim_end_matches('/');
             let mut identifiers: HashSet<String> = HashSet::new();
             for (source, answer, rule) in &self.partial {
                 if pathname(source).trim_end_matches('/') == list {
@@ -2294,9 +2342,6 @@ impl<'a> Builder<'a> {
                     .filter(|(under, _)| under == list)
                     .map(|(_, segment)| segment.clone()),
             );
-            // The address is still one that lists resources, as far as an answer under it
-            // goes: `/users/me` is one of them, whatever it is called.
-            self.map.collections.insert(list.to_string());
             self.map.unread.insert(kind, Unread { address, identifiers });
         }
 
@@ -4532,5 +4577,59 @@ mod tests {
         let map = unread(Some(&listed), true);
         assert_eq!(resolved(&map, "usr_1"), Resolution::AsWritten);
         assert_eq!(resolved(&map, "17"), Resolution::AsWritten);
+    }
+
+    // F05
+    /// In the address of a request that writes, a pair made by a key holds at the address of
+    /// its own list. A UUID is its resource at any address; so is a pair stated outright.
+    #[test]
+    fn a_pair_made_by_a_key_is_resolved_for_writing_at_its_own_list_only() {
+        let config = keyed(&[("users", "GET /api/users", &["email"])]);
+        let users = |ids: [Value; 2]| json!([{"id": ids[0], "email": "ada@example.test"}, {"id": ids[1], "email": "bob@example.test"}]);
+        let map = built(
+            &config,
+            &[("GET /api/users", users([json!(17), json!(18)]), users([json!(23), json!(24)]))],
+        );
+        let user = map.segment_place("users").unwrap();
+        assert!(matches!(
+            map.resolve_for_writing(user, "/api/users", "17"),
+            Resolution::Counterpart(..)
+        ));
+        assert!(matches!(
+            map.resolve_for_writing(user, "/api/users/", "17"),
+            Resolution::Counterpart(..)
+        ));
+        for elsewhere in ["/admin/users", "/users", "/api/v2/users", "/api/orgs/3/users"] {
+            assert!(
+                matches!(map.resolve_for_writing(user, elsewhere, "17"), Resolution::Unresolved(_)),
+                "{elsewhere}"
+            );
+        }
+        // A number that is no user's is written as it is, wherever.
+        assert_eq!(map.resolve_for_writing(user, "/admin/users", "99"), Resolution::AsWritten);
+        // Reads are not held to this: they change nothing.
+        assert!(matches!(map.resolve_in(user, "17", false), Resolution::Counterpart(..)));
+
+        let map = built(
+            &config,
+            &[("GET /api/users", users([json!(A1), json!(A2)]), users([json!(B1), json!(B2)]))],
+        );
+        assert!(matches!(
+            map.resolve_for_writing(map.segment_place("users").unwrap(), "/admin/users", A1),
+            Resolution::Counterpart(..)
+        ));
+
+        let mut stated = Identity::default();
+        stated.map.push(ExplicitMapping {
+            name: None,
+            resource: Some("users".into()),
+            baseline: json!(17),
+            candidate: json!(23),
+        });
+        let map = built(&stated, &[]);
+        assert!(matches!(
+            map.resolve_for_writing(map.segment_place("users").unwrap(), "/admin/users", "17"),
+            Resolution::Counterpart(..)
+        ));
     }
 }
