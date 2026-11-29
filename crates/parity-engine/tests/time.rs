@@ -2370,3 +2370,50 @@ async fn f02_what_the_one_answer_to_a_write_cannot_tell() {
         assert!(allowed.contains(&seen[0].as_str()), "tick apart {tick_apart}: {seen:?}");
     }
 }
+
+// ───────────────────────────── F02: a time whose values are withheld ─────────────────────────────
+
+/// F02 — a time under a member whose values are withheld from the report (a secret by its
+/// name, or a path the configuration says to redact) is judged as any other: recorded just
+/// before the run and the same on both sides, asked again and found held, it is a match; the
+/// time of the request in the answer to a write is unsettled on either side of a tick. What is
+/// said of it holds no value, and does not say that two equal values differ. The values were
+/// withheld already; what failed was the asking again, which looked for the difference by the
+/// words of a message that withholding had replaced.
+#[tokio::test]
+async fn f02_a_time_whose_values_are_withheld_is_settled_like_any_other() {
+    let withheld = "redaction:\n  fields: [updated_at]\n";
+    // A read: recorded within the second before the run, the same on both sides.
+    let recorded = OffsetDateTime::now_utc();
+    let api = Api::new(DateHeader::Sent, move |_| {
+        (
+            200,
+            json!({"id": 1, "updated_at": Form::Rfc3339Seconds.write(recorded), "name": "thing"}),
+        )
+    });
+    let report = compare(&config(withheld), &read("/thing"), &api).await;
+    assert_eq!(verdicts(&report), ["unchanged"]);
+    assert!(report.suggestions.is_empty(), "{:?}", proposals(&report));
+    // A write: the time of the request.
+    let mut seen = Vec::new();
+    for tick_apart in [false, true] {
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            (201, json!({"id": 7, "updated_at": Form::Rfc3339Seconds.stamp(asked, tick_apart)}))
+        });
+        let report = compare(&config(withheld), &scenarios_for(Shape::Write), &api).await;
+        let difference = &report.scenarios[0].steps[0].differences[0];
+        assert!(difference.redacted, "{difference:?}");
+        assert!(!difference.message.contains("differs"), "{}", difference.message);
+        assert!(difference.message.contains("values withheld"), "{}", difference.message);
+        let shown = serde_json::to_string(&report).unwrap();
+        let year = OffsetDateTime::now_utc().year().to_string();
+        assert!(
+            !shown.contains(&format!("\"updated_at\":\"{year}")) && !difference.message.contains(&year),
+            "{}",
+            difference.message
+        );
+        seen.push((verdicts(&report), proposals(&report), difference.message.clone()));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0].0, ["inconclusive:rule_needed"]);
+}

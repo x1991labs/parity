@@ -1997,6 +1997,12 @@ pub const WITHIN_RUN: &str = "that lies within this run on the clock of the serv
 const IN_RUN_OR_JUST_BEFORE: &str =
     "A time taken from that clock while answering looks like this, and so does one recorded in the few seconds before the run began.";
 
+/// What is said of an [`InRunReading`] whose values are withheld from the report. Whether the
+/// two are equal is not said either.
+pub fn withheld_reading(path: &str) -> String {
+    format!("`{path}` holds, on each side, a time {WITHIN_RUN} (values withheld). {IN_RUN_OR_JUST_BEFORE}")
+}
+
 /// What an [`InRunReading`] is said to be once both environments were seen to repeat it.
 pub const SEEN_STORED: &str = " Asked again more than a second later, each environment gave the same value again: it is a value they hold, not the time of the request.";
 

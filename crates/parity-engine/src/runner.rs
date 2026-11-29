@@ -2959,6 +2959,14 @@ async fn execute_step<T: Transport>(
             bound_difference(difference, ctx.config.report.max_body_bytes);
             difference.id = fingerprint(&scenario.id, &step.id, difference);
         }
+        // A time that lies within the run and whose values are withheld: what is said of it
+        // is still what it is, without the values, and not that the two differ (they may be
+        // the same).
+        for difference in differences.iter_mut().filter(|d| d.redacted && d.location == Location::Body) {
+            if readings.iter().any(|reading| reading.path == difference.path) {
+                difference.message = diff::withheld_reading(&difference.path);
+            }
+        }
         if !differences.is_empty() {
             result.outcome = Outcome::Changed;
         }
