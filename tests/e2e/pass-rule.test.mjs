@@ -64,6 +64,9 @@ function live(side) {
         return side === 'baseline' ? json(200, { kind }) : [503, { 'content-type': 'text/plain' }, 'upstream unavailable'];
       case 'r':
         return [302, { location: '/login' }, ''];
+      // An answer without content, where nothing says there is none.
+      case 'empty':
+        return [200, {}, ''];
       // A request built to be refused: the parameter is not a number.
       case 'items':
         return /^\d+$/.test(url.searchParams.get('limit') ?? '1') ? json(200, [{ id: 1 }]) : json(400, { error: 'limit must be a number' });
@@ -76,6 +79,15 @@ function live(side) {
 const dead = (status, headers, body) => () => () => [status, headers, body];
 const NOT_FOUND = dead(404, { 'content-type': 'application/json' }, '{"error":"not found"}');
 const BROKEN = dead(500, { 'content-type': 'text/plain' }, 'Internal Server Error');
+const REDIRECTS = dead(302, { location: '/login' }, '');
+/**
+ * Two copies of an API behind one pair of instances that take turns: every "not found" names the
+ * instance that answered. Which request meets which instance depends on the order they arrive in.
+ */
+const TURNS = (() => {
+  let turn = 0;
+  return () => () => json(404, { error: 'not found', node: `api-${(turn++ % 2) + 1}` });
+})();
 
 const servers = [];
 function serve(answer) {
@@ -100,7 +112,7 @@ const pairs = new Map();
 /** The two addresses of a pair of environments, started once. */
 function pair(name) {
   if (!pairs.has(name)) {
-    const of = { live, 'not found': NOT_FOUND, broken: BROKEN }[name];
+    const of = { live, 'not found': NOT_FOUND, broken: BROKEN, redirects: REDIRECTS, turns: TURNS }[name];
     pairs.set(name, Promise.all([serve(of('baseline')), serve(of('candidate'))]));
   }
   return pairs.get(name);
@@ -128,8 +140,13 @@ const REQUESTS = {
   redirect: '{ name: redirect, path: /r/1 }',
   'status only': '{ name: status only, method: HEAD, path: /quiet/1 }',
   'status named, body ignored': '{ name: status named, path: /quiet/2, expect: { status: 200 }, compare: { body: ignore } }',
+  // A success only because the step names the status: a redirect, an answer without content.
+  'named redirect': '{ name: named redirect, path: /r/8, expect: { status: 302 } }',
+  'named redirect 2': '{ name: another named redirect, path: /r/9, expect: { status: [301, 302] } }',
+  'named empty': '{ name: named empty answer, path: /empty/1, expect: { status: 200 } }',
   // More of the same kinds, at other addresses.
   D2: '{ name: another declared error, path: /d/2, expect: { status: [404, 410] } }',
+  D3: '{ name: a third declared error, path: /d/4, expect: { status: 404 } }',
   U2: '{ name: another undeclared error, path: /u/2 }',
   'declared 500': '{ name: declared server error, path: /d/3, expect: { status: 500 } }',
 };
@@ -139,11 +156,14 @@ const DESCRIPTION = JSON.stringify({
   paths: { '/items': { get: { parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } }], responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', items: { type: 'object' } } } } } } } } },
 });
 const UNCOMPARED = 'name: warm the cache\nsteps:\n  - request: GET /s/1\n    compare: false\n  - request: GET /s/2\n    compare: false\n';
+// One scenario, two compared steps: a web page from both where an API answer is expected, and a
+// request that fails alike in both.
+const PAGE_THEN_FAILURE = 'name: a page and a failure\nsteps:\n  - request: GET /n/1\n  - request: GET /u/1\n';
 
 const POLICIES = ['unexpected_changes', 'environment_errors', 'inconclusive', 'unexpected_errors'];
 
 /** Writes the project of one cell and returns its directory. */
-async function project({ kinds, policy = {}, environments = 'live', same = false, none = false }) {
+async function project({ kinds, policy = {}, environments = 'live', same = false, none = false, extra = '' }) {
   const [baseline, candidate] = await pair(environments);
   const dir = mkdtempSync(path.join(tmpdir(), 'parity-pass-rule-'));
   const sources = [];
@@ -161,15 +181,17 @@ async function project({ kinds, policy = {}, environments = 'live', same = false
     sources.push('  - openapi: ./openapi.json');
     generation = 'generation:\n  variations: [invalid_type]\n';
   }
-  if (kinds.includes('nothing compared')) {
+  const flows = { 'nothing compared': ['warm.yaml', UNCOMPARED], 'page then failure': ['open.yaml', PAGE_THEN_FAILURE] };
+  const written = Object.keys(flows).filter((kind) => kinds.includes(kind));
+  if (written.length) {
     mkdirSync(path.join(dir, 'flows'));
-    writeFileSync(path.join(dir, 'flows/warm.yaml'), UNCOMPARED);
+    for (const kind of written) writeFileSync(path.join(dir, 'flows', flows[kind][0]), flows[kind][1]);
     sources.push('  - workflows: ./flows');
   }
   const settings = POLICIES.filter((name) => policy[name]).map((name) => `  ${name}: ${policy[name]}`);
   writeFileSync(
     path.join(dir, 'parity.yaml'),
-    `version: 1\nenvironments:\n  baseline: { url: "${baseline}" }\n  candidate: { url: "${same ? baseline : candidate}" }\nsources:\n${sources.join('\n')}\n${generation}${settings.length ? `policy:\n${settings.join('\n')}\n` : ''}`,
+    `version: 1\nenvironments:\n  baseline: { url: "${baseline}" }\n  candidate: { url: "${same ? baseline : candidate}" }\nsources:\n${sources.join('\n')}\n${generation}${extra}${settings.length ? `policy:\n${settings.join('\n')}\n` : ''}`,
   );
   return dir;
 }
@@ -322,13 +344,28 @@ const CASES = [
   { kinds: ['provoked', 'D'], exit: 0, main: 0, why: 'a status its author named is what a run without a success can pass on' },
   { kinds: ['provoked', 'U'], exit: 4, main: 4, why: 'the guard, as it was' },
   { kinds: ['provoked', 'S'], exit: 0, main: 0, why: 'beside a success' },
-  // ── two environments that answer every request with one and the same error ──
-  { kinds: ['D'], environments: 'not found', exit: 0, main: 0, why: 'one request is not "every request alike"' },
-  { kinds: ['D', 'D2'], environments: 'not found', exit: 4, main: 0, finding: 'F61', why: 'declared errors do not rescue a run in which both environments answer everything alike' },
+  // ── a status that is named, where the name is all that makes the answer a success ──
+  { kinds: ['named redirect'], exit: 0, main: 0, why: 'a redirect its author named, and nothing else: what was declared is what both did' },
+  { kinds: ['named redirect', 'D'], exit: 0, main: 0, why: 'two statuses their steps name' },
+  { kinds: ['named redirect', 'U'], exit: 4, main: 0, finding: 'F14', why: 'a redirect is not a success for being below 400: named, it is what its author declared, and no success beside a request that failed alike' },
+  { kinds: ['named redirect', 'redirect'], exit: 4, main: 0, finding: 'F14', why: 'the same beside a redirect that nothing names' },
+  { kinds: ['named redirect', 'S', 'U'], exit: 0, main: 0, why: 'beside a substantive success the failure is warned about, as it was' },
+  { kinds: ['named empty'], exit: 0, main: 0, why: 'an answer without content under a status its author named' },
+  { kinds: ['named empty', 'U'], exit: 4, main: 0, finding: 'F59', why: 'a status with nothing behind it is no success, named or not: the request that failed alike has none beside it' },
+  { kinds: ['named empty', 'status only'], exit: 0, main: 0, why: 'a status alone neither counts nor speaks against a run' },
+  // ── one scenario, a page in one step and a failure in another ──
+  { kinds: ['page then failure'], exit: 4, main: 4, why: 'a request that failed alike in both, and nothing else' },
+  { kinds: ['page then failure', 'D'], exit: 4, main: 4, why: 'a scenario in which a request failed alike is counted as that, whatever another of its steps was answered with: a declared error beside it is no pass' },
+  { kinds: ['page then failure', 'S'], exit: 0, main: 0, why: 'beside a success it is warned about, as it was' },
+  // ── two environments that answer every request alike ──
+  { kinds: ['D'], environments: 'not found', exit: 0, main: 0, why: 'an error its step expects, and nothing else' },
+  { kinds: ['D', 'D2'], environments: 'not found', exit: 0, main: 0, why: 'errors their steps expect and nothing else pass as they did, whatever the error documents hold: by these answers two servers that serve nothing cannot be told from two working copies' },
   { kinds: ['D', 'U'], environments: 'not found', exit: 4, main: 4, why: 'the run this rule was repaired for: one expected error among requests that failed alike' },
   { kinds: ['D', 'D2', 'U', 'U2'], environments: 'not found', exit: 4, main: 4, why: 'the same, more of it' },
   { kinds: ['declared 500', 'U', 'U2'], environments: 'broken', exit: 4, main: 4, why: 'the same with a server error' },
   { kinds: ['U', 'U2'], environments: 'not found', exit: 4, main: 4, why: 'nothing but undeclared errors' },
+  { kinds: ['U', 'U2', 'named redirect'], environments: 'redirects', exit: 4, main: 0, finding: 'F14', why: 'two environments that redirect everything, and one request that names the redirect' },
+  { kinds: ['named redirect', 'named redirect 2'], environments: 'redirects', exit: 0, main: 0, why: 'every request names the redirect: declared, and nothing else, as it was' },
   // ── one environment under both names ──
   { kinds: ['S'], same: true, exit: 4, main: 0, finding: 'F89', why: 'every answer was compared with another from the same place' },
   // ── the policies ──
@@ -346,12 +383,45 @@ const CASES = [
   { kinds: ['U'], policy: { inconclusive: 'ignore', unexpected_errors: 'ignore' }, exit: 4, main: 0, finding: 'F87', why: 'the same' },
   { kinds: ['I'], policy: { inconclusive: 'ignore' }, exit: 4, main: 0, finding: 'F87', why: 'nothing was compared' },
   { kinds: [], none: true, policy: { inconclusive: 'ignore' }, exit: 4, main: 0, finding: 'F87', why: 'no scenario at all' },
-  { kinds: ['D', 'D2'], environments: 'not found', policy: { inconclusive: 'ignore', unexpected_errors: 'ignore' }, exit: 4, main: 0, finding: 'F61', why: 'alike, under any policy' },
+  { kinds: ['D', 'D2'], environments: 'not found', policy: { inconclusive: 'ignore', unexpected_errors: 'ignore' }, exit: 0, main: 0, why: 'errors their steps expect, under other policies: as it was' },
+  { kinds: ['named redirect', 'U'], policy: { unexpected_errors: 'ignore', inconclusive: 'ignore' }, exit: 4, main: 0, finding: 'F14', why: 'no policy makes a named redirect beside an equal error a pass' },
 ];
 
-test('the pass rule: what compares nothing of an operation, two environments that answer alike, and the policies', async () => {
+test('the pass rule: what compares nothing of an operation, statuses that are named, two environments that answer alike, and the policies', async () => {
   const got = await each(CASES, exits);
   CASES.forEach((cell, index) => check(cell, got[index], cell));
+});
+
+// The rule reads what became of the scenarios and nothing else, so two runs of one project against
+// the same two servers end the same. Here the error document names which of two instances
+// answered, a member the project tells the comparison to ignore: every scenario matches on the
+// error its step names in every run, and the exit code must not follow which request happened to
+// meet which instance.
+test('the pass rule does not move between identical runs: errors their steps expect, with a document that differs from one request to the next', async () => {
+  const RUNS = 12;
+  const cell = { kinds: ['D', 'D2', 'D3'], environments: 'turns', extra: 'comparison:\n  ignore: [$.node]\n' };
+  const dir = await project(cell);
+  try {
+    for (const bin of [BIN, REFERENCE].filter(Boolean)) {
+      const seen = new Map();
+      for (let i = 0; i < RUNS; i++) {
+        // The runs start at different points of the instances' turns.
+        if (i % 2) await fetch(`${(await pair('turns'))[0]}/out-of-turn`).then((r) => r.arrayBuffer());
+        const got = await run(bin, cell, dir);
+        const report = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+        assert.deepEqual(
+          report.scenarios.map((scenario) => `${scenario.outcome}:${scenario.matched}`),
+          Array(3).fill('unchanged:expected_error'),
+          got.output,
+        );
+        const first = got.output.split('\n').find((line) => /^\s*[✓✗] /.test(line))?.trim();
+        seen.set(`${got.code} ${first}`, (seen.get(`${got.code} ${first}`) ?? 0) + 1);
+      }
+      assert.deepEqual([...seen.keys()], ['0 ✓ No behavioural changes across 3 scenarios'], `${path.basename(bin)}: ${RUNS} identical runs ended as ${JSON.stringify([...seen])}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Every cell under every setting of each policy, one policy at a time. The rule for this build is
