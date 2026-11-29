@@ -2,7 +2,13 @@
 // Checks the acceptance targets WITHOUT Parity: nothing here runs the engine, so running this
 // does not expose an application to it.
 //
-//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--only mailpit,planka] [--keep] [--json out.json]
+//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--json out.json]
+//
+// `--round 1` (the default) checks scripts/eval/targets-acceptance-1.mjs; `--round 2` checks all
+// ten targets of scripts/eval/targets-acceptance-2.mjs, the six selected and the four reserves.
+// `--pull-missing` pulls an image that is not on this machine before its target starts and
+// removes it again afterwards (the Docker VM here cannot hold all ten), after checking that
+// at least `--min-free-gb` (default 1.5) is free; images that were already here are left alone.
 //
 // For each target: `start()` (two copies, seeded), `credentials()`, `reference()`, `truth()`,
 // and then, with plain `fetch`:
@@ -13,7 +19,10 @@
 //   - a credential spoiled for one environment only is refused there and accepted on the other;
 //   - every public route answers without credentials;
 //   - every hand-written curl command (targets without a description) is answered with 200 by
-//     the baseline;
+//     the baseline, sent as written (its `-H` headers and `-u` account);
+//   - round 2: what the target says about itself (`traits`) is what was found: a description
+//     where one is claimed, pairs with different identifiers where pairs are claimed; and the
+//     six selected targets keep every selection rule;
 //   - `secrets` lists every credential handed to Parity;
 //   - with `--dry-onboard`: `onboard()` is called on a stand-in `parity.yaml` written here
 //     (the anchors the existing targets rely on, NOT a file Parity wrote) as if `init` had
@@ -25,10 +34,15 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker } from './harness.mjs';
-import { NAMES, NETWORK, TARGETS } from './targets-acceptance-1.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+const ROUND = Number(option('--round', '1'));
+if (![1, 2].includes(ROUND)) throw new Error(`--round ${ROUND}: there are rounds 1 and 2`);
+const set = await import(`./targets-acceptance-${ROUND}.mjs`);
+const { NAMES, NETWORK, TARGETS } = set;
+const PULL_MISSING = args.includes('--pull-missing');
+const MIN_FREE_GB = Number(option('--min-free-gb', '1.5'));
 const ONLY = option('--only', '').split(',').filter(Boolean);
 const KEEP = args.includes('--keep');
 const DRY_ONBOARD = args.includes('--dry-onboard');
@@ -36,8 +50,36 @@ const DRY_ONBOARD = args.includes('--dry-onboard');
 function cleanup() {
   if (KEEP) return;
   try { docker('rm', '-f', ...NAMES); } catch {}
+  set.removeAll?.();
   try { docker('network', 'rm', NETWORK); } catch {}
 }
+
+/** Free space in the Docker VM, in GB: what a pull would have to fit into. */
+const freeGb = () => Number(docker('run', '--rm', 'alpine', 'df', '-k', '/').trim().split('\n').at(-1).split(/\s+/)[3]) / 1024 / 1024;
+/** Pulls the target's image when it is not here. Returns the reference if it did. */
+function pullIfMissing(target) {
+  const image = set.IMAGES?.[target.image];
+  if (!PULL_MISSING || !image) return null;
+  try { docker('image', 'inspect', image); return null; } catch {}
+  const free = freeGb();
+  if (free < MIN_FREE_GB) throw new Error(`${free.toFixed(1)} GB free in the Docker VM, under ${MIN_FREE_GB}: not pulling ${image}`);
+  docker('pull', '-q', image);
+  return image;
+}
+
+/** A hand-written curl command as a request: its address, its `-H` headers, its `-u` account. */
+function asRequest(line, base, credential) {
+  const filled = line.replaceAll('$BASE', base).replaceAll('$TOKEN', credential);
+  const headers = {};
+  for (const [, name, value] of filled.matchAll(/-H "([^":]+):\s*([^"]*)"/g)) headers[name.toLowerCase()] = value;
+  const account = /-u "([^"]+)"/.exec(filled)?.[1];
+  if (account) headers.authorization = `Basic ${Buffer.from(account).toString('base64')}`;
+  const url = /"(https?:\/\/[^"]+)"/.exec(filled)?.[1];
+  if (!url) throw new Error(`no address in: ${line}`);
+  return { url, headers };
+}
+/** How a probe's address is printed when it depends on identifiers: `{name}` for each. */
+const placeholders = new Proxy({}, { get: (_, name) => `{${String(name)}}` });
 process.on('exit', cleanup);
 process.on('SIGINT', () => process.exit(130));
 
@@ -70,7 +112,10 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
   };
   console.log(`\n${target.name}: ${target.what}`);
   const began = Date.now();
+  let pulled = null;
   try {
+    pulled = pullIfMissing(target);
+    if (pulled) console.log(`  note pulled ${pulled}; it is removed again after this target`);
     const bases = await target.start();
     const [a, b] = bases;
     check(bases.length === 2 && a !== b, `start(): two copies, ${a} and ${b}, in ${((Date.now() - began) / 1000).toFixed(0)} s`);
@@ -89,7 +134,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         seen.push(`${which} ${res.status}: ${n}`);
         if (res.status !== 200 || n !== probe.expect) seen.ok = false;
       }
-      check(seen.ok !== false, `seeded ${typeof probe.path === 'function' ? probe.path({ board: '{board}' }) : probe.path}: expected ${probe.expect} (${seen.join('; ')})`);
+      check(seen.ok !== false, `seeded ${typeof probe.path === 'function' ? probe.path(placeholders) : probe.path}: expected ${probe.expect} (${seen.join('; ')})`);
     }
 
     // The same request refused without credentials and with wrong ones.
@@ -141,11 +186,12 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       console.log('  note no description is served: reference() is omitted');
       // The user's own requests, as written, against the baseline.
       const calls = target.calls ?? [];
-      const token = Object.entries(env).find(([k]) => k.endsWith('_BASELINE'))?.[1] ?? '';
+      // The credential the user's file holds: the baseline's own, or the one that serves both.
+      const token = Object.entries(env).find(([k]) => k.endsWith('_BASELINE'))?.[1] ?? Object.values(env)[0] ?? '';
       const seen = [];
       for (const line of calls) {
-        const url = /curl "([^"]+)"/.exec(line)[1].replace('$BASE', a);
-        const res = await get(url, /Authorization/.test(line) ? { authorization: `Bearer ${token}` } : {});
+        const { url, headers } = asRequest(line, a, token);
+        const res = await get(url, headers);
         seen.push(res.status);
       }
       check(calls.length >= 8 && calls.length <= 12 && seen.every((s) => s === 200), `${calls.length} curl commands, answered by the baseline: ${seen.join(' ')}`);
@@ -158,6 +204,8 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       const differing = pairs.filter(([x, y]) => x !== y);
       check(pairs.length > 0 && pairs.every(([x, y]) => x != null && y != null), `truth(): ${pairs.length} pairs, ${differing.length} of them with different identifiers (e.g. ${JSON.stringify(differing[0] ?? pairs[0])})`);
       row.truth = { pairs: pairs.length, differing: differing.length };
+      // The acceptance run judges only pairs whose identifiers differ.
+      if (target.traits?.truth) check(differing.length > 0, `truth(): the rig has ${differing.length} pairs of its own that the acceptance run can judge`);
     } else {
       console.log('  note identifiers are the same on both copies: truth() is omitted');
     }
@@ -166,17 +214,24 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
     const secrets = target.secrets;
     check(Array.isArray(secrets) && secrets.length > 0 && secrets.every((s) => typeof s === 'string' && s.length >= 6) && Object.values(env).every((v) => secrets.includes(v)), `secrets: ${secrets.length} literal values, including every credential above`);
     if (DRY_ONBOARD) {
-      const dir = mkdtempSync(path.join(tmpdir(), `acc1-${target.name}-`));
+      const dir = mkdtempSync(path.join(tmpdir(), `acc${ROUND}-${target.name}-`));
       try {
         writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\n\nenvironments:\n  baseline:\n    url: ${a}\n  candidate:\n    url: ${b}\n\nsources:\n  - workflows: ./tests/parity/\n\ngeneration:\n  seed: 42\n`);
         const steps = await target.onboard(dir, { baseline: a, candidate: b }, { out: '' }, env);
         const written = readFileSync(path.join(dir, 'parity.yaml'), 'utf8');
         const leaked = target.secrets.filter((s) => written.includes(s));
+        const named = Object.keys(env).filter((name) => written.includes(`\${${name}}`));
         check(Array.isArray(steps.commands) && Number.isInteger(steps.lines) && leaked.length === 0, `onboard() on a stand-in file: ${steps.commands.length} commands, ${steps.lines} lines by hand, no credential written to parity.yaml; files: ${readdirSync(dir).join(', ')}`);
+        if (ROUND >= 2) check(named.length === Object.keys(env).length, `onboard(): parity.yaml refers to every credential by its variable (${named.join(', ')})`);
         row.onboard = { commands: steps.commands, lines: steps.lines, notes: steps.notes, after: steps.after ?? null, stand_in_file: true };
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+    if (target.traits) {
+      check(Boolean(target.reference) === target.traits.described && Boolean(target.truth) === target.traits.truth, `traits: ${JSON.stringify(target.traits)}`);
+      row.traits = target.traits;
+      row.reserve = target.reserve ?? null;
     }
     row.env = Object.keys(env);
     row.seconds = Math.round((Date.now() - began) / 1000);
@@ -185,9 +240,18 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
   }
   results.push(row);
   cleanup();
+  if (pulled) try { docker('rmi', pulled); } catch {}
+}
+
+if (set.rulesBroken && ONLY.length === 0) {
+  const broken = set.rulesBroken(set.SELECTED);
+  const ok = broken.length === 0;
+  if (!ok) failed += 1;
+  console.log(`\n${ok ? 'ok  ' : 'FAIL'} the six selected targets keep every selection rule${ok ? '' : `: broken: ${broken.join('; ')}`}`);
+  results.push({ name: '(selection rules)', checks: [{ ok, text: ok ? 'every rule kept by the six selected targets' : broken.join('; ') }] });
 }
 
 console.log(`\n${results.length} targets, ${results.reduce((n, r) => n + r.checks.length, 0)} checks, ${failed} failed`);
 const out = option('--json', '');
-if (out) writeFileSync(out, `${JSON.stringify({ checked_at: new Date().toISOString(), parity_run: false, results }, null, 2)}\n`);
+if (out) writeFileSync(out, `${JSON.stringify({ checked_at: new Date().toISOString(), round: ROUND, parity_run: false, results }, null, 2)}\n`);
 process.exit(failed ? 1 : 0);
