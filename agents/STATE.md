@@ -44,6 +44,12 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
   6/6 and selected identical recipes. The existing deterministic engine remains the
   production baseline. See E-039.
 
+- The pilot freeze tag targets `eb4c41f`. The native held-out study is on
+  `research/adaptive-heldout` at `3683bd2`. Static and adaptive planning each
+  proved 6/9 workflows. Structural feedback and targeted escalation each
+  proved 2/9. The escalation arm used 89.0% fewer metered tokens than adaptive
+  but fell short of the registered coverage margin. See E-040.
+
 ## Now: 29 November 2026, late morning (UTC)
 
 - **`main`** holds the records, the owner's protocol amendment and, since 09:30, the verified

@@ -1197,6 +1197,43 @@ harness and CI check are on main. The engine remains at its previous revision on
   applications remain open.
 - **Evidence.** [Pilot results and captured hypotheses](https://github.com/x1991labs/parity/blob/eb4c41f/research/adaptive/RESULTS.md).
 
+### E-040 Native held-out exploration and targeted model escalation (MEASURED)
+
+- **When, revisions.** 29 November 2026, 16:22–16:27 UTC. Pilot tag
+  `research/adaptive-pilot-2026-11-29` at `eb4c41f`. The held-out protocol
+  and implementation were locked at `9f8c722`. Native measurements and fresh
+  recipe replays are at `3683bd2` on `research/adaptive-heldout`. The
+  comparison binary was built from `b0c329e`.
+- **Design.** Five planning arms on pinned releases of Memos, PocketBase and
+  etcd. Three documentation variants per native application. Nine cases, 33
+  operation-stage opportunities. Fresh disposable instances and a separate
+  witness for subject identity and state transitions. No planner tuning after
+  registration. The round-two acceptance reserve stayed untouched.
+- **Result.** Deterministic, static model, adaptive model, structural feedback,
+  and structure-first escalation reached 12, 31, 31, 24, and 20 paired HTTP
+  stages. They proved 0, 6, 6, 2, and 2 workflows and detected 0, 4, 4, 2,
+  and 2 qualified exact readback overlays. Both model arms produced identical
+  first and second proposals in all cells. Each produced two proved Memos
+  workflows that still had generated-name differences in clean Rust
+  comparisons.
+- **Escalation tradeoff.** The hybrid used 25,115 metered tokens and 14.78 s
+  wall time against 229,175 and 121.19 s for adaptive. It missed the workflow
+  comparability threshold by completing four fewer cases, a 44.4 percentage
+  point gap. It escalated twice and recovered the sparse PocketBase case once.
+  On the two PocketBase cells both completed, it used 75.4% fewer tokens,
+  77.4% less wall time, and 16.3% less Rust time.
+- **Independent controls.** Replayed three known wrong bindings with paired
+  expected HTTP statuses. The business witness rejected all three. The
+  PocketBase and etcd negative controls returned Rust exit zero because the
+  two sides made the same mistake. Fourteen offline tests passed. The
+  comparator and production engine were kept at their pinned revisions.
+- **Interpretation.** The held-out policies see authored catalog slices and
+  wire envelopes. The native releases provide real state and constraints.
+  The state witness identified gaps in both binding-only escalation and
+  status-and-alias feedback. The experiment measured single readback overlays.
+  It did not estimate general onboarding or upstream regression rates.
+- **Evidence.** [Protocol, measurements, and compiled replays](https://github.com/x1991labs/parity/blob/3683bd2/research/adaptive/heldout/RESULTS.md).
+
 ## Standing lessons
 
 Each is backed by the entries named. They are what the entries show. Where the owner has made
