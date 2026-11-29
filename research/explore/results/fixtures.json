@@ -1,0 +1,92 @@
+{
+ "previous_engine": "/Users/ilia/Documents/Coding/x1991labs/target/release/parity",
+ "runs": [
+  {
+   "target": "shop-same",
+   "fixture": "shop",
+   "pairing": "same",
+   "seeding_requests_per_copy": 5,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "shop-ids",
+   "fixture": "shop",
+   "pairing": "ids",
+   "seeding_requests_per_copy": 5,
+   "candidate_flags": [
+    "random_ids"
+   ],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "shop-empty",
+   "fixture": "shop",
+   "pairing": "empty",
+   "seeding_requests_per_copy": 0,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "inventory-same",
+   "fixture": "inventory",
+   "pairing": "same",
+   "seeding_requests_per_copy": 5,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "inventory-ids",
+   "fixture": "inventory",
+   "pairing": "ids",
+   "seeding_requests_per_copy": 5,
+   "candidate_flags": [
+    "id_offset"
+   ],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "inventory-empty",
+   "fixture": "inventory",
+   "pairing": "empty",
+   "seeding_requests_per_copy": 0,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "notes-same",
+   "fixture": "notes",
+   "pairing": "same",
+   "seeding_requests_per_copy": 4,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "notes-ids",
+   "fixture": "notes",
+   "pairing": "ids",
+   "seeding_requests_per_copy": 4,
+   "candidate_flags": [
+    "random_ids"
+   ],
+   "before_exit": 0,
+   "after_exit": 0
+  },
+  {
+   "target": "notes-empty",
+   "fixture": "notes",
+   "pairing": "empty",
+   "seeding_requests_per_copy": 0,
+   "candidate_flags": [],
+   "before_exit": 0,
+   "after_exit": 0
+  }
+ ]
+}

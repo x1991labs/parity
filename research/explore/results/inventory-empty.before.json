@@ -1,0 +1,362 @@
+{
+  "target": "inventory-empty",
+  "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+  "reads": {
+    "0": {
+      "total": 2,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 2,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "PrerequisiteMissing": 2
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 4,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "PrerequisiteMissing": 2
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 8,
+  "extra": {
+    "control_requests_by_the_rig": [
+      2,
+      2
+    ],
+    "warnings": []
+  },
+  "ledger": {
+    "target": "inventory-empty",
+    "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+    "rows": [
+      {
+        "operation": "GET /api/v1/warehouses",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /api/v1/warehouses",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "prerequisite_missing",
+        "detail": "not sent: the list it reads an item of holds nothing",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/items",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /api/v1/items",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/items/{itemId}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "prerequisite_missing",
+        "detail": "not sent: the list it reads an item of holds nothing",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "DELETE /api/v1/items/{itemId}",
+        "read": false,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /api/v1/items/{itemId}/adjust",
+        "read": false,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 16,
+      "candidate": 16,
+      "engine_total": 62,
+      "by_purpose": {}
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

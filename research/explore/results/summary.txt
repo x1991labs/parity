@@ -1,0 +1,65 @@
+| Target | Path parameters | Reads | Before: raw count | Before: verified in both | After: verified in both | After: name-only (apart) | After: baseline only |
+|---|---|---|---|---|---|---|---|
+| hostile | 0 | 4 | 3 | 2 | 2 | 0 | 0 |
+| hostile | 1 | 2 | 2 | 0 | 1 | 0 | 0 |
+| hostile | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| hostile | all | 6 | 5 | 2 | 3 | 0 | 0 |
+| inventory-empty | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| inventory-empty | 1 | 2 | 0 | 0 | 0 | 0 | 0 |
+| inventory-empty | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| inventory-empty | all | 4 | 2 | 2 | 2 | 0 | 0 |
+| inventory-ids | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| inventory-ids | 1 | 2 | 0 | 0 | 2 | 0 | 0 |
+| inventory-ids | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| inventory-ids | all | 4 | 2 | 2 | 4 | 0 | 0 |
+| inventory-same | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| inventory-same | 1 | 2 | 2 | 2 | 2 | 0 | 0 |
+| inventory-same | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| inventory-same | all | 4 | 4 | 4 | 4 | 0 | 0 |
+| nest | 0 | 7 | 7 | 6 | 6 | 0 | 0 |
+| nest | 1 | 9 | 0 | 0 | 7 | 1 | 0 |
+| nest | 2+ | 5 | 0 | 0 | 4 | 0 | 0 |
+| nest | all | 21 | 7 | 6 | 17 | 1 | 0 |
+| notes-empty | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| notes-empty | 1 | 3 | 0 | 0 | 0 | 0 | 0 |
+| notes-empty | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| notes-empty | all | 5 | 2 | 2 | 2 | 0 | 0 |
+| notes-ids | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| notes-ids | 1 | 3 | 0 | 0 | 2 | 0 | 0 |
+| notes-ids | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| notes-ids | all | 5 | 2 | 2 | 4 | 0 | 0 |
+| notes-same | 0 | 2 | 2 | 2 | 2 | 0 | 0 |
+| notes-same | 1 | 3 | 2 | 2 | 2 | 0 | 0 |
+| notes-same | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| notes-same | all | 5 | 4 | 4 | 4 | 0 | 0 |
+| perenv | 0 | 7 | 7 | 7 | 7 | 0 | 0 |
+| perenv | 1 | 10 | 4 | 1 | 7 | 2 | 1 |
+| perenv | 2+ | 1 | 0 | 0 | 1 | 0 | 0 |
+| perenv | all | 18 | 11 | 8 | 15 | 2 | 1 |
+| shop-empty | 0 | 4 | 4 | 4 | 4 | 0 | 0 |
+| shop-empty | 1 | 5 | 2 | 2 | 2 | 0 | 0 |
+| shop-empty | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| shop-empty | all | 9 | 6 | 6 | 6 | 0 | 0 |
+| shop-ids | 0 | 4 | 4 | 4 | 4 | 0 | 0 |
+| shop-ids | 1 | 5 | 2 | 2 | 2 | 0 | 0 |
+| shop-ids | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| shop-ids | all | 9 | 6 | 6 | 6 | 0 | 0 |
+| shop-same | 0 | 4 | 4 | 4 | 4 | 0 | 0 |
+| shop-same | 1 | 5 | 2 | 2 | 2 | 0 | 0 |
+| shop-same | 2+ | 0 | 0 | 0 | 0 | 0 | 0 |
+| shop-same | all | 9 | 6 | 6 | 6 | 0 | 0 |
+
+| Target | Newly verified reads | Of those: no identifier in the request | same identifier on both sides | need a key | created subject only | Requests, previous engine (both environments) | Requests per environment (probe) | Probe requests per environment per newly verified read | Wall, before | Wall, after |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hostile | 1 | 0 | 0 | 0 | 1 | 53 | 9 baseline, 9 candidate | 9.0 | 126 ms | 77 ms |
+| inventory-empty | 0 | 0 | 0 | 0 | 0 | 62 | 6 baseline, 6 candidate | n/a | 8 ms | 1 ms |
+| inventory-ids | 2 | 0 | 0 | 2 | 0 | 72 | 10 baseline, 10 candidate | 5.0 | 13 ms | 1 ms |
+| inventory-same | 0 | 0 | 0 | 0 | 0 | 74 | 10 baseline, 10 candidate | n/a | 10 ms | 2 ms |
+| nest | 12 | 0 | 2 | 7 | 3 | 196 | 46 baseline, 44 candidate | 3.8 | 50 ms | 0 ms |
+| notes-empty | 0 | 0 | 0 | 0 | 0 | 33 | 6 baseline, 6 candidate | n/a | 8 ms | 1 ms |
+| notes-ids | 2 | 0 | 0 | 2 | 0 | 35 | 10 baseline, 10 candidate | 5.0 | 13 ms | 1 ms |
+| notes-same | 0 | 0 | 0 | 0 | 0 | 55 | 10 baseline, 10 candidate | n/a | 15 ms | 1 ms |
+| perenv | 9 | 0 | 3 | 4 | 2 | 218 | 39 baseline, 35 candidate | 4.3 | 30 ms | 0 ms |
+| shop-empty | 0 | 0 | 0 | 0 | 0 | 114 | 19 baseline, 16 candidate | n/a | 17 ms | 3 ms |
+| shop-ids | 0 | 0 | 0 | 0 | 0 | 114 | 19 baseline, 16 candidate | n/a | 16 ms | 5 ms |
+| shop-same | 0 | 0 | 0 | 0 | 0 | 114 | 19 baseline, 16 candidate | n/a | 20 ms | 4 ms |

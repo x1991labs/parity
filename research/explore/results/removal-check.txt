@@ -1,0 +1,54 @@
+R1 the guard refuses any method but GET -> 1 failed, 48 passed
+      only_a_get_can_be_built
+R2 the guard refuses another origin -> 1 failed, 48 passed
+      a_request_cannot_leave_the_origin_or_the_base_path
+R3 the guard refuses an address outside the base path -> 1 failed, 48 passed
+      a_request_cannot_leave_the_origin_or_the_base_path
+R4 the guard counts a budget per side -> 1 failed, 48 passed
+      the_budget_is_counted_in_requests_per_side_and_cannot_be_exceeded
+R5 dot segments and separators are refused for a path -> 3 failed, 46 passed
+      a_path_value_that_would_change_the_address_is_refused
+      hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
+      pool::tests::a_value_that_would_change_the_address_is_refused_for_a_path
+R6a the reach predicate (any 2xx is substance) -> 6 failed, 43 passed
+      an_empty_list_is_a_missing_prerequisite_and_an_unlisted_resource_has_no_value_source
+      ledger::tests::an_empty_answer_is_reached_empty_and_a_page_is_not_as_promised
+      nine_in_ten_reachable_reads_are_verified_with_no_wrong_binding_in_tiers_a_and_b
+      nothing_is_verified_against_a_stand_in
+      reach::tests::a_page_an_echo_and_a_wrong_type_are_not_what_was_promised
+      reach::tests::empty_answers_are_reached_empty_and_never_substance
+R6b only the rule that an empty answer is not substance -> 3 failed, 46 passed
+      an_empty_list_is_a_missing_prerequisite_and_an_unlisted_resource_has_no_value_source
+      ledger::tests::an_empty_answer_is_reached_empty_and_a_page_is_not_as_promised
+      reach::tests::empty_answers_are_reached_empty_and_never_substance
+R7 with no promise, the answer must differ from an absent sibling -> 3 failed, 46 passed
+      ledger::tests::with_no_promise_the_answer_must_differ_from_an_absent_sibling_address
+      nothing_is_verified_against_a_stand_in
+      reach::tests::shape_ignores_values_and_sees_members
+R8 the ledger checks each claimed provenance against the transcript -> 1 failed, 48 passed
+      a_crossing_is_seen_by_the_log_and_by_the_ledger_when_one_is_made_on_purpose
+R9 the candidate is asked with its own values (a crossing injected by hand) -> 4 failed, 45 passed
+      hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
+      no_value_crosses_between_the_environments
+      no_value_crosses_when_one_side_echoes_whatever_it_is_sent
+      nothing_is_verified_against_a_stand_in
+R10 corroboration: the item answer must carry the bound value -> 2 failed, 47 passed
+      a_decoy_list_and_a_decoy_member_with_the_same_small_integers_are_not_bound
+      nine_in_ten_reachable_reads_are_verified_with_no_wrong_binding_in_tiers_a_and_b
+R11 values are taken in a run-stable order -> 4 failed, 45 passed
+      a_read_that_exists_for_one_sides_item_only_is_baseline_only_and_never_a_verdict
+      no_value_crosses_between_the_environments
+      pool::tests::the_order_of_values_does_not_depend_on_the_order_of_the_answer
+      twenty_runs_with_lists_reordered_per_request_give_a_byte_identical_ledger
+R12 a value equal to a sibling route name is refused -> 2 failed, 47 passed
+      hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
+      pool::tests::a_value_that_would_change_the_address_is_refused_for_a_path
+R13 an answer larger than the limit is not read -> 3 failed, 46 passed
+      a_redirect_to_another_origin_is_not_followed_and_a_million_items_are_not_read
+      hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_read
+      nine_in_ten_reachable_reads_are_verified_with_no_wrong_binding_in_tiers_a_and_b
+R14 a 429 stops the exploration -> 1 failed, 48 passed
+      a_rate_limit_stops_the_exploration_and_marks_it_partial
+R15 members with sensitive names are not pooled -> 1 failed, 48 passed
+      pool::tests::members_with_sensitive_names_are_not_pooled
+exit 0

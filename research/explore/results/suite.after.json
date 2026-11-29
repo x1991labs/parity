@@ -1,0 +1,39 @@
+{
+  "recall_by_depth": {
+    "0": [
+      15,
+      15
+    ],
+    "1": [
+      18,
+      19
+    ],
+    "2": [
+      4,
+      4
+    ],
+    "3": [
+      1,
+      1
+    ]
+  },
+  "precision_by_tier": {
+    "A": [
+      23,
+      23
+    ],
+    "B": [
+      4,
+      4
+    ],
+    "C": [
+      3,
+      3
+    ]
+  },
+  "wrong": [],
+  "fabricated": [],
+  "missed": [
+    "GET /devices/{uid}/render: BaselineOnly None candidate: status 404"
+  ]
+}

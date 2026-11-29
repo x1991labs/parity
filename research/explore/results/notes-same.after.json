@@ -1,0 +1,639 @@
+{
+  "target": "notes-same",
+  "engine": "probe, rungs abcd",
+  "reads": {
+    "0": {
+      "total": 2,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 3,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 1
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 5,
+      "raw_success": 4,
+      "verified": 4,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 1
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 1,
+  "recipes": {
+    "recipes": {
+      "GET /notebooks/{id}": [
+        {
+          "slot": "id",
+          "source": {
+            "Pick": {
+              "producer": "GET /notebooks",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /notebooks/{id}/notes": [
+        {
+          "slot": "id",
+          "source": {
+            "Pick": {
+              "producer": "GET /notebooks",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ]
+    },
+    "notes": [
+      {
+        "operation": "GET /notes/{id}",
+        "side": "baseline",
+        "reason": "no value source",
+        "detail": "nothing that was asked can name a value for `id`"
+      }
+    ],
+    "transcript": [
+      {
+        "seq": 0,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 200,
+        "bytes": 186,
+        "sources": []
+      },
+      {
+        "seq": 1,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 200,
+        "bytes": 186,
+        "sources": []
+      },
+      {
+        "seq": 2,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 200,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 3,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 200,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 4,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /notebooks/{id}",
+        "on_behalf": "GET /notebooks/{id}",
+        "status": 200,
+        "bytes": 88,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 5,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /notebooks/{id}",
+        "on_behalf": "GET /notebooks/{id}",
+        "status": 200,
+        "bytes": 88,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 6,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /notebooks/{id}/notes",
+        "on_behalf": "GET /notebooks/{id}/notes",
+        "status": 200,
+        "bytes": 317,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 7,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /notebooks/{id}/notes",
+        "on_behalf": "GET /notebooks/{id}/notes",
+        "status": 200,
+        "bytes": 317,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 8,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 9,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 10,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 11,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 12,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /notebooks/{id}",
+        "on_behalf": "GET /notebooks/{id}",
+        "status": 404,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 13,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /notebooks/{id}",
+        "on_behalf": "GET /notebooks/{id}",
+        "status": 404,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 14,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /notebooks/{id}/notes",
+        "on_behalf": "GET /notebooks/{id}/notes",
+        "status": 404,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 15,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /notebooks/{id}/notes",
+        "on_behalf": "GET /notebooks/{id}/notes",
+        "status": 404,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 16,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 200,
+        "bytes": 186,
+        "sources": []
+      },
+      {
+        "seq": 17,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /notebooks",
+        "on_behalf": "GET /notebooks",
+        "status": 200,
+        "bytes": 186,
+        "sources": []
+      },
+      {
+        "seq": 18,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 200,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 19,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /admin/counts",
+        "on_behalf": "GET /admin/counts",
+        "status": 200,
+        "bytes": 25,
+        "sources": []
+      }
+    ]
+  },
+  "extra": {
+    "gain_per_rung": [
+      {
+        "rungs": "a",
+        "verified_in_both": 4,
+        "of": 5,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "ab",
+        "verified_in_both": 4,
+        "of": 5,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "abc",
+        "verified_in_both": 4,
+        "of": 5,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "abcd",
+        "verified_in_both": 4,
+        "of": 5,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      }
+    ],
+    "byte_identical_ledgers": "20 of 20",
+    "own_item_status_disagrees_in_repeats": {},
+    "warnings": []
+  },
+  "ledger": {
+    "target": "notes-same",
+    "engine": "probe, rungs abcd",
+    "rows": [
+      {
+        "operation": "GET /notebooks",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /notebooks/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /notebooks"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /notebooks"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /notebooks/{id}/notes",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /notebooks"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /notebooks"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /notes/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "nothing that was asked can name a value for `id`",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /admin/counts",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 10,
+      "candidate": 10,
+      "engine_total": 0,
+      "by_purpose": {
+        "control": 8,
+        "operation": 8,
+        "recheck": 4
+      }
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

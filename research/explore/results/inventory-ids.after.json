@@ -1,0 +1,595 @@
+{
+  "target": "inventory-ids",
+  "engine": "probe, rungs abcd",
+  "reads": {
+    "0": {
+      "total": 2,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 2,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 4,
+      "raw_success": 4,
+      "verified": 4,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 1,
+  "recipes": {
+    "recipes": {
+      "GET /api/v1/items/{itemId}": [
+        {
+          "slot": "itemId",
+          "source": {
+            "Pick": {
+              "producer": "GET /api/v1/items",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /api/v1/warehouses/{warehouseId}": [
+        {
+          "slot": "warehouseId",
+          "source": {
+            "Pick": {
+              "producer": "GET /api/v1/warehouses",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ]
+    },
+    "notes": [],
+    "transcript": [
+      {
+        "seq": 0,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 213,
+        "sources": []
+      },
+      {
+        "seq": 1,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 231,
+        "sources": []
+      },
+      {
+        "seq": 2,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 200,
+        "bytes": 59,
+        "sources": []
+      },
+      {
+        "seq": 3,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 200,
+        "bytes": 65,
+        "sources": []
+      },
+      {
+        "seq": 4,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /api/v1/items/{itemId}",
+        "on_behalf": "GET /api/v1/items/{itemId}",
+        "status": 200,
+        "bytes": 67,
+        "sources": [
+          {
+            "slot": "itemId",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 5,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /api/v1/items/{itemId}",
+        "on_behalf": "GET /api/v1/items/{itemId}",
+        "status": 200,
+        "bytes": 73,
+        "sources": [
+          {
+            "slot": "itemId",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 6,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
+        "status": 200,
+        "bytes": 23,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": {
+              "Answer": {
+                "seq": 2,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 7,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": {
+              "Answer": {
+                "seq": 3,
+                "pointer": "/items",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 8,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 9,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 10,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /api/v1/items/{itemId}",
+        "on_behalf": "GET /api/v1/items/{itemId}",
+        "status": 404,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "itemId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 11,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /api/v1/items/{itemId}",
+        "on_behalf": "GET /api/v1/items/{itemId}",
+        "status": 404,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "itemId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 12,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 13,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 404,
+        "bytes": 25,
+        "sources": []
+      },
+      {
+        "seq": 14,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
+        "status": 404,
+        "bytes": 31,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 15,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
+        "status": 404,
+        "bytes": 31,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 16,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 213,
+        "sources": []
+      },
+      {
+        "seq": 17,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 231,
+        "sources": []
+      },
+      {
+        "seq": 18,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 200,
+        "bytes": 59,
+        "sources": []
+      },
+      {
+        "seq": 19,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /api/v1/warehouses",
+        "on_behalf": "GET /api/v1/warehouses",
+        "status": 200,
+        "bytes": 65,
+        "sources": []
+      }
+    ]
+  },
+  "extra": {
+    "gain_per_rung": [
+      {
+        "rungs": "a",
+        "verified_in_both": 4,
+        "of": 4,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "ab",
+        "verified_in_both": 4,
+        "of": 4,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "abc",
+        "verified_in_both": 4,
+        "of": 4,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      },
+      {
+        "rungs": "abcd",
+        "verified_in_both": 4,
+        "of": 4,
+        "requests": {
+          "baseline": 10,
+          "candidate": 10
+        }
+      }
+    ],
+    "byte_identical_ledgers": "20 of 20",
+    "own_item_status_disagrees_in_repeats": {},
+    "warnings": []
+  },
+  "ledger": {
+    "target": "inventory-ids",
+    "engine": "probe, rungs abcd",
+    "rows": [
+      {
+        "operation": "GET /api/v1/warehouses",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "warehouseId",
+              "provenance": {
+                "answer": "GET /api/v1/warehouses"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "warehouseId",
+              "provenance": {
+                "answer": "GET /api/v1/warehouses"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (name)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/items",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /api/v1/items/{itemId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "itemId",
+              "provenance": {
+                "answer": "GET /api/v1/items"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "itemId",
+              "provenance": {
+                "answer": "GET /api/v1/items"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (name)",
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 10,
+      "candidate": 10,
+      "engine_total": 0,
+      "by_purpose": {
+        "control": 8,
+        "operation": 8,
+        "recheck": 4
+      }
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

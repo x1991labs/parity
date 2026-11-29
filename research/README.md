@@ -40,12 +40,17 @@ export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="$HOME/.cache/parity-research-target"
 cd research/explore
 
-cargo test --release            # tracer, stand-in, hostile-value, determinism and unit tests
-cargo run --release -- table    # the honest restatement of round 1 from the saved reports
-./measure.sh                    # before and after on the synthetic suite and the fixtures
+cargo test --release --offline  # tracer, stand-in, hostile-value, determinism and unit tests
+PARITY_PREVIOUS_BIN=/path/to/the/previous/engine/parity ./measure.sh results
+python3 removal_check.py        # each protection taken out once; every removal must fail a test
 ```
 
-`measure.sh` starts the fixtures and the synthetic servers on the loopback address, runs the
-previous engine's release binary against them with `GET` only, runs the probe, and writes the
-ledgers to `explore/results/`. It stops only the processes it started. `RESULTS.md` gives the
-exact command for the live applications, which need a pair of local containers each.
+`measure.sh` restates round 1 from its saved reports, serves the synthetic suite on the
+loopback address for the previous engine's release binary, runs the probe on the same suite in
+process, starts each fixture as `scripts/measure-discovery.mjs` does and runs both engines
+against it with `GET` only, and writes the ledgers and the raw output to `explore/results/`.
+Every server lives inside a process the script starts and ends with it.
+
+`live.sh` does the same for Mailpit, Grocy or CTFd against a pair of identical local containers
+that are already running. It accepts those three names and loopback addresses only.
+`RESULTS.md` gives the exact commands.

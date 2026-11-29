@@ -1,0 +1,610 @@
+{
+  "target": "shop-same",
+  "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+  "reads": {
+    "0": {
+      "total": 4,
+      "raw_success": 4,
+      "verified": 4,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 5,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 3
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 9,
+      "raw_success": 6,
+      "verified": 6,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 3
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 20,
+  "extra": {
+    "control_requests_by_the_rig": [
+      6,
+      6
+    ],
+    "warnings": []
+  },
+  "ledger": {
+    "target": "shop-same",
+    "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+    "rows": [
+      {
+        "operation": "GET /health",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /products",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /products/{sku}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "sku",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "sku",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /recommendations",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /customers",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /customers/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /orders",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "DELETE /orders/{id}",
+        "read": false,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /orders/{id}/discount",
+        "read": false,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}/invoice",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}/payments",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /payments",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /admin/stats",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 28,
+      "candidate": 28,
+      "engine_total": 114,
+      "by_purpose": {}
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

@@ -1,6 +1,7 @@
 //! `explore`: the measurements of experiment EX-1.
 //!
 //!     explore table                      the saved round 1 reports, restated by the ledger
+//!     explore nominate                   what the nomination rules name for round 1's 25 failing reads
 //!     explore before --suite --bin B     the previous engine on the synthetic suite, over loopback
 //!     explore after --suite              the probe on the synthetic suite, in process
 //!     explore before --dir D --name N --bin B    the previous engine on a target directory
@@ -10,12 +11,11 @@
 //! Every subcommand takes `--out DIR` (default `results`) and writes JSON there.
 
 use indexmap::IndexMap;
-use parity_engine::transport::Side;
 use parity_explore::bench::{hostile::Hostile, nest::Nest, perenv::PerEnv, score, standin, Api, Score, Seen};
 use parity_explore::candidates::Rungs;
 use parity_explore::harness::{self, Run};
 use parity_explore::ledger::{self, Class, Controls, Counts, Ledger, Provenance};
-use parity_explore::probe::{Limits, Purpose};
+use parity_explore::probe::Limits;
 use parity_explore::serve;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -100,7 +100,15 @@ fn write(out: &Path, name: &str, value: &impl Serialize) {
 
 fn log_counts(seen: &[Seen]) -> Value {
     let count = |side: &str| seen.iter().filter(|s| s.side == side).count();
+    // Every distinct address the installations received, with how often. The synthetic
+    // suite holds no real data, so the addresses can be written out.
+    let mut addresses: BTreeMap<String, usize> = BTreeMap::new();
+    for request in seen {
+        let path = url::Url::parse(&request.url).map(|u| u.path().to_string()).unwrap_or_else(|_| request.url.split('?').next().unwrap_or_default().to_string());
+        *addresses.entry(format!("{} {} {path}", request.side, request.method)).or_default() += 1;
+    }
     json!({
+        "addresses_received": addresses,
         "requests_seen": { "baseline": count("baseline"), "candidate": count("candidate") },
         "non_get_seen": seen.iter().filter(|s| s.method != "GET").count(),
         "outside_seen": seen.iter().filter(|s| !s.inside).count(),
@@ -328,7 +336,10 @@ async fn suite_before(args: &Args, out: &Path) -> Result<(), String> {
     for (name, api) in synthetic(0) {
         let (ledger, score, wall, log) = api.before(&binary, &engine).await?;
         print_counts(&format!("## {name}: the previous engine"), &ledger.counts(true), false);
-        println!("\nrequests in the report: baseline {}, candidate {}; wall {wall} ms; server log {log}", ledger.requests.baseline, ledger.requests.candidate);
+        println!(
+            "\nrequests: {} by the engine's own count over both environments ({} baseline and {} candidate inside scenarios); the installations received {}; wall {wall} ms",
+            ledger.requests.engine_total, ledger.requests.baseline, ledger.requests.candidate, log["requests_seen"]
+        );
         println!("recall by depth {:?}; fabricated {:?}", score.recall, score.fabricated);
         write(
             out,
@@ -363,7 +374,13 @@ async fn dir_before(args: &Args, out: &Path) -> Result<(), String> {
     let engine = format!("previous engine, sha256 {}", harness::sha256_of(&binary)?);
     let (ledger, wall, controls) = harness::before(&target, &binary, harness::http()?, &environment, &engine).await?;
     print_counts(&format!("## {name}: the previous engine"), &ledger.counts(true), false);
-    println!("\nrequests in the report: baseline {}, candidate {}; wall {} ms; control requests by the rig: {controls:?}", ledger.requests.baseline, ledger.requests.candidate, wall.as_millis());
+    println!(
+        "\nrequests: {} by the engine's own count over both environments ({} baseline and {} candidate inside scenarios); wall {} ms; control requests added by the rig: {controls:?}",
+        ledger.requests.engine_total,
+        ledger.requests.baseline,
+        ledger.requests.candidate,
+        wall.as_millis()
+    );
     write(
         out,
         &format!("{name}.before.json"),
@@ -527,6 +544,116 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The 25 parameterised reads of round 1 that the handover's diagnosis classed as "path
+/// parameter filled with a made-up value" (22) or "a second path parameter" (3), on the three
+/// applications run with reads only. The list is what
+/// `node causes.mjs <application>` prints in the engine-architecture handover.
+const FAILING_25: [(&str, &str); 25] = [
+    ("mailpit", "GET /api/v1/message/{ID}"),
+    ("mailpit", "GET /api/v1/message/{ID}/headers"),
+    ("mailpit", "GET /api/v1/message/{ID}/html-check"),
+    ("mailpit", "GET /api/v1/message/{ID}/link-check"),
+    ("mailpit", "GET /api/v1/message/{ID}/raw"),
+    ("mailpit", "GET /api/v1/message/{ID}/rspamd-check"),
+    ("mailpit", "GET /api/v1/message/{ID}/sa-check"),
+    ("mailpit", "GET /view/{ID}.html"),
+    ("mailpit", "GET /view/{ID}.txt"),
+    ("mailpit", "GET /api/v1/message/{ID}/part/{PartID}"),
+    ("mailpit", "GET /api/v1/message/{ID}/part/{PartID}/thumb"),
+    ("grocy", "GET /stock/products/by-barcode/{barcode}"),
+    ("grocy", "GET /stock/transactions/{transactionId}"),
+    ("grocy", "GET /recipes/{recipeId}/fulfillment"),
+    ("grocy", "GET /files/{group}/{fileName}"),
+    ("ctfd", "GET /api/v1/configs/fields/{field_id}"),
+    ("ctfd", "GET /api/v1/configs/{config_key}"),
+    ("ctfd", "GET /api/v1/files/{file_id}"),
+    ("ctfd", "GET /api/v1/flags/types/{type_name}"),
+    ("ctfd", "GET /api/v1/notifications/{notification_id}"),
+    ("ctfd", "GET /api/v1/solutions/{solution_id}"),
+    ("ctfd", "GET /api/v1/statistics/challenges/{column}"),
+    ("ctfd", "GET /api/v1/statistics/submissions/{column}"),
+    ("ctfd", "GET /api/v1/statistics/users/{column}"),
+    ("ctfd", "GET /api/v1/submissions/{submission_id}"),
+];
+
+/// What the nomination rules name for each of the 25, from the saved descriptions alone, and
+/// what the saved reports hold of the producers they name. No request is sent. A producer
+/// being named is not the operation being verified: this bounds the live result from above.
+fn nominate(args: &Args, out: &Path) -> Result<(), String> {
+    use parity_explore::candidates::{candidates, members, Candidate};
+    use parity_explore::pool::collections;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let reports = args.path("reports", "../../tests/acceptance/round-1/reports");
+    let cache = args.path("cache", &format!("{home}/.cache/parity-bench/round1/acceptance-1"));
+    let mut rows = Vec::new();
+    let (mut named, mut held) = (0, 0);
+    println!("| Application | Operation | Producers named, by slot | What the saved baseline answer of the first producer holds |");
+    println!("|---|---|---|---|");
+    for app in ["mailpit", "grocy", "ctfd"] {
+        let model = harness::model_of(&cache.join(app).join("openapi.json"))?;
+        let report = harness::read_report(&reports.join(format!("{app}-default-1.json.gz")))?;
+        for (_, id) in FAILING_25.iter().filter(|(a, _)| *a == app) {
+            let Some(operation) = model.operation(id) else {
+                println!("| {app} | {id} | not in the description as read | |");
+                continue;
+            };
+            let mut by_slot = Vec::new();
+            let mut every_slot = true;
+            let mut evidence = Vec::new();
+            for (slot, this) in operation.slots.iter().enumerate() {
+                let found = candidates(&model, operation, slot, Rungs::ALL);
+                let labels: Vec<String> = found
+                    .iter()
+                    .map(|candidate| match candidate {
+                        Candidate::Declared { .. } => "a declared value".to_string(),
+                        Candidate::Enumerated { values } => format!("an enum of {}", values.len()),
+                        Candidate::Producer { operation, nominated } => format!("{operation} ({nominated:?})"),
+                    })
+                    .collect();
+                if found.is_empty() {
+                    every_slot = false;
+                }
+                by_slot.push(format!("`{}`: {}", this.name, if labels.is_empty() { "nothing".to_string() } else { labels.join(", ") }));
+                if let Some(Candidate::Producer { operation: producer, .. }) = found.iter().find(|c| matches!(c, Candidate::Producer { .. })) {
+                    let answer = report
+                        .scenarios
+                        .iter()
+                        .find(|s| s.source.operation.as_deref() == Some(producer.as_str()) && s.source.variation.as_deref() == Some("valid"))
+                        .and_then(|s| s.steps.iter().find(|step| step.id == "request"))
+                        .and_then(|step| step.baseline.as_ref())
+                        .and_then(|exchange| exchange.response.as_ref());
+                    evidence.push(match answer {
+                        None => format!("`{}`: its producer needs a value itself, or is not in the report", this.name),
+                        Some(response) => match &response.body {
+                            None => format!("`{}`: status {}, {} bytes, body not kept", this.name, response.status, response.body_bytes),
+                            Some(body) => {
+                                let usable: Vec<String> = collections(body)
+                                    .iter()
+                                    .filter_map(|c| members(&this.name, &c.items, c.keyed, Rungs::ALL).first().map(|m| format!("{} items at `{}`, member `{m}`", c.items.len(), c.pointer)))
+                                    .collect();
+                                if usable.is_empty() {
+                                    format!("`{}`: status {}, kept, no collection with a usable member", this.name, response.status)
+                                } else {
+                                    held += 1;
+                                    format!("`{}`: {}", this.name, usable.join("; "))
+                                }
+                            }
+                        },
+                    });
+                }
+            }
+            if every_slot {
+                named += 1;
+            }
+            println!("| {app} | {id} | {} | {} |", by_slot.join("; "), evidence.join("; "));
+            rows.push(json!({ "application": app, "operation": id, "a_producer_is_named_for_every_slot": every_slot, "by_slot": by_slot, "saved_answers": evidence }));
+        }
+    }
+    println!("\nOf the 25, a producer or a declared value is named for every slot of {named}. For {held} slots the saved baseline answer of the named producer is kept and lists items with a usable member. Nothing was sent: this is a bound from above, not a result.");
+    write(out, "the-25-nominated.json", &json!({ "of": 25, "a_producer_is_named_for_every_slot": named, "slots_whose_saved_producer_answer_lists_usable_items": held, "operations": rows }));
+    Ok(())
+}
+
 /// Before and after, from the ledgers saved in `out`.
 fn summary(out: &Path) -> Result<(), String> {
     let read = |file: &Path| -> Option<Ledger> {
@@ -562,8 +689,8 @@ fn summary(out: &Path) -> Result<(), String> {
             );
         }
     }
-    println!("\n| Target | Newly verified reads | Of those: no identifier in the request | same identifier on both sides | need a key | created subject only | Requests per environment (probe) | Requests per newly verified read | Wall, before | Wall, after |");
-    println!("|---|---|---|---|---|---|---|---|---|---|");
+    println!("\n| Target | Newly verified reads | Of those: no identifier in the request | same identifier on both sides | need a key | created subject only | Requests, previous engine (both environments) | Requests per environment (probe) | Probe requests per environment per newly verified read | Wall, before | Wall, after |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
     for name in &names {
         let (Some(before), Some(after)) = (read(&out.join(format!("{name}.before.json"))), read(&out.join(format!("{name}.after.json")))) else { continue };
         let new: Vec<_> = after
@@ -575,19 +702,19 @@ fn summary(out: &Path) -> Result<(), String> {
         let per_env = after.requests.baseline.max(after.requests.candidate);
         let ratio = if new.is_empty() { "n/a".to_string() } else { format!("{:.1}", per_env as f64 / new.len() as f64) };
         println!(
-            "| {name} | {} | {} | {} | {} | {} | {} baseline, {} candidate | {ratio} | {} ms | {} ms |",
+            "| {name} | {} | {} | {} | {} | {} | {} | {} baseline, {} candidate | {ratio} | {} ms | {} ms |",
             new.len(),
             count("none"),
             count("same"),
             count("needs"),
             count("created"),
+            before.requests.engine_total,
             after.requests.baseline,
             after.requests.candidate,
             wall(&out.join(format!("{name}.before.json"))),
             wall(&out.join(format!("{name}.after.json"))),
         );
     }
-    let _ = (Side::Baseline, Purpose::Operation);
     Ok(())
 }
 
@@ -597,6 +724,7 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     let result = match args.command.as_str() {
         "table" => table(&args, &out),
+        "nominate" => nominate(&args, &out),
         "summary" => summary(&out),
         "after" if args.has("suite") => {
             suite_after(&args, &out);

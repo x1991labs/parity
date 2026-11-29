@@ -1,0 +1,414 @@
+{
+  "target": "hostile",
+  "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+  "reads": {
+    "0": {
+      "total": 4,
+      "raw_success": 3,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NotServed": 1,
+        "Unexplored": 1
+      },
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 2,
+      "raw_success": 2,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 1,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 1,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 1
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 6,
+      "raw_success": 5,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 1,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 1,
+      "undistinguished": 0,
+      "unexercised": {
+        "NotServed": 1,
+        "Unexplored": 1
+      },
+      "raw_success_with_constant": 1
+    }
+  },
+  "wall_ms": 126,
+  "score": {
+    "recall": {
+      "0": [
+        2,
+        2
+      ],
+      "1": [
+        0,
+        1
+      ]
+    },
+    "fabricated": [],
+    "precision": {},
+    "wrong": [],
+    "missed": [
+      "GET /files/{fileId}: NotAsPromised None media type `text/html` where JSON is expected"
+    ]
+  },
+  "server_log": {
+    "addresses_received": {
+      "baseline GET /api/": 2,
+      "baseline GET /api/files": 6,
+      "baseline GET /api/files/12345": 2,
+      "baseline GET /api/files/export": 3,
+      "baseline GET /api/huge": 3,
+      "baseline GET /api/huge/-1": 2,
+      "baseline GET /api/huge/0": 2,
+      "baseline GET /api/huge/1": 2,
+      "baseline GET /api/huge/2147483000": 1,
+      "baseline GET /api/huge/2147483648": 2,
+      "baseline GET /api/huge/47": 2,
+      "baseline GET /api/huge/not-a-number": 2,
+      "baseline GET /api/redirect": 4,
+      "candidate GET /api/": 2,
+      "candidate GET /api/files": 4,
+      "candidate GET /api/files/12345": 1,
+      "candidate GET /api/files/export": 2,
+      "candidate GET /api/huge": 3,
+      "candidate GET /api/huge/-1": 1,
+      "candidate GET /api/huge/0": 1,
+      "candidate GET /api/huge/1": 1,
+      "candidate GET /api/huge/2147483000": 1,
+      "candidate GET /api/huge/2147483648": 1,
+      "candidate GET /api/huge/47": 1,
+      "candidate GET /api/huge/not-a-number": 1,
+      "candidate GET /api/redirect": 3
+    },
+    "requests_seen": {
+      "baseline": 33,
+      "candidate": 22
+    },
+    "non_get_seen": 0,
+    "outside_seen": 0,
+    "control_requests_by_the_rig": {
+      "baseline": 1,
+      "candidate": 1
+    }
+  },
+  "ledger": {
+    "target": "hostile",
+    "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+    "rows": [
+      {
+        "operation": "GET /files",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /files/{fileId}",
+        "read": true,
+        "path_params": 1,
+        "class": "not_as_promised",
+        "reason": null,
+        "detail": "media type `text/html` where JSON is expected",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "not as promised: media type `text/html` where JSON is expected",
+          "inputs": [
+            {
+              "slot": "fileId",
+              "provenance": "unknown",
+              "value": ""
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "not as promised: media type `text/html` where JSON is expected",
+          "inputs": [
+            {
+              "slot": "fileId",
+              "provenance": "unknown",
+              "value": ""
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /files/export",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /redirect",
+        "read": true,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "not_served",
+        "detail": "status 302",
+        "baseline": {
+          "sent": true,
+          "status": 302,
+          "reach": "status 302",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 302,
+          "reach": "status 302",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /huge",
+        "read": true,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "unexplored",
+        "detail": "not sent: response_too_large",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /huge/{hugeId}",
+        "read": true,
+        "path_params": 1,
+        "class": "guessed_input",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance, to a guessed input",
+          "inputs": [
+            {
+              "slot": "hugeId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "1"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": true
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance, to a guessed input",
+          "inputs": [
+            {
+              "slot": "hugeId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "1"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": true
+        },
+        "raw_success": true,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "POST /files/purge",
+        "read": false,
+        "path_params": 0,
+        "class": "unexercised",
+        "reason": "write_not_authorised",
+        "detail": "writes were not generated in this run",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 13,
+      "candidate": 13,
+      "engine_total": 53,
+      "by_purpose": {}
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

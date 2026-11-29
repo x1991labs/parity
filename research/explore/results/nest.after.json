@@ -1,0 +1,3051 @@
+{
+  "target": "nest",
+  "engine": "probe, rungs abcd",
+  "reads": {
+    "0": {
+      "total": 7,
+      "raw_success": 7,
+      "verified": 6,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 1,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 9,
+      "raw_success": 8,
+      "verified": 7,
+      "verified_name_only": 1,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "PrerequisiteMissing": 1
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 5,
+      "raw_success": 4,
+      "verified": 4,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 1
+      },
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 21,
+      "raw_success": 19,
+      "verified": 17,
+      "verified_name_only": 1,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 1,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 1,
+        "PrerequisiteMissing": 1
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 0,
+  "score": {
+    "recall": {
+      "0": [
+        6,
+        6
+      ],
+      "1": [
+        8,
+        8
+      ],
+      "2": [
+        3,
+        3
+      ],
+      "3": [
+        1,
+        1
+      ]
+    },
+    "fabricated": [],
+    "precision": {
+      "A": [
+        13,
+        13
+      ],
+      "B": [
+        3,
+        3
+      ],
+      "C": [
+        1,
+        1
+      ]
+    },
+    "wrong": [],
+    "missed": []
+  },
+  "server_log": {
+    "addresses_received": {
+      "baseline GET /api/archive": 2,
+      "baseline GET /api/label-usage/bq7x-label-1": 1,
+      "baseline GET /api/label-usage/parity-absent-0": 1,
+      "baseline GET /api/labels": 2,
+      "baseline GET /api/message/bq7xmsg001": 1,
+      "baseline GET /api/message/bq7xmsg001/headers": 1,
+      "baseline GET /api/message/bq7xmsg002": 1,
+      "baseline GET /api/message/bq7xmsg003": 1,
+      "baseline GET /api/message/bq7xmsg003/part/bq7xpart3": 1,
+      "baseline GET /api/message/bq7xmsg003/part/parity-absent-0": 1,
+      "baseline GET /api/message/parity-absent-0": 1,
+      "baseline GET /api/message/parity-absent-0/headers": 1,
+      "baseline GET /api/messages": 2,
+      "baseline GET /api/orgs": 2,
+      "baseline GET /api/orgs/bq7x-org-1": 1,
+      "baseline GET /api/orgs/bq7x-org-1/teams": 1,
+      "baseline GET /api/orgs/bq7x-org-2": 1,
+      "baseline GET /api/orgs/bq7x-org-2/teams": 1,
+      "baseline GET /api/orgs/bq7x-org-3": 1,
+      "baseline GET /api/orgs/bq7x-org-3/teams": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/bq7x-team-41": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/bq7x-team-41/members": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/bq7x-team-41/members/bq7x-member-411": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/bq7x-team-41/members/parity-absent-0": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/parity-absent-0": 1,
+      "baseline GET /api/orgs/bq7x-org-4/teams/parity-absent-0/members": 1,
+      "baseline GET /api/orgs/parity-absent-0": 1,
+      "baseline GET /api/orgs/parity-absent-0/teams": 1,
+      "baseline GET /api/parity-absent-0": 1,
+      "baseline GET /api/projects": 2,
+      "baseline GET /api/projects/BQ7XPRJ1": 1,
+      "baseline GET /api/projects/parity-absent-0": 1,
+      "baseline GET /api/reports/daily": 1,
+      "baseline GET /api/reports/parity-absent-0": 1,
+      "baseline GET /api/settings": 2,
+      "baseline GET /api/settings/alpha": 1,
+      "baseline GET /api/settings/parity-absent-0": 1,
+      "baseline GET /api/status": 2,
+      "candidate GET /api/archive": 2,
+      "candidate GET /api/label-usage/cz9k-label-1": 1,
+      "candidate GET /api/label-usage/parity-absent-0": 1,
+      "candidate GET /api/labels": 2,
+      "candidate GET /api/message/cz9kmsg001": 1,
+      "candidate GET /api/message/cz9kmsg001/headers": 1,
+      "candidate GET /api/message/cz9kmsg002": 1,
+      "candidate GET /api/message/cz9kmsg003": 1,
+      "candidate GET /api/message/cz9kmsg003/part/cz9kpart3": 1,
+      "candidate GET /api/message/cz9kmsg003/part/parity-absent-0": 1,
+      "candidate GET /api/message/parity-absent-0": 1,
+      "candidate GET /api/message/parity-absent-0/headers": 1,
+      "candidate GET /api/messages": 2,
+      "candidate GET /api/orgs": 2,
+      "candidate GET /api/orgs/cz9k-org-1": 1,
+      "candidate GET /api/orgs/cz9k-org-1/teams": 1,
+      "candidate GET /api/orgs/cz9k-org-2/teams": 1,
+      "candidate GET /api/orgs/cz9k-org-3/teams": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/cz9k-team-41": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/cz9k-team-41/members": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/cz9k-team-41/members/cz9k-member-411": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/cz9k-team-41/members/parity-absent-0": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/parity-absent-0": 1,
+      "candidate GET /api/orgs/cz9k-org-4/teams/parity-absent-0/members": 1,
+      "candidate GET /api/orgs/parity-absent-0": 1,
+      "candidate GET /api/orgs/parity-absent-0/teams": 1,
+      "candidate GET /api/parity-absent-0": 1,
+      "candidate GET /api/projects": 2,
+      "candidate GET /api/projects/CZ9KPRJ1": 1,
+      "candidate GET /api/projects/parity-absent-0": 1,
+      "candidate GET /api/reports/daily": 1,
+      "candidate GET /api/reports/parity-absent-0": 1,
+      "candidate GET /api/settings": 2,
+      "candidate GET /api/settings/alpha": 1,
+      "candidate GET /api/settings/parity-absent-0": 1,
+      "candidate GET /api/status": 2
+    },
+    "requests_seen": {
+      "baseline": 46,
+      "candidate": 44
+    },
+    "non_get_seen": 0,
+    "outside_seen": 0
+  },
+  "recipes": {
+    "recipes": {
+      "GET /label-usage/{labelId}": [
+        {
+          "slot": "labelId",
+          "source": {
+            "Pick": {
+              "producer": "GET /labels",
+              "nominated": "Name",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "C",
+          "corroborated": false
+        }
+      ],
+      "GET /message/{ID}": [
+        {
+          "slot": "ID",
+          "source": {
+            "Pick": {
+              "producer": "GET /messages",
+              "nominated": "Name",
+              "pointer": "/messages",
+              "member": "ID"
+            }
+          },
+          "tier": "B",
+          "corroborated": true
+        }
+      ],
+      "GET /message/{ID}/headers": [
+        {
+          "slot": "ID",
+          "source": {
+            "Pick": {
+              "producer": "GET /messages",
+              "nominated": "Name",
+              "pointer": "/messages",
+              "member": "ID"
+            }
+          },
+          "tier": "B",
+          "corroborated": false
+        }
+      ],
+      "GET /message/{ID}/part/{PartID}": [
+        {
+          "slot": "ID",
+          "source": {
+            "Pick": {
+              "producer": "GET /messages",
+              "nominated": "Name",
+              "pointer": "/messages",
+              "member": "ID"
+            }
+          },
+          "tier": "B",
+          "corroborated": false
+        },
+        {
+          "slot": "PartID",
+          "source": {
+            "Pick": {
+              "producer": "GET /message/{ID}",
+              "nominated": "AncestorItem",
+              "pointer": "/Attachments",
+              "member": "PartID"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /orgs/{orgKey}": [
+        {
+          "slot": "orgKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /orgs/{orgKey}/teams": [
+        {
+          "slot": "orgKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /orgs/{orgKey}/teams/{teamId}": [
+        {
+          "slot": "orgKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        },
+        {
+          "slot": "teamId",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs/{orgKey}/teams",
+              "nominated": "CollectionPath",
+              "pointer": "/teams",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /orgs/{orgKey}/teams/{teamId}/members": [
+        {
+          "slot": "orgKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        },
+        {
+          "slot": "teamId",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs/{orgKey}/teams",
+              "nominated": "CollectionPath",
+              "pointer": "/teams",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}": [
+        {
+          "slot": "orgKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        },
+        {
+          "slot": "teamId",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs/{orgKey}/teams",
+              "nominated": "CollectionPath",
+              "pointer": "/teams",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        },
+        {
+          "slot": "memberId",
+          "source": {
+            "Pick": {
+              "producer": "GET /orgs/{orgKey}/teams/{teamId}/members",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /projects/{projectKey}": [
+        {
+          "slot": "projectKey",
+          "source": {
+            "Pick": {
+              "producer": "GET /projects",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "key"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /reports/{kind}": [
+        {
+          "slot": "kind",
+          "source": {
+            "Declared": {
+              "value": "daily"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /settings/{name}": [
+        {
+          "slot": "name",
+          "source": {
+            "Pick": {
+              "producer": "GET /settings",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "$key"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ]
+    },
+    "notes": [
+      {
+        "operation": "GET /archive/{archiveId}",
+        "side": "baseline",
+        "reason": "prerequisite missing",
+        "detail": "`GET /archive` holds nothing in the baseline"
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/audit/{entryId}",
+        "side": "baseline",
+        "reason": "no value source",
+        "detail": "nothing that was asked can name a value for `entryId`"
+      }
+    ],
+    "transcript": [
+      {
+        "seq": 0,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /archive",
+        "on_behalf": "GET /archive",
+        "status": 200,
+        "bytes": 2,
+        "sources": []
+      },
+      {
+        "seq": 1,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /archive",
+        "on_behalf": "GET /archive",
+        "status": 200,
+        "bytes": 2,
+        "sources": []
+      },
+      {
+        "seq": 2,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 200,
+        "bytes": 118,
+        "sources": []
+      },
+      {
+        "seq": 3,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 200,
+        "bytes": 118,
+        "sources": []
+      },
+      {
+        "seq": 4,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /messages",
+        "on_behalf": "GET /messages",
+        "status": 200,
+        "bytes": 227,
+        "sources": []
+      },
+      {
+        "seq": 5,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /messages",
+        "on_behalf": "GET /messages",
+        "status": 200,
+        "bytes": 227,
+        "sources": []
+      },
+      {
+        "seq": 6,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs",
+        "on_behalf": "GET /orgs",
+        "status": 200,
+        "bytes": 181,
+        "sources": []
+      },
+      {
+        "seq": 7,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs",
+        "on_behalf": "GET /orgs",
+        "status": 200,
+        "bytes": 181,
+        "sources": []
+      },
+      {
+        "seq": 8,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /projects",
+        "on_behalf": "GET /projects",
+        "status": 200,
+        "bytes": 161,
+        "sources": []
+      },
+      {
+        "seq": 9,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /projects",
+        "on_behalf": "GET /projects",
+        "status": 200,
+        "bytes": 161,
+        "sources": []
+      },
+      {
+        "seq": 10,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 200,
+        "bytes": 71,
+        "sources": []
+      },
+      {
+        "seq": 11,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 200,
+        "bytes": 71,
+        "sources": []
+      },
+      {
+        "seq": 12,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /status",
+        "on_behalf": "GET /status",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 13,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /status",
+        "on_behalf": "GET /status",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 14,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /label-usage/{labelId}",
+        "on_behalf": "GET /label-usage/{labelId}",
+        "status": 200,
+        "bytes": 11,
+        "sources": [
+          {
+            "slot": "labelId",
+            "source": {
+              "Answer": {
+                "seq": 2,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 15,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /label-usage/{labelId}",
+        "on_behalf": "GET /label-usage/{labelId}",
+        "status": 200,
+        "bytes": 11,
+        "sources": [
+          {
+            "slot": "labelId",
+            "source": {
+              "Answer": {
+                "seq": 3,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 16,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 17,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 18,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 19,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 20,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "projectKey",
+            "source": {
+              "Answer": {
+                "seq": 8,
+                "pointer": "/items",
+                "member": "key"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 21,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "projectKey",
+            "source": {
+              "Answer": {
+                "seq": 9,
+                "pointer": "/items",
+                "member": "key"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 22,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /reports/{kind}",
+        "on_behalf": "GET /reports/{kind}",
+        "status": 200,
+        "bytes": 25,
+        "sources": [
+          {
+            "slot": "kind",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 23,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /reports/{kind}",
+        "on_behalf": "GET /reports/{kind}",
+        "status": 200,
+        "bytes": 25,
+        "sources": [
+          {
+            "slot": "kind",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 24,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /settings/{name}",
+        "on_behalf": "GET /settings/{name}",
+        "status": 200,
+        "bytes": 27,
+        "sources": [
+          {
+            "slot": "name",
+            "source": {
+              "Answer": {
+                "seq": 10,
+                "pointer": "",
+                "member": "$key"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 25,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /settings/{name}",
+        "on_behalf": "GET /settings/{name}",
+        "status": 200,
+        "bytes": 27,
+        "sources": [
+          {
+            "slot": "name",
+            "source": {
+              "Answer": {
+                "seq": 11,
+                "pointer": "",
+                "member": "$key"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 26,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}/headers",
+        "on_behalf": "GET /message/{ID}/headers",
+        "status": 200,
+        "bytes": 51,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 27,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}/headers",
+        "on_behalf": "GET /message/{ID}/headers",
+        "status": 200,
+        "bytes": 51,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 28,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 29,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 30,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 31,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 99,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 32,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 14,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          },
+          {
+            "slot": "PartID",
+            "source": {
+              "Answer": {
+                "seq": 31,
+                "pointer": "/Attachments",
+                "member": "PartID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 33,
+        "side": "candidate",
+        "purpose": "producer",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 34,
+        "side": "candidate",
+        "purpose": "producer",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 99,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 35,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 200,
+        "bytes": 14,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          },
+          {
+            "slot": "PartID",
+            "source": {
+              "Answer": {
+                "seq": 34,
+                "pointer": "/Attachments",
+                "member": "PartID"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 36,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 37,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 38,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 39,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 49,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 40,
+        "side": "baseline",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 123,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 41,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 67,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 40,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 42,
+        "side": "candidate",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 43,
+        "side": "candidate",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 44,
+        "side": "candidate",
+        "purpose": "producer",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 123,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 45,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 200,
+        "bytes": 67,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 44,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 46,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "status": 200,
+        "bytes": 113,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 40,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 47,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "status": 200,
+        "bytes": 113,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 44,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 48,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "status": 200,
+        "bytes": 71,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 40,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "memberId",
+            "source": {
+              "Answer": {
+                "seq": 46,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 49,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "status": 200,
+        "bytes": 71,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 44,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "memberId",
+            "source": {
+              "Answer": {
+                "seq": 47,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 50,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /label-usage/{labelId}",
+        "on_behalf": "GET /label-usage/{labelId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "labelId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 51,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /label-usage/{labelId}",
+        "on_behalf": "GET /label-usage/{labelId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "labelId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 52,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 53,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /message/{ID}",
+        "on_behalf": "GET /message/{ID}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 54,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /message/{ID}/headers",
+        "on_behalf": "GET /message/{ID}/headers",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 55,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /message/{ID}/headers",
+        "on_behalf": "GET /message/{ID}/headers",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 56,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          },
+          {
+            "slot": "PartID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 57,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "on_behalf": "GET /message/{ID}/part/{PartID}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ID",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "/messages",
+                "member": "ID"
+              }
+            }
+          },
+          {
+            "slot": "PartID",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 58,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 59,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 60,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 61,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 62,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 63,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 64,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 65,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 66,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 40,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "memberId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 67,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": {
+              "Answer": {
+                "seq": 44,
+                "pointer": "/teams",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "memberId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 68,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "projectKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 69,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "projectKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 70,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /reports/{kind}",
+        "on_behalf": "GET /reports/{kind}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "kind",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 71,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /reports/{kind}",
+        "on_behalf": "GET /reports/{kind}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "kind",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 72,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 404,
+        "bytes": 21,
+        "sources": []
+      },
+      {
+        "seq": 73,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 404,
+        "bytes": 21,
+        "sources": []
+      },
+      {
+        "seq": 74,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /settings/{name}",
+        "on_behalf": "GET /settings/{name}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "name",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 75,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /settings/{name}",
+        "on_behalf": "GET /settings/{name}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "name",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 76,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /archive",
+        "on_behalf": "GET /archive",
+        "status": 200,
+        "bytes": 2,
+        "sources": []
+      },
+      {
+        "seq": 77,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /archive",
+        "on_behalf": "GET /archive",
+        "status": 200,
+        "bytes": 2,
+        "sources": []
+      },
+      {
+        "seq": 78,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 200,
+        "bytes": 118,
+        "sources": []
+      },
+      {
+        "seq": 79,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 200,
+        "bytes": 118,
+        "sources": []
+      },
+      {
+        "seq": 80,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /messages",
+        "on_behalf": "GET /messages",
+        "status": 200,
+        "bytes": 227,
+        "sources": []
+      },
+      {
+        "seq": 81,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /messages",
+        "on_behalf": "GET /messages",
+        "status": 200,
+        "bytes": 227,
+        "sources": []
+      },
+      {
+        "seq": 82,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /orgs",
+        "on_behalf": "GET /orgs",
+        "status": 200,
+        "bytes": 181,
+        "sources": []
+      },
+      {
+        "seq": 83,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /orgs",
+        "on_behalf": "GET /orgs",
+        "status": 200,
+        "bytes": 181,
+        "sources": []
+      },
+      {
+        "seq": 84,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /projects",
+        "on_behalf": "GET /projects",
+        "status": 200,
+        "bytes": 161,
+        "sources": []
+      },
+      {
+        "seq": 85,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /projects",
+        "on_behalf": "GET /projects",
+        "status": 200,
+        "bytes": 161,
+        "sources": []
+      },
+      {
+        "seq": 86,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 200,
+        "bytes": 71,
+        "sources": []
+      },
+      {
+        "seq": 87,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /settings",
+        "on_behalf": "GET /settings",
+        "status": 200,
+        "bytes": 71,
+        "sources": []
+      },
+      {
+        "seq": 88,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /status",
+        "on_behalf": "GET /status",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 89,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /status",
+        "on_behalf": "GET /status",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      }
+    ]
+  },
+  "extra": {
+    "gain_per_rung": [
+      {
+        "rungs": "a",
+        "verified_in_both": 8,
+        "of": 21,
+        "requests": {
+          "baseline": 19,
+          "candidate": 19
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "ab",
+        "verified_in_both": 12,
+        "of": 21,
+        "requests": {
+          "baseline": 27,
+          "candidate": 27
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "abc",
+        "verified_in_both": 14,
+        "of": 21,
+        "requests": {
+          "baseline": 31,
+          "candidate": 31
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "abcd",
+        "verified_in_both": 18,
+        "of": 21,
+        "requests": {
+          "baseline": 46,
+          "candidate": 44
+        },
+        "wrong_bindings": []
+      }
+    ],
+    "byte_identical_ledgers": "20 of 20",
+    "own_item_status_disagrees_in_repeats": {}
+  },
+  "ledger": {
+    "target": "nest",
+    "engine": "probe, rungs abcd",
+    "rows": [
+      {
+        "operation": "GET /status",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (title)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (title)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "read": true,
+        "path_params": 2,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "created subject only",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "read": true,
+        "path_params": 2,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "created subject only",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "read": true,
+        "path_params": 3,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            },
+            {
+              "slot": "memberId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams/{teamId}/members"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "answer": "GET /orgs"
+              }
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams"
+              }
+            },
+            {
+              "slot": "memberId",
+              "provenance": {
+                "answer": "GET /orgs/{orgKey}/teams/{teamId}/members"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "created subject only",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/audit/{entryId}",
+        "read": true,
+        "path_params": 2,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "nothing that was asked can name a value for `entryId`",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /messages",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "B",
+        "compared": false,
+        "correspondence": "needs a key (Subject)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}/headers",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "B",
+        "compared": false,
+        "correspondence": "needs a key (Subject)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "read": true,
+        "path_params": 2,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            },
+            {
+              "slot": "PartID",
+              "provenance": {
+                "answer": "GET /message/{ID}"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "answer": "GET /messages"
+              }
+            },
+            {
+              "slot": "PartID",
+              "provenance": {
+                "answer": "GET /message/{ID}"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "B",
+        "compared": false,
+        "correspondence": "needs a key (Subject, FileName)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /settings",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /settings/{name}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "name",
+              "provenance": {
+                "answer": "GET /settings"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "name",
+              "provenance": {
+                "answer": "GET /settings"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /projects",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /projects/{projectKey}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "projectKey",
+              "provenance": {
+                "answer": "GET /projects"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "projectKey",
+              "provenance": {
+                "answer": "GET /projects"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (name)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /reports/{kind}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "kind",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "kind",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /archive",
+        "read": true,
+        "path_params": 0,
+        "class": "reached_empty",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "empty",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "empty",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /archive/{archiveId}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "prerequisite_missing",
+        "detail": "`GET /archive` holds nothing in the baseline",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /labels",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /label-usage/{labelId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "labelId",
+              "provenance": {
+                "answer": "GET /labels"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "labelId",
+              "provenance": {
+                "answer": "GET /labels"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "C",
+        "compared": false,
+        "correspondence": "needs a key (text)",
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 46,
+      "candidate": 44,
+      "engine_total": 0,
+      "by_purpose": {
+        "control": 26,
+        "operation": 38,
+        "producer": 12,
+        "recheck": 14
+      }
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

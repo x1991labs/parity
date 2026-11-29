@@ -1,0 +1,1261 @@
+{
+  "target": "nest",
+  "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+  "reads": {
+    "0": {
+      "total": 7,
+      "raw_success": 7,
+      "verified": 6,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 1,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 9,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 6,
+        "PrerequisiteMissing": 1,
+        "Unexplored": 2
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 5,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 5
+      },
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 21,
+      "raw_success": 7,
+      "verified": 6,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 1,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 11,
+        "PrerequisiteMissing": 1,
+        "Unexplored": 2
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 50,
+  "score": {
+    "recall": {
+      "0": [
+        6,
+        6
+      ],
+      "1": [
+        0,
+        8
+      ],
+      "2": [
+        0,
+        3
+      ],
+      "3": [
+        0,
+        1
+      ]
+    },
+    "fabricated": [],
+    "precision": {},
+    "wrong": [],
+    "missed": [
+      "GET /orgs/{orgKey}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams/{teamId}: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/headers: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
+      "GET /settings/{name}: Unexercised Some(NoValueSource) status 404",
+      "GET /projects/{projectKey}: Unexercised Some(NoValueSource) status 404",
+      "GET /reports/{kind}: Unexercised Some(NoValueSource) status 404",
+      "GET /label-usage/{labelId}: Unexercised Some(NoValueSource) status 404"
+    ]
+  },
+  "server_log": {
+    "addresses_received": {
+      "baseline GET /api/archive": 3,
+      "baseline GET /api/archive/12345": 2,
+      "baseline GET /api/label-usage/12345": 2,
+      "baseline GET /api/label-usage/4flniq53": 2,
+      "baseline GET /api/label-usage/string": 3,
+      "baseline GET /api/labels": 6,
+      "baseline GET /api/message/12345": 2,
+      "baseline GET /api/message/12345/headers": 2,
+      "baseline GET /api/message/12345/part/string": 2,
+      "baseline GET /api/message/fdjuekcu/headers": 2,
+      "baseline GET /api/message/p36h5fia": 2,
+      "baseline GET /api/message/string": 2,
+      "baseline GET /api/message/string/headers": 2,
+      "baseline GET /api/message/string/part/12345": 2,
+      "baseline GET /api/message/string/part/string": 3,
+      "baseline GET /api/message/wyeyq62v/part/3g02oty3": 2,
+      "baseline GET /api/messages": 5,
+      "baseline GET /api/orgs": 6,
+      "baseline GET /api/orgs/12345": 2,
+      "baseline GET /api/orgs/12345/audit/string": 2,
+      "baseline GET /api/orgs/12345/teams": 2,
+      "baseline GET /api/orgs/12345/teams/string": 2,
+      "baseline GET /api/orgs/12345/teams/string/members": 2,
+      "baseline GET /api/orgs/12345/teams/string/members/string": 2,
+      "baseline GET /api/orgs/b2dmhbkl/teams/0co3txy8/members/c5e2881v": 2,
+      "baseline GET /api/orgs/ecwqbsbd/teams/ajwbrush/members": 2,
+      "baseline GET /api/orgs/olzhowgp/teams/n3o054ng": 2,
+      "baseline GET /api/orgs/string/audit/12345": 2,
+      "baseline GET /api/orgs/string/audit/string": 3,
+      "baseline GET /api/orgs/string/teams/12345": 2,
+      "baseline GET /api/orgs/string/teams/12345/members": 2,
+      "baseline GET /api/orgs/string/teams/12345/members/string": 2,
+      "baseline GET /api/orgs/string/teams/string": 3,
+      "baseline GET /api/orgs/string/teams/string/members": 3,
+      "baseline GET /api/orgs/string/teams/string/members/12345": 2,
+      "baseline GET /api/orgs/string/teams/string/members/string": 3,
+      "baseline GET /api/orgs/xjhpd55n/audit/bozx2o7r": 2,
+      "baseline GET /api/parity-absent-0": 1,
+      "baseline GET /api/projects": 5,
+      "baseline GET /api/projects/12345": 2,
+      "baseline GET /api/projects/aepfo4pc": 2,
+      "baseline GET /api/projects/string": 2,
+      "baseline GET /api/reports/": 3,
+      "baseline GET /api/reports/12345": 2,
+      "baseline GET /api/reports/__parity_invalid_enum__": 2,
+      "baseline GET /api/reports/daily": 2,
+      "baseline GET /api/settings": 3,
+      "baseline GET /api/settings/12345": 2,
+      "baseline GET /api/settings/b9c4m89o": 2,
+      "baseline GET /api/settings/string": 2,
+      "baseline GET /api/status": 4,
+      "candidate GET /api/archive": 2,
+      "candidate GET /api/archive/12345": 1,
+      "candidate GET /api/label-usage/12345": 1,
+      "candidate GET /api/label-usage/4flniq53": 1,
+      "candidate GET /api/label-usage/string": 2,
+      "candidate GET /api/labels": 4,
+      "candidate GET /api/message/12345": 1,
+      "candidate GET /api/message/12345/headers": 1,
+      "candidate GET /api/message/12345/part/string": 1,
+      "candidate GET /api/message/fdjuekcu/headers": 1,
+      "candidate GET /api/message/p36h5fia": 1,
+      "candidate GET /api/message/string": 1,
+      "candidate GET /api/message/string/headers": 1,
+      "candidate GET /api/message/string/part/12345": 1,
+      "candidate GET /api/message/string/part/string": 2,
+      "candidate GET /api/message/wyeyq62v/part/3g02oty3": 1,
+      "candidate GET /api/messages": 3,
+      "candidate GET /api/orgs": 4,
+      "candidate GET /api/orgs/12345": 1,
+      "candidate GET /api/orgs/12345/audit/string": 1,
+      "candidate GET /api/orgs/12345/teams": 1,
+      "candidate GET /api/orgs/12345/teams/string": 1,
+      "candidate GET /api/orgs/12345/teams/string/members": 1,
+      "candidate GET /api/orgs/12345/teams/string/members/string": 1,
+      "candidate GET /api/orgs/b2dmhbkl/teams/0co3txy8/members/c5e2881v": 1,
+      "candidate GET /api/orgs/ecwqbsbd/teams/ajwbrush/members": 1,
+      "candidate GET /api/orgs/olzhowgp/teams/n3o054ng": 1,
+      "candidate GET /api/orgs/string/audit/12345": 1,
+      "candidate GET /api/orgs/string/audit/string": 2,
+      "candidate GET /api/orgs/string/teams/12345": 1,
+      "candidate GET /api/orgs/string/teams/12345/members": 1,
+      "candidate GET /api/orgs/string/teams/12345/members/string": 1,
+      "candidate GET /api/orgs/string/teams/string": 2,
+      "candidate GET /api/orgs/string/teams/string/members": 2,
+      "candidate GET /api/orgs/string/teams/string/members/12345": 1,
+      "candidate GET /api/orgs/string/teams/string/members/string": 2,
+      "candidate GET /api/orgs/xjhpd55n/audit/bozx2o7r": 1,
+      "candidate GET /api/parity-absent-0": 1,
+      "candidate GET /api/projects": 3,
+      "candidate GET /api/projects/12345": 1,
+      "candidate GET /api/projects/aepfo4pc": 1,
+      "candidate GET /api/projects/string": 1,
+      "candidate GET /api/reports/": 2,
+      "candidate GET /api/reports/12345": 1,
+      "candidate GET /api/reports/__parity_invalid_enum__": 1,
+      "candidate GET /api/reports/daily": 1,
+      "candidate GET /api/settings": 2,
+      "candidate GET /api/settings/12345": 1,
+      "candidate GET /api/settings/b9c4m89o": 1,
+      "candidate GET /api/settings/string": 1,
+      "candidate GET /api/status": 3
+    },
+    "requests_seen": {
+      "baseline": 126,
+      "candidate": 72
+    },
+    "non_get_seen": 0,
+    "outside_seen": 0,
+    "control_requests_by_the_rig": {
+      "baseline": 1,
+      "candidate": 1
+    }
+  },
+  "ledger": {
+    "target": "nest",
+    "engine": "previous engine, sha256 890f4f8061634480081f2b5e1debefe64323392460a0c8a086d262bd185e58a1",
+    "rows": [
+      {
+        "operation": "GET /status",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "unexplored",
+        "detail": "not sent: identity_unresolved",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "unexplored",
+        "detail": "not sent: identity_unresolved",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "read": true,
+        "path_params": 2,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "read": true,
+        "path_params": 2,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
+        "read": true,
+        "path_params": 3,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "memberId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "teamId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "memberId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orgs/{orgKey}/audit/{entryId}",
+        "read": true,
+        "path_params": 2,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "entryId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "orgKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "entryId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /messages",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}/headers",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /message/{ID}/part/{PartID}",
+        "read": true,
+        "path_params": 2,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "PartID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "ID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            },
+            {
+              "slot": "PartID",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /settings",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /settings/{name}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "name",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "name",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /projects",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /projects/{projectKey}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "projectKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "projectKey",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": true
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /reports/{kind}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "kind",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "kind",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /archive",
+        "read": true,
+        "path_params": 0,
+        "class": "reached_empty",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "empty",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "empty",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /archive/{archiveId}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "prerequisite_missing",
+        "detail": "not sent: the list it reads an item of holds nothing",
+        "baseline": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /labels",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /label-usage/{labelId}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "labelId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "labelId",
+              "provenance": {
+                "type_constant": {
+                  "list_exists": false
+                }
+              },
+              "value": "string"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": true,
+        "tier": null,
+        "compared": true,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 50,
+      "candidate": 50,
+      "engine_total": 196,
+      "by_purpose": {}
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

@@ -1,0 +1,29 @@
+| Application | Operation | Producers named, by slot | What the saved baseline answer of the first producer holds |
+|---|---|---|---|
+| mailpit | GET /api/v1/message/{ID} | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/headers | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/html-check | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/link-check | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/raw | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/rspamd-check | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /api/v1/message/{ID}/sa-check | `ID`: GET /api/v1/messages (Name) | `ID`: 6 items at `/messages`, member `ID` |
+| mailpit | GET /view/{ID}.html | `ID`: nothing |  |
+| mailpit | GET /view/{ID}.txt | `ID`: nothing |  |
+| mailpit | GET /api/v1/message/{ID}/part/{PartID} | `ID`: GET /api/v1/messages (Name); `PartID`: GET /api/v1/message/{ID} (AncestorItem) | `ID`: 6 items at `/messages`, member `ID`; `PartID`: status 404, 18 bytes, body not kept |
+| mailpit | GET /api/v1/message/{ID}/part/{PartID}/thumb | `ID`: GET /api/v1/messages (Name); `PartID`: GET /api/v1/message/{ID} (AncestorItem) | `ID`: 6 items at `/messages`, member `ID`; `PartID`: status 404, 18 bytes, body not kept |
+| grocy | GET /stock/products/by-barcode/{barcode} | `barcode`: nothing |  |
+| grocy | GET /stock/transactions/{transactionId} | `transactionId`: nothing |  |
+| grocy | GET /recipes/{recipeId}/fulfillment | `recipeId`: nothing |  |
+| grocy | GET /files/{group}/{fileName} | `group`: an enum of 5; `fileName`: nothing |  |
+| ctfd | GET /api/v1/configs/fields/{field_id} | `field_id`: GET /api/v1/configs/fields (CollectionPath) | `field_id`: status 200, 30 bytes, body not kept |
+| ctfd | GET /api/v1/configs/{config_key} | `config_key`: GET /api/v1/configs (CollectionPath) | `config_key`: 25 items at `/data`, member `key` |
+| ctfd | GET /api/v1/files/{file_id} | `file_id`: GET /api/v1/files (CollectionPath) | `file_id`: status 200, 30 bytes, body not kept |
+| ctfd | GET /api/v1/flags/types/{type_name} | `type_name`: GET /api/v1/flags/types (CollectionPath), GET /api/v1/challenges/types (Name) | `type_name`: status 200, 326 bytes, body not kept |
+| ctfd | GET /api/v1/notifications/{notification_id} | `notification_id`: GET /api/v1/notifications (CollectionPath) | `notification_id`: status 200, 30 bytes, body not kept |
+| ctfd | GET /api/v1/solutions/{solution_id} | `solution_id`: GET /api/v1/solutions (CollectionPath) | `solution_id`: status 200, 30 bytes, body not kept |
+| ctfd | GET /api/v1/statistics/challenges/{column} | `column`: GET /api/v1/challenges (Name) | `column`: status 200, 1367 bytes, body not kept |
+| ctfd | GET /api/v1/statistics/submissions/{column} | `column`: GET /api/v1/submissions (Name), GET /api/v1/users/me/submissions (Name) | `column`: status 200, 135 bytes, body not kept |
+| ctfd | GET /api/v1/statistics/users/{column} | `column`: GET /api/v1/statistics/users (CollectionPath), GET /api/v1/users (Name) | `column`: status 200, 61 bytes, body not kept |
+| ctfd | GET /api/v1/submissions/{submission_id} | `submission_id`: GET /api/v1/submissions (CollectionPath), GET /api/v1/users/me/submissions (Name) | `submission_id`: status 200, 135 bytes, body not kept |
+
+Of the 25, a producer or a declared value is named for every slot of 19. For 10 slots the saved baseline answer of the named producer is kept and lists items with a usable member. Nothing was sent: this is a bound from above, not a result.

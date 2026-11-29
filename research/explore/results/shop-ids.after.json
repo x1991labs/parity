@@ -1,0 +1,913 @@
+{
+  "target": "shop-ids",
+  "engine": "probe, rungs abcd",
+  "reads": {
+    "0": {
+      "total": 4,
+      "raw_success": 4,
+      "verified": 4,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 5,
+      "raw_success": 2,
+      "verified": 2,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 3
+      },
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 0,
+      "raw_success": 0,
+      "verified": 0,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 9,
+      "raw_success": 6,
+      "verified": 6,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {
+        "NoValueSource": 3
+      },
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 5,
+  "recipes": {
+    "recipes": {
+      "GET /customers/{id}": [
+        {
+          "slot": "id",
+          "source": {
+            "Declared": {
+              "value": "cus_demo"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /products/{sku}": [
+        {
+          "slot": "sku",
+          "source": {
+            "Declared": {
+              "value": "BOOK-001"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ]
+    },
+    "notes": [],
+    "transcript": [
+      {
+        "seq": 0,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 1,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 2,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
+        "sources": []
+      },
+      {
+        "seq": 3,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
+        "sources": []
+      },
+      {
+        "seq": 4,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 200,
+        "bytes": 113,
+        "sources": []
+      },
+      {
+        "seq": 5,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 200,
+        "bytes": 113,
+        "sources": []
+      },
+      {
+        "seq": 6,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 200,
+        "bytes": 39,
+        "sources": []
+      },
+      {
+        "seq": 7,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 200,
+        "bytes": 39,
+        "sources": []
+      },
+      {
+        "seq": 8,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /customers/{id}",
+        "on_behalf": "GET /customers/{id}",
+        "status": 200,
+        "bytes": 177,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 9,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /customers/{id}",
+        "on_behalf": "GET /customers/{id}",
+        "status": 200,
+        "bytes": 177,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 10,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orders/{id}",
+        "on_behalf": "GET /orders/{id}",
+        "status": 404,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 11,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
+        "status": 200,
+        "bytes": 119,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 12,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
+        "status": 200,
+        "bytes": 119,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 13,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orders/{id}/invoice",
+        "on_behalf": "GET /orders/{id}/invoice",
+        "status": 404,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 14,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /orders/{id}/payments",
+        "on_behalf": "GET /orders/{id}/payments",
+        "status": 404,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Declared"
+          }
+        ]
+      },
+      {
+        "seq": 15,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 16,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 17,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /customers/{id}",
+        "on_behalf": "GET /customers/{id}",
+        "status": 404,
+        "bytes": 61,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 18,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /customers/{id}",
+        "on_behalf": "GET /customers/{id}",
+        "status": 404,
+        "bytes": 61,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 19,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 20,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 21,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 22,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 23,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
+        "status": 404,
+        "bytes": 60,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 24,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
+        "status": 404,
+        "bytes": 60,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 25,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 26,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 404,
+        "bytes": 56,
+        "sources": []
+      },
+      {
+        "seq": 27,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 28,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
+      },
+      {
+        "seq": 29,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
+        "sources": []
+      },
+      {
+        "seq": 30,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
+        "sources": []
+      },
+      {
+        "seq": 31,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 200,
+        "bytes": 111,
+        "sources": []
+      },
+      {
+        "seq": 32,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
+        "status": 200,
+        "bytes": 112,
+        "sources": []
+      },
+      {
+        "seq": 33,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 200,
+        "bytes": 39,
+        "sources": []
+      },
+      {
+        "seq": 34,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /admin/stats",
+        "on_behalf": "GET /admin/stats",
+        "status": 200,
+        "bytes": 39,
+        "sources": []
+      }
+    ]
+  },
+  "extra": {
+    "gain_per_rung": [
+      {
+        "rungs": "a",
+        "verified_in_both": 6,
+        "of": 9,
+        "requests": {
+          "baseline": 19,
+          "candidate": 16
+        }
+      },
+      {
+        "rungs": "ab",
+        "verified_in_both": 6,
+        "of": 9,
+        "requests": {
+          "baseline": 19,
+          "candidate": 16
+        }
+      },
+      {
+        "rungs": "abc",
+        "verified_in_both": 6,
+        "of": 9,
+        "requests": {
+          "baseline": 19,
+          "candidate": 16
+        }
+      },
+      {
+        "rungs": "abcd",
+        "verified_in_both": 6,
+        "of": 9,
+        "requests": {
+          "baseline": 19,
+          "candidate": 16
+        }
+      }
+    ],
+    "byte_identical_ledgers": "20 of 20",
+    "own_item_status_disagrees_in_repeats": {},
+    "warnings": []
+  },
+  "ledger": {
+    "target": "shop-ids",
+    "engine": "probe, rungs abcd",
+    "rows": [
+      {
+        "operation": "GET /health",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /products",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /products/{sku}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "sku",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "sku",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /recommendations",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /customers/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}/invoice",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /orders/{id}/payments",
+        "read": true,
+        "path_params": 1,
+        "class": "unexercised",
+        "reason": "no_value_source",
+        "detail": "status 404",
+        "baseline": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": "declared"
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": false,
+          "status": null,
+          "reach": "not sent",
+          "inputs": [],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /admin/stats",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 19,
+      "candidate": 16,
+      "engine_total": 0,
+      "by_purpose": {
+        "control": 12,
+        "operation": 15,
+        "recheck": 8
+      }
+    },
+    "side_effects": [
+      "GET /health (baseline): the answer changed during the read phase [uptime_ms]",
+      "GET /health (candidate): the answer changed during the read phase [uptime_ms]",
+      "GET /products (baseline): the answer changed during the read phase [requestId, timestamp]",
+      "GET /products (candidate): the answer changed during the read phase [requestId, timestamp]",
+      "GET /recommendations (baseline): the answer changed during the read phase [items]",
+      "GET /recommendations (candidate): the answer changed during the read phase [items]"
+    ],
+    "partial": null
+  }
+}

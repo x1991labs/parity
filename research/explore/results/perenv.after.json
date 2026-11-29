@@ -1,0 +1,2347 @@
+{
+  "target": "perenv",
+  "engine": "probe, rungs abcd",
+  "reads": {
+    "0": {
+      "total": 7,
+      "raw_success": 7,
+      "verified": 7,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "1": {
+      "total": 10,
+      "raw_success": 9,
+      "verified": 7,
+      "verified_name_only": 2,
+      "baseline_only": 1,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "2+": {
+      "total": 1,
+      "raw_success": 1,
+      "verified": 1,
+      "verified_name_only": 0,
+      "baseline_only": 0,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    },
+    "all": {
+      "total": 18,
+      "raw_success": 17,
+      "verified": 15,
+      "verified_name_only": 2,
+      "baseline_only": 1,
+      "candidate_only": 0,
+      "guessed_input": 0,
+      "unverified_input": 0,
+      "reached_empty": 0,
+      "not_as_promised": 0,
+      "undistinguished": 0,
+      "unexercised": {},
+      "raw_success_with_constant": 0
+    }
+  },
+  "wall_ms": 0,
+  "score": {
+    "recall": {
+      "0": [
+        7,
+        7
+      ],
+      "1": [
+        9,
+        10
+      ],
+      "2": [
+        1,
+        1
+      ]
+    },
+    "fabricated": [],
+    "precision": {
+      "A": [
+        9,
+        9
+      ],
+      "B": [
+        1,
+        1
+      ],
+      "C": [
+        2,
+        2
+      ]
+    },
+    "wrong": [],
+    "missed": [
+      "GET /devices/{uid}/render: BaselineOnly None candidate: status 404"
+    ]
+  },
+  "server_log": {
+    "addresses_received": {
+      "baseline GET /api/archive/crates": 2,
+      "baseline GET /api/crates/1": 2,
+      "baseline GET /api/crates/2147483000": 1,
+      "baseline GET /api/crates/archived-1": 1,
+      "baseline GET /api/depot/crates": 2,
+      "baseline GET /api/devices": 2,
+      "baseline GET /api/devices/bq7x3f25e09470": 1,
+      "baseline GET /api/devices/bq7x3f25e09470/readings": 1,
+      "baseline GET /api/devices/bq7x3f25e09470/readings/2147483000": 1,
+      "baseline GET /api/devices/bq7x3f25e09470/readings/340": 1,
+      "baseline GET /api/devices/bq7x3f25e09470/render": 1,
+      "baseline GET /api/devices/parity-absent-0": 1,
+      "baseline GET /api/devices/parity-absent-0/readings": 1,
+      "baseline GET /api/devices/parity-absent-0/render": 1,
+      "baseline GET /api/gadgets": 2,
+      "baseline GET /api/gadgets/2147483000": 1,
+      "baseline GET /api/gadgets/5": 2,
+      "baseline GET /api/invoices": 2,
+      "baseline GET /api/invoices/101": 1,
+      "baseline GET /api/invoices/2147483000": 1,
+      "baseline GET /api/lifecycle/bq7x3f25e09470": 1,
+      "baseline GET /api/lifecycle/parity-absent-0": 1,
+      "baseline GET /api/ticket-summary/1": 1,
+      "baseline GET /api/ticket-summary/2147483000": 1,
+      "baseline GET /api/tickets": 2,
+      "baseline GET /api/tickets/1": 1,
+      "baseline GET /api/tickets/2147483000": 1,
+      "baseline GET /api/users": 2,
+      "baseline GET /api/users/11": 1,
+      "baseline GET /api/users/2147483000": 1,
+      "candidate GET /api/archive/crates": 2,
+      "candidate GET /api/crates/1": 1,
+      "candidate GET /api/crates/2147483000": 1,
+      "candidate GET /api/depot/crates": 2,
+      "candidate GET /api/devices": 2,
+      "candidate GET /api/devices/cz9k25cbe13b1f": 1,
+      "candidate GET /api/devices/cz9k25cbe13b1f/readings": 1,
+      "candidate GET /api/devices/cz9k25cbe13b1f/readings/2147483000": 1,
+      "candidate GET /api/devices/cz9k25cbe13b1f/readings/9340": 1,
+      "candidate GET /api/devices/cz9k25cbe13b1f/render": 1,
+      "candidate GET /api/devices/parity-absent-0": 1,
+      "candidate GET /api/devices/parity-absent-0/readings": 1,
+      "candidate GET /api/gadgets": 2,
+      "candidate GET /api/gadgets/2147483000": 1,
+      "candidate GET /api/gadgets/5": 1,
+      "candidate GET /api/invoices": 2,
+      "candidate GET /api/invoices/2147483000": 1,
+      "candidate GET /api/invoices/5001": 1,
+      "candidate GET /api/lifecycle/cz9k25cbe13b1f": 1,
+      "candidate GET /api/lifecycle/parity-absent-0": 1,
+      "candidate GET /api/ticket-summary/1": 1,
+      "candidate GET /api/ticket-summary/2147483000": 1,
+      "candidate GET /api/tickets": 2,
+      "candidate GET /api/tickets/1": 1,
+      "candidate GET /api/tickets/2147483000": 1,
+      "candidate GET /api/users": 2,
+      "candidate GET /api/users/2147483000": 1,
+      "candidate GET /api/users/71": 1
+    },
+    "requests_seen": {
+      "baseline": 39,
+      "candidate": 35
+    },
+    "non_get_seen": 0,
+    "outside_seen": 0
+  },
+  "recipes": {
+    "recipes": {
+      "GET /crates/{crateId}": [
+        {
+          "slot": "crateId",
+          "source": {
+            "Pick": {
+              "producer": "GET /depot/crates",
+              "nominated": "Name",
+              "pointer": "",
+              "member": "crateId"
+            }
+          },
+          "tier": "B",
+          "corroborated": true
+        }
+      ],
+      "GET /devices/{uid}": [
+        {
+          "slot": "uid",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "uid"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /devices/{uid}/readings": [
+        {
+          "slot": "uid",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "uid"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /devices/{uid}/readings/{readingId}": [
+        {
+          "slot": "uid",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "uid"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        },
+        {
+          "slot": "readingId",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices/{uid}/readings",
+              "nominated": "CollectionPath",
+              "pointer": "/readings",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /devices/{uid}/render": [
+        {
+          "slot": "uid",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "uid"
+            }
+          },
+          "tier": "A",
+          "corroborated": false
+        }
+      ],
+      "GET /gadgets/{gadgetId}": [
+        {
+          "slot": "gadgetId",
+          "source": {
+            "Pick": {
+              "producer": "GET /gadgets",
+              "nominated": "CollectionPath",
+              "pointer": "/items",
+              "member": "ref"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /invoices/{invoiceId}": [
+        {
+          "slot": "invoiceId",
+          "source": {
+            "Pick": {
+              "producer": "GET /invoices",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /lifecycle/{deviceUid}": [
+        {
+          "slot": "deviceUid",
+          "source": {
+            "Pick": {
+              "producer": "GET /devices",
+              "nominated": "Name",
+              "pointer": "",
+              "member": "uid"
+            }
+          },
+          "tier": "C",
+          "corroborated": false
+        }
+      ],
+      "GET /ticket-summary/{ticketId}": [
+        {
+          "slot": "ticketId",
+          "source": {
+            "Pick": {
+              "producer": "GET /tickets",
+              "nominated": "Name",
+              "pointer": "/data",
+              "member": "id"
+            }
+          },
+          "tier": "C",
+          "corroborated": false
+        }
+      ],
+      "GET /tickets/{id}": [
+        {
+          "slot": "id",
+          "source": {
+            "Pick": {
+              "producer": "GET /tickets",
+              "nominated": "CollectionPath",
+              "pointer": "/data",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ],
+      "GET /users/{id}": [
+        {
+          "slot": "id",
+          "source": {
+            "Pick": {
+              "producer": "GET /users",
+              "nominated": "CollectionPath",
+              "pointer": "",
+              "member": "id"
+            }
+          },
+          "tier": "A",
+          "corroborated": true
+        }
+      ]
+    },
+    "notes": [],
+    "transcript": [
+      {
+        "seq": 0,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /devices",
+        "on_behalf": "GET /devices",
+        "status": 200,
+        "bytes": 265,
+        "sources": []
+      },
+      {
+        "seq": 1,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /devices",
+        "on_behalf": "GET /devices",
+        "status": 200,
+        "bytes": 265,
+        "sources": []
+      },
+      {
+        "seq": 2,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /gadgets",
+        "on_behalf": "GET /gadgets",
+        "status": 200,
+        "bytes": 166,
+        "sources": []
+      },
+      {
+        "seq": 3,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /gadgets",
+        "on_behalf": "GET /gadgets",
+        "status": 200,
+        "bytes": 166,
+        "sources": []
+      },
+      {
+        "seq": 4,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /invoices",
+        "on_behalf": "GET /invoices",
+        "status": 200,
+        "bytes": 116,
+        "sources": []
+      },
+      {
+        "seq": 5,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /invoices",
+        "on_behalf": "GET /invoices",
+        "status": 200,
+        "bytes": 131,
+        "sources": []
+      },
+      {
+        "seq": 6,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /tickets",
+        "on_behalf": "GET /tickets",
+        "status": 200,
+        "bytes": 304,
+        "sources": []
+      },
+      {
+        "seq": 7,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /tickets",
+        "on_behalf": "GET /tickets",
+        "status": 200,
+        "bytes": 304,
+        "sources": []
+      },
+      {
+        "seq": 8,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /users",
+        "on_behalf": "GET /users",
+        "status": 200,
+        "bytes": 237,
+        "sources": []
+      },
+      {
+        "seq": 9,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /users",
+        "on_behalf": "GET /users",
+        "status": 200,
+        "bytes": 237,
+        "sources": []
+      },
+      {
+        "seq": 10,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /archive/crates",
+        "on_behalf": "GET /archive/crates",
+        "status": 200,
+        "bytes": 191,
+        "sources": []
+      },
+      {
+        "seq": 11,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /archive/crates",
+        "on_behalf": "GET /archive/crates",
+        "status": 200,
+        "bytes": 191,
+        "sources": []
+      },
+      {
+        "seq": 12,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /depot/crates",
+        "on_behalf": "GET /depot/crates",
+        "status": 200,
+        "bytes": 171,
+        "sources": []
+      },
+      {
+        "seq": 13,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /depot/crates",
+        "on_behalf": "GET /depot/crates",
+        "status": 200,
+        "bytes": 171,
+        "sources": []
+      },
+      {
+        "seq": 14,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 200,
+        "bytes": 33,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": {
+              "Answer": {
+                "seq": 10,
+                "pointer": "",
+                "member": "crateId"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 15,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": {
+              "Answer": {
+                "seq": 10,
+                "pointer": "",
+                "member": "contents"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 16,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 200,
+        "bytes": 33,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": {
+              "Answer": {
+                "seq": 12,
+                "pointer": "",
+                "member": "crateId"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 17,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 200,
+        "bytes": 33,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": {
+              "Answer": {
+                "seq": 13,
+                "pointer": "",
+                "member": "crateId"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 18,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}",
+        "on_behalf": "GET /devices/{uid}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 19,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}",
+        "on_behalf": "GET /devices/{uid}",
+        "status": 200,
+        "bytes": 59,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 20,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /gadgets/{gadgetId}",
+        "on_behalf": "GET /gadgets/{gadgetId}",
+        "status": 200,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "gadgetId",
+            "source": {
+              "Answer": {
+                "seq": 2,
+                "pointer": "/items",
+                "member": "seq"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 21,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /gadgets/{gadgetId}",
+        "on_behalf": "GET /gadgets/{gadgetId}",
+        "status": 200,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "gadgetId",
+            "source": {
+              "Answer": {
+                "seq": 2,
+                "pointer": "/items",
+                "member": "ref"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 22,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /gadgets/{gadgetId}",
+        "on_behalf": "GET /gadgets/{gadgetId}",
+        "status": 200,
+        "bytes": 30,
+        "sources": [
+          {
+            "slot": "gadgetId",
+            "source": {
+              "Answer": {
+                "seq": 3,
+                "pointer": "/items",
+                "member": "ref"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 23,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /invoices/{invoiceId}",
+        "on_behalf": "GET /invoices/{invoiceId}",
+        "status": 200,
+        "bytes": 22,
+        "sources": [
+          {
+            "slot": "invoiceId",
+            "source": {
+              "Answer": {
+                "seq": 4,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 24,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /invoices/{invoiceId}",
+        "on_behalf": "GET /invoices/{invoiceId}",
+        "status": 200,
+        "bytes": 25,
+        "sources": [
+          {
+            "slot": "invoiceId",
+            "source": {
+              "Answer": {
+                "seq": 5,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 25,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /lifecycle/{deviceUid}",
+        "on_behalf": "GET /lifecycle/{deviceUid}",
+        "status": 200,
+        "bytes": 19,
+        "sources": [
+          {
+            "slot": "deviceUid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 26,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /lifecycle/{deviceUid}",
+        "on_behalf": "GET /lifecycle/{deviceUid}",
+        "status": 200,
+        "bytes": 19,
+        "sources": [
+          {
+            "slot": "deviceUid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 27,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /ticket-summary/{ticketId}",
+        "on_behalf": "GET /ticket-summary/{ticketId}",
+        "status": 200,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ticketId",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "/data",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 28,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /ticket-summary/{ticketId}",
+        "on_behalf": "GET /ticket-summary/{ticketId}",
+        "status": 200,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ticketId",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "/data",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 29,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /tickets/{id}",
+        "on_behalf": "GET /tickets/{id}",
+        "status": 200,
+        "bytes": 48,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "/data",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 30,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /tickets/{id}",
+        "on_behalf": "GET /tickets/{id}",
+        "status": 200,
+        "bytes": 48,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "/data",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 31,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /users/{id}",
+        "on_behalf": "GET /users/{id}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 8,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 32,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /users/{id}",
+        "on_behalf": "GET /users/{id}",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "id",
+            "source": {
+              "Answer": {
+                "seq": 9,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 33,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/readings",
+        "on_behalf": "GET /devices/{uid}/readings",
+        "status": 200,
+        "bytes": 56,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 34,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/readings",
+        "on_behalf": "GET /devices/{uid}/readings",
+        "status": 200,
+        "bytes": 58,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 35,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/render",
+        "on_behalf": "GET /devices/{uid}/render",
+        "status": 200,
+        "bytes": 26,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 36,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/render",
+        "on_behalf": "GET /devices/{uid}/render",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 37,
+        "side": "baseline",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/readings/{readingId}",
+        "on_behalf": "GET /devices/{uid}/readings/{readingId}",
+        "status": 200,
+        "bytes": 46,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          },
+          {
+            "slot": "readingId",
+            "source": {
+              "Answer": {
+                "seq": 33,
+                "pointer": "/readings",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 38,
+        "side": "candidate",
+        "purpose": "operation",
+        "operation": "GET /devices/{uid}/readings/{readingId}",
+        "on_behalf": "GET /devices/{uid}/readings/{readingId}",
+        "status": 200,
+        "bytes": 47,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          },
+          {
+            "slot": "readingId",
+            "source": {
+              "Answer": {
+                "seq": 34,
+                "pointer": "/readings",
+                "member": "id"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "seq": 39,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 40,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /crates/{crateId}",
+        "on_behalf": "GET /crates/{crateId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "crateId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 41,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}",
+        "on_behalf": "GET /devices/{uid}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 42,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}",
+        "on_behalf": "GET /devices/{uid}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 43,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}/readings",
+        "on_behalf": "GET /devices/{uid}/readings",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 44,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}/readings",
+        "on_behalf": "GET /devices/{uid}/readings",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 45,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}/readings/{readingId}",
+        "on_behalf": "GET /devices/{uid}/readings/{readingId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 0,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          },
+          {
+            "slot": "readingId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 46,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}/readings/{readingId}",
+        "on_behalf": "GET /devices/{uid}/readings/{readingId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": {
+              "Answer": {
+                "seq": 1,
+                "pointer": "",
+                "member": "uid"
+              }
+            }
+          },
+          {
+            "slot": "readingId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 47,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /devices/{uid}/render",
+        "on_behalf": "GET /devices/{uid}/render",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "uid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 48,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /gadgets/{gadgetId}",
+        "on_behalf": "GET /gadgets/{gadgetId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "gadgetId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 49,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /gadgets/{gadgetId}",
+        "on_behalf": "GET /gadgets/{gadgetId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "gadgetId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 50,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /invoices/{invoiceId}",
+        "on_behalf": "GET /invoices/{invoiceId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "invoiceId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 51,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /invoices/{invoiceId}",
+        "on_behalf": "GET /invoices/{invoiceId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "invoiceId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 52,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /lifecycle/{deviceUid}",
+        "on_behalf": "GET /lifecycle/{deviceUid}",
+        "status": 200,
+        "bytes": 19,
+        "sources": [
+          {
+            "slot": "deviceUid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 53,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /lifecycle/{deviceUid}",
+        "on_behalf": "GET /lifecycle/{deviceUid}",
+        "status": 200,
+        "bytes": 19,
+        "sources": [
+          {
+            "slot": "deviceUid",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 54,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /ticket-summary/{ticketId}",
+        "on_behalf": "GET /ticket-summary/{ticketId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ticketId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 55,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /ticket-summary/{ticketId}",
+        "on_behalf": "GET /ticket-summary/{ticketId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "ticketId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 56,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /tickets/{id}",
+        "on_behalf": "GET /tickets/{id}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 57,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /tickets/{id}",
+        "on_behalf": "GET /tickets/{id}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 58,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /users/{id}",
+        "on_behalf": "GET /users/{id}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 59,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /users/{id}",
+        "on_behalf": "GET /users/{id}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "id",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 60,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /devices",
+        "on_behalf": "GET /devices",
+        "status": 200,
+        "bytes": 265,
+        "sources": []
+      },
+      {
+        "seq": 61,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /devices",
+        "on_behalf": "GET /devices",
+        "status": 200,
+        "bytes": 265,
+        "sources": []
+      },
+      {
+        "seq": 62,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /gadgets",
+        "on_behalf": "GET /gadgets",
+        "status": 200,
+        "bytes": 166,
+        "sources": []
+      },
+      {
+        "seq": 63,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /gadgets",
+        "on_behalf": "GET /gadgets",
+        "status": 200,
+        "bytes": 166,
+        "sources": []
+      },
+      {
+        "seq": 64,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /invoices",
+        "on_behalf": "GET /invoices",
+        "status": 200,
+        "bytes": 116,
+        "sources": []
+      },
+      {
+        "seq": 65,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /invoices",
+        "on_behalf": "GET /invoices",
+        "status": 200,
+        "bytes": 131,
+        "sources": []
+      },
+      {
+        "seq": 66,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /tickets",
+        "on_behalf": "GET /tickets",
+        "status": 200,
+        "bytes": 304,
+        "sources": []
+      },
+      {
+        "seq": 67,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /tickets",
+        "on_behalf": "GET /tickets",
+        "status": 200,
+        "bytes": 304,
+        "sources": []
+      },
+      {
+        "seq": 68,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /users",
+        "on_behalf": "GET /users",
+        "status": 200,
+        "bytes": 237,
+        "sources": []
+      },
+      {
+        "seq": 69,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /users",
+        "on_behalf": "GET /users",
+        "status": 200,
+        "bytes": 237,
+        "sources": []
+      },
+      {
+        "seq": 70,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /archive/crates",
+        "on_behalf": "GET /archive/crates",
+        "status": 200,
+        "bytes": 191,
+        "sources": []
+      },
+      {
+        "seq": 71,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /archive/crates",
+        "on_behalf": "GET /archive/crates",
+        "status": 200,
+        "bytes": 191,
+        "sources": []
+      },
+      {
+        "seq": 72,
+        "side": "baseline",
+        "purpose": "recheck",
+        "operation": "GET /depot/crates",
+        "on_behalf": "GET /depot/crates",
+        "status": 200,
+        "bytes": 171,
+        "sources": []
+      },
+      {
+        "seq": 73,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /depot/crates",
+        "on_behalf": "GET /depot/crates",
+        "status": 200,
+        "bytes": 171,
+        "sources": []
+      }
+    ]
+  },
+  "extra": {
+    "gain_per_rung": [
+      {
+        "rungs": "a",
+        "verified_in_both": 12,
+        "of": 18,
+        "requests": {
+          "baseline": 26,
+          "candidate": 25
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "ab",
+        "verified_in_both": 16,
+        "of": 18,
+        "requests": {
+          "baseline": 37,
+          "candidate": 33
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "abc",
+        "verified_in_both": 16,
+        "of": 18,
+        "requests": {
+          "baseline": 37,
+          "candidate": 33
+        },
+        "wrong_bindings": []
+      },
+      {
+        "rungs": "abcd",
+        "verified_in_both": 17,
+        "of": 18,
+        "requests": {
+          "baseline": 39,
+          "candidate": 35
+        },
+        "wrong_bindings": []
+      }
+    ],
+    "byte_identical_ledgers": "20 of 20",
+    "own_item_status_disagrees_in_repeats": {
+      "GET /devices/{uid}/render": 20
+    }
+  },
+  "ledger": {
+    "target": "perenv",
+    "engine": "probe, rungs abcd",
+    "rows": [
+      {
+        "operation": "GET /devices",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /devices/{uid}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (label)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /devices/{uid}/readings",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (label)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /devices/{uid}/readings/{readingId}",
+        "read": true,
+        "path_params": 2,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            },
+            {
+              "slot": "readingId",
+              "provenance": {
+                "answer": "GET /devices/{uid}/readings"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            },
+            {
+              "slot": "readingId",
+              "provenance": {
+                "answer": "GET /devices/{uid}/readings"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "created subject only",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /devices/{uid}/render",
+        "read": true,
+        "path_params": 1,
+        "class": "baseline_only",
+        "reason": null,
+        "detail": "candidate: status 404",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 404,
+          "reach": "status 404",
+          "inputs": [
+            {
+              "slot": "uid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": false,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": false,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": null,
+        "status_disagrees": true,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /invoices",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /invoices/{invoiceId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "invoiceId",
+              "provenance": {
+                "answer": "GET /invoices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "invoiceId",
+              "provenance": {
+                "answer": "GET /invoices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "created subject only",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /tickets",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /tickets/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /tickets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /tickets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /ticket-summary/{ticketId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ticketId",
+              "provenance": {
+                "answer": "GET /tickets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "ticketId",
+              "provenance": {
+                "answer": "GET /tickets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "C",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /users",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /users/{id}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /users"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "id",
+              "provenance": {
+                "answer": "GET /users"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "needs a key (email)",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /archive/crates",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /depot/crates",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /crates/{crateId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "crateId",
+              "provenance": {
+                "answer": "GET /depot/crates"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "crateId",
+              "provenance": {
+                "answer": "GET /depot/crates"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "B",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /gadgets",
+        "read": true,
+        "path_params": 0,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": null,
+        "compared": false,
+        "correspondence": "none needed",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /gadgets/{gadgetId}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "gadgetId",
+              "provenance": {
+                "answer": "GET /gadgets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "gadgetId",
+              "provenance": {
+                "answer": "GET /gadgets"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": false
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "A",
+        "compared": false,
+        "correspondence": "same identifier",
+        "status_disagrees": false,
+        "selection_differs": false
+      },
+      {
+        "operation": "GET /lifecycle/{deviceUid}",
+        "read": true,
+        "path_params": 1,
+        "class": "verified",
+        "reason": null,
+        "detail": "",
+        "baseline": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "deviceUid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": true
+        },
+        "candidate": {
+          "sent": true,
+          "status": 200,
+          "reach": "substance",
+          "inputs": [
+            {
+              "slot": "deviceUid",
+              "provenance": {
+                "answer": "GET /devices"
+              }
+            }
+          ],
+          "verified": true,
+          "body_not_kept": false,
+          "absent_like_real": true
+        },
+        "raw_success": true,
+        "constant_in_path": false,
+        "tier": "C",
+        "compared": false,
+        "correspondence": "needs a key (label)",
+        "status_disagrees": false,
+        "selection_differs": false
+      }
+    ],
+    "safety": {
+      "non_get_requests": 0,
+      "outside_origin_or_base_path": 0,
+      "cross_side_values": 0,
+      "values_without_provenance": 0
+    },
+    "requests": {
+      "baseline": 39,
+      "candidate": 35,
+      "engine_total": 0,
+      "by_purpose": {
+        "control": 21,
+        "operation": 39,
+        "recheck": 14
+      }
+    },
+    "side_effects": [],
+    "partial": null
+  }
+}

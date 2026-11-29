@@ -1,0 +1,46 @@
+{
+  "recall_by_depth": {
+    "0": [
+      15,
+      15
+    ],
+    "1": [
+      1,
+      19
+    ],
+    "2": [
+      0,
+      4
+    ],
+    "3": [
+      0,
+      1
+    ]
+  },
+  "fabricated": [],
+  "missed": [
+    "GET /orgs/{orgKey}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+    "GET /orgs/{orgKey}/teams: Unexercised Some(Unexplored) not sent: identity_unresolved",
+    "GET /orgs/{orgKey}/teams/{teamId}: Unexercised Some(NoValueSource) status 404",
+    "GET /orgs/{orgKey}/teams/{teamId}/members: Unexercised Some(NoValueSource) status 404",
+    "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}: Unexercised Some(NoValueSource) status 404",
+    "GET /message/{ID}: Unexercised Some(NoValueSource) status 404",
+    "GET /message/{ID}/headers: Unexercised Some(NoValueSource) status 404",
+    "GET /message/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
+    "GET /settings/{name}: Unexercised Some(NoValueSource) status 404",
+    "GET /projects/{projectKey}: Unexercised Some(NoValueSource) status 404",
+    "GET /reports/{kind}: Unexercised Some(NoValueSource) status 404",
+    "GET /label-usage/{labelId}: Unexercised Some(NoValueSource) status 404",
+    "GET /devices/{uid}: Unexercised Some(NoValueSource) status 404",
+    "GET /devices/{uid}/readings: Unexercised Some(NoValueSource) status 404",
+    "GET /devices/{uid}/readings/{readingId}: Unexercised Some(NoValueSource) status 404",
+    "GET /devices/{uid}/render: Unexercised Some(NoValueSource) status 404",
+    "GET /invoices/{invoiceId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+    "GET /ticket-summary/{ticketId}: GuessedInput None ",
+    "GET /users/{id}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+    "GET /crates/{crateId}: GuessedInput None ",
+    "GET /gadgets/{gadgetId}: Unexercised Some(NoValueSource) status 404",
+    "GET /lifecycle/{deviceUid}: GuessedInput None ",
+    "GET /files/{fileId}: NotAsPromised None media type `text/html` where JSON is expected"
+  ]
+}

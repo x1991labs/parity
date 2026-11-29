@@ -183,6 +183,10 @@ pub struct Safety {
 pub struct Requests {
     pub baseline: usize,
     pub candidate: usize,
+    /// For a report: the engine's own count of requests over both environments, which includes
+    /// the reads it makes before any scenario and its replays.
+    #[serde(default)]
+    pub engine_total: usize,
     /// By purpose: operation, producer, control, recheck.
     pub by_purpose: BTreeMap<String, usize>,
 }
@@ -259,13 +263,16 @@ fn judge(operation: &Operation, evidence: &Evidence) -> (State, bool) {
 
 fn reason_for(operation: &Operation, status: u16, guessed: bool) -> Reason {
     match status {
+        // No answer at all: the environment was not there to serve it.
+        0 => Reason::NotServed,
         401 | 403 => Reason::Credentials,
         429 => Reason::RateLimited,
         405 | 501 => Reason::NotServed,
         500..=599 => Reason::ServerError,
         300..=399 => Reason::NotServed,
         404 | 410 if operation.slots.is_empty() => Reason::NotServed,
-        // A made-up identifier answered "not found" is a not-found scenario. It counts for nothing.
+        // A made-up identifier answered "not found" is a not-found scenario. It counts for
+        // nothing, and neither does a declared example that names nothing.
         404 | 410 if guessed => Reason::NoValueSource,
         // The item exists by the environment's own list, and this read of it does not.
         404 | 410 => Reason::Precondition,
@@ -295,7 +302,10 @@ fn side_row(evidence: &Evidence, state: &State, absent_like_real: bool) -> SideR
 fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
     let (b, b_absent) = judge(operation, &baseline);
     let (c, c_absent) = judge(operation, &candidate);
-    let guessed = baseline.inputs.iter().any(|input| !input.provenance.backed());
+    // A 404 says "this resource is not here". That is a precondition only when the
+    // environment itself listed the resource. A made-up value, or a declared example that
+    // names nothing, had no source to begin with.
+    let guessed = !baseline.inputs.iter().any(|input| matches!(input.provenance, Provenance::Answer(_) | Provenance::Created));
     let (class, reason, detail) = match (&b, &c) {
         (State::Verified, State::Verified) => (Class::Verified, None, String::new()),
         (State::Verified, other) => (Class::BaselineOnly, None, format!("candidate: {}", describe(other, &candidate))),
@@ -305,6 +315,7 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
         (State::Empty, _) => (Class::ReachedEmpty, None, String::new()),
         (State::NotPromised(why), _) => (Class::NotAsPromised, None, why.clone()),
         (State::Undistinguished(why), _) => (Class::Undistinguished, None, why.clone()),
+        (State::Failed(0), _) => (Class::Unexercised, Some(Reason::NotServed), "no answer: the request did not complete".to_string()),
         (State::Failed(status), _) => (Class::Unexercised, Some(reason_for(operation, *status, guessed)), format!("status {status}")),
         (State::NotSent, _) => match &baseline.note {
             Some((reason, detail)) => (Class::Unexercised, Some(*reason), detail.clone()),
@@ -430,7 +441,18 @@ fn list_exists(model: &ApiModel, operation: &Operation, slot: usize) -> bool {
 pub struct Report {
     pub run: RunView,
     #[serde(default)]
+    pub summary: SummaryView,
+    #[serde(default)]
     pub scenarios: Vec<ScenarioView>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SummaryView {
+    /// Every request the engine counted, the ones outside any scenario included.
+    #[serde(default)]
+    pub requests: usize,
+    #[serde(default)]
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -572,7 +594,10 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
     }
     let mut rows = Vec::new();
     let mut non_get = 0;
-    let mut requests = Requests::default();
+    let mut requests = Requests {
+        engine_total: report.summary.requests,
+        ..Requests::default()
+    };
     for scenario in &report.scenarios {
         for step in &scenario.steps {
             for side in [Side::Baseline, Side::Candidate] {

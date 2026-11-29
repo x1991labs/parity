@@ -1,0 +1,275 @@
+{
+  "of": 25,
+  "a_producer_is_named_for_every_slot": 19,
+  "slots_whose_saved_producer_answer_lists_usable_items": 10,
+  "operations": [
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/headers",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/html-check",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/link-check",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/raw",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/rspamd-check",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/sa-check",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /view/{ID}.html",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`ID`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /view/{ID}.txt",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`ID`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/part/{PartID}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)",
+        "`PartID`: GET /api/v1/message/{ID} (AncestorItem)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`",
+        "`PartID`: status 404, 18 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "mailpit",
+      "operation": "GET /api/v1/message/{ID}/part/{PartID}/thumb",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`ID`: GET /api/v1/messages (Name)",
+        "`PartID`: GET /api/v1/message/{ID} (AncestorItem)"
+      ],
+      "saved_answers": [
+        "`ID`: 6 items at `/messages`, member `ID`",
+        "`PartID`: status 404, 18 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "grocy",
+      "operation": "GET /stock/products/by-barcode/{barcode}",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`barcode`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "grocy",
+      "operation": "GET /stock/transactions/{transactionId}",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`transactionId`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "grocy",
+      "operation": "GET /recipes/{recipeId}/fulfillment",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`recipeId`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "grocy",
+      "operation": "GET /files/{group}/{fileName}",
+      "a_producer_is_named_for_every_slot": false,
+      "by_slot": [
+        "`group`: an enum of 5",
+        "`fileName`: nothing"
+      ],
+      "saved_answers": []
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/configs/fields/{field_id}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`field_id`: GET /api/v1/configs/fields (CollectionPath)"
+      ],
+      "saved_answers": [
+        "`field_id`: status 200, 30 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/configs/{config_key}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`config_key`: GET /api/v1/configs (CollectionPath)"
+      ],
+      "saved_answers": [
+        "`config_key`: 25 items at `/data`, member `key`"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/files/{file_id}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`file_id`: GET /api/v1/files (CollectionPath)"
+      ],
+      "saved_answers": [
+        "`file_id`: status 200, 30 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/flags/types/{type_name}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`type_name`: GET /api/v1/flags/types (CollectionPath), GET /api/v1/challenges/types (Name)"
+      ],
+      "saved_answers": [
+        "`type_name`: status 200, 326 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/notifications/{notification_id}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`notification_id`: GET /api/v1/notifications (CollectionPath)"
+      ],
+      "saved_answers": [
+        "`notification_id`: status 200, 30 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/solutions/{solution_id}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`solution_id`: GET /api/v1/solutions (CollectionPath)"
+      ],
+      "saved_answers": [
+        "`solution_id`: status 200, 30 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/statistics/challenges/{column}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`column`: GET /api/v1/challenges (Name)"
+      ],
+      "saved_answers": [
+        "`column`: status 200, 1367 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/statistics/submissions/{column}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`column`: GET /api/v1/submissions (Name), GET /api/v1/users/me/submissions (Name)"
+      ],
+      "saved_answers": [
+        "`column`: status 200, 135 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/statistics/users/{column}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`column`: GET /api/v1/statistics/users (CollectionPath), GET /api/v1/users (Name)"
+      ],
+      "saved_answers": [
+        "`column`: status 200, 61 bytes, body not kept"
+      ]
+    },
+    {
+      "application": "ctfd",
+      "operation": "GET /api/v1/submissions/{submission_id}",
+      "a_producer_is_named_for_every_slot": true,
+      "by_slot": [
+        "`submission_id`: GET /api/v1/submissions (CollectionPath), GET /api/v1/users/me/submissions (Name)"
+      ],
+      "saved_answers": [
+        "`submission_id`: status 200, 135 bytes, body not kept"
+      ]
+    }
+  ]
+}
