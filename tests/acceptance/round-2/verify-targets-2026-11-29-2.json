@@ -1,0 +1,1898 @@
+{
+  "checked_at": "2026-11-29T03:08:31.617Z",
+  "round": 2,
+  "parity_run": false,
+  "results": [
+    {
+      "name": "jellyfin",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19201 and http://127.0.0.1:19202, in 35 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: JELLYFIN_TOKEN_BASELINE, JELLYFIN_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /Users: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /Library/VirtualFolders: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /Items?Recursive=true&IncludeItemTypes=Playlist: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /Items?Recursive=true&IncludeItemTypes=BoxSet: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /System/Info/Public: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /System/Ping: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /Branding/Configuration: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api-docs/openapi.json: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 3.0.4, 364 operations (204 reads, 160 writes)"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 14 pairs, 7 of them with different identifiers (e.g. [\"2931cc7c47af44f2966644a9d4bfc4a6\",\"41245837f3e34f21906485688697bc4e\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 7 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 3 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (JELLYFIN_TOKEN_BASELINE, JELLYFIN_TOKEN_CANDIDATE)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 4.1 s answered 200 ×300; with wrong credentials: 60 in 0.1 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"C#\",\"framework\":\"ASP.NET Core\",\"described\":true,\"truth\":true,\"signIn\":true,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "reference": {
+        "version": "3.0.4",
+        "read": 204,
+        "write": 160
+      },
+      "truth": {
+        "pairs": 14,
+        "differing": 7
+      },
+      "onboard": {
+        "commands": [
+          "parity init",
+          "curl $BASELINE/api-docs/openapi.json > openapi.json",
+          "parity compare"
+        ],
+        "lines": 4,
+        "notes": [
+          "description not discovered (/api-docs/openapi.json)",
+          "a token per installation in a header of Jellyfin's own form, written by hand; reads only: the description includes shutting the server down"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 4.1,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.1,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "C#",
+        "framework": "ASP.NET Core",
+        "described": true,
+        "truth": true,
+        "signIn": true,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": null,
+      "env": [
+        "JELLYFIN_TOKEN_BASELINE",
+        "JELLYFIN_TOKEN_CANDIDATE"
+      ],
+      "seconds": 51
+    },
+    {
+      "name": "komga",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19211 and http://127.0.0.1:19212, in 48 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: KOMGA_PASSWORD"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/libraries: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/series?size=100: expected 4 (baseline 200: 4; candidate 200: 4)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/books?size=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v2/users: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/readlists: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /v3/api-docs: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v1/claim: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /actuator/health: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 3.1.0, 177 operations (106 reads, 71 writes)"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 20 pairs, 20 of them with different identifiers (e.g. [\"0SCDKW9PPRB3G\",\"0SCDKXDMS9SS2\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 20 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 1 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (KOMGA_PASSWORD)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 15.7 s answered 200 ×300; with wrong credentials: 60 in 11.5 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Kotlin\",\"framework\":\"Spring MVC\",\"described\":true,\"truth\":true,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "reference": {
+        "version": "3.1.0",
+        "read": 106,
+        "write": 71
+      },
+      "truth": {
+        "pairs": 20,
+        "differing": 20
+      },
+      "onboard": {
+        "commands": [
+          "parity init",
+          "curl $BASELINE/v3/api-docs > openapi.json",
+          "parity compare"
+        ],
+        "lines": 4,
+        "notes": [
+          "description not discovered (/v3/api-docs)",
+          "HTTP Basic written by hand (`init` has no option for it); reads only: the description includes changing the caller's own password"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 15.7,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 11.5,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Kotlin",
+        "framework": "Spring MVC",
+        "described": true,
+        "truth": true,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": null,
+      "env": [
+        "KOMGA_PASSWORD"
+      ],
+      "seconds": 145
+    },
+    {
+      "name": "weaviate",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19221 and http://127.0.0.1:19222, in 8 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: WEAVIATE_KEY"
+        },
+        {
+          "ok": true,
+          "text": "seeded /v1/objects?class=Article&limit=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /v1/objects?class=Author&limit=100: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /v1/schema: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /v1/objects?class=Article&limit=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /v1/.well-known/ready: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /v1/.well-known/live: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /v1/swagger.json: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "reference(): 2.0, 131 operations (47 reads, 84 writes)"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 9 pairs, 9 of them with different identifiers (e.g. [\"6f5a6c57-4deb-4e82-aa31-3cff4236c741\",\"79c9579c-e782-462b-90e9-ba25db23c3ee\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 9 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 1 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 3 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (WEAVIATE_KEY)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 0.4 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Go\",\"framework\":\"go-swagger\",\"described\":true,\"truth\":true,\"signIn\":false,\"writes\":true,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "reference": {
+        "version": "2.0",
+        "read": 47,
+        "write": 84
+      },
+      "truth": {
+        "pairs": 9,
+        "differing": 9
+      },
+      "onboard": {
+        "commands": [
+          "parity init --bearer-env WEAVIATE_KEY",
+          "curl $BASELINE/v1/swagger.json > openapi.json",
+          "parity compare"
+        ],
+        "lines": 3,
+        "notes": [
+          "`init --bearer-env` did not write the credential; written by hand",
+          "description not discovered (/v1/swagger.json)",
+          "reads and writes"
+        ],
+        "after": null,
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 0.4,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Go",
+        "framework": "go-swagger",
+        "described": true,
+        "truth": true,
+        "signIn": false,
+        "writes": true,
+        "ownIdentifiers": true
+      },
+      "reserve": null,
+      "env": [
+        "WEAVIATE_KEY"
+      ],
+      "seconds": 12
+    },
+    {
+      "name": "influxdb",
+      "checks": [
+        {
+          "ok": false,
+          "text": "could not be prepared: http://127.0.0.1:19231 token: gave up waiting (fetch failed) [acc2-influxdb-a: exited, exit code 1; last output: 2026-11-29T02:56:10.\tinfo\tgot response from influxd, proceeding\t{\"system\": \"docker\", \"total_pings\": \"1\"} / Error: failed to check if already set up: 503 Service Unavailable / 2026-11-29T02:56:10.\twarn\tcleaning bolt and engine files to prevent conflicts on retry\t{\"system\": \"docker\", \"bol"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "start_retries": [
+        {
+          "step": "start()",
+          "attempt": 1,
+          "error": "http://127.0.0.1:19231 token: gave up waiting (fetch failed) [acc2-influxdb-a: exited, exit code 1; last output: 2026-11-29T02:53:05.\tinfo\tgot response from influxd, proceeding\t{\"system\": \"docker\", \"total_pings\": \"1\"} / Error: failed to check if already set up: 503 Service Unavailable / 2026-11-29T02:53:05.\twarn\tcleaning bolt and engine files to prevent conflicts on retry\t{\"system\": \"docker\", \"bolt_path\": \"/var/lib/influxdb2/influxd.bolt\", \"eng | acc2-influxdb-b: exited, exit code 1; last output: ts=2026-11-29T02:53:06.201132Z lvl=info msg=\"Starting retention policy enforcement service\" log_id"
+        }
+      ]
+    },
+    {
+      "name": "umami",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19241 and http://127.0.0.1:19242, in 64 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: UMAMI_TOKEN_BASELINE, UMAMI_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/admin/websites?pageSize=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/admin/users?pageSize=100: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/teams: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/teams/{team}/websites: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/teams/{team}/users: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/heartbeat: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 13 pairs, 12 of them with different identifiers (e.g. [\"d13d6718-ad65-4797-aa0d-55b9559d2377\",\"c45db2e4-db5e-446b-a64a-895f2a25bd93\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 12 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 5 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (UMAMI_TOKEN_BASELINE, UMAMI_TOKEN_CANDIDATE)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 20.1 s answered 200 ×300; with wrong credentials: 60 in 2.2 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"TypeScript\",\"framework\":\"Next.js\",\"described\":false,\"truth\":true,\"signIn\":true,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "calls": 12,
+      "truth": {
+        "pairs": 13,
+        "differing": 12
+      },
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 14,
+        "notes": [
+          "no description is served; twelve curl commands (with the baseline's identifiers) and a token per installation were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 20.1,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 2.2,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "TypeScript",
+        "framework": "Next.js",
+        "described": false,
+        "truth": true,
+        "signIn": true,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": null,
+      "env": [
+        "UMAMI_TOKEN_BASELINE",
+        "UMAMI_TOKEN_CANDIDATE"
+      ],
+      "seconds": 108
+    },
+    {
+      "name": "linkding",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19251 and http://127.0.0.1:19252, in 35 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: LINKDING_TOKEN_BASELINE, LINKDING_TOKEN_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/bookmarks/?limit=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/bookmarks/archived/: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/tags/?limit=100: expected 7 (baseline 200: 7; candidate 200: 7)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/bundles/: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/bookmarks/4/: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /health: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 3 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (LINKDING_TOKEN_BASELINE, LINKDING_TOKEN_CANDIDATE)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 2.8 s answered 200 ×298, no answer ×2; with wrong credentials: 60 in 0.2 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "2 requests over reused connections got no answer (other side closed): the application closes connections it had kept. Over a connection of its own each: 300 in 3.8 s answered 200 ×300"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: ended 12 ms after its answer, unannounced; ended 0 ms after its answer, unannounced; ended 0 ms after its answer, unannounced. The target says 'own'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (a connection for each), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Python\",\"framework\":\"Django\",\"described\":false,\"truth\":false,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":false}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "calls": 11,
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 13,
+        "notes": [
+          "no description is served; eleven curl commands and a token per installation were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 2.8,
+          "statuses": {
+            "200": 298,
+            "no answer": 2
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.2,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200,
+        "unanswered_over_reused_connections": {
+          "requests": 2,
+          "why": [
+            "other side closed"
+          ],
+          "over_connections_of_their_own": {
+            "requests": 300,
+            "seconds": 3.8,
+            "statuses": {
+              "200": 300
+            }
+          }
+        }
+      },
+      "connections": {
+        "declared": "own",
+        "found": "own",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 12,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 0,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 0,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "own",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        },
+        "through_the_proxy_with_connections_kept": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 88,
+            "by_route": [
+              {
+                "route": "GET /api/bookmarks/",
+                "times": 88,
+                "because": {
+                  "socket hang up": 88
+                },
+                "then_answered": {
+                  "200": 88
+                }
+              }
+            ]
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Python",
+        "framework": "Django",
+        "described": false,
+        "truth": false,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": false
+      },
+      "reserve": null,
+      "env": [
+        "LINKDING_TOKEN_BASELINE",
+        "LINKDING_TOKEN_CANDIDATE"
+      ],
+      "seconds": 50
+    },
+    {
+      "name": "shlink",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19261 and http://127.0.0.1:19262, in 64 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: SHLINK_KEY"
+        },
+        {
+          "ok": true,
+          "text": "seeded /rest/v3/short-urls?itemsPerPage=100: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /rest/v3/tags: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /rest/v3/visits: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /rest/v3/short-urls/{winter}/visits: expected 3 (baseline 200: 3; candidate 200: 3)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /rest/health: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 6 pairs, 5 of them with different identifiers (e.g. [\"B4OGR\",\"VckuW\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 5 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 1 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (SHLINK_KEY)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 2.3 s answered 200 ×300; with wrong credentials: 60 in 0.1 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"PHP\",\"framework\":\"Mezzio\",\"described\":false,\"truth\":true,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.01,
+      "calls": 12,
+      "truth": {
+        "pairs": 6,
+        "differing": 5
+      },
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 14,
+        "notes": [
+          "no description is served; twelve curl commands (with the baseline's short codes) and the key were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 2.3,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.1,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "PHP",
+        "framework": "Mezzio",
+        "described": false,
+        "truth": true,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": 1,
+      "env": [
+        "SHLINK_KEY"
+      ],
+      "seconds": 72
+    },
+    {
+      "name": "healthchecks",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19271 and http://127.0.0.1:19272, in 143 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: HEALTHCHECKS_KEY_BASELINE, HEALTHCHECKS_KEY_CANDIDATE"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v3/checks/: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v3/checks/?tag=prod: expected 4 (baseline 200: 4; candidate 200: 4)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v3/channels/: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v3/checks/{backup}/pings/: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v3/checks/{exports}: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('baseline'): baseline 401, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials('candidate'): baseline 200, candidate 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/v3/status/: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "9 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 8 pairs, 8 of them with different identifiers (e.g. [\"52b48e30-c41c-4d21-b311-44979aebe3bc\",\"c6b8f548-4a4c-4ea3-a9c0-a75de4ddc2f7\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 8 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 4 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 11 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (HEALTHCHECKS_KEY_BASELINE, HEALTHCHECKS_KEY_CANDIDATE)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 4.1 s answered 200 ×300; with wrong credentials: 60 in 0.8 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: ended 0 ms after its answer, announced with Connection: close; ended 1 ms after its answer, announced with Connection: close; ended 1 ms after its answer, announced with Connection: close. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Python\",\"framework\":\"Django\",\"described\":false,\"truth\":true,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.08,
+      "calls": 9,
+      "truth": {
+        "pairs": 8,
+        "differing": 8
+      },
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 11,
+        "notes": [
+          "no description is served; nine curl commands (with the baseline's identifiers) and a key per installation were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 4.1,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.8,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 0,
+            "announced": true
+          },
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 1,
+            "announced": true
+          },
+          {
+            "status": 200,
+            "ended": true,
+            "after_ms": 1,
+            "announced": true
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Python",
+        "framework": "Django",
+        "described": false,
+        "truth": true,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": 2,
+      "env": [
+        "HEALTHCHECKS_KEY_BASELINE",
+        "HEALTHCHECKS_KEY_CANDIDATE"
+      ],
+      "seconds": 153
+    },
+    {
+      "name": "flipt",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19281 and http://127.0.0.1:19282, in 9 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: FLIPT_TOKEN"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/namespaces/default/flags: expected 6 (baseline 200: 6; candidate 200: 6)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/namespaces/default/segments: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/namespaces/default/flags/search-ranking/rules: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/namespaces/default/flags/new-checkout/rules/{rule}: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/v1/namespaces: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /health: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /auth/v1/method: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "truth(): 15 pairs, 15 of them with different identifiers (e.g. [\"4fd9c97e-1b88-4a8b-ae0e-19223530f863\",\"22ef1467-91b4-4c06-9fc2-6754ad21f645\"])"
+        },
+        {
+          "ok": true,
+          "text": "truth(): the rig has 15 pairs of its own that the acceptance run can judge"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 1 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (FLIPT_TOKEN)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 0.9 s answered 200 ×300; with wrong credentials: 60 in 0.2 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Go\",\"framework\":\"chi\",\"described\":false,\"truth\":true,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":true}"
+        }
+      ],
+      "free_gb_before": 2.41,
+      "calls": 11,
+      "truth": {
+        "pairs": 15,
+        "differing": 15
+      },
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 13,
+        "notes": [
+          "no description is served; eleven curl commands (with the baseline's identifiers) and the token were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 0.9,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.2,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Go",
+        "framework": "chi",
+        "described": false,
+        "truth": true,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": true
+      },
+      "reserve": 3,
+      "env": [
+        "FLIPT_TOKEN"
+      ],
+      "seconds": 14
+    },
+    {
+      "name": "rabbitmq",
+      "checks": [
+        {
+          "ok": true,
+          "text": "start(): two copies, http://127.0.0.1:19291 and http://127.0.0.1:19292, in 137 s"
+        },
+        {
+          "ok": true,
+          "text": "credentials: RABBITMQ_PASSWORD"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/queues/shop: expected 5 (baseline 200: 5; candidate 200: 5)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/exchanges/shop: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/exchanges/shop/orders/bindings/source: expected 4 (baseline 200: 4; candidate 200: 4)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/users: expected 2 (baseline 200: 2; candidate 200: 2)"
+        },
+        {
+          "ok": true,
+          "text": "seeded /api/policies/shop: expected 1 (baseline 200: 1; candidate 200: 1)"
+        },
+        {
+          "ok": true,
+          "text": "wrongCredentials(): same variables, same lengths, different values"
+        },
+        {
+          "ok": true,
+          "text": "baseline: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "baseline: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: no credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "candidate: wrong credentials → 401"
+        },
+        {
+          "ok": true,
+          "text": "public /api/health/checks/is-in-service: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "public /api/version: baseline 200, candidate 200"
+        },
+        {
+          "ok": true,
+          "text": "12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200"
+        },
+        {
+          "ok": true,
+          "text": "secrets: 2 literal values, including every credential above"
+        },
+        {
+          "ok": true,
+          "text": "onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml"
+        },
+        {
+          "ok": true,
+          "text": "onboard(): parity.yaml refers to every credential by its variable (RABBITMQ_PASSWORD)"
+        },
+        {
+          "ok": true,
+          "text": "rate limit: none met. With credentials: 300 in 0.7 s answered 200 ×300; with wrong credentials: 60 in 0.2 s answered 401 ×60; rate-limit headers: none"
+        },
+        {
+          "ok": true,
+          "text": "after 60 refused requests the right credentials are still accepted (200)"
+        },
+        {
+          "ok": true,
+          "text": "every request of the burst was answered 200 (300 of 300)"
+        },
+        {
+          "ok": true,
+          "text": "connections after an answer, on three: still open a second after its answer; still open a second after its answer; still open a second after its answer. The target says 'kept'"
+        },
+        {
+          "ok": true,
+          "text": "300 requests through the rig's proxy (connections kept), sixteen in flight: 200 ×300; sent again 0; not answered by the application 0"
+        },
+        {
+          "ok": true,
+          "text": "traits: {\"language\":\"Erlang\",\"framework\":\"Cowboy\",\"described\":false,\"truth\":false,\"signIn\":false,\"writes\":false,\"ownIdentifiers\":false}"
+        }
+      ],
+      "free_gb_before": 2.16,
+      "calls": 12,
+      "onboard": {
+        "commands": [
+          "parity init --no-discover",
+          "parity import calls.sh",
+          "parity compare"
+        ],
+        "lines": 14,
+        "notes": [
+          "no description is served; twelve curl commands and the account were written by hand"
+        ],
+        "after": [
+          "import",
+          "calls.sh"
+        ],
+        "stand_in_file": true
+      },
+      "rate_limit": {
+        "with_credentials": {
+          "requests": 300,
+          "seconds": 0.7,
+          "statuses": {
+            "200": 300
+          }
+        },
+        "with_wrong_credentials": {
+          "requests": 60,
+          "seconds": 0.2,
+          "statuses": {
+            "401": 60
+          }
+        },
+        "headers": [],
+        "right_credentials_afterwards": 200
+      },
+      "connections": {
+        "declared": "kept",
+        "found": "kept",
+        "after_an_answer": [
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          },
+          {
+            "status": 200,
+            "ended": false,
+            "after_ms": null,
+            "announced": false
+          }
+        ],
+        "through_the_proxy": {
+          "statuses": {
+            "200": 300
+          },
+          "connections": "kept",
+          "requests": 300,
+          "sent_again": {
+            "times": 0,
+            "by_route": []
+          },
+          "not_answered_by_the_application": {
+            "times": 0,
+            "by_route": []
+          }
+        }
+      },
+      "traits": {
+        "language": "Erlang",
+        "framework": "Cowboy",
+        "described": false,
+        "truth": false,
+        "signIn": false,
+        "writes": false,
+        "ownIdentifiers": false
+      },
+      "reserve": 4,
+      "env": [
+        "RABBITMQ_PASSWORD"
+      ],
+      "seconds": 142
+    },
+    {
+      "name": "(selection rules)",
+      "checks": [
+        {
+          "ok": true,
+          "text": "every rule kept by the six selected targets"
+        }
+      ]
+    }
+  ]
+}

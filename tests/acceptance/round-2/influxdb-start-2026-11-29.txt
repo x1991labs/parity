@@ -1,0 +1,80 @@
+# InfluxDB: why a start fails, 29 November 2026. Not Parity: docker, the image's own set-up script, curl.
+#
+# During the second verification of the ten targets (verify-targets.mjs --round 2, 02:53 GMT, the machine busy with
+# test runs) both copies exited 1.3 seconds after they were started. The last lines of their logs and their states:
+
+## acc2-influxdb-a
+    "tls-cert": "",
+    "tls-key": ""
+}
+2026-11-29T02:53:04.	info	booting influxd server in the background	{"system": "docker"}
+ts=2026-11-29T02:53:04.636492Z lvl=info msg="Welcome to InfluxDB" log_id=16qJNG~0000 version=v2.10.1 commit=db5102ec64 build_date=2026-11-17T20:49:23Z log_level=info
+ts=2026-11-29T02:53:04.636528Z lvl=warn msg="nats-port argument is deprecated and unused" log_id=16qJNG~0000
+ts=2026-11-29T02:53:04.638196Z lvl=info msg=Listening log_id=16qJNG~0000 service=tcp-listener transport=http addr=:9999 port=9999
+ts=2026-11-29T02:53:04.686986Z lvl=info msg="Resources opened" log_id=16qJNG~0000 service=bolt path=/var/lib/influxdb2/influxd.bolt
+ts=2026-11-29T02:53:04.687582Z lvl=info msg="Resources opened" log_id=16qJNG~0000 service=sqlite path=/var/lib/influxdb2/influxd.sqlite
+ts=2026-11-29T02:53:04.714578Z lvl=info msg="Bringing up metadata migrations" log_id=16qJNG~0000 service="KV migrations" migration_count=21
+2026-11-29T02:53:05.	info	pinging influxd...	{"system": "docker", "ping_attempt": "0"}
+2026-11-29T02:53:05.	info	got response from influxd, proceeding	{"system": "docker", "total_pings": "1"}
+Error: failed to check if already set up: 503 Service Unavailable
+2026-11-29T02:53:05.	warn	cleaning bolt and engine files to prevent conflicts on retry	{"system": "docker", "bolt_path": "/var/lib/influxdb2/influxd.bolt", "engine_path": "/var/lib/influxdb2/engine"}
+
+state: exited, exit code 1, started 2026-11-29T02:53:04.238747186Z, finished 2026-11-29T02:53:05.522761975Z
+
+## acc2-influxdb-b
+ts=2026-11-29T02:53:05.323052Z lvl=info msg="Bringing up metadata migrations" log_id=16qJNJWW000 service="KV migrations" migration_count=21
+ts=2026-11-29T02:53:06.026551Z lvl=info msg="Creating authorization store" log_id=16qJNJWW000 store=auth UseHashedTokens=true
+ts=2026-11-29T02:53:06.027430Z lvl=info msg="Bringing up metadata migrations" log_id=16qJNJWW000 service="SQL migrations" migration_count=8
+2026-11-29T02:53:06.	info	pinging influxd...	{"system": "docker", "ping_attempt": "0"}
+2026-11-29T02:53:06.	info	got response from influxd, proceeding	{"system": "docker", "total_pings": "1"}
+Error: failed to check if already set up: 503 Service Unavailable
+2026-11-29T02:53:06.	warn	cleaning bolt and engine files to prevent conflicts on retry	{"system": "docker", "bolt_path": "/var/lib/influxdb2/influxd.bolt", "engine_path": "/var/lib/influxdb2/engine"}
+ts=2026-11-29T02:53:06.200736Z lvl=info msg="Using data dir" log_id=16qJNJWW000 service=storage-engine service=store path=/var/lib/influxdb2/engine/data
+ts=2026-11-29T02:53:06.200882Z lvl=info msg="Compaction settings" log_id=16qJNJWW000 service=storage-engine service=store max_concurrent_compactions=2 compact-throughput=50331648 compact-throughput-burst=50331648
+ts=2026-11-29T02:53:06.200901Z lvl=info msg="Open store (start)" log_id=16qJNJWW000 service=storage-engine service=store op_name=tsdb_open op_event=start
+ts=2026-11-29T02:53:06.201080Z lvl=info msg="Open store (end)" log_id=16qJNJWW000 service=storage-engine service=store op_name=tsdb_open op_event=end op_elapsed=0.181ms
+ts=2026-11-29T02:53:06.201132Z lvl=info msg="Starting retention policy enforcement service" log_id=16qJNJWW000 service=retention check_interval=30m
+ts=2026-11-29T02:53:06.201159Z lvl=info msg="Starting precreation service" log_id=16qJNJWW000 service=shard-precreation check_interval=10m advance_period=30m
+ts=2026-11-29T02:53:06.203278Z lvl=info msg="Starting query controller" log_id=16qJNJWW000 service=storage-reads concurrency_quota=1024 initial_memory_bytes_quota_per_query=9223372036854775807 memory_bytes_quota_per_query=9223372036854775807 max_memory_bytes=0 queue_size=1024
+
+state: exited, exit code 1, started 2026-11-29T02:53:04.799624588Z, finished 2026-11-29T02:53:06.21277806Z
+
+# The image's script starts the server in the background, asks it once whether it is up ("pinging influxd", answered at
+# the first attempt, while the server was still at "Bringing up metadata migrations"), then asks whether it is set up
+# already. That second question was answered 503; the script took it for a failure, cleared the files it had written
+# and exited with status 1. Nothing then listens on the published port: this is the start that failed once during
+# preparation ("nothing listened on its port for three minutes and its volumes stayed empty").
+#
+# Had at will, with a container of the same image and settings under another name (rigtest-influx, port 19298), by
+# limiting its processor time; without the limit it started three times out of three on the same busy machine:
+
+docker run -d --cpus 0.2 … influxdb@sha256:6df3d6c5…  ->  exited after about 3 s: Error: failed to check if already set up: 503 Service Unavailable
+
+# The same container, the limit lifted (docker update --cpus 4) and started again (docker start): it set itself up
+# from nothing and answered GET /api/v2/buckets with its token:
+
+t=1: running 0 http=000
+t=2: running 0 http=000
+t=3: running 0 http=200   (bucket "sensors", organisation "workshop")
+
+# In that verification the rig's second start, three minutes later and still on a busy machine, failed the same way
+# ("acc2-influxdb-a: exited, exit code 1", 02:56 GMT): as the rig then was, the acceptance run would have lost the
+# application to this.
+#
+# The target's start() now looks at the container while it waits: one that has exited is started again, at most eight
+# times and after a wait that grows each time, each time noted in the results (start_notes) and printed; one that
+# exits a ninth time ends the wait at once with the reason (scripts/eval/rig.mjs, untilUp;
+# scripts/eval/targets-acceptance-2.mjs; tests/acceptance/rig/requests.test.mjs).
+
+# The target's own start() afterwards, with its first copy held to 0.15 of a processor by a watcher until it had exited
+# once (the limit was then lifted). Not Parity: start(), docker.
+
+watcher: acc2-influxdb-a limited to 0.15 of a processor
+watcher: acc2-influxdb-a has exited; limit lifted
+start() returned ["http://127.0.0.1:19231","http://127.0.0.1:19232"] after 14.6 s
+notes: [
+ "http://127.0.0.1:19231 token: acc2-influxdb-a exited with status 1: Error: failed to check if already set up: 503 Service Unavailable; started again (1)",
+ "http://127.0.0.1:19231 token: acc2-influxdb-a exited with status 1: Error: failed to check if already set up: 503 Service Unavailable; started again (2)"
+]
+http://127.0.0.1:19231/api/v2/buckets -> 200, 7 buckets
+http://127.0.0.1:19232/api/v2/buckets -> 200, 7 buckets

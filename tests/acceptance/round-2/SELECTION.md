@@ -340,3 +340,114 @@ are retried with back-off on 429, 502, 503 and 504 for up to eight attempts, hon
 they fail, and each such retry is written into the results; and it pauses three seconds
 between blocks. A 429 that Parity itself receives is passed on to it untouched: how the engine
 deals with it is part of the measurement.
+
+## After the rig was verified (29 November 2026, later)
+
+Appended after an independent verification of the rig. Nothing above this heading was
+changed. **Parity was still not run against any of the ten**: everything recorded here was
+seen with `scripts/eval/verify-targets.mjs`, `docker`, `curl` and `fetch`.
+
+### Connections: what replaces the sentence about Linkding above
+
+"Corrections to what was expected" says of the proxy that it "now sends such a request once
+more on a new connection, when it is safe to send twice and no answer had begun". The
+verification found that this was more than it said. The proxy cannot tell a connection the
+application closed while it was idle from one on which the application read the request and
+then dropped it; in the second case round 1's proxy answered 502 and the proxy as it then was
+sent the request a second time, a PUT or a DELETE included, and nothing counted how often.
+What stands now (`scripts/eval/harness.mjs`, `proxy`; `tests/acceptance/rig/requests.test.mjs`):
+
+- **Linkding gets a connection of its own for every request** (`connections: 'own'` in its
+  target). It ends every connection itself, so there is nothing to reuse and nothing is ever
+  sent twice; a request it drops is a 502, once, as in round 1.
+- For the other nine, connections are kept as in round 1. When a kept connection fails before
+  the application has begun to answer, a **read** (GET, HEAD, OPTIONS) is sent once more on a
+  new connection. Nothing else is: a PUT, DELETE, POST or PATCH is never sent twice, and
+  neither is a request the application had begun to answer.
+- **Everything the proxy does besides passing on is recorded** with the results, for each
+  application and side: the number of requests, every request sent again (route, how often,
+  the error, what was answered then) and every request the application did not answer (route,
+  the reason, and whether Parity got a 502 or a cut connection). The run prints the totals and
+  every application where either number is not zero.
+- An answer that ends before it is complete is passed on as 502 at once (or, when its head had
+  already gone to Parity, by cutting Parity's connection). Round 1's proxy did so when the
+  connection was reset and never answered at all when it was closed.
+
+Not reusing connections at all, for every application, was tried and is not possible on this
+machine: the proxy would then be the one to close them, and of 60,000 requests in a row to a
+server that keeps its connections 16,250 were answered and 43,750 could not be sent
+(`EADDRNOTAVAIL`: the ports of the machine were used up, each waiting 30 seconds to be
+released; `linkding-own-connections-2026-11-29.txt`). It is possible for Linkding because
+Linkding closes first.
+
+What each application does with a connection after its answer, seen on three connections of
+their own each, and 300 requests through the rig's proxy with sixteen in flight
+(`verify-targets-2026-11-29-3.txt` and `.json`, checked at 2026-11-29T03:24:55.366Z, on the rig as
+committed in `90bb438`):
+
+| Application | Checks passed | A connection after its answer | Declared | 300 through the proxy: answered 200 | Sent again | Not answered |
+|---|---|---|---|---|---|---|
+| jellyfin | 29 of 29 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| komga | 27 of 27 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| weaviate | 26 of 26 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| influxdb | 28 of 28 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| umami | 27 of 27 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| linkding | 25 of 25 | ended by the application 0 ms after its answer, unannounced, 3 of 3 | own | 300 | 0 | 0 |
+| R1 shlink | 24 of 24 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| R2 healthchecks | 27 of 27 | ended by the application 0 to 8 ms after its answer, announced with `Connection: close`, 3 of 3 | kept | 300 | 0 | 0 |
+| R3 flipt | 26 of 26 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+| R4 rabbitmq | 24 of 24 | still open a second later, 3 of 3 | kept | 300 | 0 | 0 |
+
+10 targets, 264 checks, 0 failed; the six selected keep every selection rule. Healthchecks
+says `Connection: close` in every answer, so no client keeps its connections and none is
+reused: it needs no connection of its own.
+
+Linkding, the same 300 through the proxy with connections kept: 70 were sent again (64 and
+88 in two earlier trials), all 300 answered. With a connection of its own for each, a volume
+was sent as well (`linkding-own-connections-2026-11-29.txt`): 20,000 requests to
+`/api/bookmarks/?limit=100`, then 6,000 and 45,000 to `/health`, sixteen in flight. All
+71,000 were answered 200, none was sent again, none went unanswered. Of the connections
+waiting to be released during the run of 6,000, 6,000 were on the application's side of the
+port forwarder and none on the proxy's: the application closes first, so the proxy's ports
+are free at once.
+
+`verify-targets.mjs` now fails a target whose declaration is not what it finds: an
+application that ends its connections unannounced must be declared `connections: 'own'`, and
+no other may be.
+
+### InfluxDB: why a start failed
+
+Found. The image sets itself up before it serves: it starts the server, asks it once whether
+it is up, then asks whether it is set up already. On a busy machine the second question comes
+while the server is still preparing its store and is answered 503; the image's script takes
+that for a failure, clears what it wrote and exits with status 1 ("failed to check if already
+set up: 503 Service Unavailable"). Nothing then listens on the published port. It happened to
+both copies during the second verification, and can be had at will by giving the container a
+fifth of a processor; started again, the same container sets itself up from nothing
+(`influxdb-start-2026-11-29.txt`). The target's `start()` now starts a copy again when it has
+exited, at most eight times and after a wait that grows each time, and each time is written
+into the results (`start_notes`) and printed. The second verification
+(`verify-targets-2026-11-29-2.txt`, 237 checks, 1 failed) is kept as it came: in it the rig
+as it then was started InfluxDB twice and lost it twice, which in the round would have cost
+the application. In the third, both copies exited once and were started again, and the target
+passed 28 of 28.
+
+### What the runner now refuses
+
+Recorded here because it changes what an operator may do during the round
+(`scripts/eval-acceptance-2.mjs`, `scripts/eval/round.mjs`):
+
+- **A round that was stopped part-way is not started again from nothing.** The plain command
+  is refused while the working directory of round 2 holds a pass, completed or stopped, that
+  `--continue` does not account for; the refusal names the applications and the file to
+  continue.
+- **An application the engine failed on is not replaced.** A reserve replaces an application
+  the rig could not set up: one that never started, or on which a step of the rig's own
+  failed. Each row now says at which step its application failed, whose step that was, and
+  how often the engine had been run on it. `--reserve` for an application the engine failed
+  on, or that was stopped with the engine at work, is refused; `--although-the-engine-ran
+  <name>` replaces it all the same and the replacement is then in the results and printed as
+  a protocol deviation.
+- What a failed or replaced application had recorded before it failed is printed and saved
+  beside the criteria. The criteria themselves are computed as in round 1, over the
+  applications that completed.
