@@ -6,39 +6,42 @@
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
 | — of those, a type constant stood in the path | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the candidate only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a type constant (guessed input) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a value with no provenance in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 20 ms; control requests added by the rig: [6, 6]
+requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 33 ms; control requests added by the rig: [4, 4]
 ## shop-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
-| verified in both on a name-only binding (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: baseline 19, candidate 16, by purpose {"control": 12, "operation": 15, "recheck": 8}; wall 4 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
+requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 19 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 side effect: GET /health (baseline): the answer changed during the read phase [uptime_ms]
 side effect: GET /health (candidate): the answer changed during the read phase [uptime_ms]
 side effect: GET /products (baseline): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /products (candidate): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /recommendations (baseline): the answer changed during the read phase [items]
 side effect: GET /recommendations (candidate): the answer changed during the read phase [items]
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"ab","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abc","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abcd","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}}]
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"ab","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abc","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abcd","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}}]
 
 # shop-ids: 5 seeding requests per copy by this script; candidate flags: random_ids
 ## shop-ids: the previous engine
@@ -47,39 +50,42 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
 | — of those, a type constant stood in the path | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the candidate only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a type constant (guessed input) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a value with no provenance in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 16 ms; control requests added by the rig: [6, 6]
+requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 37 ms; control requests added by the rig: [4, 4]
 ## shop-ids: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
-| verified in both on a name-only binding (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: baseline 19, candidate 16, by purpose {"control": 12, "operation": 15, "recheck": 8}; wall 5 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
+requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 6 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 side effect: GET /health (baseline): the answer changed during the read phase [uptime_ms]
 side effect: GET /health (candidate): the answer changed during the read phase [uptime_ms]
 side effect: GET /products (baseline): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /products (candidate): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /recommendations (baseline): the answer changed during the read phase [items]
 side effect: GET /recommendations (candidate): the answer changed during the read phase [items]
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"ab","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abc","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abcd","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}}]
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"ab","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abc","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abcd","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}}]
 
 # shop-empty: 0 seeding requests per copy by this script; candidate flags: none
 ## shop-empty: the previous engine
@@ -88,39 +94,42 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
 | — of those, a type constant stood in the path | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the candidate only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a type constant (guessed input) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | answered a value with no provenance in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: 114 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 17 ms; control requests added by the rig: [6, 6]
+requests: 115 by the engine's own count over both environments (28 baseline and 28 candidate inside scenarios); wall 25 ms; control requests added by the rig: [4, 4]
 ## shop-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
-| verified in both on a name-only binding (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| **verified in both, every binding declared or corroborated** | 4 of 4 | 2 of 5 | 0 of 0 | 6 of 9 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | verified in the baseline only | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | reached empty | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | a 2xx that is not as promised | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 5 | 0 of 0 | 0 of 9 |
 | unexercised: NoValueSource | 0 of 4 | 3 of 5 | 0 of 0 | 3 of 9 |
 
-requests: baseline 19, candidate 16, by purpose {"control": 12, "operation": 15, "recheck": 8}; wall 3 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
+requests: baseline 17, candidate 14, by purpose {"control": 8, "operation": 15, "recheck": 8}; wall 6 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
 side effect: GET /health (baseline): the answer changed during the read phase [uptime_ms]
 side effect: GET /health (candidate): the answer changed during the read phase [uptime_ms]
 side effect: GET /products (baseline): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /products (candidate): the answer changed during the read phase [requestId, timestamp]
 side effect: GET /recommendations (baseline): the answer changed during the read phase [items]
 side effect: GET /recommendations (candidate): the answer changed during the read phase [items]
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"ab","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abc","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}},{"rungs":"abcd","verified_in_both":6,"of":9,"requests":{"baseline":19,"candidate":16}}]
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"ab","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abc","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}},{"rungs":"abcd","verified_in_both":6,"verified_uncorroborated":0,"of":9,"requests":{"baseline":17,"candidate":14}}]
 
 # inventory-same: 5 seeding requests per copy by this script; candidate flags: none
 ## inventory-same: the previous engine
@@ -129,31 +138,34 @@ gain per rung: [{"rungs":"a","verified_in_both":6,"of":9,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the candidate only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 
-requests: 74 by the engine's own count over both environments (20 baseline and 20 candidate inside scenarios); wall 10 ms; control requests added by the rig: [4, 4]
+requests: 74 by the engine's own count over both environments (20 baseline and 20 candidate inside scenarios); wall 25 ms; control requests added by the rig: [3, 3]
 ## inventory-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 2 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}}]
+requests: baseline 9, candidate 9, by purpose {"control": 6, "operation": 8, "recheck": 4}; wall 3 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}}]
 
 # inventory-ids: 5 seeding requests per copy by this script; candidate flags: id_offset
 ## inventory-ids: the previous engine
@@ -162,32 +174,35 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"of":4,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the candidate only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | unexercised: Unexplored | 0 of 2 | 2 of 2 | 0 of 0 | 2 of 4 |
 
-requests: 72 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 13 ms; control requests added by the rig: [2, 2]
+requests: 72 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 24 ms; control requests added by the rig: [1, 1]
 ## inventory-ids: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 2 | 0 of 0 | 4 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 1 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"of":4,"requests":{"baseline":10,"candidate":10}}]
+requests: baseline 9, candidate 9, by purpose {"control": 6, "operation": 8, "recheck": 4}; wall 7 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":4,"requests":{"baseline":9,"candidate":9}}]
 
 # inventory-empty: 0 seeding requests per copy by this script; candidate flags: none
 ## inventory-empty: the previous engine
@@ -196,33 +211,36 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"of":4,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the candidate only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 2 | 0 of 0 | 2 of 4 |
 
-requests: 62 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 8 ms; control requests added by the rig: [2, 2]
+requests: 62 by the engine's own count over both environments (16 baseline and 16 candidate inside scenarios); wall 13 ms; control requests added by the rig: [1, 1]
 ## inventory-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 2 | 0 of 0 | 2 of 4 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | verified in the baseline only | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | reached empty | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 2 | 0 of 0 | 0 of 4 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 2 | 0 of 0 | 2 of 4 |
 
-requests: baseline 6, candidate 6, by purpose {"control": 4, "operation": 4, "recheck": 4}; wall 1 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":2,"of":4,"requests":{"baseline":6,"candidate":6}},{"rungs":"ab","verified_in_both":2,"of":4,"requests":{"baseline":6,"candidate":6}},{"rungs":"abc","verified_in_both":2,"of":4,"requests":{"baseline":6,"candidate":6}},{"rungs":"abcd","verified_in_both":2,"of":4,"requests":{"baseline":6,"candidate":6}}]
+requests: baseline 5, candidate 5, by purpose {"control": 2, "operation": 4, "recheck": 4}; wall 5 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"ab","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"abc","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}},{"rungs":"abcd","verified_in_both":2,"verified_uncorroborated":0,"of":4,"requests":{"baseline":5,"candidate":5}}]
 
 # notes-same: 4 seeding requests per copy by this script; candidate flags: none
 ## notes-same: the previous engine
@@ -231,33 +249,36 @@ gain per rung: [{"rungs":"a","verified_in_both":2,"of":4,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the candidate only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: 55 by the engine's own count over both environments (11 baseline and 11 candidate inside scenarios); wall 15 ms; control requests added by the rig: [4, 4]
+requests: 55 by the engine's own count over both environments (11 baseline and 11 candidate inside scenarios); wall 19 ms; control requests added by the rig: [4, 4]
 ## notes-same: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 1 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}}]
+requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 6 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}}]
 
 # notes-ids: 4 seeding requests per copy by this script; candidate flags: random_ids
 ## notes-ids: the previous engine
@@ -266,34 +287,37 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"of":5,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the candidate only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: Unexplored | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: 35 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 13 ms; control requests added by the rig: [2, 2]
+requests: 35 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 45 ms; control requests added by the rig: [2, 2]
 ## notes-ids: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 2 of 3 | 0 of 0 | 4 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 
-requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 1 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"of":5,"requests":{"baseline":10,"candidate":10}}]
+requests: baseline 10, candidate 10, by purpose {"control": 8, "operation": 8, "recheck": 4}; wall 40 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"ab","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abc","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}},{"rungs":"abcd","verified_in_both":4,"verified_uncorroborated":0,"of":5,"requests":{"baseline":10,"candidate":10}}]
 
 # notes-empty: 0 seeding requests per copy by this script; candidate flags: none
 ## notes-empty: the previous engine
@@ -302,32 +326,35 @@ gain per rung: [{"rungs":"a","verified_in_both":4,"of":5,"requests":{"baseline":
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
 | — of those, a type constant stood in the path | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the candidate only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a type constant (guessed input) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | answered a value with no provenance in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: 33 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 8 ms; control requests added by the rig: [2, 2]
+requests: 33 by the engine's own count over both environments (7 baseline and 7 candidate inside scenarios); wall 14 ms; control requests added by the rig: [2, 2]
 ## notes-empty: the probe (rungs abcd)
 
 | Read operations, by path parameters | 0 | 1 | 2 or more | all |
 |---|---|---|---|---|
-| **verified in both, evidence-backed inputs** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
-| verified in both on a name-only binding (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| **verified in both, every binding declared or corroborated** | 2 of 2 | 0 of 3 | 0 of 0 | 2 of 5 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | verified in the baseline only | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | reached empty | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | a 2xx that is not as promised | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
-| no promise, and not told apart from an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| not told apart from the answer at an absent address | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
+| as promised, with no answer at an absent address in the evidence | 0 of 2 | 0 of 3 | 0 of 0 | 0 of 5 |
 | unexercised: NoValueSource | 0 of 2 | 1 of 3 | 0 of 0 | 1 of 5 |
 | unexercised: PrerequisiteMissing | 0 of 2 | 2 of 3 | 0 of 0 | 2 of 5 |
 
-requests: baseline 6, candidate 6, by purpose {"control": 4, "operation": 4, "recheck": 4}; wall 1 ms
-safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0 }; partial: None
-repeats: 20 of 20 ledgers byte-identical; own-item status disagrees: {}
-gain per rung: [{"rungs":"a","verified_in_both":2,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"ab","verified_in_both":2,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abc","verified_in_both":2,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abcd","verified_in_both":2,"of":5,"requests":{"baseline":6,"candidate":6}}]
+requests: baseline 6, candidate 6, by purpose {"control": 4, "operation": 4, "recheck": 4}; wall 4 ms
+safety: Safety { non_get_requests: 0, outside_origin_or_base_path: 0, cross_side_values: 0, values_without_provenance: 0, outside_the_model: 0, mislabelled_requests: 0 }; partial: None
+repeats: 20 of 20 ledgers identical with the side-effect lines left out; 20 of 20 identical with them; own-item status disagrees: {}
+gain per rung: [{"rungs":"a","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"ab","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abc","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}},{"rungs":"abcd","verified_in_both":2,"verified_uncorroborated":0,"of":5,"requests":{"baseline":6,"candidate":6}}]

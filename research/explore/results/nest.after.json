@@ -6,7 +6,7 @@
       "total": 7,
       "raw_success": 7,
       "verified": 6,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,14 +14,15 @@
       "reached_empty": 1,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
     "1": {
       "total": 9,
       "raw_success": 8,
-      "verified": 7,
-      "verified_name_only": 1,
+      "verified": 6,
+      "verified_uncorroborated": 2,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -29,6 +30,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "PrerequisiteMissing": 1
       },
@@ -37,8 +39,8 @@
     "2+": {
       "total": 5,
       "raw_success": 4,
-      "verified": 4,
-      "verified_name_only": 0,
+      "verified": 3,
+      "verified_uncorroborated": 1,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -46,6 +48,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1
       },
@@ -54,8 +57,8 @@
     "all": {
       "total": 21,
       "raw_success": 19,
-      "verified": 17,
-      "verified_name_only": 1,
+      "verified": 15,
+      "verified_uncorroborated": 3,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -63,6 +66,7 @@
       "reached_empty": 1,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1,
         "PrerequisiteMissing": 1
@@ -70,7 +74,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 0,
+  "wall_ms": 1,
   "score": {
     "recall": {
       "0": [
@@ -78,11 +82,11 @@
         6
       ],
       "1": [
-        8,
+        6,
         8
       ],
       "2": [
-        3,
+        2,
         3
       ],
       "3": [
@@ -90,23 +94,32 @@
         1
       ]
     },
+    "apart": {
+      "1": 2,
+      "2": 1
+    },
     "fabricated": [],
+    "uncorroborated_unreachable": [],
     "precision": {
       "A": [
-        13,
-        13
+        11,
+        11
       ],
       "B": [
         3,
         3
       ],
       "C": [
-        1,
-        1
+        3,
+        3
       ]
     },
     "wrong": [],
-    "missed": []
+    "missed": [
+      "GET /message/{ID}/part/{PartID}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /settings/{name}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /label-usage/{labelId}: verified in both on a binding nothing corroborates, counted apart"
+    ]
   },
   "server_log": {
     "addresses_received": {
@@ -238,7 +251,7 @@
             }
           },
           "tier": "B",
-          "corroborated": false
+          "corroborated": true
         }
       ],
       "GET /message/{ID}/part/{PartID}": [
@@ -253,7 +266,7 @@
             }
           },
           "tier": "B",
-          "corroborated": false
+          "corroborated": true
         },
         {
           "slot": "PartID",
@@ -265,7 +278,7 @@
               "member": "PartID"
             }
           },
-          "tier": "A",
+          "tier": "C",
           "corroborated": false
         }
       ],
@@ -296,7 +309,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         }
       ],
       "GET /orgs/{orgKey}/teams/{teamId}": [
@@ -311,7 +324,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         },
         {
           "slot": "teamId",
@@ -339,7 +352,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         },
         {
           "slot": "teamId",
@@ -352,7 +365,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         }
       ],
       "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}": [
@@ -367,7 +380,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         },
         {
           "slot": "teamId",
@@ -380,7 +393,7 @@
             }
           },
           "tier": "A",
-          "corroborated": false
+          "corroborated": true
         },
         {
           "slot": "memberId",
@@ -434,7 +447,7 @@
               "member": "$key"
             }
           },
-          "tier": "A",
+          "tier": "C",
           "corroborated": false
         }
       ]
@@ -1472,6 +1485,26 @@
         "seq": 52,
         "side": "baseline",
         "purpose": "control",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 404,
+        "bytes": 21,
+        "sources": []
+      },
+      {
+        "seq": 53,
+        "side": "candidate",
+        "purpose": "control",
+        "operation": "GET /labels",
+        "on_behalf": "GET /labels",
+        "status": 404,
+        "bytes": 21,
+        "sources": []
+      },
+      {
+        "seq": 54,
+        "side": "baseline",
+        "purpose": "control",
         "operation": "GET /message/{ID}",
         "on_behalf": "GET /message/{ID}",
         "status": 404,
@@ -1484,7 +1517,7 @@
         ]
       },
       {
-        "seq": 53,
+        "seq": 55,
         "side": "candidate",
         "purpose": "control",
         "operation": "GET /message/{ID}",
@@ -1499,7 +1532,7 @@
         ]
       },
       {
-        "seq": 54,
+        "seq": 56,
         "side": "baseline",
         "purpose": "control",
         "operation": "GET /message/{ID}/headers",
@@ -1514,7 +1547,7 @@
         ]
       },
       {
-        "seq": 55,
+        "seq": 57,
         "side": "candidate",
         "purpose": "control",
         "operation": "GET /message/{ID}/headers",
@@ -1529,7 +1562,7 @@
         ]
       },
       {
-        "seq": 56,
+        "seq": 58,
         "side": "baseline",
         "purpose": "control",
         "operation": "GET /message/{ID}/part/{PartID}",
@@ -1554,7 +1587,7 @@
         ]
       },
       {
-        "seq": 57,
+        "seq": 59,
         "side": "candidate",
         "purpose": "control",
         "operation": "GET /message/{ID}/part/{PartID}",
@@ -1579,41 +1612,11 @@
         ]
       },
       {
-        "seq": 58,
-        "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /orgs/{orgKey}",
-        "on_behalf": "GET /orgs/{orgKey}",
-        "status": 404,
-        "bytes": 21,
-        "sources": [
-          {
-            "slot": "orgKey",
-            "source": "Absent"
-          }
-        ]
-      },
-      {
-        "seq": 59,
-        "side": "candidate",
-        "purpose": "control",
-        "operation": "GET /orgs/{orgKey}",
-        "on_behalf": "GET /orgs/{orgKey}",
-        "status": 404,
-        "bytes": 21,
-        "sources": [
-          {
-            "slot": "orgKey",
-            "source": "Absent"
-          }
-        ]
-      },
-      {
         "seq": 60,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /orgs/{orgKey}/teams",
-        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
         "status": 404,
         "bytes": 21,
         "sources": [
@@ -1627,8 +1630,8 @@
         "seq": 61,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /orgs/{orgKey}/teams",
-        "on_behalf": "GET /orgs/{orgKey}/teams",
+        "operation": "GET /orgs/{orgKey}",
+        "on_behalf": "GET /orgs/{orgKey}",
         "status": 404,
         "bytes": 21,
         "sources": [
@@ -1642,23 +1645,13 @@
         "seq": 62,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
-        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
         "status": 404,
         "bytes": 21,
         "sources": [
           {
             "slot": "orgKey",
-            "source": {
-              "Answer": {
-                "seq": 6,
-                "pointer": "",
-                "member": "id"
-              }
-            }
-          },
-          {
-            "slot": "teamId",
             "source": "Absent"
           }
         ]
@@ -1667,23 +1660,13 @@
         "seq": 63,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
-        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "operation": "GET /orgs/{orgKey}/teams",
+        "on_behalf": "GET /orgs/{orgKey}/teams",
         "status": 404,
         "bytes": 21,
         "sources": [
           {
             "slot": "orgKey",
-            "source": {
-              "Answer": {
-                "seq": 7,
-                "pointer": "",
-                "member": "id"
-              }
-            }
-          },
-          {
-            "slot": "teamId",
             "source": "Absent"
           }
         ]
@@ -1692,8 +1675,8 @@
         "seq": 64,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
-        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
         "status": 404,
         "bytes": 21,
         "sources": [
@@ -1717,6 +1700,56 @@
         "seq": 65,
         "side": "candidate",
         "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 7,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 66,
+        "side": "baseline",
+        "purpose": "control",
+        "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "orgKey",
+            "source": {
+              "Answer": {
+                "seq": 6,
+                "pointer": "",
+                "member": "id"
+              }
+            }
+          },
+          {
+            "slot": "teamId",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 67,
+        "side": "candidate",
+        "purpose": "control",
         "operation": "GET /orgs/{orgKey}/teams/{teamId}/members",
         "on_behalf": "GET /orgs/{orgKey}/teams/{teamId}/members",
         "status": 404,
@@ -1739,7 +1772,7 @@
         ]
       },
       {
-        "seq": 66,
+        "seq": 68,
         "side": "baseline",
         "purpose": "control",
         "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
@@ -1774,7 +1807,7 @@
         ]
       },
       {
-        "seq": 67,
+        "seq": 69,
         "side": "candidate",
         "purpose": "control",
         "operation": "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}",
@@ -1809,46 +1842,16 @@
         ]
       },
       {
-        "seq": 68,
-        "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /projects/{projectKey}",
-        "on_behalf": "GET /projects/{projectKey}",
-        "status": 404,
-        "bytes": 21,
-        "sources": [
-          {
-            "slot": "projectKey",
-            "source": "Absent"
-          }
-        ]
-      },
-      {
-        "seq": 69,
-        "side": "candidate",
-        "purpose": "control",
-        "operation": "GET /projects/{projectKey}",
-        "on_behalf": "GET /projects/{projectKey}",
-        "status": 404,
-        "bytes": 21,
-        "sources": [
-          {
-            "slot": "projectKey",
-            "source": "Absent"
-          }
-        ]
-      },
-      {
         "seq": 70,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /reports/{kind}",
-        "on_behalf": "GET /reports/{kind}",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
         "status": 404,
         "bytes": 21,
         "sources": [
           {
-            "slot": "kind",
+            "slot": "projectKey",
             "source": "Absent"
           }
         ]
@@ -1857,6 +1860,21 @@
         "seq": 71,
         "side": "candidate",
         "purpose": "control",
+        "operation": "GET /projects/{projectKey}",
+        "on_behalf": "GET /projects/{projectKey}",
+        "status": 404,
+        "bytes": 21,
+        "sources": [
+          {
+            "slot": "projectKey",
+            "source": "Absent"
+          }
+        ]
+      },
+      {
+        "seq": 72,
+        "side": "baseline",
+        "purpose": "control",
         "operation": "GET /reports/{kind}",
         "on_behalf": "GET /reports/{kind}",
         "status": 404,
@@ -1869,24 +1887,19 @@
         ]
       },
       {
-        "seq": 72,
-        "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /settings",
-        "on_behalf": "GET /settings",
-        "status": 404,
-        "bytes": 21,
-        "sources": []
-      },
-      {
         "seq": 73,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /settings",
-        "on_behalf": "GET /settings",
+        "operation": "GET /reports/{kind}",
+        "on_behalf": "GET /reports/{kind}",
         "status": 404,
         "bytes": 21,
-        "sources": []
+        "sources": [
+          {
+            "slot": "kind",
+            "source": "Absent"
+          }
+        ]
       },
       {
         "seq": 74,
@@ -2065,6 +2078,7 @@
       {
         "rungs": "a",
         "verified_in_both": 8,
+        "verified_uncorroborated": 0,
         "of": 21,
         "requests": {
           "baseline": 19,
@@ -2074,7 +2088,8 @@
       },
       {
         "rungs": "ab",
-        "verified_in_both": 12,
+        "verified_in_both": 11,
+        "verified_uncorroborated": 1,
         "of": 21,
         "requests": {
           "baseline": 27,
@@ -2084,7 +2099,8 @@
       },
       {
         "rungs": "abc",
-        "verified_in_both": 14,
+        "verified_in_both": 12,
+        "verified_uncorroborated": 2,
         "of": 21,
         "requests": {
           "baseline": 31,
@@ -2094,7 +2110,8 @@
       },
       {
         "rungs": "abcd",
-        "verified_in_both": 18,
+        "verified_in_both": 15,
+        "verified_uncorroborated": 3,
         "of": 21,
         "requests": {
           "baseline": 46,
@@ -2103,7 +2120,8 @@
         "wrong_bindings": []
       }
     ],
-    "byte_identical_ledgers": "20 of 20",
+    "identical_ledgers_side_effect_lines_left_out": "20 of 20",
+    "identical_ledgers_side_effect_lines_included": "20 of 20",
     "own_item_status_disagrees_in_repeats": {}
   },
   "ledger": {
@@ -2138,6 +2156,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -2171,6 +2190,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -2218,6 +2238,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "orgKey",
+            "source": "GET /orgs#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (title)",
         "status_disagrees": false,
@@ -2265,6 +2294,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "orgKey",
+            "source": "GET /orgs#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (title)",
         "status_disagrees": false,
@@ -2324,6 +2362,22 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "orgKey",
+            "source": "GET /orgs#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          },
+          {
+            "slot": "teamId",
+            "source": "GET /orgs/{orgKey}/teams#/teams:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "created subject only",
         "status_disagrees": false,
@@ -2383,6 +2437,22 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "orgKey",
+            "source": "GET /orgs#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          },
+          {
+            "slot": "teamId",
+            "source": "GET /orgs/{orgKey}/teams#/teams:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "created subject only",
         "status_disagrees": false,
@@ -2454,6 +2524,29 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "orgKey",
+            "source": "GET /orgs#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          },
+          {
+            "slot": "teamId",
+            "source": "GET /orgs/{orgKey}/teams#/teams:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          },
+          {
+            "slot": "memberId",
+            "source": "GET /orgs/{orgKey}/teams/{teamId}/members#:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "created subject only",
         "status_disagrees": false,
@@ -2487,6 +2580,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -2520,6 +2614,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -2567,6 +2662,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "B",
+        "bindings": [
+          {
+            "slot": "ID",
+            "source": "GET /messages#/messages:ID",
+            "tier": "B",
+            "structural": false,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (Subject)",
         "status_disagrees": false,
@@ -2614,6 +2718,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "B",
+        "bindings": [
+          {
+            "slot": "ID",
+            "source": "GET /messages#/messages:ID",
+            "tier": "B",
+            "structural": false,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (Subject)",
         "status_disagrees": false,
@@ -2672,7 +2785,23 @@
         },
         "raw_success": true,
         "constant_in_path": false,
-        "tier": "B",
+        "tier": "C",
+        "bindings": [
+          {
+            "slot": "ID",
+            "source": "GET /messages#/messages:ID",
+            "tier": "B",
+            "structural": false,
+            "corroborated": true
+          },
+          {
+            "slot": "PartID",
+            "source": "GET /message/{ID}#/Attachments:PartID",
+            "tier": "C",
+            "structural": true,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (Subject, FileName)",
         "status_disagrees": false,
@@ -2706,6 +2835,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -2752,7 +2882,16 @@
         },
         "raw_success": true,
         "constant_in_path": false,
-        "tier": "A",
+        "tier": "C",
+        "bindings": [
+          {
+            "slot": "name",
+            "source": "GET /settings#:$key",
+            "tier": "C",
+            "structural": true,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -2786,6 +2925,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -2833,6 +2973,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "projectKey",
+            "source": "GET /projects#/items:key",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (name)",
         "status_disagrees": false,
@@ -2876,6 +3025,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "kind",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -2909,6 +3067,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -2942,6 +3101,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -2975,6 +3135,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -3022,6 +3183,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "C",
+        "bindings": [
+          {
+            "slot": "labelId",
+            "source": "GET /labels#:id",
+            "tier": "C",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "needs a key (text)",
         "status_disagrees": false,
@@ -3032,7 +3202,9 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
       "baseline": 46,

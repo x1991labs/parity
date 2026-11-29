@@ -6,7 +6,7 @@
       "total": 2,
       "raw_success": 2,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,6 +14,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -21,7 +22,7 @@
       "total": 2,
       "raw_success": 2,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -29,6 +30,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -36,7 +38,7 @@
       "total": 0,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -44,6 +46,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -51,7 +54,7 @@
       "total": 4,
       "raw_success": 4,
       "verified": 4,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -59,11 +62,12 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 2,
+  "wall_ms": 3,
   "recipes": {
     "recipes": {
       "GET /api/v1/items/{itemId}": [
@@ -277,74 +281,54 @@
         "seq": 12,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /api/v1/warehouses",
-        "on_behalf": "GET /api/v1/warehouses",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
         "status": 404,
-        "bytes": 25,
-        "sources": []
+        "bytes": 31,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": "Absent"
+          }
+        ]
       },
       {
         "seq": 13,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /api/v1/warehouses",
-        "on_behalf": "GET /api/v1/warehouses",
+        "operation": "GET /api/v1/warehouses/{warehouseId}",
+        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
         "status": 404,
-        "bytes": 25,
-        "sources": []
+        "bytes": 31,
+        "sources": [
+          {
+            "slot": "warehouseId",
+            "source": "Absent"
+          }
+        ]
       },
       {
         "seq": 14,
         "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /api/v1/warehouses/{warehouseId}",
-        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
-        "status": 404,
-        "bytes": 31,
-        "sources": [
-          {
-            "slot": "warehouseId",
-            "source": "Absent"
-          }
-        ]
+        "purpose": "recheck",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 213,
+        "sources": []
       },
       {
         "seq": 15,
         "side": "candidate",
-        "purpose": "control",
-        "operation": "GET /api/v1/warehouses/{warehouseId}",
-        "on_behalf": "GET /api/v1/warehouses/{warehouseId}",
-        "status": 404,
-        "bytes": 31,
-        "sources": [
-          {
-            "slot": "warehouseId",
-            "source": "Absent"
-          }
-        ]
+        "purpose": "recheck",
+        "operation": "GET /api/v1/items",
+        "on_behalf": "GET /api/v1/items",
+        "status": 200,
+        "bytes": 213,
+        "sources": []
       },
       {
         "seq": 16,
-        "side": "baseline",
-        "purpose": "recheck",
-        "operation": "GET /api/v1/items",
-        "on_behalf": "GET /api/v1/items",
-        "status": 200,
-        "bytes": 213,
-        "sources": []
-      },
-      {
-        "seq": 17,
-        "side": "candidate",
-        "purpose": "recheck",
-        "operation": "GET /api/v1/items",
-        "on_behalf": "GET /api/v1/items",
-        "status": 200,
-        "bytes": 213,
-        "sources": []
-      },
-      {
-        "seq": 18,
         "side": "baseline",
         "purpose": "recheck",
         "operation": "GET /api/v1/warehouses",
@@ -354,7 +338,7 @@
         "sources": []
       },
       {
-        "seq": 19,
+        "seq": 17,
         "side": "candidate",
         "purpose": "recheck",
         "operation": "GET /api/v1/warehouses",
@@ -370,41 +354,46 @@
       {
         "rungs": "a",
         "verified_in_both": 4,
+        "verified_uncorroborated": 0,
         "of": 4,
         "requests": {
-          "baseline": 10,
-          "candidate": 10
+          "baseline": 9,
+          "candidate": 9
         }
       },
       {
         "rungs": "ab",
         "verified_in_both": 4,
+        "verified_uncorroborated": 0,
         "of": 4,
         "requests": {
-          "baseline": 10,
-          "candidate": 10
+          "baseline": 9,
+          "candidate": 9
         }
       },
       {
         "rungs": "abc",
         "verified_in_both": 4,
+        "verified_uncorroborated": 0,
         "of": 4,
         "requests": {
-          "baseline": 10,
-          "candidate": 10
+          "baseline": 9,
+          "candidate": 9
         }
       },
       {
         "rungs": "abcd",
         "verified_in_both": 4,
+        "verified_uncorroborated": 0,
         "of": 4,
         "requests": {
-          "baseline": 10,
-          "candidate": 10
+          "baseline": 9,
+          "candidate": 9
         }
       }
     ],
-    "byte_identical_ledgers": "20 of 20",
+    "identical_ledgers_side_effect_lines_left_out": "20 of 20",
+    "identical_ledgers_side_effect_lines_included": "20 of 20",
     "own_item_status_disagrees_in_repeats": {},
     "warnings": []
   },
@@ -440,6 +429,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -487,6 +477,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "warehouseId",
+            "source": "GET /api/v1/warehouses#/items:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -520,6 +519,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -567,6 +567,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "itemId",
+            "source": "GET /api/v1/items#/items:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -577,14 +586,16 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
-      "baseline": 10,
-      "candidate": 10,
+      "baseline": 9,
+      "candidate": 9,
       "engine_total": 0,
       "by_purpose": {
-        "control": 8,
+        "control": 6,
         "operation": 8,
         "recheck": 4
       }

@@ -1,5 +1,5 @@
 {
- "previous_engine": "/Users/ilia/Documents/Coding/x1991labs/target/release/parity",
+ "previous_engine": "/Users/ilia/.cache/parity-research-target/previous-engine/parity",
  "runs": [
   {
    "target": "shop-same",

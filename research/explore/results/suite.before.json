@@ -1,46 +1,135 @@
 {
-  "recall_by_depth": {
-    "0": [
-      15,
-      15
-    ],
-    "1": [
-      1,
-      19
-    ],
-    "2": [
-      0,
-      4
-    ],
-    "3": [
-      0,
-      1
+  "nest_perenv_hostile": {
+    "recall": "16 of 39",
+    "recall_by_depth": {
+      "0": [
+        15,
+        15
+      ],
+      "1": [
+        1,
+        19
+      ],
+      "2": [
+        0,
+        4
+      ],
+      "3": [
+        0,
+        1
+      ]
+    },
+    "verified_on_a_binding_nothing_corroborates_counted_apart": 0,
+    "apart_by_depth": {},
+    "precision_by_tier": {
+      "A": [
+        1,
+        1
+      ]
+    },
+    "wrong": [],
+    "wrong_in_tiers_a_and_b": 0,
+    "fabricated": [],
+    "uncorroborated_on_an_unreachable_read": [],
+    "missed": [
+      "GET /orgs/{orgKey}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams/{teamId}: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/headers: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
+      "GET /settings/{name}: Unexercised Some(NoValueSource) status 404",
+      "GET /projects/{projectKey}: Unexercised Some(NoValueSource) status 404",
+      "GET /reports/{kind}: Unexercised Some(NoValueSource) status 404",
+      "GET /label-usage/{labelId}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/readings: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/readings/{readingId}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/render: Unexercised Some(NoValueSource) status 404",
+      "GET /invoices/{invoiceId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /ticket-summary/{ticketId}: GuessedInput None ",
+      "GET /users/{id}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /crates/{crateId}: GuessedInput None ",
+      "GET /gadgets/{gadgetId}: Unexercised Some(NoValueSource) status 404",
+      "GET /lifecycle/{deviceUid}: GuessedInput None ",
+      "GET /files/{fileId}: NotAsPromised None media type `text/html` where JSON is expected"
     ]
   },
-  "fabricated": [],
-  "missed": [
-    "GET /orgs/{orgKey}: Unexercised Some(Unexplored) not sent: identity_unresolved",
-    "GET /orgs/{orgKey}/teams: Unexercised Some(Unexplored) not sent: identity_unresolved",
-    "GET /orgs/{orgKey}/teams/{teamId}: Unexercised Some(NoValueSource) status 404",
-    "GET /orgs/{orgKey}/teams/{teamId}/members: Unexercised Some(NoValueSource) status 404",
-    "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}: Unexercised Some(NoValueSource) status 404",
-    "GET /message/{ID}: Unexercised Some(NoValueSource) status 404",
-    "GET /message/{ID}/headers: Unexercised Some(NoValueSource) status 404",
-    "GET /message/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
-    "GET /settings/{name}: Unexercised Some(NoValueSource) status 404",
-    "GET /projects/{projectKey}: Unexercised Some(NoValueSource) status 404",
-    "GET /reports/{kind}: Unexercised Some(NoValueSource) status 404",
-    "GET /label-usage/{labelId}: Unexercised Some(NoValueSource) status 404",
-    "GET /devices/{uid}: Unexercised Some(NoValueSource) status 404",
-    "GET /devices/{uid}/readings: Unexercised Some(NoValueSource) status 404",
-    "GET /devices/{uid}/readings/{readingId}: Unexercised Some(NoValueSource) status 404",
-    "GET /devices/{uid}/render: Unexercised Some(NoValueSource) status 404",
-    "GET /invoices/{invoiceId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
-    "GET /ticket-summary/{ticketId}: GuessedInput None ",
-    "GET /users/{id}: Unexercised Some(Unexplored) not sent: identity_unresolved",
-    "GET /crates/{crateId}: GuessedInput None ",
-    "GET /gadgets/{gadgetId}: Unexercised Some(NoValueSource) status 404",
-    "GET /lifecycle/{deviceUid}: GuessedInput None ",
-    "GET /files/{fileId}: NotAsPromised None media type `text/html` where JSON is expected"
-  ]
+  "with_collide": {
+    "recall": "28 of 62",
+    "recall_by_depth": {
+      "0": [
+        27,
+        27
+      ],
+      "1": [
+        1,
+        27
+      ],
+      "2": [
+        0,
+        7
+      ],
+      "3": [
+        0,
+        1
+      ]
+    },
+    "verified_on_a_binding_nothing_corroborates_counted_apart": 3,
+    "apart_by_depth": {
+      "1": 3
+    },
+    "precision_by_tier": {
+      "A": [
+        1,
+        1
+      ],
+      "C": [
+        3,
+        3
+      ]
+    },
+    "wrong": [],
+    "wrong_in_tiers_a_and_b": 0,
+    "fabricated": [],
+    "uncorroborated_on_an_unreachable_read": [],
+    "missed": [
+      "GET /orgs/{orgKey}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /orgs/{orgKey}/teams/{teamId}: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members: Unexercised Some(NoValueSource) status 404",
+      "GET /orgs/{orgKey}/teams/{teamId}/members/{memberId}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/headers: Unexercised Some(NoValueSource) status 404",
+      "GET /message/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
+      "GET /settings/{name}: Unexercised Some(NoValueSource) status 404",
+      "GET /projects/{projectKey}: Unexercised Some(NoValueSource) status 404",
+      "GET /reports/{kind}: Unexercised Some(NoValueSource) status 404",
+      "GET /label-usage/{labelId}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/readings: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/readings/{readingId}: Unexercised Some(NoValueSource) status 404",
+      "GET /devices/{uid}/render: Unexercised Some(NoValueSource) status 404",
+      "GET /invoices/{invoiceId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /ticket-summary/{ticketId}: GuessedInput None ",
+      "GET /users/{id}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /crates/{crateId}: GuessedInput None ",
+      "GET /gadgets/{gadgetId}: Unexercised Some(NoValueSource) status 404",
+      "GET /lifecycle/{deviceUid}: GuessedInput None ",
+      "GET /files/{fileId}: NotAsPromised None media type `text/html` where JSON is expected",
+      "GET /tasks/{taskId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /threads/{threadId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /threads/{threadId}/posts/{postId}: Unexercised Some(NoValueSource) status 404",
+      "GET /boards/{boardId}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /boards/{boardId}/cards/{cardRef}: Unexercised Some(NoValueSource) status 404",
+      "GET /letter/{ID}: Unexercised Some(Unexplored) not sent: identity_unresolved",
+      "GET /letter/{ID}/part/{PartID}: Unexercised Some(NoValueSource) status 404",
+      "GET /builds/{buildId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /notes/{noteId}: Unexercised Some(Credentials) status 403",
+      "GET /exports/{exportId}.csv: verified in both on a binding nothing corroborates, counted apart",
+      "GET /jobs/{jobId}: verified in both on a binding nothing corroborates, counted apart"
+    ]
+  }
 }

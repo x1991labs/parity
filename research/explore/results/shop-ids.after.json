@@ -6,7 +6,7 @@
       "total": 4,
       "raw_success": 4,
       "verified": 4,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,6 +14,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -21,7 +22,7 @@
       "total": 5,
       "raw_success": 2,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -29,6 +30,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 3
       },
@@ -38,7 +40,7 @@
       "total": 0,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -46,6 +48,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -53,7 +56,7 @@
       "total": 9,
       "raw_success": 6,
       "verified": 6,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -61,13 +64,14 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 3
       },
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 5,
+  "wall_ms": 6,
   "recipes": {
     "recipes": {
       "GET /customers/{id}": [
@@ -356,124 +360,84 @@
         "seq": 21,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /products",
-        "on_behalf": "GET /products",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
         "status": 404,
-        "bytes": 56,
-        "sources": []
+        "bytes": 60,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Absent"
+          }
+        ]
       },
       {
         "seq": 22,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /products",
-        "on_behalf": "GET /products",
+        "operation": "GET /products/{sku}",
+        "on_behalf": "GET /products/{sku}",
         "status": 404,
-        "bytes": 56,
-        "sources": []
+        "bytes": 60,
+        "sources": [
+          {
+            "slot": "sku",
+            "source": "Absent"
+          }
+        ]
       },
       {
         "seq": 23,
         "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /products/{sku}",
-        "on_behalf": "GET /products/{sku}",
-        "status": 404,
-        "bytes": 60,
-        "sources": [
-          {
-            "slot": "sku",
-            "source": "Absent"
-          }
-        ]
+        "purpose": "recheck",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
       },
       {
         "seq": 24,
         "side": "candidate",
-        "purpose": "control",
-        "operation": "GET /products/{sku}",
-        "on_behalf": "GET /products/{sku}",
-        "status": 404,
-        "bytes": 60,
-        "sources": [
-          {
-            "slot": "sku",
-            "source": "Absent"
-          }
-        ]
+        "purpose": "recheck",
+        "operation": "GET /health",
+        "on_behalf": "GET /health",
+        "status": 200,
+        "bytes": 31,
+        "sources": []
       },
       {
         "seq": 25,
         "side": "baseline",
-        "purpose": "control",
-        "operation": "GET /recommendations",
-        "on_behalf": "GET /recommendations",
-        "status": 404,
-        "bytes": 56,
+        "purpose": "recheck",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
         "sources": []
       },
       {
         "seq": 26,
         "side": "candidate",
-        "purpose": "control",
-        "operation": "GET /recommendations",
-        "on_behalf": "GET /recommendations",
-        "status": 404,
-        "bytes": 56,
+        "purpose": "recheck",
+        "operation": "GET /products",
+        "on_behalf": "GET /products",
+        "status": 200,
+        "bytes": 679,
         "sources": []
       },
       {
         "seq": 27,
         "side": "baseline",
         "purpose": "recheck",
-        "operation": "GET /health",
-        "on_behalf": "GET /health",
+        "operation": "GET /recommendations",
+        "on_behalf": "GET /recommendations",
         "status": 200,
-        "bytes": 31,
+        "bytes": 112,
         "sources": []
       },
       {
         "seq": 28,
-        "side": "candidate",
-        "purpose": "recheck",
-        "operation": "GET /health",
-        "on_behalf": "GET /health",
-        "status": 200,
-        "bytes": 31,
-        "sources": []
-      },
-      {
-        "seq": 29,
-        "side": "baseline",
-        "purpose": "recheck",
-        "operation": "GET /products",
-        "on_behalf": "GET /products",
-        "status": 200,
-        "bytes": 679,
-        "sources": []
-      },
-      {
-        "seq": 30,
-        "side": "candidate",
-        "purpose": "recheck",
-        "operation": "GET /products",
-        "on_behalf": "GET /products",
-        "status": 200,
-        "bytes": 679,
-        "sources": []
-      },
-      {
-        "seq": 31,
-        "side": "baseline",
-        "purpose": "recheck",
-        "operation": "GET /recommendations",
-        "on_behalf": "GET /recommendations",
-        "status": 200,
-        "bytes": 111,
-        "sources": []
-      },
-      {
-        "seq": 32,
         "side": "candidate",
         "purpose": "recheck",
         "operation": "GET /recommendations",
@@ -483,7 +447,7 @@
         "sources": []
       },
       {
-        "seq": 33,
+        "seq": 29,
         "side": "baseline",
         "purpose": "recheck",
         "operation": "GET /admin/stats",
@@ -493,7 +457,7 @@
         "sources": []
       },
       {
-        "seq": 34,
+        "seq": 30,
         "side": "candidate",
         "purpose": "recheck",
         "operation": "GET /admin/stats",
@@ -509,41 +473,46 @@
       {
         "rungs": "a",
         "verified_in_both": 6,
+        "verified_uncorroborated": 0,
         "of": 9,
         "requests": {
-          "baseline": 19,
-          "candidate": 16
+          "baseline": 17,
+          "candidate": 14
         }
       },
       {
         "rungs": "ab",
         "verified_in_both": 6,
+        "verified_uncorroborated": 0,
         "of": 9,
         "requests": {
-          "baseline": 19,
-          "candidate": 16
+          "baseline": 17,
+          "candidate": 14
         }
       },
       {
         "rungs": "abc",
         "verified_in_both": 6,
+        "verified_uncorroborated": 0,
         "of": 9,
         "requests": {
-          "baseline": 19,
-          "candidate": 16
+          "baseline": 17,
+          "candidate": 14
         }
       },
       {
         "rungs": "abcd",
         "verified_in_both": 6,
+        "verified_uncorroborated": 0,
         "of": 9,
         "requests": {
-          "baseline": 19,
-          "candidate": 16
+          "baseline": 17,
+          "candidate": 14
         }
       }
     ],
-    "byte_identical_ledgers": "20 of 20",
+    "identical_ledgers_side_effect_lines_left_out": "20 of 20",
+    "identical_ledgers_side_effect_lines_included": "20 of 20",
     "own_item_status_disagrees_in_repeats": {},
     "warnings": []
   },
@@ -579,6 +548,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -612,6 +582,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -655,6 +626,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "sku",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -688,6 +668,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -731,6 +712,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "id",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": "same identifier",
         "status_disagrees": false,
@@ -768,7 +758,16 @@
         },
         "raw_success": false,
         "constant_in_path": false,
-        "tier": null,
+        "tier": "A",
+        "bindings": [
+          {
+            "slot": "id",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -806,7 +805,16 @@
         },
         "raw_success": false,
         "constant_in_path": false,
-        "tier": null,
+        "tier": "A",
+        "bindings": [
+          {
+            "slot": "id",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -844,7 +852,16 @@
         },
         "raw_success": false,
         "constant_in_path": false,
-        "tier": null,
+        "tier": "A",
+        "bindings": [
+          {
+            "slot": "id",
+            "source": "declared",
+            "tier": "A",
+            "structural": false,
+            "corroborated": false
+          }
+        ],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -878,6 +895,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -888,14 +906,16 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
-      "baseline": 19,
-      "candidate": 16,
+      "baseline": 17,
+      "candidate": 14,
       "engine_total": 0,
       "by_purpose": {
-        "control": 12,
+        "control": 8,
         "operation": 15,
         "recheck": 8
       }

@@ -6,7 +6,7 @@
       "total": 2,
       "raw_success": 2,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,6 +14,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -21,7 +22,7 @@
       "total": 3,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -29,6 +30,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1,
         "PrerequisiteMissing": 2
@@ -39,7 +41,7 @@
       "total": 0,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -47,6 +49,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -54,7 +57,7 @@
       "total": 5,
       "raw_success": 2,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -62,6 +65,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1,
         "PrerequisiteMissing": 2
@@ -69,7 +73,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 1,
+  "wall_ms": 4,
   "recipes": {
     "recipes": {},
     "notes": [
@@ -220,6 +224,7 @@
       {
         "rungs": "a",
         "verified_in_both": 2,
+        "verified_uncorroborated": 0,
         "of": 5,
         "requests": {
           "baseline": 6,
@@ -229,6 +234,7 @@
       {
         "rungs": "ab",
         "verified_in_both": 2,
+        "verified_uncorroborated": 0,
         "of": 5,
         "requests": {
           "baseline": 6,
@@ -238,6 +244,7 @@
       {
         "rungs": "abc",
         "verified_in_both": 2,
+        "verified_uncorroborated": 0,
         "of": 5,
         "requests": {
           "baseline": 6,
@@ -247,6 +254,7 @@
       {
         "rungs": "abcd",
         "verified_in_both": 2,
+        "verified_uncorroborated": 0,
         "of": 5,
         "requests": {
           "baseline": 6,
@@ -254,7 +262,8 @@
         }
       }
     ],
-    "byte_identical_ledgers": "20 of 20",
+    "identical_ledgers_side_effect_lines_left_out": "20 of 20",
+    "identical_ledgers_side_effect_lines_included": "20 of 20",
     "own_item_status_disagrees_in_repeats": {},
     "warnings": []
   },
@@ -290,6 +299,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -323,6 +333,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -356,6 +367,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -389,6 +401,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -422,6 +435,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -432,7 +446,9 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
       "baseline": 6,

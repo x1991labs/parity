@@ -5,12 +5,16 @@
 #
 #     PARITY_PREVIOUS_BIN=/path/to/the/previous/engine/parity ./measure.sh [results]
 #
+# PARITY_PREVIOUS_CHECKOUT names the checkout that binary was built in, where it is not two
+# directories above it; it is only read, for the record.
+#
 # It starts servers only inside its own processes and stops them when each step ends.
 set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/parity-research-target}"
 PREVIOUS="${PARITY_PREVIOUS_BIN:-../../target/release/parity}"
+CHECKOUT="${PARITY_PREVIOUS_CHECKOUT:-$(dirname "$PREVIOUS")/../..}"
 OUT="${1:-results}"
 mkdir -p "$OUT"
 
@@ -22,7 +26,7 @@ EXPLORE="$CARGO_TARGET_DIR/release/parity-explore"
   echo "previous engine binary: $PREVIOUS"
   echo "sha256: $(shasum -a 256 "$PREVIOUS" | cut -d' ' -f1)"
   echo "version: $("$PREVIOUS" --version)"
-  echo "last commit under crates/ of the checkout it was built in: $(git -C "$(dirname "$PREVIOUS")/../.." log -1 --format=%h -- crates/)"
+  echo "last commit under crates/ of the checkout it was built in ($CHECKOUT): $(git -C "$CHECKOUT" log -1 --format=%h -- crates/ 2>/dev/null || echo 'not a checkout')"
   echo "this package at: $(git log -1 --format=%h) (plus uncommitted changes: $(git status --short . | wc -l | tr -d ' ') files)"
   echo "last commit under crates/ here: $(git log -1 --format=%h -- ../../crates/)"
   echo "rustc: $(rustc --version)"

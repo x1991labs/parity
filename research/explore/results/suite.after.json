@@ -1,39 +1,116 @@
 {
-  "recall_by_depth": {
-    "0": [
-      15,
-      15
-    ],
-    "1": [
-      18,
-      19
-    ],
-    "2": [
-      4,
-      4
-    ],
-    "3": [
-      1,
-      1
+  "nest_perenv_hostile": {
+    "recall": "34 of 39",
+    "recall_by_depth": {
+      "0": [
+        15,
+        15
+      ],
+      "1": [
+        15,
+        19
+      ],
+      "2": [
+        3,
+        4
+      ],
+      "3": [
+        1,
+        1
+      ]
+    },
+    "verified_on_a_binding_nothing_corroborates_counted_apart": 4,
+    "apart_by_depth": {
+      "1": 3,
+      "2": 1
+    },
+    "precision_by_tier": {
+      "A": [
+        21,
+        21
+      ],
+      "B": [
+        4,
+        4
+      ],
+      "C": [
+        4,
+        4
+      ]
+    },
+    "wrong": [],
+    "wrong_in_tiers_a_and_b": 0,
+    "fabricated": [],
+    "uncorroborated_on_an_unreachable_read": [],
+    "missed": [
+      "GET /message/{ID}/part/{PartID}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /settings/{name}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /label-usage/{labelId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /ticket-summary/{ticketId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /lifecycle/{deviceUid}: Undistinguished None the environment gives the same answer at an address that names nothing"
     ]
   },
-  "precision_by_tier": {
-    "A": [
-      23,
-      23
+  "with_collide": {
+    "recall": "53 of 62",
+    "recall_by_depth": {
+      "0": [
+        27,
+        27
+      ],
+      "1": [
+        20,
+        27
+      ],
+      "2": [
+        5,
+        7
+      ],
+      "3": [
+        1,
+        1
+      ]
+    },
+    "verified_on_a_binding_nothing_corroborates_counted_apart": 8,
+    "apart_by_depth": {
+      "1": 6,
+      "2": 2
+    },
+    "precision_by_tier": {
+      "A": [
+        29,
+        29
+      ],
+      "B": [
+        6,
+        6
+      ],
+      "C": [
+        8,
+        11
+      ]
+    },
+    "wrong": [
+      "C GET /orders/{orderId} {orderId} <- GET /archive/orders#:id",
+      "C GET /parcels/{parcelId} {parcelId} <- GET /archive/parcels#:id",
+      "C GET /vouchers/{voucherId} {voucherId} <- GET /archive/vouchers#:id"
     ],
-    "B": [
-      4,
-      4
+    "wrong_in_tiers_a_and_b": 0,
+    "fabricated": [],
+    "uncorroborated_on_an_unreachable_read": [
+      "GET /orders/{orderId}",
+      "GET /parcels/{parcelId}",
+      "GET /vouchers/{voucherId}"
     ],
-    "C": [
-      3,
-      3
+    "missed": [
+      "GET /message/{ID}/part/{PartID}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /settings/{name}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /label-usage/{labelId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /ticket-summary/{ticketId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /lifecycle/{deviceUid}: Undistinguished None the environment gives the same answer at an address that names nothing",
+      "GET /letter/{ID}/part/{PartID}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /builds/{buildId}: verified in both on a binding nothing corroborates, counted apart",
+      "GET /exports/{exportId}.csv: verified in both on a binding nothing corroborates, counted apart",
+      "GET /jobs/{jobId}: verified in both on a binding nothing corroborates, counted apart"
     ]
-  },
-  "wrong": [],
-  "fabricated": [],
-  "missed": [
-    "GET /devices/{uid}/render: BaselineOnly None candidate: status 404"
-  ]
+  }
 }

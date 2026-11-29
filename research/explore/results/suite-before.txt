@@ -5,20 +5,22 @@
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 7 of 7 | 0 of 9 | 0 of 5 | 7 of 21 |
 | — of those, a type constant stood in the path | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
-| **verified in both, evidence-backed inputs** | 6 of 7 | 0 of 9 | 0 of 5 | 6 of 21 |
+| **verified in both, every binding declared or corroborated** | 6 of 7 | 0 of 9 | 0 of 5 | 6 of 21 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | verified in the baseline only | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | verified in the candidate only | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | answered a type constant (guessed input) | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | answered a value with no provenance in the evidence | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | reached empty | 1 of 7 | 0 of 9 | 0 of 5 | 1 of 21 |
 | a 2xx that is not as promised | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
-| no promise, and not told apart from an absent address | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
+| not told apart from the answer at an absent address | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
+| as promised, with no answer at an absent address in the evidence | 0 of 7 | 0 of 9 | 0 of 5 | 0 of 21 |
 | unexercised: NoValueSource | 0 of 7 | 6 of 9 | 5 of 5 | 11 of 21 |
 | unexercised: PrerequisiteMissing | 0 of 7 | 1 of 9 | 0 of 5 | 1 of 21 |
 | unexercised: Unexplored | 0 of 7 | 2 of 9 | 0 of 5 | 2 of 21 |
 
-requests: 196 by the engine's own count over both environments (50 baseline and 50 candidate inside scenarios); the installations received {"baseline":126,"candidate":72}; wall 50 ms
-recall by depth {0: (6, 6), 1: (0, 8), 2: (0, 3), 3: (0, 1)}; fabricated []
+requests: 196 by the engine's own count over both environments (50 baseline and 50 candidate inside scenarios); the installations received {"baseline":126,"candidate":72}; wall 52 ms
+recall by depth {0: (6, 6), 1: (0, 8), 2: (0, 3), 3: (0, 1)}; verified on a binding nothing corroborates, counted apart, by depth {}; fabricated []
 
 ## perenv: the previous engine
 
@@ -26,19 +28,21 @@ recall by depth {0: (6, 6), 1: (0, 8), 2: (0, 3), 3: (0, 1)}; fabricated []
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 7 of 7 | 4 of 10 | 0 of 1 | 11 of 18 |
 | — of those, a type constant stood in the path | 0 of 7 | 3 of 10 | 0 of 1 | 3 of 18 |
-| **verified in both, evidence-backed inputs** | 7 of 7 | 1 of 10 | 0 of 1 | 8 of 18 |
+| **verified in both, every binding declared or corroborated** | 7 of 7 | 1 of 10 | 0 of 1 | 8 of 18 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | verified in the baseline only | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | verified in the candidate only | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | answered a type constant (guessed input) | 0 of 7 | 3 of 10 | 0 of 1 | 3 of 18 |
 | answered a value with no provenance in the evidence | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | reached empty | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | a 2xx that is not as promised | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
-| no promise, and not told apart from an absent address | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
+| not told apart from the answer at an absent address | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
+| as promised, with no answer at an absent address in the evidence | 0 of 7 | 0 of 10 | 0 of 1 | 0 of 18 |
 | unexercised: NoValueSource | 0 of 7 | 4 of 10 | 1 of 1 | 5 of 18 |
 | unexercised: Unexplored | 0 of 7 | 2 of 10 | 0 of 1 | 2 of 18 |
 
-requests: 218 by the engine's own count over both environments (58 baseline and 58 candidate inside scenarios); the installations received {"baseline":144,"candidate":82}; wall 30 ms
-recall by depth {0: (7, 7), 1: (1, 10), 2: (0, 1)}; fabricated []
+requests: 218 by the engine's own count over both environments (58 baseline and 58 candidate inside scenarios); the installations received {"baseline":147,"candidate":85}; wall 74 ms
+recall by depth {0: (7, 7), 1: (1, 10), 2: (0, 1)}; verified on a binding nothing corroborates, counted apart, by depth {}; fabricated []
 
 ## hostile: the previous engine
 
@@ -46,18 +50,45 @@ recall by depth {0: (7, 7), 1: (1, 10), 2: (0, 1)}; fabricated []
 |---|---|---|---|---|
 | raw count: both statuses below 400 | 3 of 4 | 2 of 2 | 0 of 0 | 5 of 6 |
 | — of those, a type constant stood in the path | 0 of 4 | 1 of 2 | 0 of 0 | 1 of 6 |
-| **verified in both, evidence-backed inputs** | 2 of 4 | 0 of 2 | 0 of 0 | 2 of 6 |
+| **verified in both, every binding declared or corroborated** | 2 of 4 | 0 of 2 | 0 of 0 | 2 of 6 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | verified in the baseline only | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | verified in the candidate only | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | answered a type constant (guessed input) | 0 of 4 | 1 of 2 | 0 of 0 | 1 of 6 |
 | answered a value with no provenance in the evidence | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | reached empty | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | a 2xx that is not as promised | 0 of 4 | 1 of 2 | 0 of 0 | 1 of 6 |
-| no promise, and not told apart from an absent address | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
+| not told apart from the answer at an absent address | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
+| as promised, with no answer at an absent address in the evidence | 0 of 4 | 0 of 2 | 0 of 0 | 0 of 6 |
 | unexercised: NotServed | 1 of 4 | 0 of 2 | 0 of 0 | 1 of 6 |
 | unexercised: Unexplored | 1 of 4 | 0 of 2 | 0 of 0 | 1 of 6 |
 
-requests: 53 by the engine's own count over both environments (13 baseline and 13 candidate inside scenarios); the installations received {"baseline":33,"candidate":22}; wall 126 ms
-recall by depth {0: (2, 2), 1: (0, 1)}; fabricated []
+requests: 53 by the engine's own count over both environments (13 baseline and 13 candidate inside scenarios); the installations received {"baseline":35,"candidate":24}; wall 146 ms
+recall by depth {0: (2, 2), 1: (0, 1)}; verified on a binding nothing corroborates, counted apart, by depth {}; fabricated []
 
-synthetic suite, previous engine: recall 16 of 39 reachable reads; by depth {0: (15, 15), 1: (1, 19), 2: (0, 4), 3: (0, 1)}; fabricated: 0
+## collide: the previous engine
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 12 of 12 | 7 of 12 | 0 of 3 | 19 of 27 |
+| — of those, a type constant stood in the path | 0 of 12 | 4 of 12 | 0 of 3 | 4 of 27 |
+| **verified in both, every binding declared or corroborated** | 12 of 12 | 0 of 12 | 0 of 3 | 12 of 27 |
+| verified in both on a binding nothing corroborates (apart) | 0 of 12 | 3 of 12 | 0 of 3 | 3 of 27 |
+| verified in the baseline only | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| verified in the candidate only | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| answered a type constant (guessed input) | 0 of 12 | 4 of 12 | 0 of 3 | 4 of 27 |
+| answered a value with no provenance in the evidence | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| reached empty | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| a 2xx that is not as promised | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| not told apart from the answer at an absent address | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| as promised, with no answer at an absent address in the evidence | 0 of 12 | 0 of 12 | 0 of 3 | 0 of 27 |
+| unexercised: Credentials | 0 of 12 | 1 of 12 | 0 of 3 | 1 of 27 |
+| unexercised: NoValueSource | 0 of 12 | 0 of 12 | 3 of 3 | 3 of 27 |
+| unexercised: Unexplored | 0 of 12 | 4 of 12 | 0 of 3 | 4 of 27 |
+
+requests: 299 by the engine's own count over both environments (82 baseline and 82 candidate inside scenarios); the installations received {"baseline":199,"candidate":118}; wall 61 ms
+recall by depth {0: (12, 12), 1: (0, 8), 2: (0, 3)}; verified on a binding nothing corroborates, counted apart, by depth {1: 3}; fabricated []
+
+synthetic suite, previous engine, nest, perenv and hostile: recall 16 of 39 reachable reads; by depth {0: (15, 15), 1: (1, 19), 2: (0, 4), 3: (0, 1)}; counted apart: 0; fabricated: 0
+
+synthetic suite, previous engine, the same with collide: recall 28 of 62 reachable reads; by depth {0: (27, 27), 1: (1, 27), 2: (0, 7), 3: (0, 1)}; counted apart: 3; fabricated: 0

@@ -6,7 +6,7 @@
       "total": 4,
       "raw_success": 4,
       "verified": 2,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,6 +14,7 @@
       "reached_empty": 0,
       "not_as_promised": 1,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NotServed": 1
       },
@@ -23,7 +24,7 @@
       "total": 2,
       "raw_success": 1,
       "verified": 1,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -31,6 +32,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1
       },
@@ -40,7 +42,7 @@
       "total": 0,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -48,6 +50,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -55,7 +58,7 @@
       "total": 6,
       "raw_success": 5,
       "verified": 3,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -63,6 +66,7 @@
       "reached_empty": 0,
       "not_as_promised": 1,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1,
         "NotServed": 1
@@ -70,7 +74,7 @@
       "raw_success_with_constant": 0
     }
   },
-  "wall_ms": 77,
+  "wall_ms": 158,
   "score": {
     "recall": {
       "0": [
@@ -82,7 +86,9 @@
         1
       ]
     },
+    "apart": {},
     "fabricated": [],
+    "uncorroborated_unreachable": [],
     "precision": {
       "A": [
         1,
@@ -99,17 +105,19 @@
       "baseline GET /api/files/parity-absent-0": 1,
       "baseline GET /api/files/zz-bq7x-file-1": 1,
       "baseline GET /api/huge": 2,
+      "baseline GET /api/parity-absent-0": 1,
       "baseline GET /api/redirect": 1,
       "candidate GET /api/files": 2,
       "candidate GET /api/files/export": 2,
       "candidate GET /api/files/parity-absent-0": 1,
       "candidate GET /api/files/zz-cz9k-file-1": 1,
       "candidate GET /api/huge": 2,
+      "candidate GET /api/parity-absent-0": 1,
       "candidate GET /api/redirect": 1
     },
     "requests_seen": {
-      "baseline": 9,
-      "candidate": 9
+      "baseline": 10,
+      "candidate": 10
     },
     "non_get_seen": 0,
     "outside_seen": 0
@@ -267,56 +275,66 @@
         "seq": 10,
         "side": "baseline",
         "purpose": "control",
-        "operation": "GET /files/{fileId}",
-        "on_behalf": "GET /files/{fileId}",
-        "status": 404,
-        "bytes": 156,
-        "sources": [
-          {
-            "slot": "fileId",
-            "source": "Absent"
-          }
-        ]
+        "operation": "GET /files",
+        "on_behalf": "GET /files",
+        "status": 200,
+        "bytes": 61,
+        "sources": []
       },
       {
         "seq": 11,
         "side": "candidate",
         "purpose": "control",
-        "operation": "GET /files/{fileId}",
-        "on_behalf": "GET /files/{fileId}",
-        "status": 404,
-        "bytes": 156,
-        "sources": [
-          {
-            "slot": "fileId",
-            "source": "Absent"
-          }
-        ]
+        "operation": "GET /files",
+        "on_behalf": "GET /files",
+        "status": 200,
+        "bytes": 61,
+        "sources": []
       },
       {
         "seq": 12,
         "side": "baseline",
-        "purpose": "recheck",
-        "operation": "GET /files",
-        "on_behalf": "GET /files",
-        "status": 200,
-        "bytes": 11082,
+        "purpose": "control",
+        "operation": "GET /files/export",
+        "on_behalf": "GET /files/export",
+        "status": 404,
+        "bytes": 156,
         "sources": []
       },
       {
         "seq": 13,
         "side": "candidate",
-        "purpose": "recheck",
-        "operation": "GET /files",
-        "on_behalf": "GET /files",
-        "status": 200,
-        "bytes": 11082,
+        "purpose": "control",
+        "operation": "GET /files/export",
+        "on_behalf": "GET /files/export",
+        "status": 404,
+        "bytes": 156,
         "sources": []
       },
       {
         "seq": 14,
         "side": "baseline",
         "purpose": "recheck",
+        "operation": "GET /files",
+        "on_behalf": "GET /files",
+        "status": 200,
+        "bytes": 11082,
+        "sources": []
+      },
+      {
+        "seq": 15,
+        "side": "candidate",
+        "purpose": "recheck",
+        "operation": "GET /files",
+        "on_behalf": "GET /files",
+        "status": 200,
+        "bytes": 11082,
+        "sources": []
+      },
+      {
+        "seq": 16,
+        "side": "baseline",
+        "purpose": "recheck",
         "operation": "GET /huge",
         "on_behalf": "GET /huge",
         "status": 200,
@@ -324,7 +342,7 @@
         "sources": []
       },
       {
-        "seq": 15,
+        "seq": 17,
         "side": "candidate",
         "purpose": "recheck",
         "operation": "GET /huge",
@@ -334,7 +352,7 @@
         "sources": []
       },
       {
-        "seq": 16,
+        "seq": 18,
         "side": "baseline",
         "purpose": "recheck",
         "operation": "GET /files/export",
@@ -344,7 +362,7 @@
         "sources": []
       },
       {
-        "seq": 17,
+        "seq": 19,
         "side": "candidate",
         "purpose": "recheck",
         "operation": "GET /files/export",
@@ -360,45 +378,50 @@
       {
         "rungs": "a",
         "verified_in_both": 3,
+        "verified_uncorroborated": 0,
         "of": 6,
         "requests": {
-          "baseline": 9,
-          "candidate": 9
+          "baseline": 10,
+          "candidate": 10
         },
         "wrong_bindings": []
       },
       {
         "rungs": "ab",
         "verified_in_both": 3,
+        "verified_uncorroborated": 0,
         "of": 6,
         "requests": {
-          "baseline": 9,
-          "candidate": 9
+          "baseline": 10,
+          "candidate": 10
         },
         "wrong_bindings": []
       },
       {
         "rungs": "abc",
         "verified_in_both": 3,
+        "verified_uncorroborated": 0,
         "of": 6,
         "requests": {
-          "baseline": 9,
-          "candidate": 9
+          "baseline": 10,
+          "candidate": 10
         },
         "wrong_bindings": []
       },
       {
         "rungs": "abcd",
         "verified_in_both": 3,
+        "verified_uncorroborated": 0,
         "of": 6,
         "requests": {
-          "baseline": 9,
-          "candidate": 9
+          "baseline": 10,
+          "candidate": 10
         },
         "wrong_bindings": []
       }
     ],
-    "byte_identical_ledgers": "20 of 20",
+    "identical_ledgers_side_effect_lines_left_out": "20 of 20",
+    "identical_ledgers_side_effect_lines_included": "20 of 20",
     "own_item_status_disagrees_in_repeats": {}
   },
   "ledger": {
@@ -433,6 +456,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -480,6 +504,15 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": "A",
+        "bindings": [
+          {
+            "slot": "fileId",
+            "source": "GET /files#/files:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": false,
         "correspondence": "created subject only",
         "status_disagrees": false,
@@ -513,6 +546,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": "none needed",
         "status_disagrees": false,
@@ -546,6 +580,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -579,6 +614,7 @@
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -612,6 +648,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -622,14 +659,16 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
-      "baseline": 9,
-      "candidate": 9,
+      "baseline": 10,
+      "candidate": 10,
       "engine_total": 0,
       "by_purpose": {
-        "control": 2,
+        "control": 4,
         "operation": 10,
         "recheck": 6
       }

@@ -6,7 +6,7 @@
       "total": 7,
       "raw_success": 7,
       "verified": 7,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -14,6 +14,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {},
       "raw_success_with_constant": 0
     },
@@ -21,7 +22,7 @@
       "total": 10,
       "raw_success": 4,
       "verified": 1,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 3,
@@ -29,6 +30,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 4,
         "Unexplored": 2
@@ -39,7 +41,7 @@
       "total": 1,
       "raw_success": 0,
       "verified": 0,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 0,
@@ -47,6 +49,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 1
       },
@@ -56,7 +59,7 @@
       "total": 18,
       "raw_success": 11,
       "verified": 8,
-      "verified_name_only": 0,
+      "verified_uncorroborated": 0,
       "baseline_only": 0,
       "candidate_only": 0,
       "guessed_input": 3,
@@ -64,6 +67,7 @@
       "reached_empty": 0,
       "not_as_promised": 0,
       "undistinguished": 0,
+      "no_control": 0,
       "unexercised": {
         "NoValueSource": 5,
         "Unexplored": 2
@@ -71,7 +75,7 @@
       "raw_success_with_constant": 3
     }
   },
-  "wall_ms": 30,
+  "wall_ms": 74,
   "score": {
     "recall": {
       "0": [
@@ -87,8 +91,15 @@
         1
       ]
     },
+    "apart": {},
     "fabricated": [],
-    "precision": {},
+    "uncorroborated_unreachable": [],
+    "precision": {
+      "A": [
+        1,
+        1
+      ]
+    },
     "wrong": [],
     "missed": [
       "GET /devices/{uid}: Unexercised Some(NoValueSource) status 404",
@@ -106,6 +117,7 @@
   "server_log": {
     "addresses_received": {
       "baseline GET /api/archive/crates": 3,
+      "baseline GET /api/archive/parity-absent-0": 1,
       "baseline GET /api/crates/-1": 2,
       "baseline GET /api/crates/0": 2,
       "baseline GET /api/crates/1": 3,
@@ -114,6 +126,7 @@
       "baseline GET /api/crates/91": 2,
       "baseline GET /api/crates/not-a-number": 2,
       "baseline GET /api/depot/crates": 3,
+      "baseline GET /api/depot/parity-absent-0": 1,
       "baseline GET /api/devices": 6,
       "baseline GET /api/devices/12345": 2,
       "baseline GET /api/devices/12345/readings": 2,
@@ -147,6 +160,7 @@
       "baseline GET /api/lifecycle/7pe6nuna": 2,
       "baseline GET /api/lifecycle/parity-absent-0": 1,
       "baseline GET /api/lifecycle/string": 3,
+      "baseline GET /api/parity-absent-0": 1,
       "baseline GET /api/ticket-summary/-1": 2,
       "baseline GET /api/ticket-summary/0": 2,
       "baseline GET /api/ticket-summary/1": 3,
@@ -167,6 +181,7 @@
       "baseline GET /api/users/2147483648": 2,
       "baseline GET /api/users/not-a-number": 2,
       "candidate GET /api/archive/crates": 2,
+      "candidate GET /api/archive/parity-absent-0": 1,
       "candidate GET /api/crates/-1": 1,
       "candidate GET /api/crates/0": 1,
       "candidate GET /api/crates/1": 2,
@@ -175,6 +190,7 @@
       "candidate GET /api/crates/91": 1,
       "candidate GET /api/crates/not-a-number": 1,
       "candidate GET /api/depot/crates": 2,
+      "candidate GET /api/depot/parity-absent-0": 1,
       "candidate GET /api/devices": 4,
       "candidate GET /api/devices/12345": 1,
       "candidate GET /api/devices/12345/readings": 1,
@@ -208,6 +224,7 @@
       "candidate GET /api/lifecycle/7pe6nuna": 1,
       "candidate GET /api/lifecycle/parity-absent-0": 1,
       "candidate GET /api/lifecycle/string": 2,
+      "candidate GET /api/parity-absent-0": 1,
       "candidate GET /api/ticket-summary/-1": 1,
       "candidate GET /api/ticket-summary/0": 1,
       "candidate GET /api/ticket-summary/1": 2,
@@ -229,14 +246,14 @@
       "candidate GET /api/users/not-a-number": 1
     },
     "requests_seen": {
-      "baseline": 144,
-      "candidate": 82
+      "baseline": 147,
+      "candidate": 85
     },
     "non_get_seen": 0,
     "outside_seen": 0,
     "control_requests_by_the_rig": {
-      "baseline": 4,
-      "candidate": 4
+      "baseline": 7,
+      "candidate": 7
     }
   },
   "ledger": {
@@ -257,7 +274,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 265
         },
         "candidate": {
           "sent": true,
@@ -266,11 +284,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 265
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -300,7 +320,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -319,11 +340,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": false,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -353,7 +376,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -372,11 +396,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": false,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -415,7 +441,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -443,11 +470,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": false,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -477,7 +506,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -496,11 +526,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": false,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -520,7 +552,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 116
         },
         "candidate": {
           "sent": true,
@@ -529,11 +562,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 131
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -567,6 +602,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -586,7 +622,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 304
         },
         "candidate": {
           "sent": true,
@@ -595,11 +632,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 304
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -626,7 +665,8 @@
           ],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 48
         },
         "candidate": {
           "sent": true,
@@ -642,11 +682,21 @@
           ],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 48
         },
         "raw_success": true,
         "constant_in_path": false,
-        "tier": null,
+        "tier": "A",
+        "bindings": [
+          {
+            "slot": "id",
+            "source": "GET /tickets#/data:id",
+            "tier": "A",
+            "structural": true,
+            "corroborated": true
+          }
+        ],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -676,7 +726,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -695,11 +746,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": true,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -719,7 +772,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 237
         },
         "candidate": {
           "sent": true,
@@ -728,11 +782,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 237
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -766,6 +822,7 @@
         "raw_success": false,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": false,
         "correspondence": null,
         "status_disagrees": false,
@@ -785,7 +842,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 191
         },
         "candidate": {
           "sent": true,
@@ -794,11 +852,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 191
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -818,7 +878,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 171
         },
         "candidate": {
           "sent": true,
@@ -827,11 +888,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 171
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -861,7 +924,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 33
         },
         "candidate": {
           "sent": true,
@@ -880,11 +944,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 33
         },
         "raw_success": true,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -904,7 +970,8 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 166
         },
         "candidate": {
           "sent": true,
@@ -913,11 +980,13 @@
           "inputs": [],
           "verified": true,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 166
         },
         "raw_success": true,
         "constant_in_path": false,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -947,7 +1016,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "candidate": {
           "sent": true,
@@ -966,11 +1036,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": false
+          "absent_like_real": false,
+          "bytes": 21
         },
         "raw_success": false,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -1000,7 +1072,8 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": true
+          "absent_like_real": true,
+          "bytes": 19
         },
         "candidate": {
           "sent": true,
@@ -1019,11 +1092,13 @@
           ],
           "verified": false,
           "body_not_kept": false,
-          "absent_like_real": true
+          "absent_like_real": true,
+          "bytes": 19
         },
         "raw_success": true,
         "constant_in_path": true,
         "tier": null,
+        "bindings": [],
         "compared": true,
         "correspondence": null,
         "status_disagrees": false,
@@ -1034,7 +1109,9 @@
       "non_get_requests": 0,
       "outside_origin_or_base_path": 0,
       "cross_side_values": 0,
-      "values_without_provenance": 0
+      "values_without_provenance": 0,
+      "outside_the_model": 0,
+      "mislabelled_requests": 0
     },
     "requests": {
       "baseline": 58,
