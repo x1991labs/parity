@@ -887,12 +887,134 @@ before the freeze. A rerun on an exposed application is a regression check, neve
 - **Evidence.** `research/exploration-architecture.md` and `research/panel/` on branch
   `research/explore`.
 
-### EX-1 Own values for reads, measured outside the engine (IN PROGRESS)
+### EX-1 Own values for reads, measured outside the engine (NOT DECIDED; instruments retained)
 
-- **When, revision.** Started 29 November 2026, about 02:00 UTC, on branch `research/explore`.
-- **Failure mechanism, hypothesis, metrics, stop condition.** As written before the work in
+- **When, revision.** 29 November 2026, 02:00 to 07:45 UTC, branch `research/explore`
+  (`e6080ba`, then the follow-up to `bd86b78`). Previous engine: the binary built from `781b38c`.
+  No container was started: the live applications were not measured.
+- **Failure mechanism, hypothesis, stop condition.** As written before the work in
   `research/exploration-architecture.md`, stage EX-1.
-- **Result.** None yet.
+- **What was built.** Outside `crates/`: an operation model, a reach predicate, per-environment
+  pools of observed values, a read-only probe behind a guard (GET only, origin and base path, a
+  request budget, no value of one environment in a request to the other), a per-operation ledger
+  that checks provenance itself, and a synthetic suite with ground truth the explorer cannot
+  read.
+- **Round 1 restated from its saved reports** (nothing sent; re-derived independently by the
+  verifier with no disagreement over 351 rows). Counted successful in round 1 against "as
+  promised, with inputs that have a provenance": no path parameter 104 of 144 against 81; one
+  parameter 70 of 152 against 23; two or more 8 of 55 against 0; all 182 of 351 against 104. Of
+  78 parameterised successes, 48 were sent a type constant (the design panel had said 52). The
+  follow-up tightened the predicate further: a saved report holds no control request, so by the
+  final predicate none of the 104 is *verified*; they are "as promised, no control".
+- **Probe against the previous engine, reads only.** Synthetic suite: 16 of 39 reachable reads
+  verified before; 35 of 39 after by the specification's count in the first measurement
+  (the implementer's headline of 38 counted three name-only bindings), and **34 of 39 (87.2%)
+  after the follow-up made the predicate stricter: the hypothesis's nine in ten is not met on
+  the synthetic suite.** With a fourth synthetic API of colliding small integers: 53 of 62.
+  Fixtures: 34 to 38 of 54; every gain where the copies keep their own identifiers, none on the
+  Shop example and none where identifiers are shared.
+- **Adversarial tests.** The verifier broke the first benchmark: a stand-in answering 200 with
+  an error envelope was counted verified; wrong bindings were accepted in the two strongest
+  tiers when small integers collide; 14 of its 43 narrower protection removals failed no test.
+  After the follow-up: verified on a stand-in 0 in 60 runs; wrong bindings in the strongest
+  tiers 0 of 35; 71 protections removed once each, every removal fails a test.
+- **What it showed that was not asked.** None of the four newly reached fixture reads has a
+  correspondence today's rules accept: reaching an operation is not comparing it. The previous
+  engine sent `GET /api/` when a list offered the identifier `..`.
+- **Failed along the way** (kept): corroborating every slot against the operation's answer
+  refused nested reads (a nested item's answer has its own identifier); accepting any earlier
+  answer above an address as provenance credited the wrong collection; a hostile test that
+  could not fail, found by the removal check; a measurement taken on a build with a protection
+  removed, noticed because the next run showed one read fewer.
+- **Decision.** Retain the instruments. The main clause (at least 9 of the 25 failing
+  parameterised reads of Mailpit, Grocy and CTFd, at least 4 outside Mailpit's message list) is
+  undecided until the live run, which is one command and has never run. The correspondence
+  clause fired: created subjects (EX-2, EX-3) go ahead of further read binding.
+
+### E-031 Fix wave 1: eight packages by root mechanism, and why it did not converge in one pass (IN PROGRESS)
+
+- **When, revision.** 29 November 2026, from 02:40 UTC. Packages branched from `71fb304`.
+- **Failure mechanism.** The 95 findings of E-029, grouped by cause: correspondence by bare
+  value; created identifiers; the credential check; times and outcome stability; what counts
+  as a success; secrets; the command line; and the reproductions as a committed record.
+- **Hypothesis.** Fixing the mechanism of each group, tests first, with an independent verifier
+  per package, yields a merged engine in which the reproductions no longer reproduce and
+  nothing is worse than before.
+- **Method.** One branch per package; an implementer; a verifier who rebuilt the branch, re-ran
+  every reproduction and attacked the fix; a repair; a second verifier; a second repair; a third
+  verifier. The reproductions were committed as `tests/adversarial/`.
+- **Result so far.** The first verifiers found new defects introduced by the fixes in six of
+  eight packages. After repair, the next verifiers again found blocking defects in created
+  identifiers (outcomes that differ between identical runs where identifiers are random and
+  their form varies), the credential check (its last repair stops working two-part credentials:
+  that repair is **rejected**, the earlier head is kept), success classification (two
+  environments answering everything with the same 404 pass when one request declares that
+  status), identity (its last repair reopened one shape of a concealment) and time (identical
+  copies reported changed in part of the runs when a value refreshes on its own schedule).
+  Sound after verification: the adversarial record, the command line, secrets, and the CI and
+  usage-ledger branch. Six packages are merged in `integration/wave-1`: 413 engine and CLI
+  tests and the end-to-end suite pass there, and of their findings only one hand-written
+  workflow case of F01 still reproduces.
+- **What each round found was narrower than the last, and found the same way:** by running the
+  same input through the main binary and the fixed one on shapes nobody had scripted.
+- **Unsuccessful, recorded so that it is not rebuilt.**
+  - *Time, first design:* deciding whether a time is "a clock reading" from whether it lies
+    within the run and from asking both environments again 1.1 seconds later. Each repair moved
+    the flip to another shape (period starts, expiries, derived times, local times without a
+    zone) and the last made identical copies `changed` in 8 of 20 runs at a 2-second refresh.
+    Discarded. Reworked on the merged tree under a simpler policy: two times written the same
+    way within the allowance are never a change and are always reported the same way.
+  - *Identity, automatic derived pairing* (round 2 item 3): removed; a consistently wrong
+    reference was reported unchanged.
+  - *Identity, acting on a guess about what a value refers to* (the last word of an address, a
+    member's name): produced false changes on honest identical copies in three shapes. Being
+    replaced by: "changed" needs certainty; a guess gives "unsettled" at most.
+  - *Created identifiers, deciding by what a value looks like* (does this draw contain a
+    digit): unstable by construction for random identifiers.
+  - *Credential check, third repair:* 120 of 176 runs with working credentials stopped, against
+    20 at the previous head and 64 on main.
+- **Decision.** Keep the method, add the instrument it lacked: a permanent differential harness
+  (old binary against new on generated synthetic APIs, with the absolute properties as oracles),
+  under construction as `tests/differential/`. A repair is merged only when it is no worse than
+  main on any generated shape, except where its finding requires the difference. `main` receives
+  only verified branches.
+- **What we would do differently.** Build the differential harness before the first fix, not
+  after the third verification.
+
+### E-032 Round 1's measurement repeated on its five applications, three engines (a regression check)
+
+- **When, revision.** 29 November 2026, 05:21 to 08:30 UTC. Round 1's rig unchanged, 20
+  identical runs, 30 fault draws, seed 7, Mailpit, Grocy, CTFd, Traccar, Planka. Engines:
+  round 1 (`95de69f`, from its saved results), `781b38c` (round 2's six items), and
+  `integration/wave-1` with six fix packages (`36d52d6`, the same tree as `c649c8a`).
+  **These applications are exposed: this is a before-and-after comparison, never validation.**
+- **Hypothesis.** Round 2's items improve precision and remove the concealments of round 1 on
+  the applications they were diagnosed from; the fix packages, which mostly concern writes,
+  secrets, redirects and defaults, change little on five applications compared read-only.
+- **Result** (round 1, then `781b38c`, then the merged packages with controls for two
+  disturbed blocks). Injected faults detected: 77, 89, 89 of 116 (after accepting the proposed
+  rules: 77, 93, 93). Concealed after accepting rules: 4, 0, 0. Planted at and beside rules,
+  concealed: 17 of 68, 0 of 80, 0. Scenarios reported changed between identical copies: 66, 10,
+  11 of 819. Inconclusive on the first run: 25, 93, 110 of 819 (19 of the last are Grocy
+  answers with an empty body, no longer counted a success). Runs with rejected credentials
+  stopped: 5, 9, 9 of 9; with working credentials stopped: 0 of 200 each. Reads answered
+  successfully: 73, 73, 71 of 132. Onboarding: 14 commands and 40 hand-written lines, unchanged.
+- **What it showed.** No fault changed outcome between `781b38c` and the merged packages
+  wherever the draws were comparable. What still reports a change after accepting everything
+  proposed has no proposal: values an installation computes for itself, and three requests
+  naming the baseline's identifier answered 404. Undetected faults are inconclusive for
+  unpaired identity (Planka 14 of 24) or masked by those false changes (Mailpit). The terminal
+  never prints the command that accepts a rule.
+- **Disturbances, not the engine as far as established.** In the full run of the merged
+  packages Planka's two copies came up sharing an identifier and whole runs failed to reach the
+  servers (cause not established; not seen again in 150 runs); a partly merged tree showed one
+  fresh identifier in a keyed list concealed after accepting the natural key, which is finding
+  F08 seen on a real application; two CTFd scenarios alternated with a gateway error under a
+  load average of 25 to 32.
+- **Decision.** Keep as the standing regression check. The numbers that matter next are not
+  moved by more fixes of this kind: they need pairing that can be confirmed (identity) and
+  inputs with evidence (exploration).
+- **Evidence.** `tests/acceptance/regression-round-1-apps/` on branch `work/measure`.
 
 ## Standing lessons
 

@@ -7,51 +7,57 @@ finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md
 amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
 `REMEDIATION.md` (the programme up to the first freeze).
 
-## Now: the handover of 29 November 2026
+## Now: 29 November 2026, late morning (UTC)
 
-- `main` is pushed to `origin` (private) as of 04:50, with twelve work branches: the owner
-  authorised pushing and CI at 04:48 ("Do not merge unfinished workstreams or deploy production
-  functionality"). CI runs on pushes to `main` only and is red until `work/ci-ledger` is merged
-  (the self-test). Six modified files under `docs/` are uncommitted on purpose: leave them.
-  Check: `git status --short`, `git ls-remote --heads origin`.
-- At 00:35 the repository moved from `~/.t3/projects/x1991labs` (now a symlink) to
-  `~/Documents/Coding/x1991labs`; worktrees stay under `~/.t3/worktrees/x1991labs/`. `~/Documents`
-  syncs to iCloud, so at 04:52 `target` became a link to
-  `~/.cache/parity-build/x1991labs/target` (owner's instruction; `agents/COMMANDS.md`).
-  `node_modules` and `apps/web/.next` are still inside the synced folder.
-- Docker VM: 9.2 GB free of 58.8 GB after removing unused build cache only (7.25 GB, 04:55).
-  No image, container or volume was removed; 95 dangling volumes (about 2 GB) are untouched
-  because their ownership is not established. Raising the VM's disk allocation needs a restart
-  of Docker, which would stop other work's containers: not done.
-- **Protocol amendment (owner, 04:48; `ENGINE_QUALITY.md` section 10):** state is restored through
-  the product's own `state.reset` before each of the 20 runs of an H4 block, its configuration
-  counts as manual effort, and a separate state-drift experiment without resets is reported
-  beside H4. Not yet implemented in the rig.
-- The owner stopped the previous orchestrating session at 00:30, and with it two delegated tasks.
-  Their work was committed as it was left, on `t3/executor-destination-probe` (`473236e`) and
-  `t3/prepare-round-two-targets` (`98813e7`), and continues there tonight. New tonight:
-  `work/ci-ledger` (CI self-test, usage-ledger overshoot, ingest sanitisation, an Action test).
-  All three are unmerged and had newer commits by 01:22, none verified here. **None is
-  finished.** Check: `git log --oneline main..<branch>`.
-- Engine: round 2 is approved and committed, **not measured, and not ready to freeze.** An
-  adversarial review finished at 02:20 (`RESEARCH_LEDGER.md` E-029): 95 distinct defects with
-  executable reproductions; of 40 examined by an independent skeptic, 38 confirmed, 2 in part,
-  none refuted, 39 to fix before a freeze (11 blockers). **The freeze and round 2 are
-  postponed.** Fixes are in progress in two waves of packages, one branch each (`fix/identity`,
-  `fix/created`, `fix/preflight`, `fix/time`, `fix/success`, `fix/secrets`, `fix/cli`,
-  `fix/suite`); none is merged. After they are integrated a second review runs before any tag.
-- The owner's mandate of 00:36: "The previous two-round limit is no longer an absolute
-  termination condition for engine development. It remains a checkpoint for deciding whether the
-  current architecture is working." At 00:42: "Continue autonomously within the approved
-  engineering scope overnight."
-- Research: a design panel for evidence-driven exploration is recorded as E-030; its first
-  experiment, EX-1, is in progress on `research/explore`, outside `crates/`.
+- **`main`** holds the records, the owner's protocol amendment and, since 09:30, the verified
+  CI and usage-ledger branch (`work/ci-ledger`): the self-test passes on identical backends and
+  still fails on a behavioural difference, a run is never billed above the limit in force, URL
+  credentials are stripped from uploaded reports outside bodies. Checked locally after the
+  merge: `tsc` clean; hosted suite 557 passed, 8 skipped; self-test exit 0; Action tests 26;
+  email 88. **The engine on `main` is still the engine of `781b38c`.**
+- **The engine is not ready to freeze and round 2 has not run.** An adversarial review found 95
+  defects (`RESEARCH_LEDGER.md` E-029). Fix packages were written, verified, repaired and
+  verified again (E-031). Six are merged in **`integration/wave-1`** (the adversarial record,
+  the command line, the credential check, created identifiers, success classification,
+  secrets): 413 engine and CLI tests and the end-to-end suite pass there. Two of the six have a
+  blocking defect found by their third verifier and are being repaired on `fix/created-2` and
+  `fix/success-2`. Time is being reworked on `fix/time-2`; identity gets a third repair on
+  `fix/identity`. A differential harness (old binary against new on generated synthetic APIs)
+  is being built on `work/differential`. **`main` receives only verified branches** (owner,
+  04:48: "Do not merge unfinished workstreams").
+- **Measured** (E-032; a regression check on round 1's five applications, never validation):
+  faults detected 77 of 116 in round 1, 89 with the engine on `main`, 89 with the six packages;
+  scenarios changed between identical copies 66, 10, 11 of 819; concealed after accepting rules
+  4, 0, 0; rejected credentials stopped 5, 9, 9 of 9. Evidence on branch `work/measure`.
+- **Rejected:** the last repair on `fix/preflight` (`05b0e4f`): it stops working two-part
+  credentials. `integration/wave-1` holds the earlier head (`55fd24b`).
+- **Other branches, none merged:** `t3/executor-destination-probe` (managed execution; its third
+  verifier found that reading one plan at admission can hold 200 to 290 MB of memory),
+  `t3/prepare-round-two-targets` (the rig; the owner's protocol amendment is being implemented
+  there), `research/explore` (EX-1, not decided), `fix/time` and the six merged `fix/*`
+  branches (kept for reference).
+- **Machine, learned the hard way tonight.** The repository is under `~/Documents`, which
+  syncs to iCloud. When parallel builds brought the host disk down to 4.8 GB free, macOS
+  evicted 2,573 files of the repository to iCloud (most of `node_modules`, a few tracked
+  files, five under `.git`) and the hosted tests stopped starting. Every file was brought
+  back and `git fsck` is clean. **Keep at least 50 GB free on the host; build with
+  `CARGO_TARGET_DIR` under `~/.cache` and delete it when done; check
+  `find . -type f -flags +dataless | head` before trusting a strange failure.** `target` is a
+  link out of the synced folder (owner, 04:48); `node_modules` is not.
+- **Git identity is set in the repository's configuration** (`Ilia <ilia@Mac-mini.local>`,
+  the identity of every commit before): the machine's host name changed at 07:28 and commits
+  were being made under an address derived from it. Thirteen such commits were corrected
+  before they were pushed. Do not unset it.
 - **Never run `parity` or `scripts/eval-acceptance*.mjs` against an application in
-  `tests/acceptance/round-2/SELECTION.md`** (on `t3/prepare-round-two-targets`; named below). They
-  must not meet the engine before the freeze: the first run is the result.
-- **Provision, deploy, publish and push nothing. The four release gates stay shut.**
+  `tests/acceptance/round-2/SELECTION.md`** (Jellyfin, Komga, Weaviate, InfluxDB, Umami,
+  Linkding; reserves Shlink, Healthchecks, Flipt, RabbitMQ). They have not met the engine.
+- **Provision, deploy and publish nothing. The four release gates stay shut.** Pushing to the
+  private origin is authorised (owner, 04:48).
 - **Code is attributed to the owner alone** (00:44: "also never attribute code to anyone but me"):
   no `Co-Authored-By`, no "Generated with", no other author, no agent or tool credited anywhere.
+- The owner's mandate of 00:36: "The previous two-round limit is no longer an absolute
+  termination condition for engine development. It remains a checkpoint for deciding whether the
+  current architecture is working."
 
 ## Engine and evaluation
 
