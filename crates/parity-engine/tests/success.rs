@@ -393,6 +393,12 @@ async fn redirects_beside_successes_are_warned_about_and_not_counted() {
         headline(&report),
         "No behavioural changes across 3 scenarios; 1 matched only on a redirect"
     );
+    let breakdown = parity_engine::render::matched_breakdown(&report).unwrap();
+    assert_eq!(
+        breakdown,
+        "2 on a successful response · 1 on a redirect nothing declares (not exercised)"
+    );
+    assert!(parity_engine::render::markdown(&report).contains("### Matched only on a redirect nothing declares — not exercised (1)"));
     // `unexpected_errors: fail` covers them: equal answers that did not exercise the operation.
     let strict = config_with_policy("unexpected_errors: fail");
     let report = execute(&strict, &described(&["/public/a", "/private/a"], JSON_200, &strict), &servers).await;
@@ -1262,6 +1268,11 @@ async fn a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors() {
     let report = execute(&config(""), &unsettled, &dead()).await;
     assert_eq!(report.summary.matched.unsettled_error, unsettled.len());
     assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+    assert!(
+        headline(&report).ends_with("matched only on errors for edge cases whose validity nothing settles"),
+        "{}",
+        headline(&report)
+    );
 }
 
 /// F61 — an error the scenario's author named with `expect` is the behaviour under test: the

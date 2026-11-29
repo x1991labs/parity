@@ -92,9 +92,14 @@ pub fn headline(report: &Report) -> String {
             format!("{} matched only on a redirect", plural(m.redirect, "scenario", "scenarios"))
         } else if only(m.status_only) {
             format!("{} matched on a status alone", plural(m.status_only, "scenario", "scenarios"))
-        } else if only(m.expected_error + m.unsettled_error) {
+        } else if only(m.expected_error) {
             format!(
                 "{} matched only on the errors they were built to provoke",
+                plural(s.unchanged, "scenario", "scenarios")
+            )
+        } else if only(m.unsettled_error) {
+            format!(
+                "{} matched only on errors for edge cases whose validity nothing settles",
                 plural(s.unchanged, "scenario", "scenarios")
             )
         } else {
@@ -458,8 +463,22 @@ pub fn markdown(report: &Report) -> String {
     md_section(&mut out, "Inconclusive", &of(Outcome::Inconclusive), false);
     let unexercised: Vec<&ScenarioResult> = report.scenarios.iter().filter(|s| not_exercised(s)).collect();
     if !unexercised.is_empty() {
+        // The words follow what is there: errors, redirects, or both.
+        let redirects = unexercised.iter().any(|s| s.matched == Some(Matched::Redirect));
+        let errors = unexercised.iter().any(|s| s.matched == Some(Matched::UnexpectedError));
+        let (what, said) = match (errors, redirects) {
+            (true, true) => (
+                "an unexpected error or redirect",
+                "Both environments returned the same error, or redirected to the same place.",
+            ),
+            (false, true) => (
+                "a redirect nothing declares",
+                "Both environments redirected to the same place, and redirects are not followed.",
+            ),
+            _ => ("an unexpected error", "Both environments returned the same error."),
+        };
         out.push_str(&format!(
-            "\n### Matched only on an unexpected error or redirect — not exercised ({})\n\nBoth environments returned the same error, or redirected to the same place. That is not evidence the behaviour behind it is the same.\n\n",
+            "\n### Matched only on {what} — not exercised ({})\n\n{said} That is not evidence the behaviour behind it is the same.\n\n",
             unexercised.len()
         ));
         for scenario in unexercised.iter().take(MAX_SCENARIOS_PER_SECTION) {
