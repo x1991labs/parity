@@ -23,10 +23,12 @@
   },
   {
    "path": "09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs",
+   "note": "Decides F63 as well, and exits 0 only when both of its parts reproduce. Both stopped with the credential check package, the first for a reason that is not this finding's fix: its own lines still print `the key is in the imported file: true` and `requests to the CANDIDATE that carried the baseline's key: 6`, and the part stops only because the two requests are now marked `credentials: true` (a key in the query string marks the request; the value is still written). `03-import-keeps-query-credentials.mjs` still reproduces this finding.",
    "origin": "h6-preflight/09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs"
   },
   {
    "path": "21-import-keeps-query-credentials.mjs",
+   "note": "It exits 0 only when everything it asserts holds, and one of those things is that the imported request is not marked `credentials: true`. With the credential check package a key in the query string marks the request, so the script stops, while the rest still holds: both imported files contain the key under \"Credentials were left out on purpose\", no note about credentials is printed, and the recorded password is printed by `--stdout` under the same heading. `03-import-keeps-query-credentials.mjs` still reproduces this finding.",
    "origin": "cli-usability/21-import-keeps-query-credentials.mjs"
   }
  ],

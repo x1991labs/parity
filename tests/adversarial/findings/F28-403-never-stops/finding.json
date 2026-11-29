@@ -4,7 +4,14 @@
  "severity": "high",
  "criterion": "H6 first half",
  "area": "preflight",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "55fd24b2ba82380b4c73692f4c77728c8f87e985",
+  "tests": [
+   "forbidden_is_judged_by_difference",
+   "curl commands imported with `parity import`, on an API that answers 403: judged by difference"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "Reproduced as stated, with two qualifications on scope and one on the fix.\n\nWhat holds:\n- An application that answers an unrecognised credential with 403 is never stopped when the credential is wrong in both environments. This is true for every source I tried: a description with declared security, cURL commands imported the way the rig imports them, and a HAR recording. Each run ends `not_established/not_established`, exit 0, verdict `pass`, and the scenarios run (protected ones come back `inconclusive: auth_rejected`).\n- Wrong in the candidate only: stopped for the description and for cURL imports where the public request carried no credential. It is missed for a recording only when a public operation is among the probes (it sorts first when its address is the shortest). There the probes read `ping 200/200`, `ping without credentials 200/200`, `orders 200/403`, and the result is `not_established/not_established`, exit 0.\n- The same application answering 401 instead of 403 is stopped in 6 of 6 cases, so the status code is the only variable.\n- The warning text is false in every one of these runs. It says the probed operations \"answered, and nothing shows that they need credentials\", when they were refused with 403 and, in the description case, are declared protected.\n\nBy design or not:\n- The both-sides behaviour is intended, documented and pinned by a passing test. No binding text authorises it as meeting H6: H6 asks for 100% of runs where an environment rejects the credentials, and the approved item R5 speaks only of 401. The owner's \"communicate the uncertainty rather than fabricating a successful preflight\" supports reporting \"not established\" here, but only if the uncertainty is stated truthfully, which it is not.\n- The candidate-only miss contradicts the engine's own documented rule (\"refuses what the other environment accepts\"), so it is a plain defect.\n\nOn the fix: comparing with the anonymous answer cannot decide the both-sides case. A wrong key on an application that answers \"no key 401, unknown key 403\" and a valid key that is not permitted on the three probed operations give identical observations. The proposed fix therefore leaves the both-sides run not stopped, and H6 as scripted would still record a miss on such an application.",

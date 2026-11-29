@@ -18,11 +18,18 @@
  "scripts": [
   {
    "path": "01-redirect-to-sign-in.mjs",
+   "note": "It exits 0 only when all of its assertions hold, and one of them is F07's: that the credential check reports `accepted` on 302 answers. With the credential check that decides by difference that one stopped (`not_established` for both environments, with a warning), and the script with it. Its other assertions still held against that build: 8 of 8 scenarios of the description and 3 of 3 of each import are `unchanged` with `matched: success` on 302/302, exit code 0, verdict pass. `redirects-from-both-are-a-success.mjs` asserts those alone.",
    "origin": "h2-fabricated/01-redirect-to-sign-in.mjs"
   },
   {
    "path": "../F07-credential-check-accepts-under-400/03-expired-session-redirect-accepted-and-all-unchanged.mjs",
+   "note": "Decides F07 as well, and exits 0 only when both of its halves reproduce. Its description half stopped with the credential check that decides by difference. Its imported half still prints REPRODUCED, for this finding: four of four protected scenarios are `unchanged` on a successful response on 302/302, exit 0.",
    "origin": "h6-preflight/03-expired-session-redirect-accepted-and-all-unchanged.mjs"
+  },
+  {
+   "path": "redirects-from-both-are-a-success.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its controls do, and asserts no other finding: no credentials are configured and the description declares no security, so nothing in it depends on the credential check (F07).",
+   "origin": "written for this record from h2-fabricated/01-redirect-to-sign-in.mjs"
   }
  ]
 }

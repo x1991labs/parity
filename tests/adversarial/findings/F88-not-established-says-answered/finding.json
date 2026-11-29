@@ -4,7 +4,14 @@
  "severity": "low",
  "criterion": "Owner item 5; usability",
  "area": "preflight",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "55fd24b2ba82380b4c73692f4c77728c8f87e985",
+  "tests": [
+   "the_reason_is_worded_from_what_was_seen",
+   "an expired session answered with a redirect to the sign-in page is never \"accepted\", and the terminal says what was seen"
+  ]
+ },
  "verification": "unverified",
  "statement": "One fixed sentence is printed for every not-established case, false for 403/403, 500/500, 503/503 and an unanswered candidate. Separately, 200 with credentials against 302 or 404 without is not read as acceptance (see F25).",
  "mechanism": "runner.rs:629-634 builds it from the list asked; :571 accepts only 401/403 as a control refusal.",

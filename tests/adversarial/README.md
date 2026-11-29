@@ -176,6 +176,9 @@ in `finding.json` says which.
 
 `F55`'s script was written for this record too (the review's listed script never exercised it),
 and four scripts were written when findings were verified: two of F21, one of F36, one of F05.
+F14's second script was written when the fix of the credential check was merged: the review's
+script for F14 also asserts F07 (the check saying `accepted` on a redirect) and stopped with
+that fix, while both environments answering with a redirect was still compared as a success.
 
 ## Closing a finding
 

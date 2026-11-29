@@ -4,7 +4,17 @@
  "severity": "medium",
  "criterion": "H6; owner item 5",
  "area": "preflight",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "55fd24b2ba82380b4c73692f4c77728c8f87e985",
+  "tests": [
+   "credentials_are_credentials_however_they_are_configured",
+   "the_request_without_credentials_carries_nothing_that_identifies_the_caller",
+   "a_parameter_of_the_request_is_not_a_credential_whatever_it_is_called",
+   "a_parameter_named_like_a_secret_does_not_make_credentials_exist",
+   "the_headers_http_gives_to_credentials_are_credentials_wherever_they_are_written"
+  ]
+ },
  "verification": "unverified",
  "statement": "Credentials in the URL, `headers` or `query` count as none configured: wrong credentials are not stopped and the message says 'no credentials are configured' (3 of 3). The control recorded `with_credentials: false` still carries the cookie and query key, and sends `Authorization: Basic` from URL userinfo that no other request sends (0 of 8); a fully protected API is then `not_established`.",
  "mechanism": "runner.rs:469 and :320 `configured = env.auth.is_some()`; :475-480 strips `auth` only; `build_request` adds `env.query` (:1920), `env.headers` (:1955-1957) and userinfo Basic in the `None` arm (:1965-1970).",

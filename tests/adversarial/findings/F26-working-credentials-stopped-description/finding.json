@@ -5,7 +5,14 @@
  "claimed_severity": "high",
  "criterion": "H6 second half",
  "area": "preflight",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "55fd24b2ba82380b4c73692f4c77728c8f87e985",
+  "tests": [
+   "reads_with_a_made_up_identifier_are_asked_last",
+   "a_lone_refusal_beside_answers_that_decide_nothing_is_not_a_rejection"
+  ]
+ },
  "verification": "confirmed",
  "fix_before_freeze": true,
  "statement": "Confirmed as stated, with three corrections to scope.\n\nWhat holds: with an OpenAPI description that declares security and working credentials on both (identical) environments, if none of the three probes answers below 400 and at least one answers 401, both environments are judged `rejected`, the run exits 2 and every scenario is skipped with `preflight_rejected`. The reviewer's case (GET /me 401, GET /jobs/string 404, GET /tags/string 404; 6 requests; 10 scenarios skipped) reproduces exactly. The deciding line is runner.rs:559-563 (`has_credentials && unrecognised > 0`), reached because nothing answered (:553) and not every probe was 401 (:556).\n\nCorrection 1 (broader than claimed): made-up-identifier reads are only one way to get there. The same false stop reproduces with no item reads at all: /me 401 beside two admin-only reads answering 403, and /me 401 beside two reads answering 400. The root cause is the judgement at :559-563, not probe selection. The 403 variant also contradicts the documented promise that a run is not stopped by 403 on both sides.\n\nCorrection 2 (narrower than the title suggests): item reads are not \"preferred\"; unbound ones are admitted (:436-448) and ordered by built address length (:466). An item read whose list is declared is bound by round 2 item 6 and is never a probe (with /jobs and /tags declared the probes become /me, /jobs, /tags and the result is accepted/accepted). One probe under 400 among the three is enough to avoid the stop. If the 401 operation is not among the three shortest, nothing happens.\n\nCorrection 3 (wording): \"nine of ten work\" is loose. With the check off the same project exits 0 with 3 scenarios unchanged on success, 6 unchanged on a 404 (item reads with a made-up identifier and their variations) and 1 inconclusive:auth_rejected. The credentials are recognised by 5 of 6 operations.\n\nAdditional fact found: with working credentials on the baseline and wrong ones on the candidate, the same applications report \"both environments reject\" (rejected=[baseline, candidate]); the working baseline is misnamed.\n\nNot by design. It is a regression introduced by round 2 item 5 (25bcc7c); the previous rule was \"every relevant probe answered 401\".",
