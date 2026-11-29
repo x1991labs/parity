@@ -17,32 +17,47 @@ use serde_json::Value;
 const DROPPED_HEADERS: [&str; 2] = ["host", "content-length"];
 
 /// What a collection must not keep when it is copied into a project: the values of its `auth`
-/// helpers, of headers and query parameters that are credentials by their name, and of
-/// variables named as secrets; saved responses and scripts, which Parity never reads and which
-/// hold whatever was on the screen when they were saved. Returns the copy and what was left out.
+/// helpers, of headers, query parameters and members of a body that are credentials by their
+/// name, and of variables named as secrets; saved responses and scripts, which Parity never
+/// reads and which hold whatever was on the screen when they were saved. And then every other
+/// place of the collection that holds one of the values that were taken out, or a value that
+/// is a credential by its shape: a description, another request's address, a body. Returns the
+/// copy and what was left out.
 pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
+    /// What a copy says where a credential stood inside other text. Written as a variable of
+    /// the collection that nothing defines: the request is not sent until someone supplies it.
+    const LEFT_OUT: &str = "{{credential_left_out}}";
     fn note(left_out: &mut Vec<String>, what: String) {
         if !left_out.contains(&what) {
             left_out.push(what);
         }
     }
-    fn blank(value: &mut Value) {
+    /// A value that is taken out, remembered so that it is taken out everywhere else too.
+    fn taken(text: &str, values: &mut Vec<String>) {
+        if !text.is_empty() && !text.starts_with("{{") && !values.iter().any(|known| known == text) {
+            values.push(text.to_string());
+        }
+    }
+    fn blank(value: &mut Value, values: &mut Vec<String>) {
         match value {
-            Value::String(text) => text.clear(),
+            Value::String(text) => {
+                taken(text, values);
+                text.clear();
+            }
             Value::Number(_) => *value = Value::String(String::new()),
-            Value::Array(items) => items.iter_mut().for_each(blank),
+            Value::Array(items) => items.iter_mut().for_each(|item| blank(item, values)),
             Value::Object(map) => {
                 for (key, item) in map.iter_mut() {
                     // `key` and `type` name the setting; `value` holds it.
                     if key != "key" && key != "type" {
-                        blank(item);
+                        blank(item, values);
                     }
                 }
             }
             _ => {}
         }
     }
-    fn named(entries: &mut Value, credential: &dyn Fn(&str) -> bool, kind: &str, left_out: &mut Vec<String>) {
+    fn named(entries: &mut Value, credential: &dyn Fn(&str) -> bool, kind: &str, left_out: &mut Vec<String>, values: &mut Vec<String>) {
         for entry in entries.as_array_mut().into_iter().flatten() {
             let Some(key) = entry.get("key").and_then(Value::as_str).map(str::to_string) else {
                 continue;
@@ -54,6 +69,7 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             if credential(&key) || shaped {
                 if let Some(value) = entry.get_mut("value") {
                     if value.as_str().is_some_and(|text| !text.is_empty() && !text.starts_with("{{")) {
+                        taken(value.as_str().unwrap_or_default(), values);
                         *value = Value::String(String::new());
                         note(left_out, format!("{kind} `{key}`"));
                     }
@@ -61,10 +77,45 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             }
         }
     }
-    fn walk(value: &mut Value, left_out: &mut Vec<String>) {
+    /// The members of a JSON body that are credentials by their name, blanked.
+    fn members(value: &mut Value, left_out: &mut Vec<String>, values: &mut Vec<String>) -> bool {
+        let mut changed = false;
+        match value {
+            Value::Object(map) => {
+                for (name, item) in map.iter_mut() {
+                    if crate::redact::credential_member(name) && !item.is_null() && !item.is_boolean() {
+                        let templated = item.as_str().is_some_and(|text| text.starts_with("{{"));
+                        if !templated {
+                            blank(item, values);
+                            note(left_out, format!("body member `{name}`"));
+                            changed = true;
+                        }
+                    } else {
+                        changed |= members(item, left_out, values);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    changed |= members(item, left_out, values);
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+    /// A body written as JSON in a string (`raw`, the variables of a GraphQL request).
+    fn json_text(text: &mut String, left_out: &mut Vec<String>, values: &mut Vec<String>) {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
+            if members(&mut parsed, left_out, values) {
+                *text = parsed.to_string();
+            }
+        }
+    }
+    fn walk(value: &mut Value, left_out: &mut Vec<String>, values: &mut Vec<String>) {
         let Value::Object(map) = value else {
             if let Value::Array(items) = value {
-                items.iter_mut().for_each(|item| walk(item, left_out));
+                items.iter_mut().for_each(|item| walk(item, left_out, values));
             }
             return;
         };
@@ -82,22 +133,47 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
         if let Some(auth) = map.get_mut("auth") {
             if let Some(kind) = auth.get("type").and_then(Value::as_str).map(str::to_string) {
                 if let Some(settings) = auth.get_mut(kind.as_str()) {
-                    blank(settings);
+                    blank(settings, values);
                     note(left_out, format!("`auth` ({kind})"));
                 }
             }
         }
         if let Some(headers) = map.get_mut("header") {
-            named(headers, &crate::redact::credential_header, "header", left_out);
+            // What a cookie header holds is remembered cookie by cookie.
+            for entry in headers.as_array().into_iter().flatten() {
+                if let (Some(key), Some(value)) = (entry.get("key").and_then(Value::as_str), entry.get("value").and_then(Value::as_str)) {
+                    if crate::redact::credential_header(key) && !value.starts_with("{{") {
+                        for part in crate::redact::header_values(key, value) {
+                            taken(&part, values);
+                        }
+                    }
+                }
+            }
+            named(headers, &crate::redact::credential_header, "header", left_out, values);
         }
         if let Some(variables) = map.get_mut("variable") {
-            named(variables, &crate::redact::credential_member, "variable", left_out);
+            named(variables, &crate::redact::credential_member, "variable", left_out, values);
+        }
+        // A body, in each of the forms a collection writes one.
+        if let Some(body) = map.get_mut("body").and_then(Value::as_object_mut) {
+            let credential = |name: &str| crate::redact::credential_member(name) || crate::redact::credential_query(name);
+            for form in ["urlencoded", "formdata"] {
+                if let Some(entries) = body.get_mut(form) {
+                    named(entries, &credential, "body member", left_out, values);
+                }
+            }
+            if let Some(Value::String(raw)) = body.get_mut("raw") {
+                json_text(raw, left_out, values);
+            }
+            if let Some(Value::String(variables)) = body.get_mut("graphql").and_then(|graphql| graphql.get_mut("variables")) {
+                json_text(variables, left_out, values);
+            }
         }
         if let Some(url) = map.get_mut("url") {
             let mut removed: Vec<String> = Vec::new();
             if let Some(query) = url.get_mut("query") {
                 let before = left_out.len();
-                named(query, &crate::redact::credential_query, "query parameter", left_out);
+                named(query, &crate::redact::credential_query, "query parameter", left_out, values);
                 removed.extend(left_out[before..].iter().cloned());
                 // The same pairs are written out again in `raw`.
                 for entry in query.as_array().into_iter().flatten() {
@@ -117,6 +193,11 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
                 _ => None,
             };
             if let Some(raw) = raw {
+                if let Ok(parsed) = url::Url::parse(raw) {
+                    if let Some(password) = parsed.password() {
+                        taken(&percent_encoding::percent_decode_str(password).decode_utf8_lossy(), values);
+                    }
+                }
                 let (address, credentials) = raw_without_credentials(raw);
                 if credentials {
                     note(left_out, "credentials in a request's address".to_string());
@@ -125,12 +206,50 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             }
         }
         for item in map.values_mut() {
-            walk(item, left_out);
+            walk(item, left_out, values);
+        }
+    }
+    /// Every string of the copy, without the values that were taken out and without anything
+    /// that is a credential by its shape.
+    fn everywhere(value: &mut Value, scrub: &dyn Fn(&str) -> Option<String>, found: &mut bool) {
+        match value {
+            Value::String(text) => {
+                if let Some(next) = scrub(text) {
+                    *text = next;
+                    *found = true;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| everywhere(item, scrub, found)),
+            Value::Object(map) => map.values_mut().for_each(|item| everywhere(item, scrub, found)),
+            _ => {}
         }
     }
     let mut copy = root.clone();
     let mut left_out = Vec::new();
-    walk(&mut copy, &mut left_out);
+    let mut values = Vec::new();
+    walk(&mut copy, &mut left_out, &mut values);
+    // A credential somebody typed is one from six bytes; shorter, it is a word.
+    let replacements = crate::redact::Replacements::new(
+        values
+            .into_iter()
+            .filter(|value| value.len() >= 6)
+            .map(|value| (value, LEFT_OUT.to_string())),
+    );
+    let scrub = |text: &str| -> Option<String> {
+        let mut out = (!replacements.is_empty()).then(|| replacements.apply(text)).flatten();
+        if let Some(next) = crate::redact::without_credential_shapes(out.as_deref().unwrap_or(text), LEFT_OUT) {
+            out = Some(next);
+        }
+        out
+    };
+    let mut found = false;
+    everywhere(&mut copy, &scrub, &mut found);
+    if found {
+        note(
+            &mut left_out,
+            "the same values where the collection repeats them (written `{{credential_left_out}}`)".to_string(),
+        );
+    }
     (copy, left_out)
 }
 
@@ -617,6 +736,70 @@ mod tests {
         ] {
             assert!(left_out.iter().any(|what| what == named), "{named}: {left_out:?}");
         }
+    }
+
+    /// F11, the repair: a collection keeps credentials in its bodies too, in each of the forms
+    /// it writes one, and repeats them: in the address of another request, in a description.
+    /// The copy holds none of them, says what was left out, and is still the same collection.
+    #[test]
+    fn the_copy_of_a_collection_holds_no_credential_in_a_body_or_where_one_is_repeated() {
+        let collection = json!({
+            "info": {"name": "App", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "variable": [{"key": "adminPass", "value": "VARPASS-1a2b3c4d5e"}, {"key": "base", "value": "http://h.test"}],
+            "item": [
+                {"name": "login json", "request": {"method": "POST", "url": {"raw": "{{base}}/login", "path": ["login"]},
+                    "body": {"mode": "raw", "raw": "{\"username\": \"ci\", \"password\": \"RAWPASS-2b3c4d5e6f\", \"remember\": true}"}}},
+                {"name": "login form", "request": {"method": "POST", "url": {"raw": "{{base}}/token", "path": ["token"]},
+                    "body": {"mode": "urlencoded", "urlencoded": [{"key": "grant_type", "value": "password"}, {"key": "password", "value": "FORMPASS-3c4d5e6f7a"}, {"key": "client_secret", "value": "{{clientSecret}}"}]}}},
+                {"name": "upload", "request": {"method": "POST", "url": {"raw": "{{base}}/upload", "path": ["upload"]},
+                    "body": {"mode": "formdata", "formdata": [{"key": "api_key", "value": "FORMKEY-4d5e6f7a8b", "type": "text"}, {"key": "note", "value": "hello", "type": "text"}]}}},
+                {"name": "graphql", "request": {"method": "POST", "url": "{{base}}/graphql",
+                    "body": {"mode": "graphql", "graphql": {"query": "mutation($password:String!){login(password:$password){ok}}", "variables": "{\"password\": \"GQLPASS-5e6f7a8b9c\"}"}}}},
+                {"name": "session", "request": {"method": "GET", "url": "{{base}}/me", "header": [{"key": "X-Session", "value": "SESSION-6f7a8b9c0d"}, {"key": "X-Tenant", "value": "acme"}]}},
+                {"name": "rotate", "request": {"method": "POST", "url": {"raw": "{{base}}/keys/FORMKEY-4d5e6f7a8b/rotate", "path": ["keys", "FORMKEY-4d5e6f7a8b", "rotate"]},
+                    "description": "rotates FORMKEY-4d5e6f7a8b; signed with eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"}},
+            ]
+        });
+        let (copy, left_out) = without_credentials(&collection);
+        let text = copy.to_string();
+        for secret in [
+            "VARPASS-1a2b3c4d5e",
+            "RAWPASS-2b3c4d5e6f",
+            "FORMPASS-3c4d5e6f7a",
+            "FORMKEY-4d5e6f7a8b",
+            "GQLPASS-5e6f7a8b9c",
+            "SESSION-6f7a8b9c0d",
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        ] {
+            assert!(!text.contains(secret), "{secret} is in the copy: {text}");
+        }
+        for kept in [
+            "acme",
+            "hello",
+            "{{clientSecret}}",
+            "remember",
+            "grant_type",
+            "{{base}}/keys/{{credential_left_out}}/rotate",
+        ] {
+            assert!(text.contains(kept), "`{kept}` is not in the copy: {text}");
+        }
+        for named in [
+            "variable `adminPass`",
+            "body member `password`",
+            "body member `api_key`",
+            "header `X-Session`",
+            "the same values where the collection repeats them (written `{{credential_left_out}}`)",
+        ] {
+            assert!(left_out.iter().any(|what| what == named), "{named}: {left_out:?}");
+        }
+        // The copy is the same collection: what could be read before can be read now.
+        let (before, _) = import(&collection, "app.postman.json").unwrap();
+        let (after, _) = import(&copy, "app.postman.json").unwrap();
+        assert_eq!(
+            after.iter().map(|s| &s.name).collect::<Vec<_>>(),
+            before.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert!(!after.is_empty());
     }
 
     #[test]

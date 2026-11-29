@@ -15,6 +15,12 @@
 //! sign-in. Scenario files are meant to be committed. What was left out is named, per request,
 //! in the file and to the person importing, with where to supply it instead. And what a
 //! recording holds is data: nothing in it is ever rendered as a template.
+//!
+//! A credential is left out by what it is, not only by where it was first found. The value
+//! that was taken out of a header is the same credential in the path of the next request, in
+//! a query parameter called `k`, in a note in a body and under `password_confirmation`: every
+//! other place of the recording that holds it is written with a reference to the environment
+//! in its place. So is a value that is a credential by its shape, wherever it stands.
 
 use crate::config::ConfigError;
 use indexmap::IndexMap;
@@ -101,6 +107,35 @@ pub struct Imported {
     /// What was left out of this request because it is a credential, in words: `header
     /// x-auth`, `query parameter api_key`, `body member password`.
     pub left_out: Vec<String>,
+    /// The credentials themselves, as recorded. Never written: they are what the rest of the
+    /// recording is searched for (see [`leave_out_everywhere`]).
+    pub withheld: Vec<Withheld>,
+}
+
+/// A credential a recording carried: its value, what it was, and the environment variable
+/// that stands for it wherever else the recording holds the same value.
+#[derive(Clone, PartialEq)]
+pub struct Withheld {
+    pub value: String,
+    pub what: String,
+    pub variable: String,
+}
+
+/// The value is never printed, not even for debugging.
+impl std::fmt::Debug for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Withheld({}, read from ${})", self.what, self.variable)
+    }
+}
+
+impl Withheld {
+    fn new(value: impl Into<String>, what: impl Into<String>, name: &str) -> Self {
+        Withheld {
+            value: value.into(),
+            what: what.into(),
+            variable: variable_for(name),
+        }
+    }
 }
 
 /// The result of an import: files to write, and what the person should know.
@@ -141,47 +176,162 @@ fn placeholder(member: &str) -> String {
 
 /// Replaces, in a JSON body, every value under a member named as a secret with a reference to
 /// the environment. The body keeps its shape: a request with a member missing is another request.
-fn withhold_members(value: &mut Value, left_out: &mut Vec<String>) {
-    fn replace_all(value: &mut Value, member: &str) {
+fn withhold_members(value: &mut Value, left_out: &mut Vec<String>, withheld: &mut Vec<Withheld>) {
+    withhold_members_of(value, None, left_out, withheld)
+}
+
+/// `parent`: the member this value is under. `card: { number }` is `card_number` written
+/// another way.
+fn withhold_members_of(value: &mut Value, parent: Option<&str>, left_out: &mut Vec<String>, withheld: &mut Vec<Withheld>) {
+    fn replace_all(value: &mut Value, member: &str, withheld: &mut Vec<Withheld>) {
         match value {
-            Value::String(_) | Value::Number(_) => *value = Value::String(placeholder(member)),
-            Value::Array(items) => items.iter_mut().for_each(|item| replace_all(item, member)),
-            Value::Object(map) => map.values_mut().for_each(|item| replace_all(item, member)),
+            Value::String(_) | Value::Number(_) => {
+                let recorded = match &*value {
+                    Value::String(text) => crate::template::unliteral(text),
+                    other => other.to_string(),
+                };
+                withheld.push(Withheld::new(recorded, format!("body member `{member}`"), member));
+                *value = Value::String(placeholder(member));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| replace_all(item, member, withheld)),
+            Value::Object(map) => map.values_mut().for_each(|item| replace_all(item, member, withheld)),
             _ => {}
         }
     }
     match value {
         Value::Object(map) => {
             for (name, item) in map.iter_mut() {
-                if crate::redact::credential_member(name) && !item.is_null() && !item.is_boolean() {
-                    replace_all(item, name);
+                let joined = parent.is_some_and(|parent| crate::redact::is_default_sensitive_field(&format!("{parent}_{name}")));
+                if (crate::redact::credential_member(name) || joined) && !item.is_null() && !item.is_boolean() {
+                    replace_all(item, name, withheld);
                     let what = format!("body member `{name}` (read from ${})", variable_for(name));
                     if !left_out.contains(&what) {
                         left_out.push(what);
                     }
                 } else {
-                    withhold_members(item, left_out);
+                    withhold_members_of(item, Some(name), left_out, withheld);
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| withhold_members(item, left_out)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| withhold_members_of(item, parent, left_out, withheld)),
+        // Text inside a body that is itself written in another syntax: a GraphQL query, a
+        // document quoted in a string.
+        Value::String(text) => {
+            if let Some(without) = withhold_inline(text, left_out, withheld) {
+                *text = without;
+            }
+        }
         _ => {}
     }
 }
 
-/// The same for a body that is `name=value&…` text.
-fn withhold_form(text: &str, left_out: &mut Vec<String>) -> String {
+/// Takes the value of a credential out of text that names it in a syntax of its own: an XML
+/// element (`<password>…</password>`), a name followed by `:` or `=` and a quoted value
+/// (`password: "…"` in a GraphQL query, `"password":"…"` in JSON quoted inside a string,
+/// `password="…"` as an attribute), or a name, `=` and a bare value (`token=…` inside the
+/// value of a header). `None` when the text holds none.
+fn withhold_inline(text: &str, left_out: &mut Vec<String>, withheld: &mut Vec<Withheld>) -> Option<String> {
+    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(start) = rest.find(|c: char| c.is_alphabetic()) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let before = out.chars().next_back();
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        let (name, after) = rest.split_at(end);
+        out.push_str(name);
+        rest = after;
+        if !crate::redact::credential_member(name) {
+            continue;
+        }
+        // Where the value begins and ends, in `after`.
+        let value = if before == Some('<') && after.starts_with('>') {
+            // `<name>value</name>`
+            after[1..].find('<').map(|close| (1, 1 + close))
+        } else {
+            // `name: "value"`, `"name":"value"`, `name="value"`, with the quotes escaped or not.
+            let mut at = 0;
+            let skip = |at: &mut usize, what: &dyn Fn(char) -> bool| {
+                while let Some(c) = after[*at..].chars().next().filter(|c| what(*c)) {
+                    *at += c.len_utf8();
+                }
+            };
+            skip(&mut at, &|c| c == '\\' || c == '"' || c == '\'');
+            skip(&mut at, &char::is_whitespace);
+            if !after[at..].starts_with([':', '=']) {
+                continue;
+            }
+            let assigned = after[at..].starts_with('=');
+            at += 1;
+            let bare = at;
+            skip(&mut at, &char::is_whitespace);
+            let escaped = after[at..].starts_with('\\');
+            at += usize::from(escaped);
+            match after[at..].chars().next().filter(|c| *c == '"' || *c == '\'') {
+                Some(quote) => {
+                    let from = at + 1;
+                    let closing: String = if escaped { format!("\\{quote}") } else { quote.to_string() };
+                    after[from..].find(&closing).map(|close| (from, from + close))
+                }
+                // `name=value`: to the end of the word.
+                None if assigned => {
+                    let ends = |c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\'' | '<' | '>' | ')' | '\\');
+                    Some((bare, bare + after[bare..].find(ends).unwrap_or(after.len() - bare)))
+                }
+                None => None,
+            }
+        };
+        let Some((from, to)) = value.filter(|(from, to)| to > from) else {
+            continue;
+        };
+        let recorded = &after[from..to];
+        if recorded.starts_with("{{") || recorded.starts_with('$') {
+            // A variable of the request's own language, not a value.
+            continue;
+        }
+        withheld.push(Withheld::new(
+            crate::template::unliteral(recorded),
+            format!("body member `{name}`"),
+            name,
+        ));
+        let what = format!("body member `{name}` (read from ${})", variable_for(name));
+        if !left_out.contains(&what) {
+            left_out.push(what);
+        }
+        out.push_str(&after[..from]);
+        out.push_str(&placeholder(name));
+        rest = &after[to..];
+        changed = true;
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// The same for a body that is text: `name=value&…`, or a document in a syntax of its own.
+fn withhold_form(text: &str, left_out: &mut Vec<String>, withheld: &mut Vec<Withheld>) -> String {
     if !text.contains('=') || text.contains(['\n', '{', '<']) {
-        return text.to_string();
+        return withhold_inline(text, left_out, withheld).unwrap_or_else(|| text.to_string());
     }
     text.split('&')
         .map(|pair| {
             let (raw_name, _) = pair.split_once('=').unwrap_or((pair, ""));
-            let name: String = url::form_urlencoded::parse(raw_name.as_bytes())
+            let (name, value) = url::form_urlencoded::parse(pair.as_bytes())
                 .next()
-                .map(|(name, _)| name.into_owned())
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
                 .unwrap_or_default();
             if pair.contains('=') && (crate::redact::credential_member(&name) || crate::redact::credential_query(&name)) {
+                withheld.push(Withheld::new(
+                    crate::template::unliteral(&value),
+                    format!("body member `{name}`"),
+                    &name,
+                ));
                 let what = format!("body member `{name}` (read from ${})", variable_for(&name));
                 if !left_out.contains(&what) {
                     left_out.push(what);
@@ -209,18 +359,36 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
         }
     };
     let shaped = crate::redact::looks_like_a_credential;
+    let mut withheld = std::mem::take(&mut request.withheld);
     let headers = std::mem::take(&mut request.headers);
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
         if is_credential(&name) || shaped(&value) {
+            // The header as it was, what follows its scheme word, each cookie's own value.
+            for part in std::iter::once(value.trim().to_string()).chain(crate::redact::header_values(&name, &value)) {
+                withheld.push(Withheld::new(part, format!("header `{lower}`"), &lower));
+            }
             drop(format!("header `{lower}`"), lower, &mut left_out);
         } else if !is_transport_noise(&name) {
-            request.headers.push((name, crate::template::literal(&value)));
+            // A credential named inside the value of a header nobody lists (`token=…`).
+            let literal = crate::template::literal(&value);
+            let before = left_out.len();
+            let kept = withhold_inline(&literal, &mut left_out, &mut withheld).unwrap_or(literal);
+            let lower = name.to_ascii_lowercase();
+            for said in left_out.iter_mut().skip(before) {
+                *said = said.replacen("body member", &format!("in header `{lower}`:"), 1);
+            }
+            if left_out.len() > before {
+                let said = left_out.pop().unwrap_or_default();
+                drop(said, lower, &mut left_out);
+            }
+            request.headers.push((name, kept));
         }
     }
     let query = std::mem::take(&mut request.query);
     for (name, value) in query {
         if crate::redact::credential_query(&name) || shaped(&value) {
+            withheld.push(Withheld::new(value, format!("query parameter `{name}`"), &name));
             drop(format!("query parameter `{name}`"), format!("query {name}"), &mut left_out);
         } else {
             request.query.push((name, crate::template::literal(&value)));
@@ -230,7 +398,7 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
     if let Some(body) = request.body.as_mut() {
         *body = crate::template::literal_json(body);
         let before = left_out.len();
-        withhold_members(body, &mut left_out);
+        withhold_members(body, &mut left_out, &mut withheld);
         for what in &left_out[before..] {
             let short = format!("body {}", what.split('`').nth(1).unwrap_or_default());
             if !dropped.contains(&short) {
@@ -240,7 +408,7 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
     }
     if let Some(text) = request.body_text.as_mut() {
         let before = left_out.len();
-        *text = withhold_form(&crate::template::literal(text), &mut left_out);
+        *text = withhold_form(&crate::template::literal(text), &mut left_out, &mut withheld);
         for what in &left_out[before..] {
             let short = format!("body {}", what.split('`').nth(1).unwrap_or_default());
             if !dropped.contains(&short) {
@@ -250,6 +418,133 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
     }
     request.credentialed |= !left_out.is_empty();
     request.left_out = left_out;
+    request.withheld = withheld;
+}
+
+/// What stands for a value that is a credential by its shape, wherever it was found.
+const SHAPED: &str = "credential";
+
+/// The second pass over a recording, once every request has given up its credentials: each
+/// of those values is the same credential wherever else the recording holds it, and a value
+/// shaped like a credential is one wherever it stands. In a path, a query, a header nobody
+/// lists, a body and a name, it is written as a reference to the environment, and the request
+/// says so. Returns what the person importing is told.
+fn leave_out_everywhere(requests: &mut [Imported]) -> Option<String> {
+    use crate::redact::{without_credential_shapes, Replacements};
+    use crate::template::literal;
+    // A credential somebody typed is one from six bytes, the floor of configured secrets;
+    // shorter, it is a word, and is left out only where its name marked it.
+    let known: Vec<&Withheld> = requests
+        .iter()
+        .flat_map(|request| &request.withheld)
+        .filter(|w| w.value.len() >= 6 && !w.value.starts_with("{{"))
+        .collect();
+    let what: IndexMap<String, String> = known
+        .iter()
+        .map(|w| (w.variable.clone(), w.what.clone()))
+        .chain(std::iter::once((
+            variable_for(SHAPED),
+            "a value shaped like a credential".to_string(),
+        )))
+        .collect();
+    let values = Replacements::new(
+        known
+            .iter()
+            .flat_map(|w| [w.value.clone(), literal(&w.value)].map(|value| (value, format!("{{{{$env.{}}}}}", w.variable)))),
+    );
+    let shaped = placeholder(SHAPED);
+    let scrub = |text: &str| -> Option<String> {
+        let mut out = (!values.is_empty()).then(|| values.apply(text)).flatten();
+        if let Some(next) = without_credential_shapes(out.as_deref().unwrap_or(text), &shaped) {
+            out = Some(next);
+        }
+        // An address quoted inside a value, with a user and a password of its own.
+        let current = out.as_deref().unwrap_or(text);
+        let bare = crate::redact::without_url_credentials(current);
+        if bare != current {
+            out = Some(bare);
+        }
+        out
+    };
+    fn body(value: &mut Value, scrub: &dyn Fn(&str) -> Option<String>, changed: &mut bool) {
+        match value {
+            Value::String(text) => {
+                if let Some(next) = scrub(text) {
+                    *text = next;
+                    *changed = true;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| body(item, scrub, changed)),
+            Value::Object(map) => map.values_mut().for_each(|item| body(item, scrub, changed)),
+            _ => {}
+        }
+    }
+    let mut places: Vec<&str> = Vec::new();
+    for request in requests.iter_mut() {
+        let before = serde_json::to_string(&request_yaml(request)).unwrap_or_default();
+        let mut found: Vec<&str> = Vec::new();
+        if let Some(path) = scrub(&request.path) {
+            request.path = path;
+            found.push("path");
+        }
+        for (_, value) in &mut request.query {
+            if let Some(next) = scrub(value) {
+                *value = next;
+                found.push("query");
+            }
+        }
+        for (_, value) in &mut request.headers {
+            if let Some(next) = scrub(value) {
+                *value = next;
+                found.push("headers");
+            }
+        }
+        let mut changed = false;
+        if let Some(value) = request.body.as_mut() {
+            body(value, &scrub, &mut changed);
+        }
+        if let Some(next) = request.body_text.as_deref().and_then(scrub) {
+            request.body_text = Some(next);
+            changed = true;
+        }
+        if changed {
+            found.push("body");
+        }
+        // The recorded answer is only read for the identifiers later requests reuse. It is
+        // not written, and it does not keep what it issued either.
+        if let Some(answer) = request.response.as_mut() {
+            body(answer, &scrub, &mut false);
+        }
+        // A name is not rendered: it says which variable, and not the value.
+        if let Some(name) = scrub(&request.name) {
+            request.name = name.replace("{{$env.", "{").replace("}}", "}");
+        }
+        if found.is_empty() {
+            continue;
+        }
+        found.dedup();
+        let after = serde_json::to_string(&request_yaml(request)).unwrap_or_default();
+        for (variable, what) in &what {
+            let reference = format!("{{{{$env.{variable}}}}}");
+            if after.matches(&reference).count() > before.matches(&reference).count() {
+                let said = format!("{what} repeated in the {} (read from ${variable})", found.join(", "));
+                if !request.left_out.contains(&said) {
+                    request.left_out.push(said);
+                }
+            }
+        }
+        for place in found {
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+    }
+    (!places.is_empty()).then(|| {
+        format!(
+            "a credential that was left out is also written elsewhere in the recording (in a {}), or a value there is shaped like one; each such place now reads the environment (`{{{{$env.IMPORTED_…}}}}`), and those requests are not sent until the variable is set",
+            places.join(", a ")
+        )
+    })
 }
 
 /// What the person importing is told about the credentials that were left out, and where
@@ -314,6 +609,22 @@ fn split_url(raw: &str) -> Option<UrlParts> {
 
 const URL_CREDENTIALS: &str = "the user and password in the URL";
 
+/// The user and the password a URL carries before its host, as they were typed.
+fn url_userinfo(raw: &str) -> Vec<Withheld> {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return Vec::new();
+    };
+    let decode = |text: &str| percent_encoding::percent_decode_str(text).decode_utf8_lossy().into_owned();
+    let mut out = Vec::new();
+    if let Some(password) = parsed.password() {
+        out.push(Withheld::new(decode(password), "the password in the URL", "url_password"));
+    } else if !parsed.username().is_empty() {
+        // A key given as the user, with no password.
+        out.push(Withheld::new(decode(parsed.username()), "the user in the URL", "url_user"));
+    }
+    out
+}
+
 fn body_from(text: &str, content_type: &str) -> (Option<Value>, Option<String>) {
     if text.is_empty() {
         return (None, None);
@@ -326,6 +637,25 @@ fn body_from(text: &str, content_type: &str) -> (Option<Value>, Option<String>) 
 }
 
 // ───────────────────────────── HAR ─────────────────────────────
+
+/// The secrets a recorded answer holds under members named as credentials: the member's own
+/// value, when it could not be there by accident ([`crate::redact::distinctive`]).
+fn issued(answer: &Value, out: &mut Vec<Withheld>) {
+    match answer {
+        Value::Object(map) => {
+            for (name, value) in map {
+                match value {
+                    Value::String(text) if crate::redact::credential_member(name) && crate::redact::distinctive(text) => {
+                        out.push(Withheld::new(text.clone(), format!("`{name}` that a recorded answer issued"), name));
+                    }
+                    other => issued(other, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| issued(item, out)),
+        _ => {}
+    }
+}
 
 const STATIC_EXTENSIONS: [&str; 16] = [
     ".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".html", ".htm",
@@ -413,6 +743,21 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
             body,
             body_text,
             status,
+            withheld: {
+                let mut withheld = if userinfo { url_userinfo(url) } else { Vec::new() };
+                // Cookies as the recording lists them, beside the `Cookie` header.
+                for cookie in request.get("cookies").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(value) = cookie.get("value").and_then(Value::as_str) {
+                        withheld.push(Withheld::new(value, "a cookie", "cookie"));
+                    }
+                }
+                // A secret the answer issued (`{"token": …}`) is a credential in the requests
+                // that follow it.
+                if let Some(answer) = &recorded {
+                    issued(answer, &mut withheld);
+                }
+                withheld
+            },
             response: recorded,
             left_out: if userinfo { vec![URL_CREDENTIALS.to_string()] } else { Vec::new() },
         };
@@ -450,20 +795,23 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
     let mut out: Vec<Imported> = Vec::new();
     for entry in parsed.into_iter().filter(|e| e.host == chosen) {
         // The same call recorded twice is one scenario.
-        let duplicate = out.iter().any(|known| {
+        let duplicate = out.iter_mut().find(|known| {
             known.method == entry.imported.method
                 && known.path == entry.imported.path
                 && known.query == entry.imported.query
                 && known.body == entry.imported.body
                 && known.body_text == entry.imported.body_text
         });
-        if !duplicate {
-            out.push(entry.imported);
+        match duplicate {
+            // The credentials it carried are still credentials of the recording.
+            Some(known) => known.withheld.extend(entry.imported.withheld),
+            None => out.push(entry.imported),
         }
     }
     if !dropped.is_empty() {
         notes.push(credentials_note(&dropped));
     }
+    notes.extend(leave_out_everywhere(&mut out));
     Ok((out, notes))
 }
 
@@ -893,6 +1241,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
         let mut extra_query: Vec<String> = Vec::new();
         // A credential that is not a header: `-u`, `-b`, a client certificate, a proxy's user.
         let mut carried: Vec<String> = Vec::new();
+        let mut withheld: Vec<Withheld> = Vec::new();
         let mut i = 1;
         while i < words.len() {
             let word = words[i].clone();
@@ -962,12 +1311,20 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                 "--get" => get = true,
                 "--head" => method = Some("HEAD".to_string()),
                 known if CURL_CREDENTIALS.contains(&known) => {
-                    value(&mut i);
+                    let given = value(&mut i).unwrap_or_default();
                     let name = match known {
                         "--user" => "-u".to_string(),
                         "--cookie" => "cookie".to_string(),
                         other => other.to_string(),
                     };
+                    // The value as given, and the part of it that is the secret.
+                    let parts: Vec<String> = match known {
+                        "--cookie" => crate::redact::header_values("cookie", &given),
+                        _ => given.split_once(':').map(|(_, secret)| secret.to_string()).into_iter().collect(),
+                    };
+                    for part in std::iter::once(given.clone()).chain(parts) {
+                        withheld.push(Withheld::new(part, format!("`{name}`"), known));
+                    }
                     if !carried.contains(&name) {
                         carried.push(name);
                     }
@@ -1055,6 +1412,12 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             status: None,
             response: None,
             left_out,
+            withheld: {
+                if userinfo {
+                    withheld.extend(url_userinfo(&with_scheme));
+                }
+                withheld
+            },
         };
         withhold_credentials(&mut imported, &mut dropped);
         out.push(imported);
@@ -1072,6 +1435,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
     if !dropped.is_empty() {
         notes.push(credentials_note(&dropped));
     }
+    notes.extend(leave_out_everywhere(&mut out));
     Ok((out, notes))
 }
 
@@ -1219,6 +1583,9 @@ fn to_yaml(value: &Value, header: &str) -> String {
 /// with its own identifier instead of one recorded somewhere else. Everything else
 /// becomes a stand-alone request.
 pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) -> Outcome {
+    // Whoever made the requests, nothing is written before this pass. (The importers above
+    // have already made it; made twice, it finds nothing the second time.)
+    notes.extend(leave_out_everywhere(&mut requests));
     let mut used = vec![false; requests.len()];
     let mut workflows: Vec<Value> = Vec::new();
     let mut variables = 0usize;
@@ -1645,6 +2012,146 @@ curl --json '{"a":1}' api.example.test/v1/things
         ("a form body", "FORMPASS-8b9c0d1e2f3a"),
         ("the URL's password", "URLPASS-9c0d1e2f3a4b"),
     ];
+
+    /// F11, the repair: a credential is left out by what it is, not only by where it was first
+    /// found. The value a header carried is the same credential in the path of another request,
+    /// under a query parameter called `k`, in a note in a body and in the request's name; a
+    /// password is the same password under `password_confirmation`, `passwordConfirm` and
+    /// `password2`; a token a recorded answer issued is the same token in the address of the
+    /// request that follows. And a value shaped like a credential is one in a path and in a
+    /// body, in the file as much as on the terminal. None of them is in anything the import
+    /// writes or says, each request says what it was recorded with, and what is written is a
+    /// file Parity reads.
+    #[test]
+    fn a_credential_is_left_out_of_every_place_of_a_recording_that_holds_it() {
+        const PASSWORD: &str = "Sign-Up-Passw0rd-7c1e9a";
+        const KEY: &str = "APIKEY-3d5f7a9b1c2e4f60";
+        const ISSUED: &str = "ISSUED-TOKEN-8b6d4f2a0c1e3a5b";
+        const JWT: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        const STRIPE: &str = "sk_live_4eC39HqLyjWDarjtT1zdp7dc";
+        let curl = format!(
+            r#"
+curl https://api.example.test/users -H 'Content-Type: application/json' -d '{{"email":"ci@x.io","password":"{PASSWORD}","password_confirmation":"{PASSWORD}"}}'
+curl https://api.example.test/password -X PUT -H 'Content-Type: application/json' -d '{{"current_password":"{PASSWORD}","password":"{PASSWORD}-new","passwordConfirm":"{PASSWORD}-new","password2":"{PASSWORD}-new"}}'
+curl https://api.example.test/orders -H 'X-Api-Key: {KEY}'
+curl https://api.example.test/keys/{KEY}/rotate -X POST
+curl 'https://api.example.test/export?k={KEY}&limit=5'
+curl https://api.example.test/echo -H 'Content-Type: application/json' -d '{{"note":"my key is {KEY}","card":{{"number":"4111111111111111","holder":"Ada"}}}}'
+curl https://api.example.test/trace -H 'X-Trace: t-{KEY}' -H 'X-Custom: token=INLINE-9a8b7c6d5e; mode=fast'
+curl https://api.example.test/verify/{JWT}
+curl https://api.example.test/pay -H 'Content-Type: application/json' -d '{{"provider_key":"x","memo":"charged with {STRIPE}"}}'
+curl https://api.example.test/graphql -H 'Content-Type: application/json' -d '{{"query":"mutation {{ login(email: \"ci@x.io\", password: \"GRAPHQL-PASS-1a2b3c\") {{ token }} }}"}}'
+curl https://api.example.test/soap -H 'Content-Type: application/xml' -d '<login><user>ci</user><password>XML-PASS-4d5e6f7a</password></login>'
+curl 'https://api.example.test/redirect?next=http%3A%2F%2Fu%3ANEXTPASS-7a8b9c0d%40h.test%2Fx'
+curl -u 'ci:USERPASS-2b3c4d5e6f' https://api.example.test/me
+curl https://api.example.test/audit -H 'Content-Type: application/json' -d '{{"seen":"USERPASS-2b3c4d5e6f"}}'
+"#
+        );
+        let (requests, notes) = from_curl(&curl).unwrap();
+        let outcome = write(requests.clone(), "calls.sh", notes.clone());
+        let file = outcome.requests_yaml.clone().unwrap();
+        let all = format!("{}\n{}\n{requests:?}", file, outcome.notes.join("\n"));
+        for secret in [
+            PASSWORD,
+            KEY,
+            JWT,
+            STRIPE,
+            "4111111111111111",
+            "INLINE-9a8b7c6d5e",
+            "GRAPHQL-PASS-1a2b3c",
+            "XML-PASS-4d5e6f7a",
+            "NEXTPASS-7a8b9c0d",
+            "USERPASS-2b3c4d5e6f",
+        ] {
+            assert!(!all.contains(secret), "`{secret}` is in what the import wrote or said:\n{all}");
+        }
+        // Each place says what stood there, and reads it from the environment.
+        for said in [
+            "password_confirmation: '{{$env.IMPORTED_PASSWORD_CONFIRMATION}}'",
+            "passwordConfirm: '{{$env.IMPORTED_PASSWORDCONFIRM}}'",
+            "password2: '{{$env.IMPORTED_PASSWORD2}}'",
+            "path: /keys/{{$env.IMPORTED_X_API_KEY}}/rotate",
+            "name: POST /keys/{IMPORTED_X_API_KEY}/rotate",
+            "k: '{{$env.IMPORTED_X_API_KEY}}'",
+            "note: my key is {{$env.IMPORTED_X_API_KEY}}",
+            "X-Trace: t-{{$env.IMPORTED_X_API_KEY}}",
+            "X-Custom: token={{$env.IMPORTED_TOKEN}}; mode=fast",
+            "header `x-api-key` repeated in the path (read from $IMPORTED_X_API_KEY)",
+            "path: /verify/{{$env.IMPORTED_CREDENTIAL}}",
+            "a value shaped like a credential repeated in the path (read from $IMPORTED_CREDENTIAL)",
+            "memo: charged with {{$env.IMPORTED_CREDENTIAL}}",
+            "<password>{{$env.IMPORTED_PASSWORD}}</password>",
+            "next: http://h.test/x",
+            "seen: '{{$env.IMPORTED_USER}}'",
+            "holder: Ada",
+            "limit: '5'",
+        ] {
+            assert!(file.contains(said), "the file does not say `{said}`:\n{file}");
+        }
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("also written elsewhere in the recording")),
+            "{:?}",
+            outcome.notes
+        );
+        let parsed = crate::scenario::parse_requests(&file, std::path::Path::new("calls.yaml"), "calls.yaml").unwrap();
+        assert_eq!(parsed.len(), requests.len());
+
+        // A recording: the token an answer issued is the credential of what follows it.
+        let recording = har(json!([
+            entry("POST", "https://api.example.test/login", Some(json!({"username": "ci", "password": PASSWORD})), 200, json!({"token": ISSUED, "user_id": "usr_12345678"})),
+            {"request": {"method": "GET", "url": format!("https://api.example.test/session/{ISSUED}/items"), "headers": [{"name": "Authorization", "value": format!("Bearer {ISSUED}")}],
+                         "cookies": [{"name": "sid", "value": "HARCOOKIE-1a2b3c4d5e6f"}]},
+             "response": {"status": 200, "content": {"mimeType": "application/json", "text": "[]"}}},
+            entry("GET", &format!("https://api.example.test/items?t={ISSUED}&c=HARCOOKIE-1a2b3c4d5e6f"), None, 200, json!([])),
+        ]));
+        let (requests, notes) = from_har(&recording, None).unwrap();
+        let outcome = write(requests.clone(), "rec.har", notes);
+        let files = format!(
+            "{}{}",
+            outcome.requests_yaml.clone().unwrap_or_default(),
+            outcome.workflows_yaml.clone().unwrap_or_default()
+        );
+        let all = format!("{files}\n{}\n{requests:?}", outcome.notes.join("\n"));
+        for secret in [PASSWORD, ISSUED, "HARCOOKIE-1a2b3c4d5e6f"] {
+            assert!(!all.contains(secret), "`{secret}` is in what the import wrote or said:\n{all}");
+        }
+        assert!(files.contains("/session/{{$env.IMPORTED_TOKEN}}/items"), "{files}");
+        assert!(files.contains("t: '{{$env.IMPORTED_TOKEN}}'"), "{files}");
+        // The identifier beside the token is not a credential, and a value that short of one
+        // is not searched for.
+        assert!(!all.contains("IMPORTED_USER_ID"), "{all}");
+    }
+
+    /// F11, the repair: what is not a credential is still imported as recorded, when it stands
+    /// beside one and when it is named a little like one.
+    #[test]
+    fn what_stands_beside_a_credential_is_imported_as_recorded() {
+        let curl = r#"
+curl 'https://api.example.test/items?page_token=PAGE-1a2b3c4d5e&sort_key=created_at&code=PROMO-2026&key_id=kid_12345678' -H 'Idempotency-Key: idem-1a2b3c4d' -H 'X-Partition-Key: tenant-eu-1' -H 'X-Api-Key: SECRETKEY-1a2b3c4d5e'
+curl https://api.example.test/settings -H 'Content-Type: application/json' -d '{"key":"theme","value":"dark","token_count":3,"pass_through":true,"session_timeout":"30m","note":"password: required"}'
+"#;
+        let (requests, notes) = from_curl(curl).unwrap();
+        let file = write(requests, "calls.sh", notes).requests_yaml.unwrap();
+        for kept in [
+            "page_token: PAGE-1a2b3c4d5e",
+            "sort_key: created_at",
+            "code: PROMO-2026",
+            "key_id: kid_12345678",
+            "Idempotency-Key: idem-1a2b3c4d",
+            "X-Partition-Key: tenant-eu-1",
+            "key: theme",
+            "value: dark",
+            "token_count: 3",
+            "session_timeout: 30m",
+            "note: 'password: required'",
+        ] {
+            assert!(file.contains(kept), "`{kept}` was not imported as recorded:\n{file}");
+        }
+        assert!(!file.contains("SECRETKEY-1a2b3c4d5e"), "{file}");
+    }
 
     /// F11: a recording carries a credential in the query string, in a header no list names,
     /// in a body, in the URL. None of the values is in anything the import writes or says;

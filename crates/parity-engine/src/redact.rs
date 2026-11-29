@@ -320,18 +320,61 @@ impl Matcher {
         found
     }
 
-    /// `text` with every entry that `with` has another text for replaced by it, as written
-    /// (no decoding). `None` when nothing was replaced.
-    fn rewrite<'t>(&self, text: &str, with: impl Fn(&str) -> Option<&'t str>) -> Option<String> {
+    /// Where the entries are in `text`, however they are percent-encoded: the stretch of the
+    /// text, and the entry found there as it is filed.
+    fn found(&self, text: &str) -> Vec<(usize, usize, Vec<u8>)> {
         if self.is_empty() || text.len() < 4 {
-            return None;
+            return Vec::new();
         }
+        let bytes = text.as_bytes();
+        if !bytes.contains(&b'%') {
+            return self
+                .ranges(bytes)
+                .into_iter()
+                .map(|(start, end)| (start, end, bytes[start..end].to_vec()))
+                .collect();
+        }
+        // Search what the text decodes to, and give the stretch of the text that decoded to
+        // each match.
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut origin = Vec::with_capacity(bytes.len() + 1);
+        let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+        let mut i = 0;
+        while i < bytes.len() {
+            origin.push(i);
+            match (
+                bytes[i],
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            ) {
+                (b'%', Some(high), Some(low)) => {
+                    decoded.push(high << 4 | low);
+                    i += 3;
+                }
+                (byte, _, _) => {
+                    decoded.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        origin.push(bytes.len());
+        self.ranges(&decoded)
+            .into_iter()
+            .map(|(start, end)| (origin[start], origin[end], decoded[start..end].to_vec()))
+            // An escape that decodes into the middle of a character of the text cannot be
+            // cut there.
+            .filter(|(start, end, _)| text.is_char_boundary(*start) && text.is_char_boundary(*end))
+            .collect()
+    }
+
+    /// `text` with every entry that `with` has another text for replaced by it. `None` when
+    /// nothing was replaced.
+    fn rewrite<'t>(&self, text: &str, with: impl Fn(&[u8]) -> Option<&'t str>) -> Option<String> {
         let mut out = String::with_capacity(text.len());
         let mut from = 0;
         let mut changed = false;
-        for (start, end) in self.ranges(text.as_bytes()) {
-            let Some(found) = text.get(start..end) else { continue };
-            if let Some(replacement) = with(found) {
+        for (start, end, entry) in self.found(text) {
+            if let Some(replacement) = with(&entry) {
                 out.push_str(&text[from..start]);
                 out.push_str(replacement);
                 from = end;
@@ -344,57 +387,40 @@ impl Matcher {
 
     /// `text` with every entry replaced, however it is percent-encoded. `None` when it holds none.
     fn replace(&self, text: &str) -> Option<String> {
-        if self.is_empty() || text.len() < 4 {
-            return None;
-        }
-        let bytes = text.as_bytes();
-        let ranges = if bytes.contains(&b'%') {
-            // Search what the text decodes to, and replace the stretch of the text that
-            // decoded to each match.
-            let mut decoded = Vec::with_capacity(bytes.len());
-            let mut origin = Vec::with_capacity(bytes.len() + 1);
-            let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-            let mut i = 0;
-            while i < bytes.len() {
-                origin.push(i);
-                match (
-                    bytes[i],
-                    bytes.get(i + 1).copied().and_then(hex),
-                    bytes.get(i + 2).copied().and_then(hex),
-                ) {
-                    (b'%', Some(high), Some(low)) => {
-                        decoded.push(high << 4 | low);
-                        i += 3;
-                    }
-                    (byte, _, _) => {
-                        decoded.push(byte);
-                        i += 1;
-                    }
-                }
+        self.rewrite(text, |_| Some(REDACTED))
+    }
+}
+
+/// Values to take out of text wherever they stand, in every spelling they travel in, each
+/// with what is written in its place. For an importer: a credential that a recording carries
+/// in one place is the same credential in every other place of the recording.
+pub(crate) struct Replacements {
+    matcher: Matcher,
+    with: HashMap<Vec<u8>, String>,
+}
+
+impl Replacements {
+    /// `pairs`: a value, and what to write where it stood. The first pair to name a value wins.
+    pub(crate) fn new(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut with: HashMap<Vec<u8>, String> = HashMap::new();
+        for (value, replacement) in pairs {
+            let mut forms = Vec::new();
+            spellings(&value, SECRET_FLOOR, &mut forms);
+            for form in forms {
+                with.entry(form.into_bytes()).or_insert_with(|| replacement.clone());
             }
-            origin.push(bytes.len());
-            self.ranges(&decoded)
-                .into_iter()
-                .map(|(start, end)| (origin[start], origin[end]))
-                // An escape that decodes into the middle of a character of the text cannot
-                // be cut there.
-                .filter(|(start, end)| text.is_char_boundary(*start) && text.is_char_boundary(*end))
-                .collect()
-        } else {
-            self.ranges(bytes)
-        };
-        if ranges.is_empty() {
-            return None;
         }
-        let mut out = String::with_capacity(text.len());
-        let mut from = 0;
-        for (start, end) in ranges {
-            out.push_str(&text[from..start]);
-            out.push_str(REDACTED);
-            from = end;
-        }
-        out.push_str(&text[from..]);
-        Some(out)
+        let matcher = Matcher::new(with.keys().filter_map(|form| std::str::from_utf8(form).ok()));
+        Replacements { matcher, with }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.matcher.is_empty()
+    }
+
+    /// `text` without the values. `None` when it holds none of them.
+    pub(crate) fn apply(&self, text: &str) -> Option<String> {
+        self.matcher.rewrite(text, |entry| self.with.get(entry).map(String::as_str))
     }
 }
 
@@ -1144,7 +1170,10 @@ impl Boundary<'_> {
         }
         if !self.labels.is_empty() {
             let relabelled = self.labels.rewrite(out.as_deref().unwrap_or(text), |label| {
-                self.relabelled.get(label).map(String::as_str)
+                std::str::from_utf8(label)
+                    .ok()
+                    .and_then(|label| self.relabelled.get(label))
+                    .map(String::as_str)
             });
             if let Some(next) = relabelled {
                 out = Some(next);
@@ -1293,7 +1322,7 @@ fn note(set: &RwLock<HashSet<String>>, value: &str) {
 /// nothing else: a `Set-Cookie` says one cookie and then attributes of it (`Path=/api/v1`,
 /// `Domain=localhost`, `Max-Age=2592000`, `SameSite=Strict`), which are not secrets and are
 /// parts of every address the run records.
-fn header_values(name: &str, value: &str) -> Vec<String> {
+pub(crate) fn header_values(name: &str, value: &str) -> Vec<String> {
     let cookie = |pair: &str| pair.split_once('=').map(|(_, text)| text.trim().trim_matches('"').to_string());
     match name.to_ascii_lowercase().as_str() {
         "cookie" => value.split(';').filter_map(cookie).collect(),
@@ -1426,6 +1455,127 @@ pub fn looks_like_a_credential(value: &str) -> bool {
     recognised(value).is_some()
 }
 
+/// The words a name is made of: split where it is punctuated, where its case changes
+/// (`passwordConfirm`) and where letters meet digits (`password2`), in lower case.
+fn words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut previous: Option<char> = None;
+    for c in name.chars() {
+        let boundary = match previous {
+            _ if !c.is_alphanumeric() => true,
+            Some(p) => (p.is_lowercase() && c.is_uppercase()) || (p.is_alphabetic() != c.is_alphabetic()),
+            None => false,
+        };
+        if boundary && !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+        if c.is_alphanumeric() {
+            current.extend(c.to_lowercase());
+        }
+        previous = Some(c).filter(|c| c.is_alphanumeric());
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Words that make a name a credential's wherever they stand in it: `password_confirmation`,
+/// `X-Client-Secret`, `X-JWT-Assertion`.
+const CREDENTIAL_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "secret",
+    "credential",
+    "credentials",
+    "jwt",
+    "otp",
+    "csrf",
+    "xsrf",
+    "authorization",
+    "authentication",
+    "apikey",
+    "bearer",
+    "signature",
+    "cookie",
+];
+/// Words that do when they are what the name ends in, the thing itself: `X-Storage-Pass`,
+/// `device_pin`, `X-Session`. In front of another word they describe something else
+/// (`pass_through`, `session_timeout`, `auth_method`).
+const CREDENTIAL_LAST_WORDS: &[&str] = &["pass", "pwd", "pw", "pin", "sig", "sid", "auth", "session"];
+/// `token` beside one of these is a position in a list, a count or a property of a token.
+const TOKEN_THAT_IS_DATA: &[&str] = &[
+    "page",
+    "next",
+    "prev",
+    "previous",
+    "continuation",
+    "cursor",
+    "sync",
+    "count",
+    "type",
+    "pagination",
+    "start",
+    "resume",
+    "watch",
+    "max",
+    "limit",
+    "expiry",
+    "expires",
+    "ttl",
+    "lifetime",
+    "endpoint",
+    "url",
+    "uri",
+];
+/// `key` beside one of these names a record or a place, not a credential.
+const KEY_THAT_IS_DATA: &[&str] = &[
+    "idempotency",
+    "partition",
+    "sort",
+    "primary",
+    "foreign",
+    "cache",
+    "routing",
+    "dedup",
+    "deduplication",
+    "public",
+    "row",
+    "object",
+    "shard",
+    "group",
+    "order",
+    "lookup",
+    "search",
+    "id",
+    "ids",
+    "name",
+    "names",
+    "type",
+    "count",
+    "version",
+    "path",
+    "prefix",
+    "usage",
+];
+
+/// Whether a name, read as words, is the name of a credential. For what a recording must not
+/// keep: the same rule for a header, a query parameter, a member of a body and a variable.
+/// A `token` is one unless the name says it is a place in a list (`page_token`); a `key`
+/// beside another word is one unless the name says it is a record's (`sort_key`,
+/// `Idempotency-Key`).
+pub fn named_as_a_credential(name: &str) -> bool {
+    let words = words(name);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    has(CREDENTIAL_WORDS)
+        || words.last().is_some_and(|last| CREDENTIAL_LAST_WORDS.contains(&last.as_str()))
+        || (has(&["token"]) && !has(TOKEN_THAT_IS_DATA))
+        || (words.len() > 1 && has(&["key"]) && !has(KEY_THAT_IS_DATA))
+}
+
 /// Whether a request header carries a credential, by its name.
 pub fn credential_header(name: &str) -> bool {
     let n = normalise(name);
@@ -1448,6 +1598,7 @@ pub fn credential_header(name: &str) -> bool {
         ]
         .iter()
         .any(|end| n.ends_with(end))
+        || named_as_a_credential(name)
 }
 
 /// Whether a query parameter carries a credential, by its name.
@@ -1496,12 +1647,13 @@ pub fn credential_query(name: &str) -> bool {
     ]
     .iter()
     .any(|end| n.ends_with(end))
+        || named_as_a_credential(name)
 }
 
-/// Whether a member of a request body carries a secret, by its name: the built-in names
-/// redaction withholds, which is what would be withheld from every report of the request.
+/// Whether a member of a request body, or a variable, carries a secret, by its name: the
+/// built-in names redaction withholds, and a name that reads as a credential's.
 pub fn credential_member(name: &str) -> bool {
-    is_default_sensitive_field(name)
+    is_default_sensitive_field(name) || named_as_a_credential(name)
 }
 
 /// Key formats that identify themselves by a fixed prefix: the prefix, and the least number of
@@ -1575,6 +1727,16 @@ fn credential_len(run: &str) -> Option<usize> {
 
 /// Replaces everything in `input` that is a credential by its shape. `None` when nothing is.
 fn recognised(input: &str) -> Option<String> {
+    recognised_as(input, REDACTED)
+}
+
+/// `text` with every credential it holds by shape replaced by `with`: for a file that is
+/// meant to be committed, where what is left out is named.
+pub fn without_credential_shapes(text: &str, with: &str) -> Option<String> {
+    recognised_as(text, with)
+}
+
+fn recognised_as(input: &str, with: &str) -> Option<String> {
     // Cheap rejection first: almost every string in a report is nothing like a credential.
     let interesting = input.len() >= 20
         && (input.contains("eyJ")
@@ -1605,7 +1767,7 @@ fn recognised(input: &str) -> Option<String> {
                         head[from..].find("-----").map(|n| from + n + 5)
                     })
                     .unwrap_or(head.len());
-                out.push_str(REDACTED);
+                out.push_str(with);
                 changed = true;
                 i += end;
                 continue;
@@ -1628,7 +1790,7 @@ fn recognised(input: &str) -> Option<String> {
                 .count();
             if len >= 16 {
                 out.push_str(&input[i..start]);
-                out.push_str(REDACTED);
+                out.push_str(with);
                 changed = true;
                 i = start + len;
                 continue;
@@ -1637,7 +1799,7 @@ fn recognised(input: &str) -> Option<String> {
         if is_token_char(bytes[i]) && (i == 0 || !(is_token_char(bytes[i - 1]) || bytes[i - 1] == b'.')) {
             let len = bytes[i..].iter().take_while(|c| is_token_char(**c) || **c == b'.').count();
             if let Some(secret) = credential_len(&input[i..i + len]) {
-                out.push_str(REDACTED);
+                out.push_str(with);
                 changed = true;
                 i += secret;
                 continue;
@@ -2259,6 +2421,19 @@ mod tests {
             "X-Session-Id",
             "X-Hub-Signature",
             "X-Client-Secret",
+            // Read as words: a `key`, a `token`, a `pass` beside any other word.
+            "X-Functions-Key",
+            "X-Parse-Master-Key",
+            "X-Auth-Email-Key",
+            "X-JWT-Assertion",
+            "X-Session",
+            "X-Sid",
+            "X-Passphrase",
+            "X-Device-Pin",
+            "X-Otp",
+            "X-Bearer",
+            "X-Storage-Pass",
+            "Private-Token",
         ] {
             assert!(credential_header(header), "{header}");
         }
@@ -2290,8 +2465,58 @@ mod tests {
             "session_id",
             "X-Amz-Signature",
             "refresh_token",
+            "private_token",
+            "secret_token",
+            "login_token",
+            "app_key",
+            "user_key",
+            "pass",
+            "pw",
+            "pin",
+            "otp",
+            "passcode",
+            "passphrase",
+            "csrf",
+            "credential",
         ] {
             assert!(credential_query(query), "{query}");
+        }
+        for member in [
+            "password",
+            "password_confirmation",
+            "passwordConfirm",
+            "password2",
+            "new_password1",
+            "client_secret",
+            "pin",
+            "otp",
+            "pass",
+            "pwd",
+            "session",
+            "signature",
+            "credentials",
+            "auth",
+        ] {
+            assert!(credential_member(member), "{member}");
+        }
+        for member in [
+            "key",
+            "value",
+            "code",
+            "token_count",
+            "pass_through",
+            "passThrough",
+            "session_timeout",
+            "auth_method",
+            "pinned",
+            "passenger",
+            "bypass",
+            "key_id",
+            "sort_key",
+            "author",
+            "signed",
+        ] {
+            assert!(!credential_member(member), "{member}");
         }
         for query in [
             "limit",
@@ -2305,9 +2530,17 @@ mod tests {
             "monkey",
             "token_count",
             "continuation_token",
+            "key_id",
+            "token_type",
+            "partition_key",
         ] {
             assert!(!credential_query(query), "{query}");
         }
+        assert_eq!(words("passwordConfirm"), ["password", "confirm"]);
+        assert_eq!(words("X-Parse-Master-Key"), ["x", "parse", "master", "key"]);
+        assert_eq!(words("password2"), ["password", "2"]);
+        assert_eq!(words("new_password1"), ["new", "password", "1"]);
+        assert_eq!(words("DD-API-KEY"), ["dd", "api", "key"]);
     }
 
     /// REMEDIATION.md T18: a credential is recognised by what it is, not only by where it is.

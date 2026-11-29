@@ -673,3 +673,73 @@ test('in the default configuration what is withheld changes no outcome, no addre
     assertNowhere({ cookie: 'SIDSECRET-4f9a1c7e2d8b' }, outputs);
   }
 });
+
+// F11, the repair: a credential is left out by what it is. The value taken out of a header or
+// a body is the same credential in another request's path, under a query name nobody lists,
+// in a note, and under `password_confirmation`; a value shaped like a credential is one in a
+// path. What is searched is the files on disk, not only what was printed.
+test('an import writes no credential that a recording repeats under another name or in another request', async () => {
+  const REPEATED = {
+    password: 'Sign-Up-Passw0rd-7c1e9a',
+    api_key: 'APIKEY-3d5f7a9b1c2e4f60',
+    issued_token: 'ISSUED-TOKEN-8b6d4f2a0c1e3a5b',
+    har_cookie: 'HARCOOKIE-1a2b3c4d5e6f',
+    stripe_shape: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc',
+    jwt_signature: 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    collection_body: 'RAWPASS-2b3c4d5e6f',
+    collection_form: 'FORMKEY-4d5e6f7a8b',
+    collection_variable: 'VARPASS-1a2b3c4d5e',
+    collection_header: 'SESSION-6f7a8b9c0d',
+  };
+  const jwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.${REPEATED.jwt_signature}`;
+  const curl = [
+    `curl http://api.example.test/users -H 'Content-Type: application/json' -d '{"email":"ci@x.io","password":"${REPEATED.password}","password_confirmation":"${REPEATED.password}"}'`,
+    `curl http://api.example.test/password -X PUT -H 'Content-Type: application/json' -d '{"current_password":"${REPEATED.password}","password":"${REPEATED.password}-new","passwordConfirm":"${REPEATED.password}-new","password2":"${REPEATED.password}-new"}'`,
+    `curl http://api.example.test/orders -H 'X-Api-Key: ${REPEATED.api_key}'`,
+    `curl http://api.example.test/keys/${REPEATED.api_key}/rotate -X POST`,
+    `curl 'http://api.example.test/export?k=${REPEATED.api_key}&limit=5'`,
+    `curl http://api.example.test/echo -H 'Content-Type: application/json' -d '{"note":"my key is ${REPEATED.api_key}"}'`,
+    `curl http://api.example.test/keys/${REPEATED.stripe_shape}`,
+    `curl http://api.example.test/verify/${jwt}`,
+  ].join('\n');
+  const har = { log: { entries: [
+    { request: { method: 'POST', url: 'http://api.example.test/login', headers: [{ name: 'Content-Type', value: 'application/json' }], cookies: [{ name: 'sid', value: REPEATED.har_cookie }], postData: { mimeType: 'application/json', text: JSON.stringify({ username: 'ci', password: REPEATED.password }) } }, response: { status: 200, content: { mimeType: 'application/json', text: JSON.stringify({ token: REPEATED.issued_token, user_id: 'usr_12345678' }) } } },
+    { request: { method: 'GET', url: `http://api.example.test/session/${REPEATED.issued_token}/items`, headers: [{ name: 'Authorization', value: `Bearer ${REPEATED.issued_token}` }] }, response: { status: 200, content: { mimeType: 'application/json', text: '[]' } } },
+    { request: { method: 'GET', url: `http://api.example.test/items?t=${REPEATED.issued_token}&c=${REPEATED.har_cookie}`, headers: [] }, response: { status: 200, content: { mimeType: 'application/json', text: '[]' } } },
+  ] } };
+  const collection = { info: { name: 'app', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' },
+    variable: [{ key: 'adminPass', value: REPEATED.collection_variable }, { key: 'base', value: 'http://h.test' }],
+    item: [
+      { name: 'login', request: { method: 'POST', url: { raw: '{{base}}/login', path: ['login'] }, body: { mode: 'raw', raw: JSON.stringify({ username: 'ci', password: REPEATED.collection_body }) } } },
+      { name: 'upload', request: { method: 'POST', url: { raw: '{{base}}/upload', path: ['upload'] }, body: { mode: 'formdata', formdata: [{ key: 'api_key', value: REPEATED.collection_form, type: 'text' }] } } },
+      { name: 'rotate', request: { method: 'POST', url: { raw: `{{base}}/keys/${REPEATED.collection_form}/rotate`, path: ['keys', REPEATED.collection_form, 'rotate'] }, header: [{ key: 'X-Session', value: REPEATED.collection_header }], description: `rotates ${REPEATED.collection_form}` } },
+    ] };
+  const inputs = { 'in/calls.sh': curl, 'in/rec.har': JSON.stringify(har), 'in/app.postman.json': JSON.stringify(collection) };
+  const dir = project({ ...inputs, 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: "http://127.0.0.1:9" }\n  candidate: { url: "http://127.0.0.1:9" }\nsources: []\n' });
+  const printed = {};
+  for (const file of Object.keys(inputs)) {
+    for (const extra of [[], ['--stdout']]) {
+      const run = await parity(['import', file, ...extra], { cwd: dir });
+      assert.equal(run.code, 0, `${file}: ${run.out}`);
+      printed[`import ${file} ${extra.join(' ')}`] = run.out;
+    }
+  }
+  const outputs = { ...printed };
+  for (const file of filesUnder(dir)) if (!file.startsWith('in/')) outputs[file] = readFileSync(path.join(dir, file), 'utf8');
+  for (const written of ['tests/parity/requests/calls.yaml', 'tests/parity/requests/rec.yaml', 'app-postman.postman.json']) assert.ok(written in outputs, `${written} was written and searched: ${Object.keys(outputs).join(', ')}`);
+  assertNowhere(REPEATED, outputs);
+
+  // The files say what stood there and where it is read from, and Parity reads them.
+  const calls = readFileSync(path.join(dir, 'tests/parity/requests/calls.yaml'), 'utf8');
+  assert.match(calls, /path: \/keys\/\{\{\$env\.IMPORTED_X_API_KEY\}\}\/rotate/);
+  assert.match(calls, /k: '\{\{\$env\.IMPORTED_X_API_KEY\}\}'/);
+  assert.match(calls, /password_confirmation: '\{\{\$env\.IMPORTED_PASSWORD_CONFIRMATION\}\}'/);
+  assert.match(calls, /header `x-api-key` repeated in the path \(read from \$IMPORTED_X_API_KEY\)/);
+  assert.match(calls, /path: \/verify\/\{\{\$env\.IMPORTED_CREDENTIAL\}\}/);
+  assert.match(calls, /limit: '5'/);
+  assert.match(printed['import in/calls.sh '], /also written elsewhere in the recording/);
+  const rec = readFileSync(path.join(dir, 'tests/parity/requests/rec.yaml'), 'utf8');
+  assert.match(rec, /path: \/session\/\{\{\$env\.IMPORTED_TOKEN\}\}\/items/);
+  const valid = await parity(['validate'], { cwd: dir });
+  assert.equal(valid.code, 0, valid.out);
+});
