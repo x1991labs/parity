@@ -177,7 +177,8 @@ pub struct Asked<'a> {
     /// and the request went out with the `Accept: application/json` every request gets.
     pub accept: Option<&'a str>,
     pub promise: &'a Promise,
-    /// A header of the answer is compared (`comparison.headers`).
+    /// A header named for comparison (`comparison.headers`) is carried by both answers, so
+    /// something of the answer besides its status was compared.
     pub headers_compared: bool,
 }
 

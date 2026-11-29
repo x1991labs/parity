@@ -778,6 +778,10 @@ async fn a_head_request_is_a_success_only_when_a_header_is_compared() {
     let report = execute(&with_headers, &scenarios, &same).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:success");
     assert_eq!(report.policy.exit_code, exit::PASS);
+    // A header that is named and that neither answer carries compares nothing.
+    let absent = config("comparison: { headers: [etag] }\n");
+    let report = execute(&absent, &scenarios, &same).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
     let differing = Servers::new(|side, _| {
         reply(
             200,

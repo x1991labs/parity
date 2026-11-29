@@ -107,6 +107,8 @@ export interface StepResult {
   phase: 'setup' | 'step' | 'teardown';
   /** False for steps that execute but are not compared (setup, teardown, `compare: false`). */
   compared: boolean;
+  /** The statuses the step's author named with `expect` as the behaviour under test. Absent when none. */
+  expected_status?: number[];
   outcome: Outcome;
   reason?: string;
   baseline?: Exchange;
@@ -136,7 +138,22 @@ export type ReasonCode =
   | 'credentials_rejected'
   /** The environments did not start from the same state, so nothing was compared. */
   | 'state_differs'
-  | 'state_preparation_failed';
+  | 'state_preparation_failed'
+  /**
+   * Both environments answered with a success status and something other than what the operation
+   * gives: a web page where an API answer is expected, no content or content that is not JSON
+   * where JSON is promised.
+   */
+  | 'not_the_operation'
+  /** No step of the scenario is compared. */
+  | 'nothing_compared'
+  /**
+   * One environment gave every request of the run the same "not found" or web page while the
+   * other answered them differently: its address is wrong, or it does not serve the API.
+   */
+  | 'same_answer_to_everything'
+  /** Baseline and candidate are one and the same environment. */
+  | 'same_environment';
 
 export interface ScenarioSource {
   kind: 'openapi' | 'workflow' | 'request' | 'postman';
@@ -173,14 +190,18 @@ export interface ScenarioResult {
  * but they are not evidence that the behaviour behind them is the same.
  */
 export type Matched =
-  /** Both environments answered successfully and identically. */
+  /** Both environments gave the answer the operation promises (its content, or none where none is), and the two are equal. */
   | 'success'
   /** Both returned the same error, and an error is what the scenario asked for. */
   | 'expected_error'
   /** Both returned the same client error for an edge case whose validity the source does not settle. */
   | 'unsettled_error'
   /** Both returned the same error where the request was meant to work: not exercised. */
-  | 'unexpected_error';
+  | 'unexpected_error'
+  /** Both redirected to the same place, and nothing names a redirect as the operation's answer: not exercised. */
+  | 'redirect'
+  /** Both answered with the same status and there was nothing else to compare (`HEAD`, an empty answer nothing declares, 304). */
+  | 'status_only';
 
 export type NoiseCheck = 'checked' | 'not_run_mutating' | 'failed' | 'off';
 
@@ -236,8 +257,16 @@ export interface Summary {
   skipped: number;
   differences: number;
   requests: number;
-  /** How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older CLIs. */
-  matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number };
+  /**
+   * How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older
+   * CLIs. `redirect` and `status_only` are written only when they are not zero.
+   */
+  matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number; redirect?: number; status_only?: number };
+  /**
+   * Unchanged scenarios in which every compared step answered with a status its `expect` names.
+   * A run in which nothing matched on a success passes only on these. Written when not zero.
+   */
+  declared?: number;
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';

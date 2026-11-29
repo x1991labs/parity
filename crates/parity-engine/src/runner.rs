@@ -2920,7 +2920,12 @@ async fn execute_step<T: Transport>(
         method: &step.request.method,
         accept: accept_b.as_deref(),
         promise: &step.promise,
-        headers_compared: !rules.headers.is_empty(),
+        // A header named for comparison that both answers carry: something of the answer
+        // besides its status was compared.
+        headers_compared: rules
+            .headers
+            .iter()
+            .any(|name| observed_b.header(name).is_some() && observed_c.header(name).is_some()),
     };
     let asked_c = Asked {
         accept: accept_c.as_deref(),
