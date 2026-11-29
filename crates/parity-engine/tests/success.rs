@@ -1592,6 +1592,62 @@ async fn every_way_a_description_says_json_is_a_promise_of_json() {
     assert!(!by["GET /under-202-beside-200 · valid request"].contains("not identical"));
 }
 
+/// F29 — what that rule means for a run in which something else matched, as it is decided.
+/// Two different pages where a description says JSON are not compared: neither is the
+/// operation's answer, so they are inconclusive and not changes, and the run exits as a run
+/// with inconclusive scenarios does (0 under the default policy, 4 under
+/// `inconclusive: fail`). That is what an operation described with a JSON schema under its
+/// first success always did; the other ways of saying JSON now do the same, where they were
+/// changes before. The first line counts them, and the run says in how many the two pages
+/// were not identical. Calling them changes instead would call two builds of one front page,
+/// served where the API is not, a change in the API's behaviour.
+#[tokio::test]
+async fn two_different_pages_where_json_is_described_are_inconclusive_beside_a_match_too() {
+    let description = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /with-a-schema: { get: { responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n  /no-schema: { get: { responses: { '200': { description: ok, content: { application/json: {} } } } } }\n  /any-type-with-an-object: { get: { responses: { '200': { description: ok, content: { '*/*': { schema: { type: object } } } } } } }\n  /under-200-beside-201: { get: { responses: { '201': { description: created }, '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n  /ok: { get: { responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } } } }\n";
+    let servers = || {
+        Servers::new(|side, request| match (path_of(request).as_str(), side) {
+            ("/ok", _) => document(json!({"ok": true})),
+            (_, Side::Baseline) => reply(200, Some("text/html"), PAGE.as_bytes()),
+            _ => reply(200, Some("text/html"), OTHER_PAGE.as_bytes()),
+        })
+    };
+    let default = config(VALID_ONLY);
+    let scenarios = generated(description, &default);
+    assert_eq!(scenarios.len(), 5);
+    let report = execute(&default, &scenarios, &servers()).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    for path in ["/with-a-schema", "/no-schema", "/any-type-with-an-object", "/under-200-beside-201"] {
+        assert_eq!(
+            by[&format!("GET {path} · valid request")],
+            "inconclusive:not_the_operation",
+            "{path}"
+        );
+    }
+    assert_eq!(by["GET /ok · valid request"], "unchanged:success");
+    assert_eq!(report.summary.changed, 0);
+    assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+    assert_eq!(headline(&report), "No behavioural changes; 4 inconclusive");
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.contains("4 of 5 scenarios were answered with a web page")
+                && w.contains("in 4 of them the two pages are not identical")),
+        "{:?}",
+        report.policy.warnings
+    );
+
+    // A project that does not accept inconclusive scenarios fails on them.
+    let strict = config_with_policy("inconclusive: fail");
+    let report = execute(&strict, &generated(description, &strict), &servers()).await;
+    assert_eq!(report.summary.inconclusive, 4);
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::INCONCLUSIVE, Verdict::Fail)
+    );
+}
+
 /// F29 — where the description names no JSON for the answer (no content at all, or any type
 /// with the schema of a string), nothing is promised. The same page from both is still not an
 /// API answer unless the description names a page, and a media range (`*/*`) names none: it
