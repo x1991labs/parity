@@ -9,6 +9,10 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
 
 ## Now: the handover of 29 November 2026
 
+- **EX-1 follow-up at 15:44 UTC.** The synthetic and internal-fixture remeasurement reproduced
+  34/39, 53/62 and 38/54 verified reads. The allocation API experiment found wrong bindings
+  when public fields for separate revisions matched. See `research/explore/PROVENANCE.md`
+  for the oracle, results and implications for comparison. The exposed-application run remains open.
 - `main` and `origin/main` are at `781b38c`; nothing made since is pushed. Six modified files
   under `docs/` are uncommitted on purpose: leave them. Check: `git status --short`.
 - At 00:35 the repository moved from `~/.t3/projects/x1991labs` (now a symlink) to
