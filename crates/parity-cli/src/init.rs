@@ -8,15 +8,21 @@ use parity_engine::report::exit;
 use parity_engine::sources::{self, discover::Discovered};
 use std::path::{Path, PathBuf};
 
+/// The addresses a new configuration is given when none is named.
+const USUAL_BASELINE: &str = "http://localhost:8080";
+const USUAL_CANDIDATE: &str = "http://localhost:8081";
+
 #[derive(Args)]
 pub struct InitArgs {
-    /// Baseline environment URL
-    #[arg(long, value_name = "URL", default_value = "http://localhost:8080")]
-    baseline: String,
+    /// Baseline environment URL [default: the one in parity.yaml when there is one already,
+    /// otherwise http://localhost:8080]
+    #[arg(long, value_name = "URL")]
+    baseline: Option<String>,
 
-    /// Candidate environment URL
-    #[arg(long, value_name = "URL", default_value = "http://localhost:8081")]
-    candidate: String,
+    /// Candidate environment URL [default: the one in parity.yaml when there is one already,
+    /// otherwise http://localhost:8081]
+    #[arg(long, value_name = "URL")]
+    candidate: Option<String>,
 
     /// OpenAPI document to generate scenarios from (auto-detected when omitted)
     #[arg(long, value_name = "FILE")]
@@ -26,8 +32,8 @@ pub struct InitArgs {
     #[arg(long, value_name = "DIR", default_value = ".")]
     dir: PathBuf,
 
-    /// Write the configuration again from the template when there is one already. The file
-    /// it replaces is kept as parity.yaml.bak
+    /// Write the configuration again from the template when there is one already, with the
+    /// addresses it has. The file it replaces is kept beside it (parity.yaml.bak)
     #[arg(long)]
     force: bool,
 
@@ -156,6 +162,7 @@ fn config_text(baseline: &str, candidate: &str, openapi: Option<&str>, workflows
 }
 
 fn config_text_with(baseline: &str, candidate: &str, found: &Found, auth: &str) -> String {
+    let (baseline, candidate) = (project::scalar(baseline), project::scalar(candidate));
     let openapi_source = match &found.openapi {
         Some(path) => format!("  - openapi: {}\n", project::scalar(path)),
         None => "  # - openapi: ./openapi.yaml                  # generate requests from an OpenAPI or Swagger document\n".to_string(),
@@ -197,7 +204,7 @@ comparison:
   status: exact          # exact | class | ignore
   body: semantic         # semantic | exact | ignore
   headers: []            # response headers to compare, e.g. [content-type]
-  ignore: []             # JSONPaths that are not compared: none, unless you list them as in the example below
+  ignore: []             # JSONPaths that are not compared: none. To name some, put a list like the one below in place of this line
   # An ignored path hides every difference at it and below it: a value changed, added or removed there is never reported.
   # ignore:
   #   - $.requestId
@@ -271,10 +278,64 @@ fn describe(found: &Discovered, baseline: &str) -> String {
         } else {
             "OpenAPI description"
         },
-        baseline.trim_end_matches('/'),
+        project::shown_address(baseline).trim_end_matches('/'),
         found.location,
         operations(found.operations)
     )
+}
+
+/// An environment's address, as `init` uses it.
+struct Target {
+    /// What the configuration says: an address, or the variable it is taken from.
+    written: String,
+    /// Where a request can be sent now. `None` when the address is taken from a variable
+    /// that is not set.
+    reached: Option<String>,
+}
+
+impl Target {
+    /// The address that was given; failing that the one the present configuration has;
+    /// failing that the usual local one.
+    fn of(given: &Option<String>, present: Option<&project::Address>, usual: &str) -> Target {
+        match (given, present) {
+            (Some(url), _) => Target {
+                written: url.trim().to_string(),
+                reached: Some(url.trim().to_string()),
+            },
+            (None, Some(address)) if !address.written.is_empty() => Target {
+                written: address.written.clone(),
+                reached: address.resolved.clone(),
+            },
+            _ => Target {
+                written: usual.to_string(),
+                reached: Some(usual.to_string()),
+            },
+        }
+    }
+
+    /// The address as it may be printed: never with the credentials it carries.
+    fn shown(&self) -> String {
+        project::shown_address(self.reached.as_deref().unwrap_or(&self.written))
+    }
+}
+
+/// `parity init`, with the directory when it is not this one: the start of every command
+/// `init` names for running it again.
+fn again(args: &InitArgs) -> String {
+    format!("parity init{}", project::dir_flag(&args.dir))
+}
+
+/// The same, with the credential that was named this time. Only the name of the variable is
+/// in it, as it was typed.
+fn again_with_credential(args: &InitArgs) -> String {
+    let mut command = again(args);
+    if let Some(name) = &args.bearer_env {
+        command.push_str(&format!(" --bearer-env {name}"));
+    }
+    if let Some(pair) = &args.header_env {
+        command.push_str(&format!(" --header-env {pair}"));
+    }
+    command
 }
 
 /// What asking the baseline for its description turned up.
@@ -291,12 +352,16 @@ struct Asked {
 }
 
 /// Asks the baseline for its description, without credentials and, when one is given, with it.
-async fn ask(args: &InitArgs, credential: Option<&Credential>) -> Asked {
+/// `again` is the command that asks once more: it reads the address from the configuration,
+/// so what is said here names no address to pass.
+async fn ask(baseline: &str, credential: Option<&Credential>, again: &str) -> Asked {
     use parity_engine::sources::discover::survey;
     let timeout = std::time::Duration::from_secs(3);
-    let anonymous = survey(&args.baseline, &[], timeout).await;
+    // Whatever is said names the address without the credentials it may carry.
+    let shown = project::shown_address(baseline);
+    let anonymous = survey(baseline, &[], timeout).await;
     let signed_in = match credential {
-        Some(credential) => Some(survey(&args.baseline, std::slice::from_ref(&credential.header), timeout).await),
+        Some(credential) => Some(survey(baseline, std::slice::from_ref(&credential.header), timeout).await),
         None => None,
     };
     // The fuller of the two is the one to generate from.
@@ -314,7 +379,7 @@ async fn ask(args: &InitArgs, credential: Option<&Credential>) -> Asked {
         Some(_) => {
             match (&signed_in_found, &anonymous_found) {
                 (Some(with), Some(without)) if with.operations != without.operations => completeness.push(format!(
-                    "Without credentials the server lists {}; with them, {}. The fuller description was saved.",
+                    "Without credentials the server lists {}; with them, {}.",
                     operations(without.operations),
                     operations(with.operations)
                 )),
@@ -322,10 +387,10 @@ async fn ask(args: &InitArgs, credential: Option<&Credential>) -> Asked {
                     "The server gives its description only to a caller with credentials ({}).",
                     operations(with.operations)
                 )),
-                // The command named here reads the description again and leaves an existing
-                // configuration as it is.
+                // The command named here reads the description again, from the baseline the
+                // configuration names, and leaves the configuration as it is.
                 (None, Some(without)) if credential.is_none() && without.secured => completeness.push(format!(
-                    "This API uses authentication, and its description was read without credentials. It lists {}; a signed-in caller may be shown more. To find out: parity init --bearer-env NAME (or --header-env HEADER=NAME).",
+                    "This API uses authentication, and its description was read without credentials. It lists {}; a signed-in caller may be shown more. To find out: {again} --bearer-env NAME (or --header-env HEADER=NAME).",
                     operations(without.operations)
                 )),
                 _ => {}
@@ -339,8 +404,7 @@ async fn ask(args: &InitArgs, credential: Option<&Credential>) -> Asked {
             let survey = signed_in.unwrap_or(anonymous);
             nothing = Some(match survey {
                 Ok(survey) if !survey.gated.is_empty() && credential.is_none() => format!(
-                    "{} asked for credentials at {}{}. If it describes itself to signed-in callers: parity init --bearer-env NAME (or --header-env HEADER=NAME)",
-                    args.baseline,
+                    "{shown} asked for credentials at {}{}. If it describes itself to signed-in callers: {again} --bearer-env NAME (or --header-env HEADER=NAME)",
                     survey.gated[0],
                     if survey.gated.len() > 1 {
                         format!(" and {} other addresses", survey.gated.len() - 1)
@@ -349,13 +413,13 @@ async fn ask(args: &InitArgs, credential: Option<&Credential>) -> Asked {
                     }
                 ),
                 Ok(survey) if !survey.gated.is_empty() => format!(
-                    "{} rejected the credentials at {} and publishes no API description at the usual addresses",
-                    args.baseline, survey.gated[0]
+                    "{shown} rejected the credentials at {} and publishes no API description at the usual addresses",
+                    survey.gated[0]
                 ),
-                Ok(_) => format!("{} publishes no API description at the usual addresses", args.baseline),
+                Ok(_) => format!("{shown} publishes no API description at the usual addresses"),
                 Err(e) => {
                     unanswered = true;
-                    e.message
+                    e.message.replace(baseline, &shown)
                 }
             });
         }
@@ -406,32 +470,38 @@ fn suggest_imports(style: &Style, heading: &str) {
 }
 
 /// What is left to do before the first comparison, when nothing gives a scenario yet.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum First {
     /// Something does: nothing comes before starting the two versions.
     Nothing,
     /// Requests have to be imported.
     Import,
-    /// The same, and the baseline was not there to be asked for its description.
-    ImportOrAskAgain,
+    /// The same, and the baseline was not there to be asked for its description. The command
+    /// that asks it again adds to the configuration and rewrites nothing in it.
+    ImportOrAskAgain(String),
 }
 
-/// The steps that are left, numbered.
-fn next_steps(style: &Style, args: &InitArgs, first: First) {
+/// The steps that are left, numbered. The addresses are named as they may be printed, and
+/// the comparison as it has to be typed for this project.
+fn next_steps(style: &Style, dir: &Path, baseline: &str, candidate: &str, first: First) {
     let mut steps = Vec::new();
     match first {
         First::Nothing => {}
         First::Import => steps.push("Import requests with one of the commands above.".to_string()),
-        First::ImportOrAskAgain => steps.push(format!(
-            "Import requests with one of the commands above. Or start the baseline and run {}, which asks it for its API description.",
-            style.bold("parity init --force")
+        First::ImportOrAskAgain(command) => steps.push(format!(
+            "Import requests with one of the commands above. Or start the baseline and run {} again: it asks the baseline for its API description and lists it in parity.yaml.",
+            style.bold(&command)
         )),
     }
+    steps.push(if baseline.is_empty() || candidate.is_empty() {
+        "Start both versions of your API.".to_string()
+    } else {
+        format!("Start both versions of your API ({baseline} and {candidate}).")
+    });
     steps.push(format!(
-        "Start both versions of your API ({} and {}).",
-        args.baseline, args.candidate
+        "{}    compare their behaviour",
+        style.bold(&project::command(dir, "compare"))
     ));
-    steps.push(format!("{}    compare their behaviour", style.bold("parity compare")));
     style.line("");
     style.line("  Next:");
     for (index, step) in steps.iter().enumerate() {
@@ -440,11 +510,46 @@ fn next_steps(style: &Style, args: &InitArgs, first: First) {
     style.line("");
 }
 
+/// Keeps a copy of a file that is about to be replaced, beside it, under a name no other copy
+/// has: `parity.yaml.bak`, then `parity.yaml.bak.1`, `parity.yaml.bak.2`. No copy is ever
+/// written over; a copy that already holds exactly this content is the copy.
+fn keep(path: &Path) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let contents = std::fs::read(path)?;
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut last = None;
+    for number in 0..10_000 {
+        let copy = path.with_file_name(if number == 0 {
+            format!("{name}.bak")
+        } else {
+            format!("{name}.bak.{number}")
+        });
+        match std::fs::read(&copy) {
+            Ok(kept) if kept == contents => return Ok(copy),
+            // Taken by another copy, or by something that cannot be read: not touched.
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Created only if the name is still free.
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&copy) {
+                    Ok(mut file) => {
+                        file.write_all(&contents)?;
+                        return Ok(copy);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("every name for a copy is taken")))
+}
+
 pub async fn run(args: InitArgs, style: &Style) -> i32 {
     let config_path = args.dir.join("parity.yaml");
     let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
     for (name, url) in [("baseline", &args.baseline), ("candidate", &args.candidate)] {
-        if let Err(error) = project::check_address(name, url) {
+        if let Err(error) = url.as_deref().map_or(Ok(()), |url| project::check_address(name, url)) {
             style.config_error(&error);
             return exit::CONFIG;
         }
@@ -460,17 +565,9 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
         }
     };
     let replaces = config_path.exists();
+    // A configuration that exists is added to, not written again, unless that is asked for.
     if replaces && !args.force {
-        // With a credential, the question is what the server shows a signed-in caller. That
-        // is answered without writing the configuration again.
-        if let Some(credential) = credential.as_ref().filter(|_| !args.no_discover) {
-            return read_again(&args, style, credential, &config_path).await;
-        }
-        style.error(
-            &format!("{} already exists", config_path.display()),
-            Some("run `parity validate` to check it. To write it again from the template, pass --force: the present file is kept as parity.yaml.bak"),
-        );
-        return exit::CONFIG;
+        return add_to(&args, style, credential.as_ref(), &config_path).await;
     }
     // A description that is named has to be there: nothing can be generated from a name.
     if let Some(named) = &args.openapi {
@@ -483,8 +580,57 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             return exit::CONFIG;
         }
     }
+    // The addresses of the project are the ones its configuration has, unless others are
+    // given: writing the file again does not move the project to the usual local addresses.
+    let present = if replaces { project::addresses(&config_path) } else { None };
+    // A file that cannot be read tells nothing about where the project is. The usual local
+    // addresses are not assumed for it: they may be somebody else's.
+    if replaces && present.is_none() && (args.baseline.is_none() || args.candidate.is_none()) {
+        style.error(
+            &format!(
+                "{} cannot be read, so the addresses of the project are not known",
+                config_path.display()
+            ),
+            Some("pass --baseline URL and --candidate URL to write it again with those; the present file is kept beside it"),
+        );
+        return exit::CONFIG;
+    }
+    let baseline = Target::of(&args.baseline, present.as_ref().map(|(baseline, _)| baseline), USUAL_BASELINE);
+    let candidate = Target::of(&args.candidate, present.as_ref().map(|(_, candidate)| candidate), USUAL_CANDIDATE);
+    for (name, target) in [("baseline", &baseline), ("candidate", &candidate)] {
+        if let Err(error) = target.reached.as_deref().map_or(Ok(()), |url| project::check_address(name, url)) {
+            style.config_error(&error.in_file(&config_path));
+            style.line(&format!(
+                "  {} is as it was. Pass --{name} URL to give it another address.",
+                config_path.display()
+            ));
+            return exit::CONFIG;
+        }
+    }
+    let was_listed = if replaces {
+        project::listed_sources(&config_path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // The file that is replaced is kept, before anything is written: it may hold sources and
+    // edits made since it was written.
+    let mut backup = None;
+    if replaces {
+        match keep(&config_path) {
+            Ok(copy) => backup = Some(copy),
+            Err(e) => {
+                style.error(
+                    &format!("cannot keep a copy of the present {}: {e}", config_path.display()),
+                    Some("nothing was changed"),
+                );
+                return exit::CONFIG;
+            }
+        }
+    }
+
     let mut openapi = args.openapi.clone().or_else(|| detect_openapi(&args.dir));
     let mut created = Vec::new();
+    let mut replaced = Vec::new();
     let mut discovered: Option<String> = None;
     let mut discovery_note: Option<String> = None;
     let mut unanswered = false;
@@ -496,25 +642,45 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     // disk may be the shorter one it gives to anonymous callers.
     let ask_again = args.force && credential.is_some() && args.openapi.is_none();
     if (openapi.is_none() || ask_again) && !args.no_discover {
-        let asked = ask(&args, credential.as_ref()).await;
-        match asked.found {
-            Some(found) => {
-                let file = format!("openapi.{}", found.extension);
-                let path = args.dir.join(&file);
-                let _ = std::fs::create_dir_all(&args.dir);
-                match std::fs::write(&path, &found.text) {
-                    Ok(()) => {
-                        created.push(path.display().to_string());
-                        discovered = Some(describe(&found, &args.baseline));
-                        openapi = Some(format!("./{file}"));
-                        completeness = asked.completeness;
-                    }
-                    Err(e) => discovery_note = Some(format!("found a description but could not save it: {e}")),
-                }
-            }
+        match &baseline.reached {
             None => {
-                discovery_note = asked.nothing;
-                unanswered = asked.unanswered;
+                discovery_note = Some(format!(
+                    "The baseline address is {}, which is not set: the baseline was not asked for its API description.",
+                    baseline.shown()
+                ))
+            }
+            Some(address) => {
+                let asked = ask(address, credential.as_ref(), &again(&args)).await;
+                match asked.found {
+                    Some(found) => {
+                        let file = format!("openapi.{}", found.extension);
+                        let path = args.dir.join(&file);
+                        let _ = std::fs::create_dir_all(&args.dir);
+                        // A description that is there and says something else is kept beside the new one.
+                        let on_disk = std::fs::read_to_string(&path).ok();
+                        let kept = match on_disk.as_deref() {
+                            Some(text) if text != found.text => keep(&path).map(Some),
+                            _ => Ok(None),
+                        };
+                        match kept.and_then(|kept| std::fs::write(&path, &found.text).map(|()| kept)) {
+                            Ok(kept) => {
+                                match kept {
+                                    Some(copy) => replaced.push((path.display().to_string(), copy.display().to_string())),
+                                    None if on_disk.is_none() => created.push(path.display().to_string()),
+                                    None => {}
+                                }
+                                discovered = Some(describe(&found, address));
+                                openapi = Some(format!("./{file}"));
+                                completeness = asked.completeness;
+                            }
+                            Err(e) => discovery_note = Some(format!("found a description but could not save it: {e}")),
+                        }
+                    }
+                    None => {
+                        discovery_note = asked.nothing;
+                        unanswered = asked.unanswered;
+                    }
+                }
             }
         }
     }
@@ -525,34 +691,34 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
         workflows,
         requests,
     };
-    let text = config_text_with(&args.baseline, &args.candidate, &found, &auth_lines);
-    // The file that is replaced is kept: it may hold sources and edits made since it was written.
-    let backup = args.dir.join("parity.yaml.bak");
-    if replaces {
-        if let Err(e) = std::fs::copy(&config_path, &backup) {
-            style.error(
-                &format!("cannot keep the present {} as {}: {e}", config_path.display(), backup.display()),
-                Some("nothing was changed"),
-            );
-            return exit::CONFIG;
-        }
-    }
-    let mut write = |path: &Path, contents: &str| -> Result<(), String> {
+    let text = config_text_with(&baseline.written, &candidate.written, &found, &auth_lines);
+    // Whatever is written over, other than the configuration whose copy was just made, is
+    // kept beside the new file when it said something else.
+    let mut write = |path: &Path, contents: &str, copied: bool| -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
+        let on_disk = std::fs::read_to_string(path).ok();
+        if on_disk.as_deref() == Some(contents) {
+            return Ok(());
+        }
+        if path.exists() && !copied {
+            let copy = keep(path).map_err(|e| format!("cannot keep a copy of the present {}: {e}", path.display()))?;
+            replaced.push((path.display().to_string(), copy.display().to_string()));
+        }
+        let there = path.exists();
         std::fs::write(path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        if path != config_path || !replaces {
+        if !there {
             created.push(path.display().to_string());
         }
         Ok(())
     };
-    if let Err(e) = write(&config_path, &text) {
+    if let Err(e) = write(&config_path, &text, backup.is_some()) {
         style.error(&e, None);
         return exit::CONFIG;
     }
     if !workflow_path.exists() || args.force {
-        if let Err(e) = write(&workflow_path, EXAMPLE_WORKFLOW) {
+        if let Err(e) = write(&workflow_path, EXAMPLE_WORKFLOW, false) {
             style.error(&e, None);
             return exit::CONFIG;
         }
@@ -564,7 +730,15 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     for path in &created {
         style.line(&format!("  {} {}", style.green("+"), path));
     }
-    if replaces {
+    for (path, copy) in &replaced {
+        style.line(&format!(
+            "  {} {}  {}",
+            style.green("~"),
+            path,
+            style.dim(&format!("the file it replaces is kept as {copy}"))
+        ));
+    }
+    if let Some(backup) = &backup {
         style.line(&format!(
             "  {} {}  {}",
             style.green("~"),
@@ -574,6 +748,31 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                 backup.display()
             ))
         ));
+        // What the new file leaves out is said: a source that was listed and is not any more.
+        let now_listed = project::listed_sources(&config_path).unwrap_or_default();
+        let left_out: Vec<&(String, String)> = was_listed
+            .iter()
+            .filter(|(key, path)| {
+                // Requests written out in the file itself are never in the template.
+                path.is_empty()
+                    || !now_listed
+                        .iter()
+                        .any(|(now_key, now)| project::reads_source(now_key, now, key, path))
+            })
+            .collect();
+        if !left_out.is_empty() {
+            style.line(&format!(
+                "  The file it replaces listed sources this one does not. {} lists one again:",
+                style.bold("`parity import FILE`")
+            ));
+            for (key, path) in left_out {
+                style.line(&if path.is_empty() {
+                    format!("    - {key}: written out in the file itself")
+                } else {
+                    format!("    - {key}: {path}")
+                });
+            }
+        }
     }
     style.line("");
     let known = counts.as_deref().unwrap_or(&[]);
@@ -608,7 +807,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             style.line("");
             style.line(&format!(
                 "  The configuration was written, and its sources do not load yet. Fix the error, then run {}.",
-                style.bold("parity validate")
+                style.bold(&project::command(&args.dir, "validate"))
             ));
             style.line("");
             exit::CONFIG
@@ -627,11 +826,13 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             }
             next_steps(
                 style,
-                &args,
+                &args.dir,
+                &baseline.shown(),
+                &candidate.shown(),
                 match (nothing_yet, unanswered) {
                     (false, _) => First::Nothing,
                     (true, false) => First::Import,
-                    (true, true) => First::ImportOrAskAgain,
+                    (true, true) => First::ImportOrAskAgain(again_with_credential(&args)),
                 },
             );
             exit::PASS
@@ -639,18 +840,101 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     }
 }
 
-/// `parity init` with a credential, where a configuration already exists: finds out what the
-/// baseline describes to a signed-in caller and saves the description when it is fuller than
-/// the one on disk. The configuration is not written again: the description is listed if no
-/// description is, and each environment that has no `auth` is given the credential.
-async fn read_again(args: &InitArgs, style: &Style, credential: &Credential, config_path: &Path) -> i32 {
-    let asked = ask(args, Some(credential)).await;
+/// `parity init` where a configuration already exists, without `--force`. The configuration
+/// is not written again. The baseline it names is asked for its API description: without a
+/// credential when the configuration lists no description yet, and with one whenever one is
+/// named, to find out what a signed-in caller is shown. A description that is fuller than the
+/// one on disk is saved, and listed if the configuration lists none; each environment that
+/// has no `auth` is given the credential.
+async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>, config_path: &Path) -> i32 {
     let shown = config_path.display();
+    let dir = project::dir_flag(&args.dir);
+    let already = |hint: &str| {
+        style.error(&format!("{shown} already exists"), Some(hint));
+        exit::CONFIG
+    };
+    let rest = format!(
+        "`{}` checks it; --force writes it again from the template and keeps the present file beside it",
+        project::command(&args.dir, "validate")
+    );
+    // What only a new configuration takes is not passed over in silence.
+    if let Some(named) = &args.openapi {
+        return already(&format!(
+            "`init` leaves a configuration that exists as it is. To list a description in it: parity import {named}{dir}"
+        ));
+    }
+    if args.no_discover {
+        return already(&format!("with --no-discover there is nothing for `init` to add to it. {rest}"));
+    }
+    let (Some((baseline, candidate)), Some(listed)) = (project::addresses(config_path), project::listed_sources(config_path)) else {
+        // It cannot be read: say what is wrong with it, in the words every command uses.
+        match project::load(config_path) {
+            Err(error) => style.config_error(&error),
+            Ok(_) => style.error(&format!("{shown} cannot be read"), None),
+        }
+        style.line(&format!("  {shown} is as it was."));
+        return exit::CONFIG;
+    };
+    if credential.is_none() && listed.iter().any(|(key, _)| key == "openapi") {
+        return already(&format!(
+            "it lists an API description, so there is nothing to ask the baseline for. {rest}"
+        ));
+    }
+    // The baseline that is asked is the project's own: the one its configuration names.
+    let asked_address = match (&args.baseline, &baseline.resolved) {
+        (Some(given), _) => given.trim().to_string(),
+        (None, Some(resolved)) => resolved.clone(),
+        (None, None) => {
+            style.error(
+                &if baseline.written.is_empty() {
+                    format!("{shown} names no baseline address to ask for an API description")
+                } else {
+                    format!(
+                        "{shown} takes its baseline address from a variable that is not set ({})",
+                        project::shown_address(&baseline.written)
+                    )
+                },
+                Some("pass the address with --baseline URL, or set the variable"),
+            );
+            return exit::CONFIG;
+        }
+    };
+    if let Err(error) = project::check_address("baseline", &asked_address) {
+        style.config_error(&error.in_file(config_path));
+        return exit::CONFIG;
+    }
+    let of = |address: &project::Address| project::shown_address(address.resolved.as_deref().unwrap_or(&address.written));
+    let (baseline_shown, candidate_shown) = (of(&baseline), of(&candidate));
+
+    let asked = ask(&asked_address, credential, &again(args)).await;
     style.line("");
+    // Addresses that were passed are not written to a configuration that exists.
+    let not_written: Vec<&str> = [
+        ("--baseline", &args.baseline, &baseline),
+        ("--candidate", &args.candidate, &candidate),
+    ]
+    .into_iter()
+    .filter(|(_, given, present)| {
+        given
+            .as_deref()
+            .is_some_and(|given| given.trim() != present.written && Some(given.trim()) != present.resolved.as_deref())
+    })
+    .map(|(flag, _, _)| flag)
+    .collect();
+    let addresses_kept = || {
+        if !not_written.is_empty() {
+            style.line(&format!(
+                "  {shown} keeps its addresses ({baseline_shown} and {candidate_shown}): {} {} not written to it.",
+                not_written.join(" and "),
+                if not_written.len() == 1 { "was" } else { "were" }
+            ));
+        }
+    };
     let Some(found) = asked.found else {
         if let Some(note) = &asked.nothing {
             style.line(&format!("  {}", style.dim(note)));
         }
+        addresses_kept();
         style.line(&format!("  {shown} is as it was."));
         style.line("");
         return exit::PASS;
@@ -668,21 +952,43 @@ async fn read_again(args: &InitArgs, style: &Style, credential: &Credential, con
     // Whether the configuration file itself was touched.
     let mut edited = false;
     if !same && !kept {
+        // What is replaced is kept beside it.
+        let copy = match on_disk {
+            Some(_) => match keep(&path) {
+                Ok(copy) => Some(copy),
+                Err(e) => {
+                    style.error(
+                        &format!("cannot keep a copy of the present {}: {e}", path.display()),
+                        Some("nothing was changed"),
+                    );
+                    return exit::CONFIG;
+                }
+            },
+            None => None,
+        };
         if let Err(e) = std::fs::write(&path, &found.text) {
             style.error(&format!("cannot write {}: {e}", path.display()), None);
             return exit::CONFIG;
         }
+        let mut said = Vec::new();
+        if let Some(had) = had {
+            said.push(format!("{}; it listed {had}", operations(found.operations)));
+        }
+        if let Some(copy) = &copy {
+            said.push(format!("the file it replaces is kept as {}", copy.display()));
+        }
         style.line(&format!(
             "  {} {}{}",
-            style.green(if on_disk.is_some() { "~" } else { "+" }),
+            style.green(if copy.is_some() { "~" } else { "+" }),
             path.display(),
-            match had {
-                Some(had) => format!("  {}", style.dim(&format!("{}; it listed {had}", operations(found.operations)))),
-                None => String::new(),
+            if said.is_empty() {
+                String::new()
+            } else {
+                format!("  {}", style.dim(&said.join("; ")))
             }
         ));
     }
-    style.line(&format!("  Found the {}.", describe(&found, &args.baseline)));
+    style.line(&format!("  Found the {}.", describe(&found, &asked_address)));
     for note in &asked.completeness {
         style.line(&format!("  {}", style.dim(note)));
     }
@@ -699,30 +1005,26 @@ async fn read_again(args: &InitArgs, style: &Style, credential: &Credential, con
     }
 
     // The configuration: the description listed if none is, the credential where there is none.
-    let listed = format!("./{file}");
-    let other = project::load(config_path).ok().and_then(|project| {
-        project
-            .config
-            .sources
-            .iter()
-            .filter_map(|source| source.openapi.clone())
-            .find(|named| !project::same_path(named, &listed))
-    });
+    let named = format!("./{file}");
+    let other = listed
+        .iter()
+        .find(|(key, listed)| key == "openapi" && !project::same_path(listed, &named))
+        .map(|(_, listed)| listed.clone());
     let mut complete = true;
     match &other {
         Some(other) => {
             complete = false;
             style.line(&format!(
-                "  {shown} reads another description ({other}) and was not given this one. To use it, list `openapi: {listed}` in its place."
+                "  {shown} reads another description ({other}) and was not given this one. To use it, list `openapi: {named}` in its place."
             ));
         }
-        None => match project::add_source(config_path, "openapi", &listed, "parity init") {
+        None => match project::add_source(config_path, "openapi", &named, "parity init") {
             Edit::Added | Edit::Appended => {
                 edited = true;
                 style.line(&format!(
                     "  {} {shown}  {}",
                     style.green("~"),
-                    style.dim(&format!("- openapi: {listed}"))
+                    style.dim(&format!("- openapi: {named}"))
                 ));
             }
             Edit::Present => {}
@@ -730,35 +1032,38 @@ async fn read_again(args: &InitArgs, style: &Style, credential: &Credential, con
             Edit::Unchanged(reason) => {
                 complete = false;
                 style.line(&format!("  {shown} was not changed: {reason}. Add under `sources:`"));
-                style.line(&format!("  - openapi: {listed}"));
+                style.line(&format!("  - openapi: {named}"));
             }
         },
     }
-    let mut by_hand = Vec::new();
-    for environment in ["baseline", "candidate"] {
-        match project::add_auth(config_path, environment, &credential.auth) {
-            Edit::Added | Edit::Appended => {
-                edited = true;
-                style.line(&format!(
-                    "  {} {shown}  {}",
-                    style.green("~"),
-                    style.dim(&format!("{environment}: auth: {}", credential.auth))
-                ));
+    if let Some(credential) = credential {
+        let mut by_hand = Vec::new();
+        for environment in ["baseline", "candidate"] {
+            match project::add_auth(config_path, environment, &credential.auth) {
+                Edit::Added | Edit::Appended => {
+                    edited = true;
+                    style.line(&format!(
+                        "  {} {shown}  {}",
+                        style.green("~"),
+                        style.dim(&format!("{environment}: auth: {}", credential.auth))
+                    ));
+                }
+                Edit::Present | Edit::NoConfig => {}
+                Edit::Unchanged(reason) => by_hand.push((environment, reason)),
             }
-            Edit::Present | Edit::NoConfig => {}
-            Edit::Unchanged(reason) => by_hand.push((environment, reason)),
+        }
+        if let Some((_, reason)) = by_hand.first() {
+            complete = false;
+            style.line(&format!(
+                "  {shown} was not given the credential for the {} environment{}: {reason}. Add under {}:",
+                by_hand.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and "),
+                if by_hand.len() == 1 { "" } else { "s" },
+                if by_hand.len() == 1 { "it" } else { "each" }
+            ));
+            style.line(&format!("      auth:\n        {}", credential.auth));
         }
     }
-    if let Some((_, reason)) = by_hand.first() {
-        complete = false;
-        style.line(&format!(
-            "  {shown} was not given the credential for the {} environment{}: {reason}. Add under {}:",
-            by_hand.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and "),
-            if by_hand.len() == 1 { "" } else { "s" },
-            if by_hand.len() == 1 { "it" } else { "each" }
-        ));
-        style.line(&format!("      auth:\n        {}", credential.auth));
-    }
+    addresses_kept();
     style.line(&format!(
         "  {}",
         style.dim(&if edited {
@@ -776,14 +1081,20 @@ async fn read_again(args: &InitArgs, style: &Style, credential: &Credential, con
         .and_then(|text| generated(&text, config_path))
     {
         Ok(counts) => {
-            if let Some(n) = from_source(&counts, &listed) {
+            if let Some(n) = from_source(&counts, &named) {
                 style.line(&format!("  {}", style.dim(&format!("{} from {file}.", generated_from(n)))));
             }
             let nothing_yet = counts.iter().all(|(_, count)| *count == 0);
             if nothing_yet {
                 suggest_imports(style, "Nothing gives a scenario yet.");
             }
-            next_steps(style, args, if nothing_yet { First::Import } else { First::Nothing });
+            next_steps(
+                style,
+                &args.dir,
+                &baseline_shown,
+                &candidate_shown,
+                if nothing_yet { First::Import } else { First::Nothing },
+            );
             exit::PASS
         }
         Err(error) => {
@@ -899,6 +1210,89 @@ mod tests {
             text.replace(example, "  ignore:\n    - $.requestId\n    - $.timestamp\n")
                 .replacen("  ignore: []", "  # ignore: []", 1);
         assert_eq!(parsed(&active).comparison.ignore, ["$.requestId", "$.timestamp"]);
+    }
+
+    // F79 (d): a file that is replaced is kept under a name of its own. No copy is written
+    // over, and a file that is already kept is not kept twice.
+    #[test]
+    fn a_replaced_file_is_kept_and_no_copy_is_ever_written_over() {
+        let dir = std::env::temp_dir().join(format!("parity-init-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("parity.yaml");
+        let copies = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "parity.yaml")
+                .collect();
+            names.sort();
+            names
+        };
+        assert!(keep(&path).is_err(), "there is nothing to keep");
+        std::fs::write(&path, "first").unwrap();
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak"));
+        // The same content again: the copy that is there is the copy.
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak"));
+        assert_eq!(copies(), ["parity.yaml.bak"]);
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak.1"));
+        std::fs::write(&path, "third").unwrap();
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak.2"));
+        // Content that was kept before is found again, whichever copy holds it.
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak.1"));
+        assert_eq!(copies(), ["parity.yaml.bak", "parity.yaml.bak.1", "parity.yaml.bak.2"]);
+        for (copy, held) in [
+            ("parity.yaml.bak", "first"),
+            ("parity.yaml.bak.1", "second"),
+            ("parity.yaml.bak.2", "third"),
+        ] {
+            assert_eq!(std::fs::read_to_string(dir.join(copy)).unwrap(), held);
+        }
+        // A name that is taken by something else is passed over, not written to.
+        std::fs::create_dir(dir.join("parity.yaml.bak.3")).unwrap();
+        std::fs::write(&path, "fourth").unwrap();
+        assert_eq!(keep(&path).unwrap(), dir.join("parity.yaml.bak.4"));
+        assert!(dir.join("parity.yaml.bak.3").is_dir());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fourth", "the file itself is not touched");
+    }
+
+    // F79 (d): the addresses of a project are the ones its configuration has. The usual local
+    // ones are for a project that has none.
+    #[test]
+    fn the_addresses_given_come_first_then_those_of_the_configuration_then_the_usual_ones() {
+        let present = project::Address {
+            written: "${BASELINE_URL}".to_string(),
+            resolved: Some("http://deploy:hunter2hunter2@127.0.0.1:3001".to_string()),
+        };
+        let given = Target::of(&Some(" http://127.0.0.1:9 ".to_string()), Some(&present), USUAL_BASELINE);
+        assert_eq!(
+            (given.written.as_str(), given.reached.as_deref()),
+            ("http://127.0.0.1:9", Some("http://127.0.0.1:9"))
+        );
+        // What is written again is what was written, not what it resolves to: a variable stays a variable.
+        let kept = Target::of(&None, Some(&present), USUAL_BASELINE);
+        assert_eq!(kept.written, "${BASELINE_URL}");
+        assert_eq!(kept.reached.as_deref(), Some("http://deploy:hunter2hunter2@127.0.0.1:3001"));
+        assert_eq!(kept.shown(), "http://127.0.0.1:3001", "and it is named without its credentials");
+        let unset = project::Address {
+            written: "${BASELINE_URL}".to_string(),
+            resolved: None,
+        };
+        let unreached = Target::of(&None, Some(&unset), USUAL_BASELINE);
+        assert_eq!(
+            (unreached.reached.as_deref(), unreached.shown().as_str()),
+            (None, "${BASELINE_URL}")
+        );
+        for none in [None, Some(&project::Address::default())] {
+            let usual = Target::of(&None, none, USUAL_BASELINE);
+            assert_eq!(
+                (usual.written.as_str(), usual.reached.as_deref()),
+                (USUAL_BASELINE, Some(USUAL_BASELINE))
+            );
+        }
     }
 
     // F79: scenario files that are already there are sources, each read as what it is.

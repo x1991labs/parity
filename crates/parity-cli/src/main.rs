@@ -368,7 +368,7 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
         && args.postman.is_empty()
         && args.har.is_empty()
         && args.curl.is_empty());
-    let Project { mut config, unset } = if path.exists() || explicit.is_some() {
+    let Project { mut config, mut unset } = if path.exists() || explicit.is_some() {
         project::load(&path)?
     } else if has_inline_sources {
         // Config-less use: everything comes from flags. Rules approved in this directory apply.
@@ -387,11 +387,16 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
             }),
         );
     };
-    if let Some(url) = &args.baseline {
-        config.environments.baseline.url = url.clone();
-    }
-    if let Some(url) = &args.candidate {
-        config.environments.candidate.url = url.clone();
+    // An address given on the command line takes the place of the one in the file, and of
+    // the variable the file takes it from.
+    for (name, given, environment) in [
+        ("baseline", &args.baseline, &mut config.environments.baseline),
+        ("candidate", &args.candidate, &mut config.environments.candidate),
+    ] {
+        if let Some(url) = given {
+            environment.url = url.clone();
+            project::address_given(&mut unset, name);
+        }
     }
     // Paths given on the command line are relative to the working directory, not the config file.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -454,7 +459,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A path as it can be typed after a command.
-fn typed(path: &Path) -> String {
+pub(crate) fn typed(path: &Path) -> String {
     let text = path.display().to_string();
     let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-/+:@%,=".contains(c));
     if plain {
@@ -588,9 +593,23 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
     // A variable is needed when a request that carries it is about to be sent, and not before.
+    // A dry run sends nothing, but it says where each request would go: it needs the addresses.
     if !unset.is_empty() {
-        if !args.dry_run {
-            style.config_error(&project::unset_error(&config_file(&args.source), &unset));
+        let is_address = |variable: &project::Unset| ["baseline", "candidate"].iter().any(|name| variable.is_address_of(name));
+        let needed: Vec<project::Unset> = unset
+            .iter()
+            .filter(|variable| !args.dry_run || is_address(variable))
+            .cloned()
+            .collect();
+        if !needed.is_empty() {
+            let error = project::unset_error(&config_file(&args.source), &needed);
+            style.config_error(&if needed.iter().all(is_address) {
+                error.hint(
+                    "export the variable, give it a default with ${NAME:-default}, or pass the address with --baseline or --candidate",
+                )
+            } else {
+                error
+            });
             return exit::CONFIG;
         }
         style.caution(&format!(
@@ -907,7 +926,8 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
     }
     let env = &config.environments;
     for (name, e) in [("baseline", &env.baseline), ("candidate", &env.candidate)] {
-        if e.url.trim().is_empty() {
+        // An address taken from a variable that is not set is configured; that was said above.
+        if e.url.trim().is_empty() && !unset.iter().any(|variable| variable.is_address_of(name)) {
             warnings.push(format!(
                 "no URL configured for the {name} environment (pass --{name} when comparing)"
             ));

@@ -21,6 +21,10 @@ use std::path::{Component, Path, PathBuf};
 pub struct Unset {
     pub name: String,
     pub used_by: Vec<String>,
+    /// The places among them where Parity reads the value itself, whatever the command: the
+    /// name of a file it opens, a pattern that selects scenarios, a rule of the comparison.
+    /// The other places are used only when a comparison runs.
+    pub read: Vec<String>,
 }
 
 impl Unset {
@@ -67,28 +71,103 @@ impl Unset {
     pub fn beyond_environments(&self) -> bool {
         self.used_by.iter().any(|place| !place.starts_with("environments."))
     }
+
+    /// Whether the variable gives an environment its address.
+    pub fn is_address_of(&self, environment: &str) -> bool {
+        self.used_by.contains(&address_place(environment))
+    }
 }
 
-fn find_unset(value: &Value, at: &str, env: &dyn Fn(&str) -> Option<String>, out: &mut Vec<Unset>) {
+/// Where an environment's address is written.
+fn address_place(environment: &str) -> String {
+    format!("environments.{environment}.url")
+}
+
+/// An environment's address was given on the command line: the variables the configuration
+/// takes it from are not needed for that any more.
+pub fn address_given(unset: &mut Vec<Unset>, environment: &str) {
+    let place = address_place(environment);
+    for variable in unset.iter_mut() {
+        variable.used_by.retain(|used| *used != place);
+    }
+    unset.retain(|variable| !variable.used_by.is_empty());
+}
+
+/// A step from the top of the configuration to one of its values.
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+/// `environments.baseline.auth.bearer`, `sources[0].requests[2].headers.x-tenant`.
+fn place(path: &[Step]) -> String {
+    let mut text = String::new();
+    for step in path {
+        match step {
+            Step::Key(key) if text.is_empty() => text.push_str(key),
+            Step::Key(key) => {
+                text.push('.');
+                text.push_str(key);
+            }
+            Step::Index(index) => text.push_str(&format!("[{index}]")),
+        }
+    }
+    text
+}
+
+/// Whether the value at this place is used only when a comparison runs: it is sent to an
+/// environment, or handed to a command that prepares one. A command that sends nothing can
+/// do its work without such a value. Every other place is read by Parity itself, and a place
+/// this function does not know is taken for one of those.
+fn used_only_by_a_run(path: &[Step]) -> bool {
+    use Step::{Index, Key};
+    // What a request carries, where a request is written out in the configuration.
+    let carried = |member: &Step| matches!(member, Key(key) if ["headers", "query", "body", "body_text"].contains(&key.as_str()));
+    match path {
+        // An environment's address, credentials, headers, query and variables.
+        [Key(top), ..] if top == "environments" => true,
+        // A request listed in the configuration itself: `sources[0].requests[2].headers.…`.
+        [Key(top), Index(_), Key(kind), Index(_), member, ..] if top == "sources" && kind == "requests" => carried(member),
+        // A step that prepares or checks the starting state: its command, or what its request carries.
+        [Key(top), Key(_), Index(_), Key(what)] if top == "state" => what == "command",
+        [Key(top), Key(_), Index(_), Key(what), member, ..] if top == "state" && what == "request" => carried(member),
+        _ => false,
+    }
+}
+
+fn find_unset(value: &Value, path: &mut Vec<Step>, env: &dyn Fn(&str) -> Option<String>, out: &mut Vec<Unset>) {
     match value {
         Value::String(text) if text.contains("${") => {
             // The engine's own reading of the text decides what a reference is.
             let mut missing = Vec::new();
             interpolate_str(text, env, &mut Vec::new(), &mut missing);
+            let at = place(path);
+            let read = !used_only_by_a_run(path);
             for name in missing {
-                match out.iter_mut().find(|known| known.name == name) {
-                    Some(known) if known.used_by.iter().any(|place| place == at) => {}
-                    Some(known) => known.used_by.push(at.to_string()),
-                    None => out.push(Unset {
-                        name,
-                        used_by: vec![at.to_string()],
-                    }),
+                let known = match out.iter().position(|known| known.name == name) {
+                    Some(index) => &mut out[index],
+                    None => {
+                        out.push(Unset {
+                            name,
+                            used_by: Vec::new(),
+                            read: Vec::new(),
+                        });
+                        out.last_mut().expect("just pushed")
+                    }
+                };
+                if !known.used_by.contains(&at) {
+                    known.used_by.push(at.clone());
+                    if read {
+                        known.read.push(at.clone());
+                    }
                 }
             }
         }
         Value::Sequence(items) => {
             for (index, item) in items.iter().enumerate() {
-                find_unset(item, &format!("{at}[{index}]"), env, out);
+                path.push(Step::Index(index));
+                find_unset(item, path, env, out);
+                path.pop();
             }
         }
         Value::Mapping(map) => {
@@ -97,41 +176,47 @@ fn find_unset(value: &Value, at: &str, env: &dyn Fn(&str) -> Option<String>, out
                     Value::String(key) => key.clone(),
                     other => serde_yaml_ng::to_string(other).unwrap_or_default().trim().to_string(),
                 };
-                let place = if at.is_empty() { key } else { format!("{at}.{key}") };
-                find_unset(item, &place, env, out);
+                path.push(Step::Key(key));
+                find_unset(item, path, env, out);
+                path.pop();
             }
         }
-        Value::Tagged(tagged) => find_unset(&tagged.value, at, env, out),
+        Value::Tagged(tagged) => find_unset(&tagged.value, path, env, out),
         _ => {}
     }
 }
 
-/// The variables a configuration refers to without a default and `env` does not provide.
-pub fn unset_variables(raw: &str, env: &dyn Fn(&str) -> Option<String>) -> Vec<Unset> {
+fn unset_in(tree: &Value, env: &dyn Fn(&str) -> Option<String>) -> Vec<Unset> {
     let mut out = Vec::new();
-    if let Ok(tree) = serde_yaml_ng::from_str::<Value>(raw) {
-        find_unset(&tree, "", env, &mut out);
-    }
+    find_unset(tree, &mut Vec::new(), env, &mut out);
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-/// The configuration text with an empty default given to every reference to an unset
-/// variable: `${NAME}` becomes `${NAME:-}`. The engine then reads the file as it is written
-/// and puts nothing where the value would be. Lines keep their numbers.
-fn with_empty_defaults(raw: &str, unset: &[Unset]) -> String {
-    let mut out = String::with_capacity(raw.len() + 2 * unset.len());
-    let mut rest = raw;
+/// The variables a configuration refers to without a default and `env` does not provide.
+#[cfg(test)]
+pub fn unset_variables(raw: &str, env: &dyn Fn(&str) -> Option<String>) -> Vec<Unset> {
+    serde_yaml_ng::from_str::<Value>(raw)
+        .map(|tree| unset_in(&tree, env))
+        .unwrap_or_default()
+}
+
+/// One value of the configuration with an empty default given to every reference to an unset
+/// variable: `${NAME}` becomes `${NAME:-}`. The engine then reads the value as it is written
+/// and puts nothing where the variable would be. References are found as the engine finds them.
+fn with_empty_defaults(text: &str, unset: &[Unset]) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    let mut rest = text;
     while let Some(start) = rest.find("${") {
-        let (before, after) = (&rest[..start + 2], &rest[start + 2..]);
+        let (before, after) = rest.split_at(start + 2);
         out.push_str(before);
         rest = after;
-        // `$${` is a literal `${`, and a reference does not run over the end of its line.
+        // `$${` is a literal `${`.
         if before.ends_with("$${") {
             continue;
         }
-        let Some(end) = after.find(['}', '\n']).filter(|end| after[*end..].starts_with('}')) else {
-            continue;
+        let Some(end) = after.find('}') else {
+            break;
         };
         let expression = &after[..end];
         out.push_str(expression);
@@ -144,7 +229,48 @@ fn with_empty_defaults(raw: &str, unset: &[Unset]) -> String {
     out
 }
 
-/// A configuration, and the variables it refers to that are not set.
+/// Replaces the references in every value, as the engine does, with nothing where an unset
+/// variable would be. The values of the variables that are set are collected as secrets.
+fn interpolate(value: &mut Value, unset: &[Unset], env: &dyn Fn(&str) -> Option<String>, secrets: &mut Vec<String>) {
+    match value {
+        Value::String(text) if text.contains("${") => {
+            *text = interpolate_str(&with_empty_defaults(text, unset), env, secrets, &mut Vec::new());
+        }
+        Value::Sequence(items) => items.iter_mut().for_each(|item| interpolate(item, unset, env, secrets)),
+        Value::Mapping(map) => map.iter_mut().for_each(|(_, item)| interpolate(item, unset, env, secrets)),
+        Value::Tagged(tagged) => interpolate(&mut tagged.value, unset, env, secrets),
+        _ => {}
+    }
+}
+
+/// The configuration a file parses to, with nothing where an unset variable would be.
+///
+/// This is the second half of the engine's own reading of a configuration
+/// ([`Config::parse`]), step for step: the references are replaced in the values the file
+/// parses to, the configuration is built from them, and it is checked. Working on the values,
+/// not on the text, a reference is found however the file writes it: quoted, with an escape,
+/// or folded over two lines. The first half, which reports a mistake at its line, has been
+/// done by the caller on the file as it is written.
+fn without_unset_values(
+    mut tree: Value,
+    unset: &[Unset],
+    env: &dyn Fn(&str) -> Option<String>,
+    path: &Path,
+    base_dir: PathBuf,
+) -> Result<Config, ConfigError> {
+    let mut secrets = Vec::new();
+    interpolate(&mut tree, unset, env, &mut secrets);
+    let mut config: Config = serde_yaml_ng::from_value(tree).map_err(|e| ConfigError::from_yaml(e, path))?;
+    config.base_dir = base_dir;
+    config.secrets = secrets;
+    config.collect_auth_secrets();
+    config.validate().map_err(|e| if e.file.is_none() { e.in_file(path) } else { e })?;
+    Ok(config)
+}
+
+/// A configuration, and the variables it refers to that are not set. Every one of them is
+/// used only when a comparison runs: a configuration that needs an unset variable to be read
+/// at all does not load.
 pub struct Project {
     pub config: Config,
     pub unset: Vec<Unset>,
@@ -154,47 +280,191 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// An address has to say how it is reached. Without a scheme, `127.0.0.1:8080` and
-/// `api.example.test` are not addresses to a URL parser, and its complaint helps nobody.
-pub fn check_address(name: &str, url: &str) -> Result<(), ConfigError> {
-    let url = url.trim();
-    if url.is_empty() || url.contains("://") || url.contains("${") {
-        return Ok(());
-    }
-    Err(ConfigError::new(format!("the {name} address `{url}` has no scheme")).hint(format!("write it as http://{url} (or https://{url})")))
+/// A value with its `${NAME}` references replaced from the process environment. `None` when
+/// one of them is not set and has no default.
+pub fn resolve(text: &str) -> Option<String> {
+    let mut missing = Vec::new();
+    let resolved = interpolate_str(text, &process_env, &mut Vec::new(), &mut missing);
+    missing.is_empty().then_some(resolved)
 }
 
-/// Parses configuration text that sits at `path`, without requiring its variables to be set.
+// ───────────────────────────── addresses ─────────────────────────────
+
+/// An address as it may be printed. An address can carry credentials (`user:password@host`,
+/// `?api_key=…`), and nothing that is printed may. Everything up to the last `@` is left out,
+/// and so is everything from the first `?` or `#`. No URL parser is asked where the user
+/// information stops: a password written with a `/` or a `:` in it ends the host early for
+/// one. Where an `@` follows a `?` or `#`, either the password holds that character or the
+/// query holds an `@`, and which cannot be told: nothing but the scheme is shown then.
+/// An address that carries none of these is returned as it is written.
+pub fn shown_address(raw: &str) -> String {
+    let raw = raw.trim();
+    let scheme = |text: &str| {
+        text.split_once("://")
+            .map(|(scheme, _)| scheme)
+            .filter(|scheme| is_scheme(scheme))
+            .map(|scheme| format!("{scheme}://"))
+            .unwrap_or_default()
+    };
+    let cut = raw.find(['?', '#']).unwrap_or(raw.len());
+    match raw.rfind('@') {
+        None => raw[..cut].to_string(),
+        Some(at) if at < cut => format!("{}{}", scheme(&raw[..at]), &raw[at + 1..cut]),
+        Some(_) => format!("{}…", scheme(&raw[..cut])),
+    }
+}
+
+/// `http`, `https`, and whatever else is written like the start of a URL.
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic()) && text.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+}
+
+/// Whether an address starts by saying how it is reached: `http://`, `https://`.
+fn has_scheme(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| is_scheme(scheme))
+}
+
+/// An address has to say how it is reached, and where. Without a scheme, `127.0.0.1:8080`
+/// and `api.example.test` are not addresses to a URL parser, and its complaint helps nobody.
+///
+/// Everything the engine would refuse in an address is refused here first, because what is
+/// said about an address here never repeats the credentials it carries.
+pub fn check_address(name: &str, url: &str) -> Result<(), ConfigError> {
+    let url = url.trim();
+    if url.is_empty() || url.contains("${") {
+        return Ok(());
+    }
+    let shown = shown_address(url);
+    if !has_scheme(url) {
+        let bare = shown.trim_start_matches('/');
+        return Err(
+            ConfigError::new(format!("the {name} address `{shown}` has no scheme")).hint(if shown == url {
+                format!("write it as http://{bare} (or https://{bare})")
+            } else {
+                "start it with http:// or https://. It is not repeated in full here: an address can carry credentials".to_string()
+            }),
+        );
+    }
+    let parsed = url::Url::parse(url).map_err(|e| ConfigError::new(format!("the {name} address `{shown}` is not a valid URL: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ConfigError::new(format!(
+            "the {name} address `{shown}` must use http or https (got `{}`)",
+            parsed.scheme()
+        )));
+    }
+    if parsed.host_str().is_none() {
+        return Err(ConfigError::new(format!("the {name} address `{shown}` has no host")));
+    }
+    Ok(())
+}
+
+/// An environment's address in a configuration file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Address {
+    /// As the file writes it: `http://localhost:8080`, `${BASELINE_URL}`. Empty when it writes none.
+    pub written: String,
+    /// What that is now, with its variables replaced. `None` when the file writes no address
+    /// or one of its variables is not set.
+    pub resolved: Option<String>,
+}
+
+/// The baseline and candidate addresses of the configuration at `config_path`, when the file
+/// can be read as YAML.
+pub fn addresses(config_path: &Path) -> Option<(Address, Address)> {
+    let tree: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(config_path).ok()?).ok()?;
+    let of = |name: &str| {
+        let written = tree
+            .get("environments")
+            .and_then(|all| all.get(name))
+            .and_then(|own| own.get("url"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let resolved = resolve(&written).map(|url| url.trim().to_string()).filter(|url| !url.is_empty());
+        Address { written, resolved }
+    };
+    Some((of("baseline"), of("candidate")))
+}
+
+// ───────────────────────────── reading the file ─────────────────────────────
+
+/// What the engine says when a variable is not set. Its wording is matched whole: an error
+/// that says anything else is another error.
+fn engine_says_unset(unset: &[Unset]) -> String {
+    format!(
+        "environment variable{} not set: {}",
+        if unset.len() == 1 { "" } else { "s" },
+        unset.iter().map(|variable| variable.name.as_str()).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// Parses configuration text that sits at `path`. Variables that are used only when a
+/// comparison runs do not have to be set; they come back in [`Project::unset`]. A variable
+/// Parity has to read to load the configuration at all is an error that names it.
 pub fn parse(raw: &str, path: &Path, base_dir: PathBuf) -> Result<Project, ConfigError> {
-    // An address written without a scheme is called that wherever it is written.
-    if let Ok(tree) = serde_yaml_ng::from_str::<Value>(raw) {
+    let tree = serde_yaml_ng::from_str::<Value>(raw).ok();
+    // An address is judged as it resolves, wherever it is written.
+    if let Some(tree) = &tree {
         for name in ["baseline", "candidate"] {
             let written = tree
                 .get("environments")
                 .and_then(|all| all.get(name))
-                .and_then(|own| own.get("url"));
-            if let Some(url) = written.and_then(Value::as_str) {
-                check_address(name, url).map_err(|error| error.in_file(path))?;
+                .and_then(|own| own.get("url"))
+                .and_then(Value::as_str);
+            if let Some(url) = written.and_then(resolve) {
+                check_address(name, &url).map_err(|error| error.in_file(path))?;
             }
         }
     }
-    let unset = unset_variables(raw, &process_env);
-    let mut config = if unset.is_empty() {
-        Config::parse(raw, path, base_dir, &process_env)?
-    } else {
-        Config::parse(&with_empty_defaults(raw, &unset), path, base_dir, &process_env)?
+    let unset = tree.as_ref().map(|tree| unset_in(tree, &process_env)).unwrap_or_default();
+    let strict = Config::parse(raw, path, base_dir.clone(), &process_env);
+    let tree = match (strict, tree) {
+        (Ok(mut config), _) => {
+            config.load_rules()?;
+            return Ok(Project { config, unset: Vec::new() });
+        }
+        // The file as it is written is in order, but for the variables.
+        (Err(error), Some(tree)) if !unset.is_empty() && error.message == engine_says_unset(&unset) => tree,
+        // Any other mistake is reported where it is.
+        (Err(error), _) => return Err(error),
     };
+    let needed: Vec<Unset> = unset.iter().filter(|variable| !variable.read.is_empty()).cloned().collect();
+    if !needed.is_empty() {
+        return Err(unset_error(path, &needed));
+    }
+    let mut config = without_unset_values(tree, &unset, &process_env, path, base_dir)?;
     config.load_rules()?;
     Ok(Project { config, unset })
 }
 
-/// Reads a configuration file without requiring its variables to be set. A command that is
-/// about to send requests then refuses with [`unset_error`]; one that sends nothing goes on.
+/// Reads a configuration file. A command that is about to send requests then refuses with
+/// [`unset_error`] while [`Project::unset`] names a variable; one that sends nothing goes on.
 pub fn load(path: &Path) -> Result<Project, ConfigError> {
     match std::fs::read_to_string(path) {
         Ok(raw) => parse(&raw, path, base_dir(path)),
         // The engine's loader has the words for a file that cannot be read.
         Err(_) => Config::load(path).map(|config| Project { config, unset: Vec::new() }),
+    }
+}
+
+/// A command that reads the project in `dir`, as it has to be typed from the working
+/// directory: `parity compare`, or `parity compare --config api/parity.yaml` when the project
+/// is somewhere else.
+pub fn command(dir: &Path, command: &str) -> String {
+    if dir == Path::new(".") {
+        format!("parity {command}")
+    } else {
+        format!("parity {command} --config {}", crate::typed(&dir.join("parity.yaml")))
+    }
+}
+
+/// ` --dir api`, for the commands that take the project directory, when it is not this one.
+pub fn dir_flag(dir: &Path) -> String {
+    if dir == Path::new(".") {
+        String::new()
+    } else {
+        format!(" --dir {}", crate::typed(dir))
     }
 }
 
@@ -334,11 +604,17 @@ fn normal(path: &str) -> PathBuf {
 /// Whether a `sources` entry already reads `path`: the same file under the same key, or, for
 /// workflows, a directory above it (a workflows directory is read with everything under it).
 fn reads(entry: &Value, key: &str, path: &str) -> bool {
-    let Some(listed) = entry.get(key).and_then(Value::as_str) else {
-        return false;
-    };
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|listed| reads_source(key, listed, key, path))
+}
+
+/// Whether a source listed as `listed_key: listed` reads what `key: path` names: the same
+/// file under the same key, or, for workflows, a directory above it.
+pub fn reads_source(listed_key: &str, listed: &str, key: &str, path: &str) -> bool {
     let (listed, wanted) = (normal(listed), normal(path));
-    listed == wanted || (key == "workflows" && wanted.starts_with(&listed))
+    listed_key == key && (listed == wanted || (key == "workflows" && wanted.starts_with(&listed)))
 }
 
 /// Puts `item` directly under the top-level `key:` of a block-style file, at the indentation
@@ -532,6 +808,26 @@ pub fn add_auth(config_path: &Path, environment: &str, auth: &str) -> Edit {
         Some(Err(Refused::Io(problem))) => Edit::Unchanged(problem),
         _ => Edit::Unchanged("its `environments` are written in a way that cannot be added to without rewriting the file".to_string()),
     }
+}
+
+/// The sources a configuration file lists, as `(key, path)`, when the file can be read as
+/// YAML. Requests written out in the file itself have no path.
+pub fn listed_sources(config_path: &Path) -> Option<Vec<(String, String)>> {
+    let tree: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(config_path).ok()?).ok()?;
+    let entries = match tree.get("sources") {
+        Some(Value::Sequence(entries)) => entries.as_slice(),
+        _ => &[],
+    };
+    Some(
+        entries
+            .iter()
+            .filter_map(|entry| {
+                ["openapi", "workflows", "requests", "postman", "har", "curl"]
+                    .into_iter()
+                    .find_map(|key| Some((key.to_string(), entry.get(key)?.as_str().unwrap_or_default().to_string())))
+            })
+            .collect(),
+    )
 }
 
 /// Whether `path` is `root` or lies under it, comparing the paths as written.
@@ -782,6 +1078,7 @@ mod tests {
                 "environments.candidate.auth.header.value".into(),
                 "sources[0].requests[0].headers.x".into(),
             ],
+            read: Vec::new(),
         };
         assert_eq!(
             one.describe(),
@@ -789,29 +1086,132 @@ mod tests {
         );
     }
 
-    // F95: the engine reads the tolerant text exactly as it reads the original with the
-    // variables empty, and nothing else in the file changes.
+    // F95: a value is done without only where it is known to be used by a run and by nothing
+    // else. Every other place is read by Parity itself, and so is a place nobody thought of.
+    #[test]
+    fn a_variable_is_done_without_only_where_a_run_alone_uses_it() {
+        let raw = r#"version: 1
+environments:
+  baseline:
+    url: ${BASE_URL}
+    auth:
+      basic: { username: admin, password: "${PASSWORD}" }
+    headers:
+      x-key: ${KEY}
+    query:
+      tenant: ${TENANT}
+    variables:
+      account: ${ACCOUNT}
+sources:
+  - openapi: ./specs/${API_VERSION}/openapi.yaml
+    include: ["${PATTERN}"]
+    base_path: /${PREFIX}
+  - requests: ${REQUESTS_FILE}
+  - requests:
+      - name: ${REQUEST_NAME}
+        path: /orders/${ORDER}
+        headers: { authorization: "Bearer ${INLINE_TOKEN}" }
+        query: { key: "${INLINE_KEY}" }
+        body: { secret: { nested: ["${INLINE_BODY}"] } }
+        body_text: ${INLINE_TEXT}
+comparison:
+  ignore: ["${IGNORED}"]
+rules: ${RULES_FILE}
+state:
+  reset:
+    - command: ./reset.sh ${DATABASE_URL}
+    - request: POST /reset/${RESET_PATH}
+    - request:
+        path: /${RESET_FULL_PATH}
+        headers: { x-admin: "${ADMIN}" }
+        body: { token: "${RESET_BODY}" }
+  seed:
+    - name: ${STEP_NAME}
+      command: ./seed.sh
+"#;
+        let unset = unset_variables(raw, &|_| None);
+        let read: Vec<&str> = unset.iter().filter(|u| !u.read.is_empty()).map(|u| u.name.as_str()).collect();
+        let done_without: Vec<&str> = unset.iter().filter(|u| u.read.is_empty()).map(|u| u.name.as_str()).collect();
+        assert_eq!(
+            done_without,
+            [
+                "ACCOUNT",
+                "ADMIN",
+                "BASE_URL",
+                "DATABASE_URL",
+                "INLINE_BODY",
+                "INLINE_KEY",
+                "INLINE_TEXT",
+                "INLINE_TOKEN",
+                "KEY",
+                "PASSWORD",
+                "RESET_BODY",
+                "TENANT"
+            ]
+        );
+        assert_eq!(
+            read,
+            [
+                "API_VERSION",
+                "IGNORED",
+                "ORDER",
+                "PATTERN",
+                "PREFIX",
+                "REQUESTS_FILE",
+                "REQUEST_NAME",
+                "RESET_FULL_PATH",
+                "RESET_PATH",
+                "RULES_FILE",
+                "STEP_NAME"
+            ]
+        );
+        for variable in &unset {
+            assert!(variable.read.iter().all(|place| variable.used_by.contains(place)));
+        }
+        // A variable used in both kinds of place is one Parity has to read.
+        let both = unset_variables(
+            "environments:\n  baseline:\n    auth:\n      bearer: ${TOKEN}\nsources:\n  - openapi: ./${TOKEN}.yaml\n",
+            &|_| None,
+        );
+        assert_eq!(both[0].used_by, ["environments.baseline.auth.bearer", "sources[0].openapi"]);
+        assert_eq!(both[0].read, ["sources[0].openapi"]);
+        assert!(!both[0].is_address_of("baseline"));
+        assert!(unset
+            .iter()
+            .any(|variable| variable.name == "BASE_URL" && variable.is_address_of("baseline")));
+    }
+
+    // F95: the engine reads the relaxed value exactly as it reads the original with the
+    // variables empty, and nothing else in the value changes.
     #[test]
     fn an_unset_variable_is_read_as_empty_and_nothing_else_changes() {
-        let raw = "a: ${UNSET}\nb: \"x-${UNSET}-y ${SET} ${OTHER:-kept}\"\nc: $${UNSET}\nd: ${UNCLOSED\ne: ${ UNSET }\n";
         let unset = vec![Unset {
             name: "UNSET".into(),
             used_by: Vec::new(),
+            read: Vec::new(),
         }];
-        let tolerant = with_empty_defaults(raw, &unset);
-        assert_eq!(
-            tolerant,
-            "a: ${UNSET:-}\nb: \"x-${UNSET:-}-y ${SET} ${OTHER:-kept}\"\nc: $${UNSET}\nd: ${UNCLOSED\ne: ${ UNSET :-}\n"
-        );
-        assert_eq!(tolerant.lines().count(), raw.lines().count());
         let env = |name: &str| (name == "SET").then(|| "value".to_string());
-        for (line, expected) in tolerant
-            .lines()
-            .zip(["a: ", "b: \"x--y value kept\"", "c: ${UNSET}", "d: ${UNCLOSED", "e: "])
-        {
+        for (value, relaxed, read_as) in [
+            ("${UNSET}", "${UNSET:-}", ""),
+            (
+                "x-${UNSET}-y ${SET} ${OTHER:-kept}",
+                "x-${UNSET:-}-y ${SET} ${OTHER:-kept}",
+                "x--y value kept",
+            ),
+            ("$${UNSET}", "$${UNSET}", "${UNSET}"),
+            ("$$${UNSET}", "$$${UNSET}", "$${UNSET}"),
+            ("${UNCLOSED", "${UNCLOSED", "${UNCLOSED"),
+            ("${ UNSET }", "${ UNSET :-}", ""),
+            // Folded over two lines, the reference reaches the engine with the line break in it.
+            ("${UNSET\n}", "${UNSET\n:-}", ""),
+            ("${UNSET}${UNSET}", "${UNSET:-}${UNSET:-}", ""),
+            ("${UNSET:-given}", "${UNSET:-given}", "given"),
+            ("no reference", "no reference", "no reference"),
+        ] {
+            assert_eq!(with_empty_defaults(value, &unset), relaxed, "{value:?}");
             let mut missing = Vec::new();
-            assert_eq!(interpolate_str(line, &env, &mut Vec::new(), &mut missing), expected);
-            assert!(missing.is_empty(), "{line}");
+            assert_eq!(interpolate_str(relaxed, &env, &mut Vec::new(), &mut missing), read_as, "{value:?}");
+            assert!(missing.is_empty(), "{value:?}");
         }
     }
 
@@ -830,6 +1230,261 @@ mod tests {
         let wrong = raw.replace("    url: http://b.test\n", "    url: http://b.test\n    colour: blue\n");
         let error = parse(&wrong, Path::new("parity.yaml"), PathBuf::from(".")).err().unwrap();
         assert_eq!(error.line, Some(9), "{error}");
+    }
+
+    // F95: reading a configuration without its unset values is the engine's own reading in
+    // every other respect. With nothing unset, the two give the same configuration.
+    #[test]
+    fn a_configuration_read_without_unset_values_is_the_one_the_engine_reads() {
+        let raw = r#"version: 1
+environments:
+  baseline:
+    url: ${BASELINE_URL:-http://a.test}
+    auth:
+      bearer: ${API_TOKEN}
+    headers: { x-tenant: "t-${TENANT}", x-literal: "$${NOT_A_VARIABLE}" }
+    query: { key: "${API_KEY:-none}" }
+    variables: { account: 7, name: "${TENANT}" }
+    allow_mutations: true
+  candidate:
+    url: http://deploy:${PASSWORD}@b.test/v2
+    auth:
+      basic: { username: admin, password: "${PASSWORD}" }
+    timeout_ms: 500
+sources:
+  - requests:
+      - name: order
+        path: /orders/42
+        headers: { x-admin: "${ADMIN}" }
+        body: { note: null, tags: ["${TENANT}"] }
+    include: ["order*"]
+  - openapi: ./openapi.yaml
+    base_path: ""
+    compare:
+      ignore: [$.trace]
+comparison:
+  status: class
+  ignore: [$.requestId]
+  arrays: unordered
+generation:
+  seed: 7
+execution:
+  concurrency: 2
+policy:
+  inconclusive: fail
+redaction:
+  paths: [$.secret]
+report:
+  output: out/report.json
+state:
+  reset:
+    - request: POST /reset
+    - command: ./seed.sh ${TENANT}
+      only: candidate
+rules: my.rules.yaml
+"#;
+        let env = |name: &str| match name {
+            "API_TOKEN" => Some("tok-0123456789abcdef".to_string()),
+            "TENANT" => Some("acme".to_string()),
+            "PASSWORD" => Some("hunter2hunter2".to_string()),
+            "ADMIN" => Some("adm-0123456789".to_string()),
+            _ => None,
+        };
+        let path = Path::new("somewhere/parity.yaml");
+        let engine = Config::parse(raw, path, PathBuf::from("somewhere"), &env).unwrap();
+        let tree: Value = serde_yaml_ng::from_str(raw).unwrap();
+        assert!(unset_in(&tree, &env).is_empty());
+        let ours = without_unset_values(tree.clone(), &[], &env, path, PathBuf::from("somewhere")).unwrap();
+        assert_eq!(format!("{ours:#?}"), format!("{engine:#?}"));
+        assert!(ours.secrets.contains(&"hunter2hunter2".to_string()) && ours.secrets.contains(&"tok-0123456789abcdef".to_string()));
+
+        // With some of them unset, it is the configuration the engine reads with those empty,
+        // and no value stands in for a missing one.
+        let partly = |name: &str| env(name).filter(|_| name != "API_TOKEN" && name != "ADMIN");
+        let unset = unset_in(&tree, &partly);
+        assert_eq!(unset.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["ADMIN", "API_TOKEN"]);
+        let relaxed = without_unset_values(tree, &unset, &partly, path, PathBuf::from("somewhere")).unwrap();
+        let emptied = raw.replace("${API_TOKEN}", "${API_TOKEN:-}").replace("${ADMIN}", "${ADMIN:-}");
+        let engine = Config::parse(&emptied, path, PathBuf::from("somewhere"), &partly).unwrap();
+        assert_eq!(format!("{relaxed:#?}"), format!("{engine:#?}"));
+        assert!(!relaxed.secrets.iter().any(|secret| secret.is_empty() || secret.starts_with("tok-")));
+        // What the engine refuses, this refuses in the same words.
+        let wrong: Value = serde_yaml_ng::from_str(&raw.replace("concurrency: 2", "concurrency: 0")).unwrap();
+        assert_eq!(
+            without_unset_values(wrong, &unset, &partly, path, PathBuf::from("somewhere"))
+                .err()
+                .unwrap()
+                .to_string(),
+            "somewhere/parity.yaml: execution.concurrency must be between 1 and 256"
+        );
+    }
+
+    // F95: a section the file names and leaves empty is read as the engine reads it.
+    #[test]
+    fn an_empty_section_beside_an_unset_credential_is_still_an_empty_section() {
+        let raw = "version: 1\nenvironments:\n  baseline:\n    url: http://a.test\n    auth:\n      bearer: ${PARITY_TEST_SURELY_UNSET_TOKEN}\n  candidate:\n    url: http://b.test\nsources:\n  # - openapi: ./openapi.yaml\ncomparison:\npolicy:\n";
+        let project = parse(raw, Path::new("parity.yaml"), std::env::temp_dir().join("parity-project-no-rules")).unwrap();
+        assert_eq!(project.unset.len(), 1);
+        assert!(project.config.sources.is_empty());
+    }
+
+    // F95: a reference is found in the value, however the file writes it.
+    #[test]
+    fn a_reference_written_with_an_escape_or_folded_is_still_done_without() {
+        let rules = std::env::temp_dir().join("parity-project-no-rules");
+        for auth in [
+            "    auth:\n      bearer: \"\\x24{PARITY_TEST_SURELY_UNSET_TOKEN}\"\n",
+            "    headers:\n      x-a: >-\n        ${PARITY_TEST_SURELY_UNSET_TOKEN\n        }\n",
+            "    auth:\n      bearer: '${PARITY_TEST_SURELY_UNSET_TOKEN}'\n",
+            "    auth: { bearer: \"${PARITY_TEST_SURELY_UNSET_TOKEN}\" }\n",
+        ] {
+            let raw =
+                format!("version: 1\nenvironments:\n  baseline:\n    url: http://a.test\n{auth}  candidate:\n    url: http://b.test\n");
+            let project = parse(&raw, Path::new("parity.yaml"), rules.clone()).unwrap_or_else(|error| panic!("{error}\n{raw}"));
+            assert_eq!(project.unset.len(), 1, "{raw}");
+            assert_eq!(project.unset[0].name, "PARITY_TEST_SURELY_UNSET_TOKEN");
+            assert!(project.config.secrets.is_empty());
+            assert_eq!(project.config.environments.candidate.url, "http://b.test");
+        }
+    }
+
+    // F95: where Parity has to read the value itself, the error is the variable, by name and
+    // place, not whatever reading an empty value leads to.
+    #[test]
+    fn a_variable_parity_has_to_read_is_an_error_that_names_it() {
+        let head = "version: 1\nenvironments:\n  baseline:\n    url: http://a.test\n    auth:\n      bearer: ${PARITY_TEST_SURELY_UNSET_TOKEN}\n  candidate:\n    url: http://b.test\n";
+        for (rest, said) in [
+            (
+                "sources:\n  - openapi: ./specs/${PARITY_TEST_SURELY_UNSET_VERSION}/openapi.yaml\n",
+                "parity.yaml: environment variable not set: PARITY_TEST_SURELY_UNSET_VERSION, used at sources[0].openapi",
+            ),
+            (
+                "sources:\n  - requests: ${PARITY_TEST_SURELY_UNSET_VERSION}\n",
+                "parity.yaml: environment variable not set: PARITY_TEST_SURELY_UNSET_VERSION, used at sources[0].requests",
+            ),
+            (
+                "rules: ${PARITY_TEST_SURELY_UNSET_VERSION}.rules.yaml\n",
+                "parity.yaml: environment variable not set: PARITY_TEST_SURELY_UNSET_VERSION, used at rules",
+            ),
+            (
+                "comparison:\n  ignore: [\"$.${PARITY_TEST_SURELY_UNSET_VERSION}\"]\n",
+                "parity.yaml: environment variable not set: PARITY_TEST_SURELY_UNSET_VERSION, used at comparison.ignore[0]",
+            ),
+        ] {
+            let error = parse(&format!("{head}{rest}"), Path::new("parity.yaml"), PathBuf::from("."))
+                .err()
+                .unwrap();
+            // The credential, which a run alone uses, is not what stops the reading.
+            assert_eq!(error.to_string(), said);
+            assert!(error.hint.as_deref().is_some_and(|hint| hint.contains("${NAME:-default}")));
+        }
+    }
+
+    // Principle G: what is said about an address never repeats the credentials it carries.
+    #[test]
+    fn an_address_is_shown_without_the_credentials_it_carries() {
+        let secret = "hunter2hunter2hunter2";
+        for (written, shown) in [
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("http://localhost:8080/", "http://localhost:8080/"),
+            ("  https://api.example.test/v2  ", "https://api.example.test/v2"),
+            ("127.0.0.1:9", "127.0.0.1:9"),
+            ("api.example.test/v1", "api.example.test/v1"),
+            ("http://deploy:hunter2hunter2hunter2@127.0.0.1:9", "http://127.0.0.1:9"),
+            ("http://deploy:hunter2hunter2hunter2@127.0.0.1:9/", "http://127.0.0.1:9/"),
+            ("https://hunter2hunter2hunter2@api.example.test/v1/", "https://api.example.test/v1/"),
+            ("http://deploy:hunter2hunter2hunter2@[::1]:9/v1", "http://[::1]:9/v1"),
+            ("http://127.0.0.1:9/v1?api_key=hunter2hunter2hunter2", "http://127.0.0.1:9/v1"),
+            ("http://127.0.0.1:9/#hunter2hunter2hunter2", "http://127.0.0.1:9/"),
+            ("deploy:hunter2hunter2hunter2@127.0.0.1:9", "127.0.0.1:9"),
+            ("deploy_bot:hunter2hunter2hunter2@127.0.0.1:9", "127.0.0.1:9"),
+            ("hunter2hunter2hunter2@127.0.0.1:9", "127.0.0.1:9"),
+            ("127.0.0.1:9/v1?api_key=hunter2hunter2hunter2", "127.0.0.1:9/v1"),
+            ("//deploy:hunter2hunter2hunter2@127.0.0.1:9", "127.0.0.1:9"),
+            // A password written with characters that end the host early for a URL parser.
+            ("http://deploy:hunter2/hunter2hunter2@127.0.0.1:9", "http://127.0.0.1:9"),
+            ("http://deploy:8080/hunter2hunter2hunter2@127.0.0.1:9", "http://127.0.0.1:9"),
+            ("deploy:hunter2://hunter2hunter2@127.0.0.1:9/v1", "127.0.0.1:9/v1"),
+            ("http://deploy:hunter2@hunter2@127.0.0.1:9/v1", "http://127.0.0.1:9/v1"),
+            ("http://deploy:hunter2hunter2hunter2@", "http://"),
+            // A `?` or `#` before the last `@`: in the password, or the `@` is in the query.
+            ("http://deploy:hunter2?hunter2hunter2@127.0.0.1:9/v1", "http://…"),
+            ("http://deploy:hunter2#hunter2hunter2@127.0.0.1:9/v1", "http://…"),
+            ("http://127.0.0.1:9/v1?key=hunter2@hunter2hunter2", "http://…"),
+            ("http://deploy:hunter2hunter2hunter2@127.0.0.1:9/?mail=hunter2@hunter2", "http://…"),
+            ("127.0.0.1:9/v1?key=hunter2@hunter2hunter2", "…"),
+        ] {
+            let got = shown_address(written);
+            assert_eq!(got, shown, "{written}");
+            for part in [secret, "hunter2", "deploy"] {
+                assert!(!got.contains(part), "{written} is shown as {got}");
+            }
+        }
+        // The price of asking no parser: an `@` in a path is taken for the end of credentials.
+        assert_eq!(shown_address("https://api.example.test/users/@me"), "https://me");
+    }
+
+    // Principle G, E13: an address that cannot be used is refused in words that name its
+    // host and never its credentials.
+    #[test]
+    fn an_address_that_cannot_be_used_is_refused_without_repeating_its_credentials() {
+        let secret = "hunter2hunter2hunter2";
+        assert!(check_address("baseline", "http://localhost:8080").is_ok());
+        assert!(check_address("baseline", "https://deploy:hunter2hunter2hunter2@api.example.test/v1").is_ok());
+        assert!(check_address("baseline", "").is_ok());
+        let said = |url: &str| {
+            let error = check_address("baseline", url).err().unwrap_or_else(|| panic!("{url} was accepted"));
+            let text = format!("{error} | {}", error.hint.clone().unwrap_or_default());
+            assert!(!text.contains(secret), "{text}");
+            text
+        };
+        assert_eq!(
+            said("127.0.0.1:9"),
+            "the baseline address `127.0.0.1:9` has no scheme | write it as http://127.0.0.1:9 (or https://127.0.0.1:9)"
+        );
+        assert_eq!(
+            said("//api.example.test"),
+            "the baseline address `//api.example.test` has no scheme | write it as http://api.example.test (or https://api.example.test)"
+        );
+        for url in [
+            format!("deploy:{secret}@127.0.0.1:9"),
+            format!("deploy_bot:{secret}@127.0.0.1:9"),
+            format!("{secret}@127.0.0.1:9"),
+            format!("//deploy:{secret}@127.0.0.1:9"),
+        ] {
+            assert_eq!(
+                said(&url),
+                "the baseline address `127.0.0.1:9` has no scheme | start it with http:// or https://. It is not repeated in full here: an address can carry credentials"
+            );
+        }
+        assert!(said(&format!("127.0.0.1:9/v1?api_key={secret}"))
+            .starts_with("the baseline address `127.0.0.1:9/v1` has no scheme | start it with http:// or https://."));
+        assert_eq!(
+            said(&format!("ftp://deploy:{secret}@files.example.test")),
+            "the baseline address `ftp://files.example.test` must use http or https (got `ftp`) | "
+        );
+        assert!(said(&format!("http://deploy:{secret}@127.0.0.1:port"))
+            .starts_with("the baseline address `http://127.0.0.1:port` is not a valid URL: "));
+        assert!(said(&format!("http://deploy:{secret}@")).starts_with("the baseline address `http://` is not a valid URL: "));
+        assert!(said(&format!("http://deploy:{secret}@/v1")).starts_with("the baseline address `http:///v1` "));
+    }
+
+    // F79: the address `init` asks is the one the configuration holds, as it resolves now.
+    #[test]
+    fn the_addresses_of_a_configuration_are_read_as_written_and_as_they_resolve() {
+        let path = scratch(
+            "addresses",
+            "version: 1\nenvironments:\n  baseline:\n    url: http://127.0.0.1:3001   # the old one\n  candidate:\n    url: ${PARITY_TEST_SURELY_UNSET_URL}\n",
+        );
+        let (baseline, candidate) = addresses(&path).unwrap();
+        assert_eq!(baseline.written, "http://127.0.0.1:3001");
+        assert_eq!(baseline.resolved.as_deref(), Some("http://127.0.0.1:3001"));
+        assert_eq!(candidate.written, "${PARITY_TEST_SURELY_UNSET_URL}");
+        assert_eq!(candidate.resolved, None);
+        let none = scratch("addresses-none", "version: 1\n");
+        assert_eq!(addresses(&none).unwrap(), (Address::default(), Address::default()));
+        assert!(addresses(&none.with_file_name("absent.yaml")).is_none());
+        assert!(addresses(&scratch("addresses-broken", "version: [\n")).is_none());
     }
 
     #[test]

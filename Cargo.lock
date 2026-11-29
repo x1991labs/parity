@@ -1221,6 +1221,7 @@ dependencies = [
  "serde_yaml_ng",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

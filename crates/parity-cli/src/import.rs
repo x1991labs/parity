@@ -132,9 +132,17 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
     let name = stem(&args.file);
     let config_path = args.dir.join("parity.yaml");
     // What the configuration already reads as workflows decides where a requests file may go.
+    // A configuration that does not load yet still says what it lists.
     let roots = project::load(&config_path)
         .map(|project| sources::workflow_roots(&project.config))
-        .unwrap_or_default();
+        .unwrap_or_else(|_| {
+            project::listed_sources(&config_path)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(key, _)| key == "workflows")
+                .map(|(_, listed)| args.dir.join(listed))
+                .collect()
+        });
     let in_project = args.file != "-"
         && Path::new(&args.file)
             .parent()
@@ -329,14 +337,13 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
             exit::PASS
         }
         Err(error) => {
+            let check = format!(
+                "`{}` checks the configuration and its sources",
+                project::command(&args.dir, "validate")
+            );
             style.error(
                 &format!("the import is in place, but the configuration does not load: {error}"),
-                Some(
-                    error
-                        .hint
-                        .as_deref()
-                        .unwrap_or("`parity validate` checks the configuration and its sources"),
-                ),
+                Some(error.hint.as_deref().unwrap_or(&check)),
             );
             exit::CONFIG
         }
@@ -364,11 +371,7 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
         )),
         Edit::NoConfig => {
             // The commands named are for this project directory.
-            let dir = if args.dir == Path::new(".") {
-                String::new()
-            } else {
-                format!(" --dir {}", args.dir.display())
-            };
+            let dir = project::dir_flag(&args.dir);
             let under_tests = project::within(Path::new(&file.listed), Path::new("tests/parity"));
             if under_tests {
                 // `init` lists the scenario files it finds under tests/parity/.
