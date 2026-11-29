@@ -74,4 +74,4 @@ hypotheses without making inference calls by adding
 Each arm checkpoints its completed evidence as it runs. Timing and token usage in recorded
 replay remain labeled as historical observations.
 
-See [the paper notes](PAPERS.md) for the results that motivated this experiment.
+See [the pilot results](RESULTS.md) and [the paper notes](PAPERS.md).

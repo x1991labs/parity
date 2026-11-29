@@ -11,7 +11,8 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
 
 The isolated experiment lives under `research/adaptive`. The deterministic product engine
 is the baseline. Verified hypotheses compile to hashed recipes and only the Rust runner
-sets comparison outcomes. See the experiment README and ledger for the pilot design.
+sets comparison outcomes. The structural control matched adaptive model results on
+all six pilot cases. See the experiment README and results.
 
 
 ## Now: 29 November 2026, late morning (UTC)
