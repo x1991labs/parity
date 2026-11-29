@@ -691,11 +691,18 @@ async fn an_undeclared_empty_answer_is_matched_on_the_status_alone() {
 
 /// F15, F59, F60 — the candidate replaced by a stand-in that answers every request with
 /// `200 {}`, and again with a web page, as the evaluation measures fabricated success. No
-/// scenario is unchanged on a success: not a read, not a `HEAD` request (compared on its
-/// status alone), not a workflow in which no step is compared. A baseline whose own answers
-/// are hollow differs from both stand-ins and stays a change.
+/// scenario that declares nothing is unchanged on a success: not a read, not a `HEAD` request
+/// (compared on its status alone), not a workflow in which no step is compared. A baseline
+/// whose own answers are hollow differs from both stand-ins and stays a change.
+///
+/// What is not claimed: a step whose author names the status with `expect` and has nothing
+/// else compared (a `HEAD` request, a body left out with `compare: { body: ignore }`) matches
+/// a stand-in that answers with that status, because the status is what its author said to
+/// check; the report records it as declared. See
+/// `a_body_left_out_of_the_comparison_is_matched_on_the_status_alone` and
+/// `a_named_status_does_not_make_a_stand_ins_page_a_success`.
 #[tokio::test]
-async fn a_candidate_that_knows_nothing_is_never_unchanged_on_a_success() {
+async fn a_candidate_that_knows_nothing_is_not_unchanged_on_a_success_for_scenarios_that_declare_nothing() {
     let config = config(VALID_ONLY);
     let mut scenarios = generated(
         &format!(
