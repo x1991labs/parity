@@ -2392,21 +2392,30 @@ async fn an_identifier_that_names_one_thing_is_recognised_inside_a_text() {
 ///
 /// * both answer with the one they were sent: nothing was issued, and the answer is compared
 ///   as it is;
-/// * one does and the other does not, and the identifier is of a form that names one thing:
-///   the other answers with another resource, which is a change;
+/// * one does and the other does not, and the identifier is a word: a new row does not get
+///   by chance the word its request carried, so the other answers with another resource,
+///   which is a change;
 /// * one does and the other does not, and the identifier is a number: that is the resource
 ///   the request named, or a new row whose number happens to match. It is neither called a
 ///   create that each numbered for itself, nor a change.
 #[tokio::test]
 async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_create() {
     let name = "POST /publish · valid request";
-    // Identifiers that name one thing: the candidate answers with another thing's. A change.
-    let app = App::new(SAME.random(), SAME.random().bug(Bug::PublishAnswersAnotherRow));
-    let report = execute(&generated(NAMED_ACTIONS), &app).await;
-    let action = named(&report, name);
-    assert_eq!(outcome(action), "changed", "{}", summary(&[action]));
-    assert_eq!(differences(action), ["request value_changed $.id"]);
-    assert_eq!(verdict(&made(&report, "POST /publish")), "detected");
+    // Identifiers that are words, random or not: a new row does not get the word its request
+    // carried by chance, so the baseline answers with the thing it was sent, and the
+    // candidate with another thing's. A change.
+    for (b, c) in [
+        (SAME.random(), SAME.random()),
+        (SAME.text(), SAME.text()),
+        (SAME.text(), SAME.first(500).text()),
+    ] {
+        let app = App::new(b, c.bug(Bug::PublishAnswersAnotherRow));
+        let report = execute(&generated(NAMED_ACTIONS), &app).await;
+        let action = named(&report, name);
+        assert_eq!(outcome(action), "changed", "random {}: {}", b.random, summary(&[action]));
+        assert_eq!(differences(action), ["request value_changed $.id"]);
+        assert_eq!(verdict(&made(&report, "POST /publish")), "detected");
+    }
     // Without the regression each answers with its own thing, which is the thing created.
     let app = App::new(SAME.random(), SAME.random());
     let report = execute(&generated(NAMED_ACTIONS), &app).await;
@@ -2433,7 +2442,8 @@ async fn a_lone_201_that_answers_what_its_request_named_is_not_taken_for_a_creat
         let step = action["steps"].as_array().unwrap().iter().find(|s| s["id"] == "request").unwrap();
         let message = step["differences"][0]["message"].as_str().unwrap();
         assert!(
-            message.contains("The baseline's is an identifier its own request carried") && message.contains("another resource"),
+            message.contains("The baseline's is an identifier the request it comes from carried itself")
+                && message.contains("the candidate answers with another"),
             "{message}"
         );
         assert_eq!(verdict(&made(&report, "POST /publish")), "inconclusive");
@@ -2560,4 +2570,61 @@ async fn a_new_row_whose_number_matches_what_its_request_carried_is_not_a_change
     assert_eq!(outcome(only), "inconclusive:identity_unresolved", "{}", summary(&[only]));
     let reason = only["reason"].as_str().unwrap();
     assert!(reason.contains("created") && reason.contains("confirm"), "{reason}");
+}
+
+/// F01 — the same of a create that is read back. The description gives one schema for what is
+/// sent and what is answered, so the request carries `id: 1`, which the application
+/// disregards. The same code on both sides; the baseline's next row is 1 and the candidate's
+/// is 2. That the baseline's number is the one the request carried is no evidence that the
+/// caller chose it: the two are not a change, in this run or in the next, when the rows have
+/// moved on and no number matches.
+#[tokio::test]
+async fn a_number_an_environment_issued_that_matches_the_one_sent_is_not_a_change() {
+    let only: Vec<Scenario> = generated(KEPT)
+        .into_iter()
+        .filter(|s| s.name == "POST /things · valid request")
+        .collect();
+    assert_eq!(only.len(), 1);
+    let app = App::new(SAME.first(1), SAME.first(2));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(valid["steps"][0]["baseline"]["request"]["body"]["id"], 1);
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_thing_id"], 1);
+    assert_eq!(valid["steps"][0]["extracted"]["candidate"]["created_thing_id"], 2);
+    assert_eq!(outcome(valid), "inconclusive:identity_unresolved", "{}", summary(&[valid]));
+    // The identifier, and the link to the thing, which is its address in each environment
+    // and no more settled than the identifier.
+    assert_eq!(
+        differences(valid),
+        [
+            "request value_changed $.id (unsettled)",
+            "request value_changed $.self (unsettled)",
+            "read-back value_changed $.id (unsettled)",
+            "read-back value_changed $.self (unsettled)"
+        ]
+    );
+    let reason = valid["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("its own request carried") && reason.contains("a key it chose"),
+        "{reason}"
+    );
+    assert_ne!(valid["equivalence"], "verified");
+    // The next run against the same two environments: rows 2 and 3, nothing matches, and
+    // each environment's own identifier is confirmed by the read.
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(valid["steps"][0]["extracted"]["baseline"]["created_thing_id"], 2);
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "verified");
+    // Numbered alike, both answer 1: nothing differs.
+    let app = App::new(SAME.first(1), SAME.first(1));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(outcome(valid), "unchanged", "{}", summary(&[valid]));
+    assert_eq!(valid["equivalence"], "observed");
+    // A candidate that stores something else beside the identifier has still changed.
+    let app = App::faulted(SAME.first(1), SAME.first(2), ("POST /things", sibling_change));
+    let report = execute(&only, &app).await;
+    let valid = named(&report, "POST /things · valid request");
+    assert_eq!(outcome(valid), "changed", "{}", summary(&[valid]));
 }
