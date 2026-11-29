@@ -81,7 +81,7 @@ export async function again(what, step, { attempts = 4, firstPause = 2000, befor
       return await step();
     } catch (error) {
       if (attempt >= attempts) throw error;
-      onRetry?.({ step: what, attempt, error: String(error?.message ?? error).slice(0, 300) });
+      onRetry?.({ step: what, attempt, error: String(error?.message ?? error).slice(0, 600) });
       await sleep(pause);
       pause = Math.min(pause * 2, LONGEST_PAUSE);
       await before?.();

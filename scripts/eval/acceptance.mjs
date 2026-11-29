@@ -11,14 +11,25 @@
 // Nothing here knows how the engine works. A fault is detected when a scenario that made the
 // faulted request, and that does not report a change between identical copies anyway, reports
 // a change. Inconclusive is not detection.
-import { execFileSync } from 'node:child_process';
+//
+// Since round 2 (ROUND2_PLAN.md, "Rig, not engine"): the faults of the first block are drawn
+// until as many were APPLIED as `--faults` asks and a third of them were aimed at identifiers,
+// references and times, in round 1's seeded sequence and at most four times `--faults` draws;
+// the rig pauses between blocks and runs its own steps again when they fail; an application
+// taken from the reserve list is recorded. The criteria, their thresholds and denominators
+// and the kinds of fault are round 1's: they are computed by ./scoring.mjs, which
+// tests/acceptance/rig/ holds to round 1's recorded figures. What is reported beside the
+// criteria (./reporting.mjs) is read by none of them.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, median, operationsIn, option, parity, proxy, removeContainers, report, sleep, workDir } from './harness.mjs';
+import { describeEngine, sameEngine } from './engine.mjs';
+import { blockDetail, countBy, drawRecord, ownerItems, ownerLines, withEvidence, witnesses } from './reporting.mjs';
 import { again } from './rig.mjs';
+import { carryOver, fresh } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
 
 const pathOf = (url) => new URL(url ?? 'http://x/').pathname;
@@ -65,7 +76,13 @@ function routesOf(operation, routes) {
   });
 }
 
-export async function accept({ round, targets, names, network, substitutions = [], deviations = [] }) {
+/**
+ * Runs the protocol on `targets`. `substitutions` and `deviations` record applications taken
+ * from the reserve list and the selection rules that broke; `earlier` (`{ file, results }`) is
+ * an earlier pass of the same round that this one continues, running only what has not run;
+ * `evidence` is where the kept files go (tests/acceptance/round-<round>/ by default).
+ */
+export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`) }) {
   const WORK = workDir(`acceptance-${round}`);
   // Draws go on past the first `--faults` until that many faults were applied and a third of
   // them aimed, up to a fixed cap (ROUND2_PLAN.md, "Rig, not engine"; ./scoring.mjs).
@@ -76,33 +93,56 @@ export async function accept({ round, targets, names, network, substitutions = [
   const rest = () => sleep(PAUSE_MS);
   const cleanup = () => {
     removeContainers(names);
-    try { docker('network', 'rm', network); } catch {}
+    if (network) try { docker('network', 'rm', network); } catch {}
   };
+  // Everything that can refuse the run comes first, before a container or a file is touched.
+  if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it`);
+  // The checkout's last engine commit, the binary's checksum and what it prints; refused when
+  // the engine has uncommitted changes or the binary is not built from it (./engine.mjs).
+  const engine = describeEngine(PARITY, ROOT);
+  const revision = engine.revision;
+  // The results name the revision of the rig that produced them: in a formal round it must be one.
+  if (typeof round === 'number' && engine.rig_uncommitted.length > 0) throw new Error(`the rig has uncommitted changes (${engine.rig_uncommitted.join(', ')}): a formal round runs on a committed revision`);
+  console.error(`engine: ${engine.version}, revision ${revision}, last engine commit ${engine.last_engine_commit}, binary sha256 ${engine.binary_sha256} (checked by ${engine.binary_checked_by})`);
+  const running = targets.filter((t) => ONLY.length === 0 || ONLY.includes(t.name));
+  // A pass that continues an earlier one runs on the same engine with the same settings, runs
+  // nothing that already ran, and carries the earlier rows as they were written (./round.mjs).
+  if (earlier) {
+    const differing = [...sameEngine(earlier.results.engine, engine), ...[['repeats', REPEATS], ['fault_draws', FAULTS], ['seed', SEED]].filter(([member, value]) => earlier.results[member] !== value).map(([member]) => member)];
+    if (differing.length > 0) throw new Error(`${earlier.file} was made with another ${differing.join(', ')}: a replacement runs on the same engine and settings as the round it completes`);
+  }
+  const carried = earlier ? carryOver(earlier.results, substitutions, running.map((t) => t.name)) : { kept: [], lost: [] };
+  // Read now: the earlier file may be in the working directory that is set aside below.
+  const continues = earlier ? { file: path.relative(ROOT, earlier.file), sha256: createHash('sha256').update(readFileSync(earlier.file)).digest('hex') } : null;
+
   process.on('exit', cleanup);
   process.on('SIGINT', () => process.exit(130));
   cleanup();
+  // The working directory of a formal round is evidence: an earlier one is set aside, not deleted.
+  if (typeof round === 'number' && existsSync(WORK)) renameSync(WORK, fresh(`${WORK}.before-${new Date().toISOString().replace(/[:.]/g, '-')}`));
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(WORK, { recursive: true });
 
-  if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it`);
-  const git = (...argv) => { try { return execFileSync('git', argv, { cwd: ROOT, encoding: 'utf8' }).trim(); } catch { return ''; } };
-  const revision = git('rev-parse', 'HEAD');
-  const engineCommit = git('log', '-1', '--format=%H %cI', '--', 'crates');
-  if (git('status', '--porcelain', '--', 'crates').length > 0) throw new Error('the engine has uncommitted changes: an acceptance round runs on a committed revision');
-  if (Date.parse(engineCommit.split(' ')[1]) > statSync(PARITY).mtimeMs + 1000) throw new Error(`${PARITY} was built before the last engine commit: rebuild it`);
-  const engine = { revision, last_engine_commit: engineCommit.split(' ')[0], binary_built: new Date(statSync(PARITY).mtimeMs).toISOString(), version: execFileSync(PARITY, ['--version'], { encoding: 'utf8' }).trim() };
-  console.error(`engine: ${engine.version}, revision ${revision}, last engine commit ${engine.last_engine_commit}`);
-
-  const results = [];
+  const results = [...carried.kept];
   // What the rig did besides measuring: the draw requirement and cap, the pause, and any
   // application replaced from the reserve list with the rules that replacement broke.
-  const conduct = { fault_requirement: requirement, pause_ms: PAUSE_MS, substitutions, protocol_deviations: deviations };
+  const conduct = {
+    fault_requirement: requirement,
+    pause_ms: PAUSE_MS,
+    substitutions,
+    protocol_deviations: deviations,
+    lost_applications: carried.lost,
+    continues,
+  };
   const save = () => writeFileSync(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
 
-  for (const target of targets.filter((t) => ONLY.length === 0 || ONLY.includes(t.name))) {
+  for (const target of running) {
     console.error(`\n${target.name}: starting…`);
-    const row = { name: target.name, what: target.what };
+    const row = { name: target.name, what: target.what, started_at: new Date().toISOString() };
     results.push(row);
+    // On the record before anything is done to it: if the rig is stopped during this
+    // application, the file says that it was started, and it is not run a second time.
+    save();
     const transcript = [];
     try {
       // The rig's own steps are run again when they fail (a 429 answered to the rig, an
@@ -220,7 +260,7 @@ export async function accept({ round, targets, names, network, substitutions = [
           await compare();
           const r = report(dir);
           const involved = (r?.scenarios ?? []).filter((s) => made(s, fault.route));
-          return {
+          const recorded = {
             ...fault,
             field: stateB.appliedPath,
             applied: stateB.applied,
@@ -229,19 +269,25 @@ export async function accept({ round, targets, names, network, substitutions = [
             inconclusive: involved.some((s) => s.outcome === 'inconclusive'),
             stopped: Boolean(r?.preflight),
           };
+          // Reporting only: what the scenarios involved relied on, for a fault that was not detected.
+          if (recorded.applied > 0 && !recorded.detected) recorded.seen_as = witnesses(involved);
+          return recorded;
       };
       const inject = async (faults, noisy) => {
         const trials = [];
         for (const fault of faults) trials.push(await trial(fault, noisy));
         stateB.fault = null;
-        return faultTally(trials);
+        return withEvidence(faultTally(trials), trials);
       };
 
       // ── 1. Default configuration ──
       const before = await identical('default');
       row.default = before.stats;
+      row.default.detail = blockDetail(before.first, before.everChanged);
       const routes = [...stateB.seen.entries()].filter(([, info]) => info.leaves > 0).map(([route]) => route).sort();
       row.routes_answering_json = routes.length;
+      // The list itself, so that the draws can be made again from the seed, the name and this.
+      row.routes_drawn_from = routes;
       await rest();
       // Round 1's draws, in round 1's order, and then the ones that follow them in the same
       // sequence until enough have been applied or the cap is reached.
@@ -253,7 +299,7 @@ export async function accept({ round, targets, names, network, substitutions = [
         drawn.push(await trial(draws.at(-1), before.everChanged));
       }
       stateB.fault = null;
-      row.default.faults = faultTally(drawn);
+      row.default.faults = { ...withEvidence(faultTally(drawn), drawn), draws: drawRecord(drawn, FAULTS, requirement) };
       await rest();
 
       // Identity: what was applied, against pairs the rig establishes itself (H3).
@@ -269,7 +315,7 @@ export async function accept({ round, targets, names, network, substitutions = [
           const { mappings, total } = judge(first);
           const judged = mappings.filter((m) => expected.has(String(m.baseline)));
           const correct = judged.filter((m) => expected.get(String(m.baseline)) === String(m.candidate)).length;
-          return { known_pairs: truth.length, mappings: total, paired_correctly: correct, paired_wrongly: judged.length - correct, beyond_what_the_rig_knows: mappings.length - judged.length };
+          return { known_pairs: truth.length, mappings: total, paired_correctly: correct, paired_wrongly: judged.length - correct, beyond_what_the_rig_knows: mappings.length - judged.length, paired_wrongly_by_evidence: countBy(judged.filter((m) => expected.get(String(m.baseline)) !== String(m.candidate)).map((m) => String(m.evidence ?? 'not stated'))) };
         };
         row.default.identity = row.judge_identity(before.first);
       }
@@ -323,6 +369,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       row.rules = { accepted: acceptedIds.length, accept_commands: passes, file: existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null };
       const after = await identical('with-rules');
       row.with_rules = after.stats;
+      row.with_rules.detail = blockDetail(after.first, after.everChanged);
       await rest();
       row.with_rules.faults = await inject(draws, after.everChanged);
       if (row.judge_identity) row.with_rules.identity = row.judge_identity(after.first);
@@ -354,14 +401,15 @@ export async function accept({ round, targets, names, network, substitutions = [
       for (const [where, text] of Object.entries(texts)) for (const [index, secret] of secrets.entries()) if (text.includes(secret)) leaks.push({ where, secret: index });
       row.secrets = { planted: secrets.length, outputs_searched: Object.keys(texts).length, leaks };
 
-      mkdirSync(path.join(ROOT, 'tests/acceptance', `round-${round}`, 'reports'), { recursive: true });
+      mkdirSync(path.join(evidence, 'reports'), { recursive: true });
       // The first report of each block, compressed: the raw evidence behind the figures.
-      for (const label of ['default-1', 'with-rules-1']) writeFileSync(path.join(ROOT, 'tests/acceptance', `round-${round}`, 'reports', `${target.name}-${label}.json.gz`), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
+      for (const label of ['default-1', 'with-rules-1']) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-${label}.json.gz`)), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
       a.close();
       b.close();
     } catch (error) {
       row.error = String(error?.stack ?? error).slice(0, 900);
     }
+    row.finished_at = new Date().toISOString();
     save();
     console.error(`${target.name}: ${row.error ? `FAILED: ${row.error}` : 'done'}`);
     cleanup();
@@ -371,13 +419,30 @@ export async function accept({ round, targets, names, network, substitutions = [
   const criteria = criteriaOf(results);
 
   const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, applications: results };
-  writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));
-  const kept = path.join(ROOT, 'tests/acceptance', `round-${round}`, `results-${revision.slice(0, 7)}.json`);
+  // An earlier file of the same name is another pass: nothing is written over.
+  const kept = fresh(path.join(evidence, `results-${revision.slice(0, 7)}.json`));
   mkdirSync(path.dirname(kept), { recursive: true });
-  writeFileSync(kept, JSON.stringify(out, null, 2));
-  if (option('--json')) writeFileSync(option('--json'), JSON.stringify(out, null, 2));
+  const write = () => {
+    writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));
+    writeFileSync(kept, JSON.stringify(out, null, 2));
+    if (option('--json')) writeFileSync(option('--json'), JSON.stringify(out, null, 2));
+  };
+  write();
+  // What the owner asked to see beside the criteria. Computed after the results are safe, from
+  // them alone, and added to the same files; a failure here loses nothing (./rescore.mjs).
+  let beside = null;
+  try {
+    const round1 = path.join(ROOT, 'tests/acceptance/round-1');
+    const file = existsSync(round1) ? readdirSync(round1).find((name) => /^results-.*\.json$/.test(name)) : null;
+    beside = ownerItems(out, file && round !== 1 ? JSON.parse(readFileSync(path.join(round1, file), 'utf8')) : null);
+    out.beside_the_criteria = beside;
+    write();
+  } catch (error) {
+    console.error(`the report beside the criteria could not be made: ${error?.stack ?? error}`);
+  }
 
   console.log(`\nAcceptance round ${round} — engine ${revision.slice(0, 7)} (${engine.version})\n`);
+  console.log(`Last engine commit ${engine.last_engine_commit}; binary sha256 ${engine.binary_sha256}, checked by ${engine.binary_checked_by}${engine.binary_commit ? ` (${engine.binary_commit})` : ''}. ${REPEATS} identical runs per block; faults drawn until ${requirement.applied} applied and ${requirement.aimed} aimed, at most ${requirement.cap} draws per application; seed ${SEED}.\n`);
   console.log('| Criterion | Met | Result |');
   console.log('|---|---|---|');
   for (const c of criteria) console.log(`| ${c.id} | ${c.met === null ? 'see below' : c.met ? 'yes' : '**no**'} | ${c.detail} |`);
@@ -389,6 +454,8 @@ export async function accept({ round, targets, names, network, substitutions = [
     line('default', r.default);
     const f = (x) => `${x.detected} detected / ${x.inconclusive} inconclusive / ${x.masked} masked / ${x.concealed} concealed of ${x.injected}`;
     console.log(`- faults, default: ${f(r.default.faults)} (on ${r.default.faults.routes} of ${r.routes_answering_json} routes; aimed at identifiers and times: ${f(r.default.faults.aimed_at_identifiers_and_times)})`);
+    const d = r.default.faults.draws;
+    if (d?.first_pass) console.log(`- fault draws: ${r.default.faults.drawn} drawn, ${r.default.faults.not_applicable} of them with nothing to act on. First ${d.first_pass.drawn} (round 1's draws): ${d.first_pass.applied} applied, ${d.first_pass.aimed_applied} aimed. Then ${d.continued.drawn} more: ${d.continued.applied} applied, ${d.continued.aimed_applied} aimed. Required ${d.required.applied} and ${d.required.aimed}: ${d.requirement_met ? 'reached' : `NOT reached${d.cap_reached ? ` at the cap of ${d.cap} draws` : ''}`}`);
     if (r.with_rules.identity) console.log(`- identity: ${r.default.identity.mappings} pairs applied by default, ${r.with_rules.identity.mappings} after accepting; of ${r.with_rules.identity.known_pairs} pairs the rig knows: ${r.with_rules.identity.paired_correctly} correct, ${r.with_rules.identity.paired_wrongly} wrong`);
     console.log(`- rules accepted: ${r.rules.accepted} in ${r.rules.accept_commands} accept commands (${r.with_rules.rules_in_force.map((x) => x.kind).join(', ') || 'none'})`);
     line('with rules', r.with_rules);
@@ -400,6 +467,7 @@ export async function accept({ round, targets, names, network, substitutions = [
     console.log(`- stand-in candidate: ${r.stand_in.json.unchanged_on_success} of ${r.stand_in.json.scenarios} unchanged on success against \`{}\`, ${r.stand_in.html.unchanged_on_success} of ${r.stand_in.html.scenarios} against a web page; ${r.stand_in.json.baseline_answer_is_itself_empty} more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)${r.stand_in.json.names.length ? ` (${r.stand_in.json.names.slice(0, 5).join('; ')})` : ''}`);
     console.log(`- credentials in outputs: ${r.secrets.leaks.length} occurrences of ${r.secrets.planted} in ${r.secrets.outputs_searched} outputs${r.secrets.leaks.length ? ` (${r.secrets.leaks.slice(0, 5).map((l) => l.where).join(', ')})` : ''}`);
   }
+  if (beside) for (const line of ownerLines(beside, out)) console.log(line);
   console.error(`\nResults: ${kept}`);
   return out;
 }
