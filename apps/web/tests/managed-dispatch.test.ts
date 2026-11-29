@@ -11,7 +11,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
 import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
-import { PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
+import { MAX_PLAN_CONFIG_BYTES, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { heldOpen, spentInPeriod, periodOf, verifyOpenReservations, type LedgerEntry } from '../src/server/usage-ledger.ts';
@@ -1220,6 +1220,15 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     for (const text of unreadable) expect(planPreflight(text), text).toBe('unreadable');
     expect(planPreflight('execution:\n  PREFLIGHT: false\n')).toBe('on');
     expect(planPreflight('execution:\n  <<: {preflight: false}\n')).toBe('on');
+    // A key given twice makes the setting unreadable only where it is one of the two keys read: `execution`
+    // at the top, `preflight` under it (above). A duplicate anywhere else is not looked for (the engine refuses
+    // such a plan as invalid in any case), and hides nothing: the setting is read as it stands.
+    const duplicateElsewhere = ['a: 1\na: 2\nexecution:\n  preflight: false\n', 'execution:\n  preflight: false\n  retries: 1\n  retries: 2\n', 'sources:\n  - requests:\n      - {name: flags, path: /flags, query: {page: 1, page: 2}}\nexecution: {preflight: false}\n'];
+    for (const text of duplicateElsewhere) expect(planPreflight(text), text).toBe('off');
+    expect(planPreflight('a: 1\na: 2\nexecution:\n  preflight: true\n')).toBe('on');
+    expect(planPreflight('a: 1\na: 2\nexecution:\n  preflight: no\n')).toBe('not_boolean');
+    expect(planPreflight('execution: {preflight: true}\nother: {}\n"execution": {preflight: false}\n')).toBe('unreadable');
+    expect(planPreflight('execution: {preflight: true, retries: 1, "preflight": false}\n')).toBe('unreadable');
     // Aliases are followed to the one node asked about and never expanded: a plan built to grow when
     // expanded (nine to the power of nine nodes here) is read at once.
     const levels = Array.from({ length: 9 }, (_, i) => `l${i + 1}: &l${i + 1} [${Array.from({ length: 9 }, () => `*l${i}`).join(', ')}]\n`).join('');
@@ -1230,6 +1239,61 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     // not, and reads one long key. The executor refuses that plan (`preflight_disabled`); see the next test.
     expect(planPreflight('version: 1\nexecution:\u2028  preflight: false\n')).toBe('on');
   });
+
+  test('reading a plan costs processor time in proportion to its size: a plan at the size limit, however it is built, is read in a fraction of what a quadratic parse takes', async () => {
+    // Admission reads the plan on the request's own thread, before anything is reserved. The parser's check
+    // that no key of a mapping repeats compares each key with every earlier one: on one mapping of tens of
+    // thousands of keys, inside the 256 KiB a plan may be, that took tens of seconds of processor time. It is
+    // switched off (uniqueKeys) and the two keys that matter are counted instead. Each shape below is as
+    // large as a plan may be; processor time is measured, not the clock, so a busy machine does not decide.
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const key = (i: number): string => alphabet[i % 52]! + alphabet[Math.floor(i / 52) % 52]! + alphabet[Math.floor(i / 2704) % 52]!;
+    const filled = (prefix: string, unit: (i: number) => string, suffix = ''): string => {
+      const parts = [prefix];
+      let length = prefix.length + suffix.length;
+      for (let i = 0; length + unit(i).length <= MAX_PLAN_CONFIG_BYTES; i++) {
+        parts.push(unit(i));
+        length += unit(i).length;
+      }
+      return parts.join('') + suffix;
+    };
+    const off = 'version: 1\nexecution:\n  preflight: false\n';
+    const shapes: [string, string, ReturnType<typeof planPreflight>][] = [
+      ['one block mapping of distinct keys', filled(`${off}variables:\n`, (i) => `  ${key(i)}:\n`), 'off'],
+      ['one flow mapping of distinct keys', filled(`${off}variables: {`, (i) => `${key(i)},`, '}\n'), 'off'],
+      ['distinct keys at the top of the plan, the setting last', filled('version: 1\n', (i) => `${key(i)}: 1\n`, 'execution: {preflight: false}\n'), 'off'],
+      ['distinct keys beside the setting', filled('execution:\n', (i) => `  ${key(i)}: 1\n`, '  preflight: false\n'), 'off'],
+      ['the same key over and over at the top', filled('', () => 'execution: 1\n'), 'unreadable'],
+      ['the setting over and over', filled('execution:\n', () => '  preflight: false\n'), 'unreadable'],
+      ['a list of small mappings', filled(`${off}sources:\n`, () => '  - {a: 1, b: 2}\n'), 'off'],
+      ['one flow list', filled(`${off}values: [`, () => 'a,', ']\n'), 'off'],
+      ['as many documents as fit', filled('', () => '---\n'), 'unreadable'],
+      ['as many errors as fit', filled(off, () => 'a: {\n'), 'unreadable'],
+      ['anchors and aliases', filled(`${off}first: &a x\nvalues:\n`, (i) => (i % 2 === 0 ? `  - &${key(i)} x\n` : '  - *a\n')), 'off'],
+    ];
+    const LIMIT_S = 5;
+    for (const [name, text, expected] of shapes) {
+      expect(text.length, name).toBeLessThanOrEqual(MAX_PLAN_CONFIG_BYTES);
+      expect(text.length, name).toBeGreaterThan(MAX_PLAN_CONFIG_BYTES - 64);
+      const before = process.cpuUsage();
+      const verdict = planPreflight(text);
+      const used = process.cpuUsage(before);
+      const seconds = (used.user + used.system) / 1e6;
+      expect(verdict, name).toBe(expected);
+      expect(seconds, `${name}: ${seconds.toFixed(2)} s of processor time for ${text.length} characters`).toBeLessThan(LIMIT_S);
+    }
+    // And through admission itself, as a request: refused for the setting, in the same time.
+    const s = await scene();
+    for (const shape of [shapes[0]!, shapes[1]!]) {
+      const before = process.cpuUsage();
+      const res = await admit(s, { plan: { config: shape[1], files: {} } });
+      const used = process.cpuUsage(before);
+      expect(res.status, shape[0]).toBe(400);
+      expect(res.body.error, shape[0]).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED });
+      expect((used.user + used.system) / 1e6, shape[0]).toBeLessThan(LIMIT_S);
+    }
+    expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
+  }, 600_000);
 
   test('a plan this side reads differently from the engine is refused by the executor before anything is sent, and costs nothing', async () => {
     const s = await scene();

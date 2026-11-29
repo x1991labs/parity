@@ -7,7 +7,9 @@
  * every step passes:
  *   gate → workspace, role, entitlement → input → project → kill switch →
  *   executor configured → both origins verified by THIS workspace and
- *   unexpired → one transaction: atomic spending reservation sized from the
+ *   unexpired → the plan does not switch the credential preflight off (the
+ *   plan is parsed here, last of the steps that hold no lock: planPreflight)
+ *   → one transaction: atomic spending reservation sized from the
  *   run's maximum duration (which locks the workspace's account row), the
  *   concurrency limit, the daily ceilings, the sealed credentials, the row.
  *
@@ -40,7 +42,10 @@
  *   - Runner time is the life of the run process, so it includes the engine's
  *     CREDENTIAL PREFLIGHT, which is mandatory: a plan that switches it off is
  *     refused here (and again by the executor, which parses the plan with the
- *     engine's own parser and is therefore the authority).
+ *     engine's own parser and is therefore the authority). Mandatory means
+ *     that it cannot be switched off, NOT that every run is checked: the
+ *     check is made with the plan's own plain reads, and a plan that has none
+ *     gives it nothing to ask (see NOT CHECKED below).
  *   - The reservation and the hard spending limit are sized from the run's
  *     maximum duration, which the executor enforces from the start of the run
  *     process: preflight and scenarios together can never outlast it.
@@ -53,8 +58,16 @@
  *     credentials were NOT ESTABLISHED (the check reached only operations
  *     that answer anyone) runs and is billed like any other, and its record
  *     says so (`credential_check`): it is never shown as a successful check.
+ *   - NOT CHECKED. A plan in which no scenario is a read the check can use
+ *     (every GET pins the status it expects, or the reads are HEADs, or each
+ *     scenario has setup) is run with the check asking nothing. With
+ *     credentials an environment rejects, such a run is not stopped: every
+ *     scenario is sent and the whole run is billed. The executor says when
+ *     that was the case and the record says `not_checked`; it is never shown
+ *     as a successful check either. Whether such a plan should be refused
+ *     instead is the owner's to decide (MANAGED_EXECUTION.md §14, row 30).
  */
-import { isAlias, isMap, isScalar, parseAllDocuments } from 'yaml';
+import { isAlias, isMap, isScalar, parseAllDocuments, type YAMLMap } from 'yaml';
 import { z } from 'zod';
 import type { ManagedRunDto, ManagedRunResponse, ManagedRunsResponse, RunCostResponse } from '../../lib/api-types.ts';
 import { requireProject, type AuthContext } from '../access.ts';
@@ -118,8 +131,8 @@ export interface ManagedRunRow {
   fault: 'none' | 'job' | 'executor' | null;
   failure_class: 'none' | 'customer' | 'platform' | null;
   failure_reason: string;
-  /** What the engine's credential check established (executor.ts::credentialCheck). Null: nothing was reported. */
-  credential_check: { baseline: 'accepted' | 'rejected' | 'not_established'; candidate: 'accepted' | 'rejected' | 'not_established'; message: string } | null;
+  /** What the engine's credential check established, or that it asked nothing (executor.ts::credentialCheck). Null: nothing was reported. */
+  credential_check: ManagedRunDto['credential_check'];
   runner_ms: number | null;
   executor_queued_ms: number | null;
   metered_ms: number | null;
@@ -320,57 +333,90 @@ export const DEFAULT_SHARE: WireShare = 'differences';
  *                word, a number, a null, a list. The engine reads only
  *                `true` and `false` as booleans, and refuses such a plan as
  *                invalid; so do we, saying what the setting accepts.
- *   unreadable   this side cannot say: not YAML, more than one document, a
- *                key given twice, or no mapping with an `execution` mapping
- *                in it. Nothing is refused here on that ground.
+ *   unreadable   this side cannot say: not YAML, more than one document,
+ *                `execution` or `preflight` given twice, or no mapping with
+ *                an `execution` mapping in it. Nothing is refused here on
+ *                that ground.
  *
- * The credential preflight is mandatory for managed comparisons: it is what
- * ends a run whose credentials an environment rejects after a handful of
- * reads, instead of after its whole time limit at the customer's expense.
+ * The credential preflight cannot be switched off in a managed comparison.
+ * Where the plan has a read the check can use, it is what ends a run whose
+ * credentials an environment rejects after a handful of reads, instead of
+ * after its whole time limit at the customer's expense. (Where the plan has
+ * none, the check asks nothing and the run's record says so: executor.ts,
+ * CREDENTIALS_NOT_CHECKED.)
  *
  * This is an early, clear refusal and NOT the authority. The plan is run by
  * the engine, whose YAML parser is not this one (it takes U+2028, U+2029 and
  * U+0085 for line breaks, for one), and the executor asks that parser:
  * `child.rs::prepare` refuses a plan with the check off (`preflight_disabled`)
  * and a plan it cannot parse (`plan`) before anything is sent. Whatever this
- * function makes of a plan, a run without the preflight does not happen.
+ * function makes of a plan, a run without the setting does not happen.
  *
- * Aliases are followed to the one node asked about; the document is never
- * expanded, so a plan built to grow when expanded costs nothing to read.
+ * COST. This runs on the request's own thread, on text the caller wrote, so
+ * it must cost time in proportion to the plan's size and no more:
+ *   - The parser's own check that no key of a mapping is given twice compares
+ *     every key with every earlier key of its mapping: quadratic, and tens of
+ *     seconds of processor time for one mapping of tens of thousands of keys
+ *     inside the 256 KiB a plan may be. It is switched off (`uniqueKeys`),
+ *     and the two keys that are read are counted instead, in one pass each.
+ *     A key given twice anywhere else is not looked for: the engine refuses
+ *     such a plan as invalid, and it changes nothing about the setting.
+ *   - Aliases are followed to the one node asked about; the document is never
+ *     expanded, so a plan built to grow when expanded is not grown.
+ * What remains is one parse: a few tenths of a second of processor time for
+ * a plan at the size limit, measured in tests/managed-dispatch.test.ts
+ * ("reading a plan costs processor time in proportion to its size"). It is
+ * also why admission reads the plan only after the checks that cost less.
  */
 export type PlanPreflight = 'on' | 'off' | 'not_boolean' | 'unreadable';
 
 export function planPreflight(configText: string): PlanPreflight {
   let documents: ReturnType<typeof parseAllDocuments>;
   try {
-    // Errors are kept (a second document, a duplicate key); warnings are not printed.
-    documents = parseAllDocuments(configText, { logLevel: 'error', prettyErrors: false });
+    // Errors are kept (a second document, broken syntax); warnings are not printed. `uniqueKeys: false`: see COST.
+    documents = parseAllDocuments(configText, { logLevel: 'error', prettyErrors: false, uniqueKeys: false });
   } catch {
     return 'unreadable';
   }
   if (!Array.isArray(documents) || documents.length !== 1) return 'unreadable';
   const document = documents[0]!;
   if (document.errors.length > 0) return 'unreadable';
-  /** The node an alias stands for; any other node as it is. */
+  /** The node an alias stands for; any other node as it is. (An alias cannot itself be anchored: one step.) */
   const resolved = (node: unknown): unknown => {
     for (let hops = 0; isAlias(node) && hops < 8; hops++) node = node.resolve(document);
     return node;
   };
+  /** The value under `name` in a mapping and how many times the key is given, in one pass over its members. */
+  const member = (map: YAMLMap, name: string): { times: number; value: unknown } => {
+    let times = 0;
+    let value: unknown;
+    for (const pair of map.items) {
+      if (isScalar(pair.key) && pair.key.value === name) {
+        times++;
+        value = pair.value;
+      }
+    }
+    return { times, value };
+  };
   const top = resolved(document.contents);
   if (!isMap(top)) return 'unreadable';
-  if (!top.has('execution')) return 'on';
-  const execution = resolved(top.get('execution', true));
-  if (!isMap(execution)) return 'unreadable';
-  if (!execution.has('preflight')) return 'on';
-  const setting = resolved(execution.get('preflight', true));
+  const execution = member(top, 'execution');
+  if (execution.times === 0) return 'on';
+  if (execution.times > 1) return 'unreadable';
+  const settings = resolved(execution.value);
+  if (!isMap(settings)) return 'unreadable';
+  const preflight = member(settings, 'preflight');
+  if (preflight.times === 0) return 'on';
+  if (preflight.times > 1) return 'unreadable';
+  const setting = resolved(preflight.value);
   if (!isScalar(setting) || typeof setting.value !== 'boolean') return 'not_boolean';
   return setting.value ? 'on' : 'off';
 }
 
 export const PREFLIGHT_REQUIRED =
-  'The credential preflight is mandatory in managed execution: before the scenarios run, a few reads check that each environment accepts its credentials, so a run with rejected credentials stops at once instead of running to its time limit. Remove `preflight: false` from `execution` in the plan. Nothing was run and nothing was charged.';
+  'The credential preflight cannot be switched off in managed execution: before the scenarios run, a few of the plan\'s own reads check that each environment accepts its credentials, so that a run with rejected credentials stops there instead of running to its time limit. Remove `preflight: false` from `execution` in the plan. Nothing was run and nothing was charged.';
 export const PREFLIGHT_NOT_BOOLEAN =
-  '`execution.preflight` in the plan is neither `true` nor `false`, which are the only values the engine reads there (`yes`, `no`, `on`, `off`, a number, a quoted word and an empty value are not). The credential preflight is mandatory in managed execution, so the setting can only be `true`: remove the line. Nothing was run and nothing was charged.';
+  '`execution.preflight` in the plan is neither `true` nor `false`, which are the only values the engine reads there (`yes`, `no`, `on`, `off`, a number, a quoted word and an empty value are not). The credential preflight cannot be switched off in managed execution, so the setting can only be `true`: remove the line. Nothing was run and nothing was charged.';
 
 /**
  * Admits a managed run or says exactly why not. Members and admins.
@@ -385,10 +431,6 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
   for (const [name] of files) if (!safeRelativePath(name)) throw badRequest('A plan file name must be a plain relative path (letters, digits, dot, dash, underscore; at most four levels; no leading dot).');
   const planBytes = byteLength(input.plan.config) + files.reduce((sum, [name, text]) => sum + name.length + byteLength(text), 0);
   if (planBytes > MAX_PLAN_BYTES) throw badRequest(`A plan can be at most ${MAX_PLAN_BYTES} bytes in total.`);
-  const preflight = planPreflight(input.plan.config);
-  if (preflight === 'off' || preflight === 'not_boolean') {
-    throw new HttpError(400, 'preflight_required', preflight === 'off' ? PREFLIGHT_REQUIRED : PREFLIGHT_NOT_BOOLEAN, { setting: 'execution.preflight' });
-  }
   const credentialNames = Object.keys(input.credentials).sort();
   if (credentialNames.length > MAX_CREDENTIALS) throw badRequest(`A run can carry at most ${MAX_CREDENTIALS} credentials.`);
   for (const name of credentialNames) {
@@ -407,6 +449,13 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
   const candidate = originFromInput(input.candidate);
   const baselineRow = await requireVerifiedDestination(org.id, baseline, now);
   const candidateRow = await requireVerifiedDestination(org.id, candidate, now);
+
+  // The plan is parsed last of the checks that hold no lock: it is the one whose cost grows with what the
+  // caller sent, so only a workspace that could run the plan (a project, two verified origins) pays for it.
+  const preflight = planPreflight(input.plan.config);
+  if (preflight === 'off' || preflight === 'not_boolean') {
+    throw new HttpError(400, 'preflight_required', preflight === 'off' ? PREFLIGHT_REQUIRED : PREFLIGHT_NOT_BOOLEAN, { setting: 'execution.preflight' });
+  }
 
   const planLimits = managedLimitsFor(org);
   const maxDurationS = Math.min(input.max_duration_s ?? planLimits.max_run_seconds, planLimits.max_run_seconds);
