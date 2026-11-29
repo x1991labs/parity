@@ -229,7 +229,12 @@ export interface ResultOptions extends ExecutorCallOptions {
   envelopeSeed?: Uint8Array;
 }
 
-export function resultMessage(job: Pick<WireJob, 'job_id' | 'tenant_id' | 'nonce'>, options: ResultOptions = {}): Record<string, unknown> {
+export function resultMessage(job: Pick<WireJob, 'job_id' | 'tenant_id' | 'nonce'> & Partial<Pick<WireJob, 'share'>>, options: ResultOptions = {}): Record<string, unknown> {
+  // As the run process does (child.rs: `parity_engine::upload::disclose`): a report says how far it was reduced, and
+  // that is the level the signed job asked for. A report that already says something is sent as it is.
+  let report: unknown = options.report;
+  const run = (report as { run?: Record<string, unknown> } | null | undefined)?.run;
+  if (run && typeof run === 'object' && !('shared' in run) && job.share) report = { ...(report as object), run: { ...run, shared: job.share } };
   return {
     kind: 'result',
     version: 1,
@@ -244,7 +249,7 @@ export function resultMessage(job: Pick<WireJob, 'job_id' | 'tenant_id' | 'nonce
     fault: options.fault ?? 'none',
     billable: options.billable ?? true,
     usage: { runner_ms: options.runnerMs ?? 0, queued_ms: options.queuedMs ?? 0, requests: 4, response_bytes: 512, refused_requests: 0 },
-    ...(options.report !== undefined ? { report: options.report } : {}),
+    ...(report !== undefined ? { report } : {}),
   };
 }
 
@@ -254,7 +259,7 @@ export function postResultMessage(keys: TestKeys, message: unknown, options: Res
   return executorPost(keys, EXECUTOR_PATH.results, JSON.stringify(envelope), options);
 }
 
-export const postResult = (keys: TestKeys, job: Pick<WireJob, 'job_id' | 'tenant_id' | 'nonce'>, options: ResultOptions = {}): Promise<Result> =>
+export const postResult = (keys: TestKeys, job: Pick<WireJob, 'job_id' | 'tenant_id' | 'nonce'> & Partial<Pick<WireJob, 'share'>>, options: ResultOptions = {}): Promise<Result> =>
   postResultMessage(keys, resultMessage(job, options), options);
 
 export const runRow = async (id: string): Promise<ManagedRunRow> => (await query<ManagedRunRow>('SELECT * FROM parity.managed_runs WHERE id = $1', [id]))[0]!;

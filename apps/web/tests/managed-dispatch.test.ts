@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
-import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
+import { CHECK_ASKED_NOTHING, CREDENTIALS_NOT_CHECKED, classifyResult, credentialCheck, preflightRejection, reportDisclosure } from '../src/server/managed/executor.ts';
 import { MAX_PLAN_CONFIG_BYTES, PLAN_READ_BLANK_LINES, PLAN_READ_DEPTH, PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
@@ -694,6 +694,61 @@ describe('how much of the responses a managed report carries', () => {
     // The audit trail says what each run asked for.
     const created = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.created' AND target_id = $1`, [quiet.run.id]);
     expect(created[0]!.metadata.share).toBe('differences');
+  });
+
+  test('what is stored is decided here: a report that carries more than the run asked for is not stored, whoever sent it; one that carries as much or less is', async () => {
+    // The level is signed into the job and the executor reduces the report to it. That is the first check.
+    // This is the second, by the application that does the storing: until it was made, a report returned
+    // whole for a run that asked for the differences was stored whole.
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '100';
+    /** A run that asked for `asked` (nothing said: the default), answered with a report that says it carries `carried`. */
+    const finish = async (asked: string | undefined, carried: unknown): Promise<any> => {
+      const { run, job } = await dispatched(s, asked ? { share: asked } : {});
+      await ageHandOut(run.id, 20_000);
+      const base = makeReport();
+      const report = carried === undefined ? base : { ...base, run: { ...base.run, shared: carried } };
+      // Sent as it is: the helper's own `shared` is for reports that say nothing, and this one must be able to.
+      const message = resultMessage({ job_id: job.job_id, tenant_id: job.tenant_id, nonce: job.nonce }, { runnerMs: 4_200, report });
+      expect((await postResultMessage(KEYS, message)).body).toEqual({ accepted: true, duplicate: false });
+      return (await getRun(s, run.id)).body;
+    };
+    const stored = async (): Promise<number> => (await query('SELECT id FROM parity.runs')).length;
+
+    // More than was asked for, in every combination, and a report that does not say (nobody reduced it), and
+    // one that names a level this application does not know: nothing is stored.
+    const more: [string | undefined, unknown][] = [
+      [undefined, 'full'], [undefined, undefined], [undefined, 'everything'], [undefined, null], [undefined, 2], [undefined, ['outline']],
+      ['differences', 'full'], ['differences', undefined],
+      ['outline', 'differences'], ['outline', 'full'], ['outline', undefined], ['outline', 'Outline'],
+    ];
+    for (const [asked, carried] of more) {
+      const name = `asked ${asked ?? '(nothing)'}, carried ${JSON.stringify(carried)}`;
+      const before = await stored();
+      const after = await finish(asked, carried);
+      // The run happened and is recorded as it ended; it has no report, and says why.
+      expect(after.run, name).toMatchObject({ status: 'completed', report_status: 'rejected', run_id: null });
+      expect(after.run.report_detail, name).toMatch(/^disclosure: the report carries more of what the APIs returned \((full|differences)\) than the run asked for \((differences|outline)\); it was not stored$/);
+      expect(await stored(), name).toBe(before);
+      expect(after.cost, name).toMatchObject({ status: 'settled' });
+    }
+    // As much as was asked for, or less: stored.
+    const within: [string | undefined, unknown][] = [
+      [undefined, 'differences'], [undefined, 'outline'], ['differences', 'differences'], ['differences', 'outline'], ['outline', 'outline'],
+      ['full', 'full'], ['full', 'differences'], ['full', 'outline'], ['full', undefined],
+    ];
+    for (const [asked, carried] of within) {
+      const name = `asked ${asked ?? '(nothing)'}, carried ${JSON.stringify(carried)}`;
+      const before = await stored();
+      const after = await finish(asked, carried);
+      expect(after.run, name).toMatchObject({ status: 'completed', report_status: 'stored' });
+      expect(await stored(), name).toBe(before + 1);
+      // The stored run says what it carries, which is what the report said.
+      const run = (await call('GET', `/api/orgs/${s.admin.orgId}/runs/${after.run.run_id}`, { cookie: s.admin.cookie })).body.run;
+      if (carried !== undefined) expect(run.coverage, name).toMatchObject({ shared: carried });
+    }
+    expect(reportDisclosure({ run: { shared: 'outline' } })).toBe('outline');
+    for (const unsaid of [undefined, null, {}, { run: {} }, { run: { shared: 'none' } }, 'full', { shared: 'outline' }]) expect(reportDisclosure(unsaid), JSON.stringify(unsaid)).toBe('full');
   });
 });
 
@@ -1646,9 +1701,11 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     expect(unchecked.cost).toMatchObject({ status: 'settled', billed_units: 5, billable_micro_usd: 5 * RATE, waived: null });
     const audit = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.finished' AND target_id = $1`, [unchecked.run.id]);
     expect(audit[0]!.metadata.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked' });
-    // Stopped by its time limit or cancelled part-way: the same is true of what did run.
-    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'limit_exceeded', limit: 'duration', report: makeReport() })).run.credential_check).toMatchObject({ baseline: 'not_checked', candidate: 'not_checked' });
-    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'cancelled' })).run.credential_check).toMatchObject({ baseline: 'not_checked', candidate: 'not_checked' });
+    // Stopped by its time limit or cancelled part-way: the same is true of what did run, and the same words
+    // are recorded. So they must not say how far the run got: "every scenario was run" was false of both.
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'limit_exceeded', limit: 'duration', report: makeReport() })).run.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED });
+    expect((await finish({ credential_check: CHECK_ASKED_NOTHING }, { status: 'cancelled' })).run.credential_check).toEqual({ baseline: 'not_checked', candidate: 'not_checked', message: CREDENTIALS_NOT_CHECKED });
+    expect(CREDENTIALS_NOT_CHECKED).not.toMatch(/every scenario|all (of )?the scenarios|each scenario/i);
     // What the engine's own report states about the check always comes first: it made one, whatever the note says.
     const stated = await finish({ credential_check: CHECK_ASKED_NOTHING }, { report: { ...makeReport(), credentials: engineCredentials('not_established', 'accepted', NOT_ESTABLISHED) } });
     expect(stated.run.credential_check).toEqual({ baseline: 'not_established', candidate: 'accepted', message: `${NOT_ESTABLISHED}.` });

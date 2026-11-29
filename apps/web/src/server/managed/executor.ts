@@ -68,6 +68,7 @@ import {
   JOB_VERSION,
   MAX_PAYLOAD_BYTES,
   PROBE_CAPABILITY,
+  SHARE_LEVELS,
   cancelPayload,
   fromUtf8,
   jobPayload,
@@ -78,6 +79,7 @@ import {
   verifyRequest,
   type Envelope,
   type WireDestination,
+  type WireShare,
 } from './wire.ts';
 
 const POLL_BODY_BYTES = 64 * 1024;
@@ -414,10 +416,15 @@ export const CHECK_ASKED_NOTHING = 'nothing_to_ask';
  * checked: the engine makes its check with the plan's own reads, and only
  * with a GET that is meant to succeed, does not say which status it expects,
  * and has no setup steps and no identifier to be found first. A plan without
- * one runs every scenario with credentials nobody checked.
+ * one runs its scenarios with credentials nobody checked.
+ *
+ * It says nothing about how far the run got: the same record is made for a
+ * run that completed, one that was cancelled and one that a limit stopped
+ * (credentialCheck, `executed`), so the sentence about the scenarios is true
+ * of all three.
  */
 export const CREDENTIALS_NOT_CHECKED =
-  'The credential check asked nothing, so the credentials were not checked before the scenarios ran. The check is made with the plan\'s own reads, and no scenario in this plan is one it can use: a GET that is expected to succeed, does not pin the status it expects, and has no setup steps and no identifier to be found first. Every scenario was run, and the run is billed like any run. For the check to be made, the plan needs one such read of an operation that requires the credentials.';
+  'The credential check asked nothing, so the credentials were not checked before the scenarios ran. The check is made with the plan\'s own reads, and no scenario in this plan is one it can use: a GET that is expected to succeed, does not pin the status it expects, and has no setup steps and no identifier to be found first. The scenarios were not held back for it, and the run is billed like any run. For the check to be made, the plan needs one such read of an operation that requires the credentials.';
 
 /**
  * What the engine's credential check established for each environment, as
@@ -512,6 +519,20 @@ export function classifyResult(m: ResultMessage, run: Pick<ManagedRunRow, 'hande
 
 type ReportOutcome = { status: 'stored'; runId: string } | { status: 'none' } | { status: 'rejected'; detail: string };
 
+/** The levels in order of how much of what the APIs returned each carries. */
+const BREADTH: Record<WireShare, number> = { outline: 0, differences: 1, full: 2 };
+
+/**
+ * How much of what the APIs returned a report says it carries (`run.shared`,
+ * written by the engine's own reduction in the run process). A report that
+ * does not say, or names a level this build does not know, was reduced by
+ * nobody this side can name: it is taken to carry everything.
+ */
+export function reportDisclosure(report: unknown): WireShare {
+  const shared = (report as { run?: { shared?: unknown } } | null | undefined)?.run?.shared;
+  return SHARE_LEVELS.find((level) => level === shared) ?? 'full';
+}
+
 /**
  * Stores the report through the ordinary ingestion path, so a managed run is
  * the same kind of run as an uploaded one. Idempotent by the report's own run
@@ -519,9 +540,20 @@ type ReportOutcome = { status: 'stored'; runId: string } | { status: 'none' } | 
  * not undo the run: the result is still recorded and settled, and the run
  * says why it has no report. A failure of the store itself is thrown, so the
  * executor delivers the result again.
+ *
+ * WHAT IS STORED IS DECIDED HERE. The run's level travels in the signed job
+ * and the executor reduces the report to it; this is the second check, made
+ * by the application that does the storing. A report that carries more than
+ * the run asked for is not stored, whoever sent it: response bodies are kept
+ * only for a run that asked for them by name. One that carries less is
+ * stored as it is.
  */
 async function storeReport(run: ManagedRunRow, report: unknown, origin: string): Promise<ReportOutcome> {
   if (report === undefined || report === null) return { status: 'none' };
+  const carried = reportDisclosure(report);
+  if (BREADTH[carried] > BREADTH[run.share]) {
+    return { status: 'rejected', detail: `disclosure: the report carries more of what the APIs returned (${carried}) than the run asked for (${run.share}); it was not stored` };
+  }
   const org = await loadOrg(run.org_id);
   const project = org ? (await maybeOne<{ project: ProjectRow }>('SELECT to_jsonb(p) AS project FROM parity.projects p WHERE p.id = $1 AND p.org_id = $2', [run.project_id, run.org_id]))?.project : undefined;
   if (!org || !project) return { status: 'rejected', detail: 'the project no longer exists' };
