@@ -36,6 +36,7 @@ process.env.PARITY_BENCH_DIR = path.join(SCRATCH, 'work');
 process.argv.push('--repeats', '3', '--faults', '6', '--pause-ms', '0', '--seed', '7');
 const { accept } = await import('../../../scripts/eval/acceptance.mjs');
 const { insertAfter } = await import('../../../scripts/eval/harness.mjs');
+const { fetchRetry } = await import('../../../scripts/eval/rig.mjs');
 const { rescore } = await import('../../../scripts/eval/rescore.mjs');
 const { faultDraws, faultRequirement } = await import('../../../scripts/eval/scoring.mjs');
 
@@ -68,6 +69,8 @@ function copy(token, own, { stateful = false, log = null } = {}) {
     if (log?.read && log.at_first_engine_request === undefined && req.headers['accept-encoding'] === 'identity') log.at_first_engine_request = log.read();
     if (route === '/openapi.json') return send(200, { openapi: '3.0.0', paths: { '/things': { get: {} }, '/things/{id}': { get: {} }, '/clock': { get: {} }, '/lottery': { get: {} }, '/void': { get: {} }, '/status': { get: {} }, ...(stateful ? { '/notes': { get: {}, post: {} }, '/notes/{id}': { get: {} } } : {}) } });
     if (route === '/status') return send(200, { ok: true, version: '1.0' });
+    // Asked for by the rig alone, when a test wants a request of the rig's own refused once.
+    if (route === '/limited') { if (log) log.limited = (log.limited ?? 0) + 1; return log?.limited === 1 ? send(429, { message: 'slow down' }) : send(200, { ok: true }); }
     if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: 'unauthorized' });
     if (stateful) {
       req.resume();
@@ -471,6 +474,12 @@ test('state restored before every run and the drift experiment; a criterion that
   const iota = target('iota', {}, { STAND_IN_PANICS_AGAINST_A_STAND_IN: '1' });
   // An engine that makes up a success against a stand-in candidate, and prints a credential while it compares.
   const kappa = target('kappa', {}, { STAND_IN_FABRICATES: '1', STAND_IN_LEAKS_ON_TERMINAL: '1' });
+  // On this one the application refuses a request of the rig's own once, while the rig reads its description.
+  const described = kappa.reference;
+  kappa.reference = async (base) => {
+    await (await fetchRetry(`${base}/limited?token=not-for-the-record`, { firstPause: 1 })).arrayBuffer();
+    return described(base);
+  };
   // An application that fails after every block was measured: the rig cannot read its own list of credentials.
   const lambda = target('lambda', {}, undefined, Object.defineProperty({}, 'secrets', { enumerable: true, configurable: true, get() { throw new Error('the list of credentials could not be read'); } }));
   const { out, printed } = await run({ round: 'selftest-state', targets: [theta, mu, iota, kappa, lambda], evidence: kept2 });
@@ -567,6 +576,11 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.deepEqual([out.criteria.find((c) => c.id === 'H2').met, out.criteria.find((c) => c.id === 'H2').detail], [false, '2 scenarios unchanged on success against a stand-in candidate, of 48 run']);
   // H5: a credential printed while comparing is found in the terminal output.
   assert.deepEqual(k.secrets.leaks, [{ where: 'terminal output', secret: 0 }]);
+
+  // ── A request of the rig's own that was sent again is on the application's record ──
+  assert.deepEqual(k.rig_requests_sent_again, [{ request: 'GET /limited', after: '429', times: 1 }]);
+  for (const row of [t, m, i, l]) assert.equal(row.rig_requests_sent_again, undefined, row.name);
+  assert.ok(printed.includes('- the rig sent requests of its own again: kappa: GET /limited after 429 ×1'));
 
   // ── What was not measured is said, in the results and in the table ──
   assert.deepEqual(out.not_measured.map((entry) => [entry.criterion, entry.application]), [['H4', 'mu'], ['H4', 'mu'], ['H2', 'iota'], ['H2', 'iota']]);
