@@ -17,6 +17,11 @@
   {
    "path": "../F47-rule-check-tests-spelling/13-loader-checks-spelling-only.mjs",
    "origin": "h1-rules/13-loader-checks-spelling-only.mjs"
+  },
+  {
+   "path": "accept-promotes-an-unchecked-entry.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. Nothing in it depends on what the commands do once the file has stopped loading (F76).",
+   "origin": "written for this record from part (a) of h1-rules/13-loader-checks-spelling-only.mjs"
   }
  ]
 }

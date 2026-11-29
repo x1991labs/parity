@@ -17,6 +17,11 @@
   {
    "path": "03-nonempty-list-reported-as-empty.mjs",
    "origin": "r4-r6-requests/03-nonempty-list-reported-as-empty.mjs"
+  },
+  {
+   "path": "count-overwritten-by-a-variation.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. It asserts case A of the review's script with its control. Case D (a list with a required query parameter) is printed and decides nothing: there the only read of the list really returns nothing.",
+   "origin": "written for this record from cases A and D of r4-r6-requests/03-nonempty-list-reported-as-empty.mjs"
   }
  ]
 }

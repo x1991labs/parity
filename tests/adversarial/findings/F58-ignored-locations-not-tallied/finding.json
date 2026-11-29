@@ -17,6 +17,8 @@
  "scripts": [
   {
    "path": "../F04-init-writes-active-ignores/17-init-writes-active-ignores.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F04: that `init` wrote the two ignores, that eight faults under them are concealed, and that an answer made only of such a member is unchanged on success against `{}`. The class it prints for those scenarios (`equivalence: observed`) and `summary.normalized {}` are this finding; neither is asserted. Listed by the review as a script of this finding.",
    "origin": "h1-rules/17-init-writes-active-ignores.mjs"
   },
   {
@@ -25,7 +27,14 @@
   },
   {
    "path": "../F04-init-writes-active-ignores/09-ignored-members-equal-empty-object.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F04. The class it prints for the scenarios whose whole content was ignored (`[observed]`) is this finding and is not asserted. Listed by the review as a script of this finding.",
    "origin": "h2-fabricated/09-ignored-members-equal-empty-object.mjs"
+  },
+  {
+   "path": "ignored-content-is-observed.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. The ignore is one the user wrote (not the one `init` writes: F04) and names members (not the whole answer: F49).",
+   "origin": "written for this record from h1-rules/05-advised-whole-answer-ignore.mjs"
   }
  ]
 }

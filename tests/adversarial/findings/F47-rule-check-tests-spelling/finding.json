@@ -21,6 +21,11 @@
   {
    "path": "13-loader-checks-spelling-only.mjs",
    "origin": "h1-rules/13-loader-checks-spelling-only.mjs"
+  },
+  {
+   "path": "one-member-two-spellings.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. It asserts that a path naming one member is refused when the name needs brackets. That `$.data` and `$.items` load, and that `$.*.when` settles every match, is printed and decides nothing: what a rule may select is for the fix to decide.",
+   "origin": "written for this record from part (b) of h1-rules/13-loader-checks-spelling-only.mjs and part (c) of h1-rules/09-proposal-statements-false.mjs"
   }
  ]
 }

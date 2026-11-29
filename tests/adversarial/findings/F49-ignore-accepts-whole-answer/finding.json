@@ -17,6 +17,11 @@
   {
    "path": "../F22-ignore-advice-names-whole-answer/05-advised-whole-answer-ignore.mjs",
    "origin": "h1-rules/05-advised-whole-answer-ignore.mjs"
+  },
+  {
+   "path": "whole-answer-ignore-accepted.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. The user writes the ignore, whoever advised it (F22), and the class of the skipped answers (F58) is printed and not asserted.",
+   "origin": "written for this record from h1-rules/05-advised-whole-answer-ignore.mjs"
   }
  ]
 }

@@ -17,6 +17,11 @@
   {
    "path": "13-conflict-collateral.mjs",
    "origin": "h3-identity/13-conflict-collateral.mjs"
+  },
+  {
+   "path": "conflict-reaches-what-nothing-contradicts.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding.",
+   "origin": "written for this record from parts a and b of h3-identity/13-conflict-collateral.mjs"
   }
  ]
 }

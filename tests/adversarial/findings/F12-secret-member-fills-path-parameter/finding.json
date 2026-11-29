@@ -18,6 +18,11 @@
   {
    "path": "01-secret-member-in-request-address.mjs",
    "origin": "r4-r6-requests/01-secret-member-in-request-address.mjs"
+  },
+  {
+   "path": "listed-secret-in-the-address.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. The review's script also needs the credential in use to survive percent-encoded (F54). What decides here is the value in the four outputs; that it is sent to its own environment as a path segment is printed.",
+   "origin": "written for this record from the first case of r4-r6-requests/01-secret-member-in-request-address.mjs"
   }
  ]
 }

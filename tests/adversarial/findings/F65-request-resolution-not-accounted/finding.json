@@ -25,6 +25,11 @@
    "decides": false,
    "note": "Its exit code asserts F05. The `applied` count is printed and decides nothing: this finding has no script of its own.",
    "origin": "h3-identity/01-cross-kind-rewrite.mjs"
+  },
+  {
+   "path": "rewritten-request-is-observed.mjs",
+   "note": "Not one of the review's scripts: the review left this finding without one. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. It asserts the class of a scenario that matched only through a rewritten request. The `applied` count is printed and decides nothing: what the right number is depends on the fix.",
+   "origin": "written for this record after h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
   }
  ]
 }

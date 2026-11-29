@@ -17,6 +17,11 @@
   {
    "path": "../F30-empty-path-parameter-value/09-generated-valid-request-ignores-stated-constraints.mjs",
    "origin": "r4-r6-requests/09-generated-valid-request-ignores-stated-constraints.mjs"
+  },
+  {
+   "path": "valid-request-breaks-a-stated-constraint.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. The review's feature table without the empty enum value in a path, which is F30: the review's script needs exactly its twelve violations and stops when F30, or any one feature, is fixed.",
+   "origin": "written for this record from the feature table of r4-r6-requests/09-generated-valid-request-ignores-stated-constraints.mjs"
   }
  ]
 }
