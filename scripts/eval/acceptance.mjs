@@ -279,6 +279,9 @@ export async function accept({ round, targets, names, network, substitutions = [
       row.onboarding.state_reset = reset ? { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, configuration: reset.config, notes: reset.notes } : null;
 
       // ── A block of identical runs ──
+      // `latest` is the block made last: the one H4 counts in the configuration the project
+      // is in at that moment, which is what the state-drift experiment is read against.
+      let latest = null;
       const identical = async (label) => {
         const runs = [];
         const states = [];
@@ -296,7 +299,8 @@ export async function accept({ round, targets, names, network, substitutions = [
         block.stats.state_by_run = countBy(states);
         block.stats.mutating_scenarios = block.first.scenarios.filter((s) => s.mutating === true).length;
         // The runs themselves, for the state-drift experiment to be read against.
-        return Object.assign(block, { runs });
+        latest = Object.assign(block, { runs });
+        return latest;
       };
 
       // ── The state-drift experiment (ENGINE_QUALITY.md §10) ──
@@ -305,9 +309,11 @@ export async function accept({ round, targets, names, network, substitutions = [
       // configuration still in the project, and before the second the configuration is taken
       // out, so that every later run meets what the runs before it left behind. (Begun from
       // whatever the last comparison above left, it could not show what the first unrestored
-      // run changes.) `restored` is the block H4 counts in the same configuration. The
-      // configuration is put back whatever happens.
-      const drifting = async (restored) => {
+      // run changes.) It is read against the block of identical runs made last, which is the
+      // block H4 counts in the configuration the project is in: there is no other to choose.
+      // The configuration is put back whatever happens.
+      const drifting = async () => {
+        const restored = latest;
         let putBack = null;
         const runs = [];
         const places = [];
@@ -475,7 +481,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       // not undo the row.
       at('state drift, without resets');
       try {
-        row.state_drift = await drifting(after);
+        row.state_drift = await drifting();
       } catch (error) {
         row.state_drift = { error: String(error?.message ?? error).slice(0, 600) };
       }
