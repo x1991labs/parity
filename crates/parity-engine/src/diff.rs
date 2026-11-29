@@ -121,15 +121,17 @@ pub enum Unsettled {
     Identity,
     /// Two secrets of the same type under a member named as a secret.
     Secret,
-    /// Two times written the same way as text: a moment apart, or each taken from its own
-    /// environment's clock while this run was in progress. A `clock` rule would settle them.
+    /// Two times written the same way as text: a moment apart, or each lying within this run
+    /// on the clock of the environment that gave it (and not seen to be a value that
+    /// environment holds). A `clock` rule would settle them.
     Clock,
     /// Two times written the same way, further apart than two clocks explain, on a resource
     /// that each environment holds its own copy of.
     RecordedTime,
     /// As `Clock`, where no rule is proposed: two numbers (a rule that allowed for a number a
-    /// moment apart would also hide a number that is wrong by one), or digits in a string under
-    /// a member that is not named as a time. A tolerance can be written by hand.
+    /// moment apart would also hide a number that is wrong by one), digits in a string under
+    /// a member that is not named as a time, or a time inside a longer text. A tolerance or
+    /// an ignore rule can be written by hand.
     NumericTime,
     /// The candidate answered this request differently from one moment to the next, and at
     /// least one of its answers agreed with the baseline here. Neither a change nor a match.
