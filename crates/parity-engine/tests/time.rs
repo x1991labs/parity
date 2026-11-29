@@ -2056,11 +2056,15 @@ async fn f02_kept_state_stamped_a_tick_apart_is_what_the_copies_then_hold() {
                 );
                 assert_eq!(verdicts(run)[2..], writes, "{form:?}, run {}", n + 1);
                 assert_eq!(proposals(run), proposals(&runs[1]), "{form:?}, run {}", n + 1);
-                // What the read shows is called what it is: two times the copies hold, not
-                // a time taken or recorded during this run.
+                // What the read shows is called what it is: two times a tick apart that the
+                // copies hold, not a time taken or recorded during this run. (Whether it
+                // was first taken for a time within the run, and asked for again, depends
+                // on how long before this run the last one wrote it; what it ends as does
+                // not.)
                 let read = &run.scenarios[0].steps[0].differences[0];
-                assert!(read.message.contains("it is a value they hold"), "{form:?}: {}", read.message);
+                assert!(read.message.contains(" apart"), "{form:?}: {}", read.message);
                 assert!(!read.message.contains("during this run"), "{form:?}: {}", read.message);
+                assert!(!read.message.contains("lies within this run"), "{form:?}: {}", read.message);
             }
         }
     }))
@@ -2614,7 +2618,9 @@ async fn f02_a_time_whose_values_are_withheld_is_settled_like_any_other() {
 /// An application whose reset stamps its records: `POST /reset` writes each record's time
 /// from the clock (`fixed` restores one time from long ago instead), and reads give back what
 /// is held. Both environments share one reading of the clock for the reset; `tick_apart` puts
-/// the baseline's one tick before the candidate's.
+/// the candidate's one tick after the baseline's, as it is when the candidate is reset a
+/// moment after the baseline. (Not the baseline's one tick before: a whole second before the
+/// reset can be a time from before the run began, which is another case.)
 fn reset_that_stamps(form: Form, tick_apart: bool, fixed: bool) -> Arc<Api> {
     let long_ago = OffsetDateTime::now_utc() - time::Duration::days(30);
     let held: Arc<Mutex<HashMap<bool, Value>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -2624,8 +2630,10 @@ fn reset_that_stamps(form: Form, tick_apart: bool, fixed: bool) -> Arc<Api> {
             ("POST" | "GET", "/reset") => {
                 let at = if fixed {
                     form.write(long_ago)
+                } else if tick_apart && asked.side == Side::Candidate {
+                    form.write(asked.now + form.tick())
                 } else {
-                    form.stamp(asked, tick_apart)
+                    form.write(asked.now)
                 };
                 held.lock().unwrap().insert(side, at);
                 (200, json!({"ok": true}))
