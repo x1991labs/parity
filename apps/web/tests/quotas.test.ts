@@ -302,8 +302,15 @@ describe('email quotas and the circuit breaker', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]!.metadata).toMatchObject({ quota: 'emails_per_day', limit: 1, used: 1 });
 
-    // Later the same day: still held. The next day: one more goes out.
-    expect(await processOutbox({ now: nextDay(now) - 1000 })).toMatchObject({ sent: 0, deferred: 2 });
+    // Later the same day: still held. A held email is tried again after thirty minutes, or at the start of the
+    // next UTC day when that comes first. So one second before midnight the two are either tried and held again
+    // (the usual case) or, when this test runs in the last half hour of a UTC day, not yet due at all. Either way
+    // nothing is sent today. (This used to assert `deferred: 2` unconditionally, and failed after 23:30 UTC.)
+    const retryAt = Math.max(...state.filter((r) => r.status === 'queued').map((r) => r.next_attempt_at));
+    const dueToday = retryAt <= nextDay(now) - 1000;
+    expect(await processOutbox({ now: nextDay(now) - 1000 })).toMatchObject({ sent: 0, deferred: dueToday ? 2 : 0 });
+    expect(sent).toHaveLength(1);
+    // The next day: one more goes out.
     expect(await processOutbox({ now: nextDay(now) + 1000 })).toMatchObject({ sent: 1, deferred: 1 });
     expect(sent).toHaveLength(2);
     expect(new Set(sent.map((m) => m.to)).size).toBe(2);
@@ -349,8 +356,10 @@ describe('email quotas and the circuit breaker', () => {
     await ingest(ws.token.secret, makeReport());
     await flushBackground();
     expect(await counterValue(ws.org, 'emails', dayPeriod(Date.now()))).toBe(0);
-    expect(await processOutbox({ now: Date.now() + 120_000 })).toMatchObject({ sent: 1 });
-    expect(await counterValue(ws.org, 'emails', dayPeriod(Date.now()))).toBe(1);
+    // Counted on the day of the retry, which in the last two minutes of a UTC day is the next one.
+    const retry = Date.now() + 120_000;
+    expect(await processOutbox({ now: retry })).toMatchObject({ sent: 1 });
+    expect(await counterValue(ws.org, 'emails', dayPeriod(retry))).toBe(1);
   });
 });
 

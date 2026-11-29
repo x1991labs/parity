@@ -21,12 +21,28 @@
  * opens the box, hands the values to the run process on standard input and
  * wipes its copy; the run process holds them until it exits.
  *
- * BILLING. Nothing here computes money. A run reserves before it exists,
- * and is closed exactly once: settled from the executor's reported runner
- * time (never more than the time since hand-out, never more than the
- * reservation), or settled at zero with the reason when the failure is ours
- * (executor fault, lease expiry, an operator's cancellation, a dispatch the
- * executor rejected), or released when it never started.
+ * BILLING (owner, 29 November 2026). Nothing here computes money. A run
+ * reserves before it exists, and is closed exactly once: settled from the
+ * executor's reported runner time (never more than the time since hand-out,
+ * never more than the reservation), or settled at zero with the reason when
+ * the failure is ours (executor fault, lease expiry, an operator's
+ * cancellation, a dispatch the executor rejected), or released when it never
+ * started.
+ *
+ *   - The one meter is the runner-second. There is no per-request fee, no
+ *     per-run fee and no fee for verifying a destination: a verification probe
+ *     reserves nothing and writes nothing to the ledger.
+ *   - Runner time is the life of the run process, so it includes the engine's
+ *     CREDENTIAL PREFLIGHT, which is mandatory: a plan that switches it off is
+ *     refused here (and again by the executor, which parses the plan with the
+ *     engine's own parser and is therefore the authority).
+ *   - The reservation and the hard spending limit are sized from the run's
+ *     maximum duration, which the executor enforces from the start of the run
+ *     process: preflight and scenarios together can never outlast it.
+ *   - Queue time is recorded and never billed.
+ *   - A run the customer's configuration stopped (credentials an environment
+ *     rejects, an authorisation that expired mid-run) is billed for the
+ *     runner-seconds it actually used and says what to correct.
  */
 import { z } from 'zod';
 import type { ManagedRunDto, ManagedRunResponse, ManagedRunsResponse, RunCostResponse } from '../../lib/api-types.ts';
@@ -257,6 +273,37 @@ const createSchema = z.object({
 const byteLength = (text: string): number => new TextEncoder().encode(text).length;
 
 /**
+ * Whether a plan's configuration sets `preflight` to anything but `true`.
+ *
+ * The credential preflight is mandatory for managed comparisons: it is what
+ * ends a run whose credentials an environment rejects after a handful of
+ * reads, instead of after its whole time limit at the customer's expense.
+ *
+ * This is a reading of the TEXT, on purpose conservative: every `preflight:`
+ * key outside a comment line must be followed by `true`, in block or flow
+ * style, quoted or not, wherever it sits (an anchor that is merged into
+ * `execution` is still written out somewhere). It refuses early, with a
+ * reason, what a person would write. It is not the authority: a spelling this
+ * misses (a key written with an escape sequence, say) is caught by the
+ * executor, which parses the plan with the engine's own parser and refuses
+ * the job (`preflight_disabled`) before anything is sent.
+ */
+export function planDisablesPreflight(configText: string): boolean {
+  const uncommented = configText
+    .split(/\r\n|\r|\n/)
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  for (const match of uncommented.matchAll(/(?:^|[\s{,\[])(?:"preflight"|'preflight'|preflight)[ \t]*:(?:[ \t]*)([^\s,}\]#]*)/gim)) {
+    const value = (match[1] ?? '').replace(/^["']|["']$/g, '');
+    if (!/^true$/i.test(value)) return true;
+  }
+  return false;
+}
+
+export const PREFLIGHT_REQUIRED =
+  'The credential preflight is mandatory in managed execution: before the scenarios run, a few reads check that each environment accepts its credentials, so a run with rejected credentials stops at once instead of running to its time limit. Remove `preflight: false` from `execution` in the plan. Nothing was run and nothing was charged.';
+
+/**
  * Admits a managed run or says exactly why not. Members and admins.
  * 201 with the run in state `queued`; the executor collects it on its next poll.
  */
@@ -269,6 +316,7 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
   for (const [name] of files) if (!safeRelativePath(name)) throw badRequest('A plan file name must be a plain relative path (letters, digits, dot, dash, underscore; at most four levels; no leading dot).');
   const planBytes = byteLength(input.plan.config) + files.reduce((sum, [name, text]) => sum + name.length + byteLength(text), 0);
   if (planBytes > MAX_PLAN_BYTES) throw badRequest(`A plan can be at most ${MAX_PLAN_BYTES} bytes in total.`);
+  if (planDisablesPreflight(input.plan.config)) throw new HttpError(400, 'preflight_required', PREFLIGHT_REQUIRED, { setting: 'execution.preflight' });
   const credentialNames = Object.keys(input.credentials).sort();
   if (credentialNames.length > MAX_CREDENTIALS) throw badRequest(`A run can carry at most ${MAX_CREDENTIALS} credentials.`);
   for (const name of credentialNames) {

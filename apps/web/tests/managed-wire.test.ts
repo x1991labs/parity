@@ -12,6 +12,8 @@ import { describe, expect, test } from 'vitest';
 import {
   CONTEXT,
   EXECUTOR_PATH,
+  PROBE_CAPABILITY,
+  PROBE_FAILURES,
   b64,
   cancelPayload,
   credentialsPlaintext,
@@ -33,7 +35,9 @@ import {
   x25519PublicKey,
   type Envelope,
   type WireJob,
+  type WireProbe,
 } from '../src/server/managed/wire.ts';
+import { probeResultSchema } from '../src/server/managed/probe-dispatch.ts';
 
 const V = JSON.parse(readFileSync(new URL('./fixtures/executor/vectors.json', import.meta.url), 'utf8'));
 const dispatchSeed = keyBytes(V.keys.dispatch.seed, 'dispatch');
@@ -44,17 +48,15 @@ const sealingSecret = keyBytes(V.keys.sealing.secret, 'sealing');
 const sealingPublic = keyBytes(V.keys.sealing.public, 'sealing public');
 
 describe('constants are the crate\'s', () => {
-  test('signing contexts and protocol paths', () => {
-    // What the crate defines today is pinned against its own vectors, exactly.
-    const { probe, probe_result, ...crateContexts } = CONTEXT;
-    const { probeResults, ...cratePaths } = EXECUTOR_PATH;
-    expect(crateContexts).toEqual(V.contexts);
-    expect(cratePaths).toEqual(V.paths);
-    // What it does not define yet (the verification probe: infra/executor/ARCHITECTURE.md, "Deferred until
-    // acceptance round 1 concludes") is defined here first, and collides with nothing the crate signs.
-    expect({ probe, probe_result, probeResults }).toEqual({ probe: 'parity-executor/probe/v1\n', probe_result: 'parity-executor/probe-result/v1\n', probeResults: '/v1/executor/probe-results' });
+  test('signing contexts, protocol paths and the probe capability', () => {
+    // Every context and path, probes included, is pinned against the crate's own vectors, exactly.
+    expect(CONTEXT).toEqual(V.contexts);
+    expect(EXECUTOR_PATH).toEqual(V.paths);
+    expect(PROBE_CAPABILITY).toBe(V.probe_capability);
+    // No two kinds of message share a context: one can never be presented as another.
     expect(new Set(Object.values(CONTEXT)).size).toBe(6);
-    for (const context of Object.values(crateContexts)) expect([probe, probe_result]).not.toContain(context);
+    // The failure classes, in the crate's spelling and order.
+    expect([...PROBE_FAILURES]).toEqual(V.probe_failures);
   });
 
   test('the probe payload: keys in declared order, no field for a credential, a URL or a path', () => {
@@ -195,5 +197,68 @@ describe('sealed credentials', () => {
     tampered[40]! ^= 1;
     expect(openSealed(sealingSecret, tampered)).toBeNull();
     expect(openSealed(sealingSecret, a.subarray(0, 20))).toBeNull();
+  });
+});
+
+describe('a verification probe', () => {
+  const probe = V.probe.value as WireProbe;
+
+  test('serialises to the same bytes as the crate, and is signed to the same envelope', () => {
+    expect(fromUtf8(probePayload(probe))).toBe(V.probe.payload_utf8);
+    // Key order is this module's, not the input's.
+    const shuffled = Object.fromEntries(Object.entries(probe).reverse()) as unknown as WireProbe;
+    expect(fromUtf8(probePayload(shuffled))).toBe(V.probe.payload_utf8);
+    const envelope = signEnvelope('probe', probePayload(probe), dispatchSeed);
+    expect(envelope).toEqual(V.probe.envelope);
+    // What a rejection of this probe would name.
+    expect(sha256Hex(utf8(envelope.payload))).toBe(V.probe.payload_sha256);
+  });
+
+  test('the crate\'s probe verifies only as a probe, and only under the dispatch key', () => {
+    const envelope = V.probe.envelope as Envelope;
+    const opened = openEnvelope('probe', envelope, [dispatchPublic]);
+    expect(opened.ok && fromUtf8(opened.payload)).toBe(V.probe.payload_utf8);
+    for (const kind of ['job', 'cancel', 'result', 'request', 'probe_result'] as const) {
+      expect(openEnvelope(kind, envelope, [dispatchPublic]), kind).toEqual({ ok: false, code: 'bad_signature' });
+    }
+    expect(openEnvelope('probe', envelope, [executorPublic])).toEqual({ ok: false, code: 'unknown_key' });
+    // And a job is not a probe.
+    expect(openEnvelope('probe', V.job.envelope as Envelope, [dispatchPublic])).toEqual({ ok: false, code: 'bad_signature' });
+  });
+
+  test('the crate\'s probe results verify under the probe-result context only, and are exactly what this side accepts', () => {
+    for (const vector of [V.probe_result, V.probe_result_refused]) {
+      const envelope = vector.envelope as Envelope;
+      const opened = openEnvelope('probe_result', envelope, [executorPublic]);
+      expect(opened.ok && fromUtf8(opened.payload)).toBe(vector.payload_utf8);
+      // Not a run's result, not a request, not anything the control plane signs.
+      for (const kind of ['job', 'cancel', 'result', 'request', 'probe'] as const) {
+        expect(openEnvelope(kind, envelope, [executorPublic]), kind).toEqual({ ok: false, code: 'bad_signature' });
+      }
+      expect(openEnvelope('probe_result', envelope, [dispatchPublic])).toEqual({ ok: false, code: 'unknown_key' });
+      // The strict schema the route applies: the crate's own serialisation passes it, with nothing dropped.
+      const message = JSON.parse(vector.payload_utf8);
+      const parsed = probeResultSchema.safeParse(message);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data).toEqual(message);
+      expect(Object.keys(message)).toEqual(['kind', 'version', 'probe_id', 'tenant_id', 'executor_id', 'nonce', 'origin', 'challenge_id', 'answered', 'matched', 'address', 'failure']);
+      // It repeats the probe's identifiers.
+      expect(message).toMatchObject({ probe_id: probe.probe_id, tenant_id: probe.tenant_id, nonce: probe.nonce, origin: probe.origin, challenge_id: probe.challenge_id });
+    }
+    expect(JSON.parse(V.probe_result.payload_utf8)).toMatchObject({ answered: true, matched: true, address: '2606:2800:220:1::1', failure: 'none' });
+    expect(JSON.parse(V.probe_result_refused.payload_utf8)).toMatchObject({ answered: false, matched: false, address: null, failure: 'address_not_public' });
+  });
+
+  test('the crate\'s probe-result request verifies against the executor\'s key, over the protocol path', () => {
+    const request = V.requests.probe_result;
+    const input = { method: 'POST', path: EXECUTOR_PATH.probeResults, body: utf8(request.body), keyId: request.headers['x-parity-key-id'], signature: request.headers['x-parity-signature'] };
+    expect(request.path).toBe(EXECUTOR_PATH.probeResults);
+    expect(verifyRequest(input, [executorPublic])).toBe(true);
+    expect(verifyRequest({ ...input, path: EXECUTOR_PATH.results }, [executorPublic])).toBe(false);
+    expect(verifyRequest({ ...input, body: utf8(`${request.body} `) }, [executorPublic])).toBe(false);
+  });
+
+  test('the crate\'s poll names the probe capability', () => {
+    expect(JSON.parse(V.requests.poll.body).capabilities).toEqual([PROBE_CAPABILITY]);
   });
 });

@@ -9,9 +9,9 @@
  *   POST …/v1/executor/probe-results → 200 (the result of a verification probe; probe-dispatch.ts)
  *
  * A poll response also carries `probes` (signed verification probes), but only
- * for an executor whose poll names the `probe` capability. The crate does not
- * yet; see infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1
- * concludes".
+ * for an executor whose poll names the `probe` capability, as the crate's
+ * does (infra/executor/ARCHITECTURE.md §9). An executor that does not name
+ * it is answered without a `probes` key and is handed none.
  *
  * AUTHENTICATION. Every request carries the executor's name and an Ed25519
  * signature over the method, the PROTOCOL path (`/v1/executor/poll`, whatever
@@ -316,7 +316,7 @@ const resultSchema = z.object({
   nonce: z.string().min(16).max(128),
   status: z.enum(['completed', 'cancelled', 'limit_exceeded', 'refused', 'failed']),
   detail: z.string().optional(),
-  limit: z.enum(['duration', 'requests', 'total_response_bytes', 'scenarios']).optional(),
+  limit: z.enum(['duration', 'requests', 'total_response_bytes', 'scenarios', 'verification_expired']).optional(),
   refusal: z.string().max(100).optional(),
   fault: z.enum(['none', 'job', 'executor']),
   billable: z.boolean(),
@@ -336,6 +336,25 @@ const rejectionSchema = z.object({
 
 /** Refusals that mean WE dispatched something unusable (our keys, our limits), not the customer's plan. */
 const PLATFORM_REFUSALS = new Set(['credentials', 'limits']);
+
+/**
+ * The engine's own diagnostic when its credential preflight stopped the run:
+ * an environment rejected the credentials it was given, so no scenario was
+ * run. Read from the report, which the engine redacted. Null when the
+ * preflight found nothing to stop for (or there is no report).
+ *
+ * The preflight is mandatory in managed execution, so the engine's closing
+ * hint (how to switch it off) is replaced by what applies here.
+ */
+export function preflightRejection(report: unknown): { rejected: string[]; message: string } | null {
+  const preflight = (report as { preflight?: unknown } | null | undefined)?.preflight;
+  if (!preflight || typeof preflight !== 'object') return null;
+  const { rejected, message } = preflight as { rejected?: unknown; message?: unknown };
+  if (typeof message !== 'string' || message.length === 0) return null;
+  const sides = Array.isArray(rejected) ? rejected.filter((side): side is string => side === 'baseline' || side === 'candidate') : [];
+  const text = message.replace(/\s*To run anyway: `execution\.preflight: false`\.\s*$/, '').slice(0, 600);
+  return { rejected: sides, message: `${text} In managed execution the credential preflight is mandatory; correct the credentials and start a new run.` };
+}
 
 interface Settlement {
   status: ManagedRunRow['status'];
@@ -366,9 +385,20 @@ export function classifyResult(m: ResultMessage, run: Pick<ManagedRunRow, 'hande
     const ours = PLATFORM_REFUSALS.has(m.refusal ?? '');
     return { status: 'refused', failureClass: ours ? 'platform' : 'customer', failureReason: detail || `the job was refused (${m.refusal ?? 'unspecified'})`, meteredMs: 0, bill: ours ? 'platform_failure' : 'never_started' };
   }
+  // A run that executed and stopped for a reason that is the customer's to fix. It is billed for the
+  // runner time it used, like any run, and the record says what to correct:
+  //   - the credential preflight: an environment rejected the credentials, so no scenario was run;
+  //   - an authorisation that ended mid-run: the executor stopped sending the moment it did.
+  const rejection = m.status === 'completed' ? preflightRejection(m.report) : null;
+  const expired = m.status === 'limit_exceeded' && m.limit === 'verification_expired';
+  const customer = rejection
+    ? { failureClass: 'customer' as const, failureReason: `Credentials rejected: ${rejection.message}` }
+    : expired
+      ? { failureClass: 'customer' as const, failureReason: detail || 'the verification of a destination expired during the run; verify the host again and start a new run' }
+      : { failureClass: 'none' as const, failureReason: '' };
   // Only a result the executor itself calls billable, with no fault, is billed.
-  if (!m.billable || metered === 0) return { status: m.status, failureClass: 'none', failureReason: '', meteredMs: 0, bill: 'never_started' };
-  return { status: m.status, failureClass: 'none', failureReason: '', meteredMs: metered, bill: 'usage' };
+  if (!m.billable || metered === 0) return { status: m.status, ...customer, meteredMs: 0, bill: 'never_started' };
+  return { status: m.status, ...customer, meteredMs: metered, bill: 'usage' };
 }
 
 type ReportOutcome = { status: 'stored'; runId: string } | { status: 'none' } | { status: 'rejected'; detail: string };

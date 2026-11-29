@@ -3,11 +3,13 @@
  * the environment), the local DNS zone, and a stand-in for the executor that
  * signs its requests exactly as the crate does.
  *
- * The stand-in also carries out VERIFICATION PROBES, which the crate does not
- * yet (infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1
- * concludes"). `runProbe` below is the reference for what the crate is to do:
- * it "requests" only from `standInWeb`, an in-memory table, so nothing leaves
- * the test process. Nothing in src/ can make that request at all.
+ * The stand-in also carries out VERIFICATION PROBES, as the crate does
+ * (`crates/parity-executor/src/probe.rs`; infra/executor/ARCHITECTURE.md §9).
+ * `runProbe` below is the same decision table over an in-memory "internet"
+ * (`standInWeb`), so nothing leaves the test process: it is for unit tests of
+ * the control plane's half. The real binary carrying out real probes against
+ * TLS stubs is tests/managed-e2e.test.ts. Nothing in src/ can make that
+ * request at all.
  */
 import { localDnsZone } from '../src/server/adapters/dns/index.ts';
 import { safeEqual, sha256Hex } from '../src/server/crypto.ts';
@@ -170,7 +172,7 @@ export interface PollOptions extends ExecutorCallOptions {
   nonce?: string;
   waitS?: number;
   active?: string[];
-  /** What the executor says it can do. Omitted: the body today's crate sends. */
+  /** What the executor says it can do. Omitted: an executor that names no capability (one that predates probes). */
   capabilities?: string[];
 }
 
@@ -183,7 +185,8 @@ export function pollBody(options: PollOptions = {}): string {
     active: options.active ?? [],
     wait_s: options.waitS ?? 0,
     version: '0.1.0',
-    // Today's crate sends no `capabilities` at all; the stand-in does only when a test asks it to.
+    // The crate names `probe` in every poll; the stand-in does only when a test asks it to, so that the
+    // control plane's handling of an executor that names nothing stays tested.
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
   });
 }
@@ -276,8 +279,8 @@ export function openProbe(keys: TestKeys, envelope: Envelope): WireProbe {
 const ASCII_WHITESPACE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
 
 /**
- * Carries out a probe against the stand-in's internet. THE REFERENCE for the
- * crate's probe: build the URL from the origin and the challenge id; resolve
+ * Carries out a probe against the stand-in's internet, by the crate's rules
+ * (`probe.rs::carry_out`): build the URL from the origin and the challenge id; resolve
  * once and refuse the whole answer if any address is not public; connect to a
  * validated address; one GET, no redirect followed, no credentials; read at
  * most `max_body_bytes`; compare the SHA-256 of the trimmed body with the

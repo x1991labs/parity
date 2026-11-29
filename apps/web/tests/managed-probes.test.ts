@@ -14,6 +14,7 @@
  * probes against an in-memory table. The crate does not implement the probe
  * job yet; nothing here says it does.
  */
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { localDnsZone } from '../src/server/adapters/dns/index.ts';
 import { runCron } from '../src/server/cron.ts';
@@ -24,6 +25,7 @@ import { outcomeOfProbeResult, sweepProbes } from '../src/server/managed/probe-d
 import { applyOutcome, expectationOf, recheckDueDestinations, requireVerifiedDestination } from '../src/server/managed/verification.ts';
 import { EXECUTOR_PATH, PROBE_FAILURES, fromUtf8, openEnvelope, signEnvelope, unb64, utf8, type Envelope, type ProbeFailure, type WireProbe } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
+import { heldOpen, periodOf, spentInPeriod, verifyOpenReservations } from '../src/server/usage-ledger.ts';
 import { actor, auditActions, call, createProject, resetDb, setPlan, shutdown, type Actor } from './helpers.ts';
 import {
   EXECUTOR_ID,
@@ -426,7 +428,7 @@ describe('the verification probe', () => {
     const d = await challenge(admin, CUSTOM, 'http');
     await connectProbeExecutor(KEYS);
     expect((await check(admin, d.id)).status).toBe(202);
-    // A poll as today's crate sends it (no capabilities): nothing, and no `probes` key at all.
+    // A poll that names no capability (an executor that predates probes): nothing, and no `probes` key at all.
     const plain = await poll(KEYS);
     expect(plain.status).toBe(204);
     expect((await probeRows())[0].status).toBe('queued');
@@ -444,7 +446,7 @@ describe('the verification probe', () => {
     expect((await pollProbes(KEYS, { seed: other.executorSeed })).status).toBe(401);
   });
 
-  test('with only today\'s executor connected, the HTTP method verifies nothing: 503, nothing stored, nothing counted', async () => {
+  test('with only an executor that names no probe capability connected, the HTTP method verifies nothing: 503, nothing stored, nothing counted', async () => {
     const admin = await proAdmin();
     const d = await challenge(admin, PREVIEW, 'http');
     serveToken(d);
@@ -739,7 +741,7 @@ describe('the verification probe', () => {
     const d = await verifiedByHttp(KEYS, admin, CUSTOM);
     const old = Date.now() - 8 * DAY;
     await exec('UPDATE parity.managed_destinations SET last_checked_at = $1, verified_until = $2', [old, old + 30 * DAY]);
-    // Only today's executor: nothing is queued, nothing changes, and the row is not marked as checked.
+    // Only an executor that names no capability: nothing is queued, nothing changes, and the row is not marked as checked.
     await exec(`UPDATE parity.managed_executors SET capabilities = '[]'::jsonb`);
     expect(await recheckDueDestinations()).toEqual({ checked: 0, extended: 0, revoked: 0, unavailable: 0, probes_queued: 0 });
     expect(await rowOf(d.id)).toMatchObject({ status: 'verified', last_checked_at: old });
@@ -754,5 +756,92 @@ describe('the verification probe', () => {
     expect((await rowOf(d.id)).verified_until).toBeGreaterThan(Date.now() + 29 * DAY);
     const audit = await query<{ actor_user_id: string | null; metadata: any }>(`SELECT actor_user_id, metadata FROM parity.audit_log WHERE action = 'managed.destination.rechecked'`);
     expect(audit).toEqual([{ actor_user_id: null, metadata: expect.objectContaining({ by: 'periodic re-check' }) }]);
+  });
+});
+
+// ---- a probe is never billed (owner, 29 November 2026) ---------------------------------------------------------
+
+describe('destination ownership verification is never charged for', () => {
+  const ledgerRows = (): Promise<any[]> => query('SELECT * FROM x1991.usage_ledger');
+  const openReservations = (): Promise<any[]> => query('SELECT * FROM x1991.usage_open_reservations');
+
+  test('a probe leaves the ledger untouched, whatever its outcome: no reservation, no hold, no entry, no spend', async () => {
+    const admin = await proAdmin();
+    await connectProbeExecutor(KEYS);
+
+    // Verified.
+    const matched = await challenge(admin, PREVIEW, 'http');
+    serveToken(matched);
+    expect((await httpCheck(KEYS, admin, matched.id)).destination.status).toBe('verified');
+    // A definite failure: the wrong token is served.
+    const wrong = await challenge(admin, SIBLING, 'http');
+    standInWeb().addresses.set(wrong.host, [PUBLIC_ADDRESS]);
+    standInWeb().responses.set(wrong.challenge.http.url, { status: 200, body: 'not the token' });
+    expect((await httpCheck(KEYS, admin, wrong.id)).destination.status).toBe('pending');
+    // Proves nothing: the host cannot be reached.
+    const down = await challenge(admin, CUSTOM, 'http');
+    standInWeb().addresses.set(down.host, [PUBLIC_ADDRESS]);
+    standInWeb().responses.set(down.challenge.http.url, 'unreachable');
+    expect((await httpCheck(KEYS, admin, down.id)).destination.status).toBe('pending');
+    // Our failure: the executor answers `executor`.
+    const ours = await challenge(admin, 'https://staging.acme-shop.com', 'http');
+    const { probe } = await dispatchedProbe(admin, ours);
+    expect((await postProbeResultMessage(KEYS, probeResultMessage(probe, { answered: false, matched: false, address: null, failure: 'executor' }))).body).toMatchObject({ accepted: true });
+    // Rejected by the executor, and one nobody ever answers (closed by the sweep).
+    const rejected = await challenge(admin, 'https://rejected.acme-shop.com', 'http');
+    const handed = await dispatchedProbe(admin, rejected);
+    await postResultMessage(KEYS, { kind: 'rejection', version: 1, executor_id: EXECUTOR_ID, code: 'expired', message: 'the probe has expired', payload_sha256: sha256Hex(handed.envelope.payload) });
+    const lost = await challenge(admin, 'https://lost.acme-shop.com', 'http');
+    await dispatchedProbe(admin, lost);
+    expect(await sweepProbes(Date.now() + 10 * 60 * 1000)).toBe(1);
+    // The DNS method costs nothing either.
+    await verified(admin, 'https://dns.acme-shop.com');
+
+    const probes = await probeRows();
+    expect(probes.map((p) => p.outcome).sort()).toEqual(['mismatch', 'unavailable', 'unavailable', 'unavailable', 'unavailable', 'verified']);
+    // Six probes, seven checks: and nothing in the ledger, for this workspace or any other.
+    expect(await ledgerRows()).toEqual([]);
+    expect(await openReservations()).toEqual([]);
+    expect(await heldOpen(admin.orgId, 'parity')).toBe(0);
+    expect(await spentInPeriod(admin.orgId, 'parity', periodOf(Date.now()))).toBe(0);
+    const usage = await call('GET', `/api/orgs/${admin.orgId}/managed-usage`, { cookie: admin.cookie });
+    expect(usage.status).toBe(200);
+    expect(JSON.stringify(usage.body)).not.toMatch(/prb_/);
+    expect(await verifyOpenReservations()).toEqual([]);
+  });
+
+  test('verification does not depend on a budget: with a spending limit of zero a destination is still verified, and a run is still refused', async () => {
+    const admin = await proAdmin();
+    const project = await createProject(admin);
+    expect((await call('PUT', `/api/orgs/${admin.orgId}/managed-usage/limit`, { cookie: admin.cookie, body: { limit_micro_usd: 0 } })).status).toBe(200);
+    const d = await verifiedByHttp(KEYS, admin, PREVIEW);
+    expect(d.status).toBe('verified');
+    const run = await admit(admin, project, PREVIEW);
+    expect(run.status).toBe(402);
+    expect(run.body.error.code).toBe('spending_limit_zero');
+    // The limit change is the only thing the ledger knows about this workspace.
+    expect((await ledgerRows()).map((row) => row.kind)).toEqual(['limit_change']);
+  });
+
+  test('the probe code cannot reach the ledger: neither module imports it', () => {
+    for (const file of ['probes.ts', 'probe-dispatch.ts']) {
+      const text = readFileSync(new URL(`../src/server/managed/${file}`, import.meta.url), 'utf8');
+      const imports = [...text.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!);
+      expect(imports.some((name) => /usage-ledger|quotas|billing/.test(name)), file).toBe(false);
+      expect(text, file).not.toMatch(/reserveUsage|settleUsage|releaseUsage/);
+    }
+  });
+
+  test('a shared-platform authorisation is eight hours when nothing is configured', async () => {
+    expect(process.env.PARITY_MANAGED_SHARED_VERIFICATION_HOURS).toBeUndefined();
+    const admin = await proAdmin();
+    expect((await call('GET', destinationsPath(admin), { cookie: admin.cookie })).body.shared_platform_verification_hours).toBe(8);
+    const d = await verifiedByHttp(KEYS, admin, PREVIEW);
+    const row = await rowOf(d.id);
+    expect(row.verified_until - row.last_verified_at).toBe(8 * HOUR);
+    // One second before the eight hours are up it authorises a run; at eight hours it does not.
+    const o = origin('a-git-branch-team.vercel.app');
+    await expect(requireVerifiedDestination(admin.orgId, o, row.last_verified_at + 8 * HOUR - 1000)).resolves.toBeTruthy();
+    await expect(requireVerifiedDestination(admin.orgId, o, row.last_verified_at + 8 * HOUR)).rejects.toMatchObject({ code: 'destination_expired' });
   });
 });

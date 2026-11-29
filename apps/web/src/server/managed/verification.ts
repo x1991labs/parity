@@ -31,7 +31,7 @@
  *       after its last successful check; the periodic job re-checks it and a
  *       successful re-check extends it.
  *   a SHARED-PLATFORM name (`*.vercel.app`, `*.herokuapp.com`, a tunnel, …)
- *       `sharedVerificationHours` (8, proposed) after its last successful
+ *       `sharedVerificationHours` (8: owner, 29 November 2026) after its last successful
  *       check, and NEVER extended automatically: the periodic job does not
  *       touch it; a person asks for the check again, and the token renews the
  *       authorisation only until the token's own expiry, after which a new

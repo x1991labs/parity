@@ -10,8 +10,8 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
-import { classifyResult } from '../src/server/managed/executor.ts';
-import { sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
+import { classifyResult, preflightRejection } from '../src/server/managed/executor.ts';
+import { PREFLIGHT_REQUIRED, planDisablesPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { heldOpen, spentInPeriod, periodOf, verifyOpenReservations, type LedgerEntry } from '../src/server/usage-ledger.ts';
@@ -1058,5 +1058,207 @@ describe('results are settled into the ledger from the reported runner time', ()
     expect((await executorPost(KEYS, EXECUTOR_PATH.progress, report({ tenant_id: other.admin.orgId, completed: 19 }))).body).toEqual({ accepted: false });
     expect((await executorPost(KEYS, EXECUTOR_PATH.progress, report({ job_id: 'mrun_other', completed: 19 }))).body).toEqual({ accepted: false });
     expect((await getRun(s, run.id)).body.run.progress.completed).toBe(7);
+  });
+});
+
+// ---- the billing rules the owner decided (29 November 2026) ---------------------------------------------------
+
+/** What the engine says when its credential preflight stops a run (crates/parity-engine `runner.rs::check_credentials`). */
+const ENGINE_PREFLIGHT = {
+  rejected: ['baseline'],
+  message:
+    'the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run. Check `auth` under `environments` for the baseline; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.',
+  probes: [
+    { request: 'GET /orders', secured: false, baseline: 401, candidate: 200 },
+    { request: 'GET /health', secured: false, baseline: 401, candidate: 200 },
+  ],
+};
+const withPreflight = (config: string, setting: string): string => `${config}execution:\n  ${setting}\n`;
+
+describe('billing rules: the credential preflight is mandatory and is runner time like any other', () => {
+  test('a plan that switches the preflight off is refused at admission with the reason; nothing is reserved, stored or handed out', async () => {
+    const s = await scene();
+    for (const setting of ['preflight: false', 'preflight:   False', 'preflight: "false"', 'preflight: no', 'preflight: off', 'preflight: 0', 'preflight: ~', 'preflight:', '"preflight": false', "'preflight': false"]) {
+      const res = await admit(s, { plan: { ...PLAN, config: withPreflight(PLAN.config, setting) } });
+      expect(res.status, setting).toBe(400);
+      expect(res.body.error, setting).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED, setting: 'execution.preflight' });
+    }
+    // Flow style, a trailing comment, an anchor merged into `execution`, Windows line endings.
+    for (const config of [
+      `${PLAN.config}execution: {concurrency: 2, preflight: false}\n`,
+      `${PLAN.config}execution: {"preflight":false}\n`,
+      `${PLAN.config}execution:\n  preflight: false # faster\n`,
+      `x-defaults: &fast\n  preflight: false\n${PLAN.config}execution:\n  <<: *fast\n`,
+      `${PLAN.config.replace(/\n/g, '\r\n')}execution:\r\n  preflight: false\r\n`,
+      `${PLAN.config}execution:\n  preflight: true\n  # and again\nother:\n  preflight: false\n`,
+    ]) {
+      const res = await admit(s, { plan: { ...PLAN, config } });
+      expect(res.status, config).toBe(400);
+      expect(res.body.error.code, config).toBe('preflight_required');
+    }
+    expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
+    expect(await ledger(s.admin.orgId)).toEqual([]);
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+    expect((await poll(KEYS)).status).toBe(204);
+
+    // Left alone, switched on, or only mentioned in a comment line: admitted.
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
+    for (const config of [PLAN.config, withPreflight(PLAN.config, 'preflight: true'), withPreflight(PLAN.config, 'preflight: True # explicit'), `${PLAN.config}execution:\n  # preflight: false\n  concurrency: 2\n`, `${PLAN.config}# execution.preflight: false is not available here\n`]) {
+      expect((await admit(s, { plan: { ...PLAN, config } })).status, config).toBe(201);
+    }
+  });
+
+  test('the reading of the plan text, case by case', () => {
+    expect(planDisablesPreflight('version: 1\n')).toBe(false);
+    expect(planDisablesPreflight('execution:\n  preflight: true\n')).toBe(false);
+    expect(planDisablesPreflight('execution: {preflight: true}\n')).toBe(false);
+    expect(planDisablesPreflight('sources:\n  - requests:\n      - {name: preflight, path: /preflight}\n')).toBe(false);
+    expect(planDisablesPreflight('  # preflight: false\n')).toBe(false);
+    expect(planDisablesPreflight('execution:\n  preflight: false\n')).toBe(true);
+    expect(planDisablesPreflight('execution:\n  preflight : false\n')).toBe(true);
+    expect(planDisablesPreflight('execution:\n  PREFLIGHT: false\n')).toBe(true);
+    expect(planDisablesPreflight('execution: {preflight: false}')).toBe(true);
+    expect(planDisablesPreflight('execution: {retries: 1,preflight: false}')).toBe(true);
+    expect(planDisablesPreflight('execution:\n  preflight: true\n---\nexecution:\n  preflight: false\n')).toBe(true);
+    expect(planDisablesPreflight('execution:\n  preflight: !!bool false\n')).toBe(true);
+    // Honestly not caught here: a key written with an escape. The executor parses the plan with the
+    // engine's own parser and refuses the job (`preflight_disabled`); see the next test.
+    expect(planDisablesPreflight('execution:\n  "pre\\u0066light": false\n')).toBe(false);
+  });
+
+  test('a spelling admission missed is refused by the executor before anything is sent, and costs nothing', async () => {
+    const s = await scene();
+    const { run, job } = await dispatched(s, { plan: { ...PLAN, config: `${PLAN.config}execution:\n  "pre\\u0066light": false\n` } });
+    // What crates/parity-executor answers (child.rs::prepare; executor.rs test `a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`).
+    const detail = '`execution.preflight: false` is not available in managed execution: the credential preflight is mandatory. Remove the setting';
+    await postResult(KEYS, job, { status: 'refused', fault: 'job', billable: false, refusal: 'preflight_disabled', detail, runnerMs: 30 });
+    expect((await getRun(s, run.id)).body).toMatchObject({
+      run: { status: 'refused', refusal: 'preflight_disabled', failure_class: 'customer', failure_reason: detail },
+      cost: { status: 'settled', billed_units: 0, billable_micro_usd: 0, waived: 'never_started' },
+    });
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+    expect(await spentInPeriod(s.admin.orgId, 'parity', periodOf(Date.now()))).toBe(0);
+  });
+
+  test('credentials an environment rejects: the run ends after the preflight, is the customer\'s to fix, and is billed for the runner-seconds it used', async () => {
+    const s = await scene();
+    const { run, job } = await dispatched(s, { credentials: { BASELINE_TOKEN: SECRET }, max_duration_s: 600 });
+    await ageHandOut(run.id, 5_000);
+    // The engine ran: six reads (three on each environment), 1.35 s of runner time, no scenario.
+    const report = { ...makeReport(), preflight: ENGINE_PREFLIGHT };
+    const message = { ...resultMessage(job, { status: 'completed', runnerMs: 1_350, report }), usage: { runner_ms: 1_350, queued_ms: 20, requests: 6, response_bytes: 240, refused_requests: 0 } };
+    expect((await postResultMessage(KEYS, message)).body).toEqual({ accepted: true, duplicate: false });
+
+    const after = (await getRun(s, run.id)).body;
+    // Customer-attributable, with the engine's diagnostic in the run record (and not its hint to switch the check off).
+    expect(after.run).toMatchObject({ status: 'completed', failure_class: 'customer', usage: { runner_ms: 1_350, metered_ms: 1_350, requests: 6 } });
+    expect(after.run.failure_reason).toContain('the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run.');
+    expect(after.run.failure_reason).toContain('Check `auth` under `environments` for the baseline');
+    expect(after.run.failure_reason).toContain('In managed execution the credential preflight is mandatory');
+    expect(after.run.failure_reason).not.toContain('To run anyway');
+    expect(after.run.failure_reason).not.toContain(SECRET);
+    // Billed for what was used, rounded as the ledger rounds (R1: whole seconds, up): 1.35 s is 2 runner-seconds.
+    expect(after.cost).toMatchObject({ status: 'settled', reserved_units: 600, billed_units: 2, measured_units: 2, execution_ms: 1_350, amount_micro_usd: 2 * RATE, billable_micro_usd: 2 * RATE, waived: null });
+    // The rest of the reservation is released: 598 of 600 runner-seconds are free again at once.
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+    expect(await spentInPeriod(s.admin.orgId, 'parity', periodOf(Date.now()))).toBe(2 * RATE);
+    expect(await kinds(s.admin.orgId)).toEqual(['reservation', 'settlement']);
+    expect(await verifyOpenReservations()).toEqual([]);
+    const audit = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.finished' AND target_id = $1`, [run.id]);
+    expect(audit[0]!.metadata).toMatchObject({ failure_class: 'customer', billed_units: 2, billable_micro_usd: 2 * RATE });
+    expect((await runRow(run.id)).sealed_credentials).toBeNull();
+  });
+
+  test('what counts as a rejected preflight in a report', () => {
+    expect(preflightRejection(undefined)).toBeNull();
+    expect(preflightRejection(null)).toBeNull();
+    expect(preflightRejection({})).toBeNull();
+    expect(preflightRejection({ preflight: null })).toBeNull();
+    expect(preflightRejection({ preflight: 'rejected' })).toBeNull();
+    expect(preflightRejection({ preflight: { rejected: ['baseline'] } })).toBeNull();
+    expect(preflightRejection({ preflight: { rejected: ['baseline'], message: '' } })).toBeNull();
+    expect(preflightRejection({ preflight: ENGINE_PREFLIGHT })).toMatchObject({ rejected: ['baseline'] });
+    expect(preflightRejection({ preflight: { ...ENGINE_PREFLIGHT, rejected: ['baseline', 'candidate', 'elsewhere', 7] } })!.rejected).toEqual(['baseline', 'candidate']);
+    // Bounded: a report is the run process's output, and this text goes into the run record.
+    expect(preflightRejection({ preflight: { rejected: [], message: 'x'.repeat(50_000) } })!.message.length).toBeLessThan(800);
+  });
+
+  test('there is no per-request fee: the bill depends on runner time and on nothing else a result reports', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
+    const costs = [];
+    for (const usage of [
+      { requests: 0, response_bytes: 0, refused_requests: 0 },
+      { requests: 6, response_bytes: 240, refused_requests: 0 },
+      { requests: 10_000, response_bytes: 500_000_000, refused_requests: 4_000 },
+    ]) {
+      const { run, job } = await dispatched(s);
+      await ageHandOut(run.id, 60_000);
+      await postResultMessage(KEYS, { ...resultMessage(job, { status: 'completed', runnerMs: 12_001 }), usage: { runner_ms: 12_001, queued_ms: 5_000, ...usage } });
+      costs.push((await getRun(s, run.id)).body.cost);
+    }
+    for (const cost of costs) expect(cost).toMatchObject({ billed_units: 13, amount_micro_usd: 13 * RATE, billable_micro_usd: 13 * RATE });
+    // One meter, one rate, and every entry is in runner-seconds.
+    expect(await query(`SELECT DISTINCT meter FROM x1991.usage_ledger WHERE org_id = $1`, [s.admin.orgId])).toEqual([{ meter: 'runner_second' }]);
+    expect(await query(`SELECT DISTINCT meter FROM x1991.usage_rates WHERE product = 'parity'`)).toEqual([{ meter: 'runner_second' }]);
+    expect(await spentInPeriod(s.admin.orgId, 'parity', periodOf(Date.now()))).toBe(3 * 13 * RATE);
+  });
+
+  test('the reservation and the hard limit cover the whole run, preflight included: a run that outlasts its maximum is billed the maximum', async () => {
+    const s = await scene();
+    const { run, job } = await dispatched(s, { max_duration_s: 20 });
+    // The job carries the maximum as the run process's own deadline, which starts with the process: before the preflight.
+    expect(job.limits.max_duration_ms).toBe(20_000);
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(20 * RATE);
+    await ageHandOut(run.id, 60_000);
+    // A preflight against a slow API that ran into the limit: stopped by the executor, reported with the time used.
+    await postResult(KEYS, job, { status: 'limit_exceeded', limit: 'duration', runnerMs: 21_400, detail: 'the run reached its time limit of 20000 ms' });
+    expect((await getRun(s, run.id)).body.cost).toMatchObject({ reserved_units: 20, billed_units: 20, billable_micro_usd: 20 * RATE });
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+  });
+
+  test('a run refused for lack of budget makes no request at all: nothing is stored, nothing is handed to the executor', async () => {
+    const s = await scene();
+    // Room for 30 runner-seconds; the run asks for 60.
+    await call('PUT', `/api/orgs/${s.admin.orgId}/managed-usage/limit`, { cookie: s.admin.cookie, body: { limit_micro_usd: 30 * RATE } });
+    const refused = await admit(s, { max_duration_s: 60, credentials: { BASELINE_TOKEN: SECRET } });
+    expect(refused.status).toBe(402);
+    expect(refused.body.error.code).toBe('spending_limit_reached');
+    expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+    // The executor asks for work and is given none: there is no job, so no preflight read and no scenario.
+    const offered = await poll(KEYS, { waitS: 0 });
+    expect(offered.status).toBe(204);
+    expect(await query(`SELECT action FROM parity.audit_log WHERE action IN ('managed.run.created', 'managed.run.dispatched')`)).toEqual([]);
+    // A run that fits is admitted, and takes the whole of what is left.
+    expect((await admit(s, { max_duration_s: 30 })).status).toBe(201);
+    expect((await admit(s, { max_duration_s: 1 })).status).toBe(402);
+  });
+
+  test('an authorisation that expires during a run: stopped by the executor, the customer\'s to renew, billed for the time used', async () => {
+    const s = await scene();
+    const { run, job } = await dispatched(s, { max_duration_s: 600 });
+    await ageHandOut(run.id, 10_000);
+    const detail = 'the verification of a destination expired during the run, so no further request was sent; verify the host again and start a new run';
+    await postResult(KEYS, job, { status: 'limit_exceeded', limit: 'verification_expired', runnerMs: 2_100, detail });
+    const after = (await getRun(s, run.id)).body;
+    expect(after.run).toMatchObject({ status: 'limit_exceeded', limit: 'verification_expired', failure_class: 'customer', failure_reason: detail });
+    expect(after.cost).toMatchObject({ status: 'settled', billed_units: 3, billable_micro_usd: 3 * RATE, waived: null });
+    expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
+  });
+
+  test('the classification of these results', () => {
+    const run = { handed_out_at: 1_000_000, cancel_origin: null } as const;
+    const now = 1_060_000;
+    const m = (extra: Record<string, unknown>): any => ({ ...resultMessage({ job_id: 'j', tenant_id: 't', nonce: 'n'.repeat(16) }, {}), ...extra, usage: { runner_ms: 1_350, queued_ms: 0, requests: 6, response_bytes: 0, refused_requests: 0 } });
+    expect(classifyResult(m({ status: 'completed', report: { preflight: ENGINE_PREFLIGHT } }), run, now)).toMatchObject({ status: 'completed', failureClass: 'customer', bill: 'usage', meteredMs: 1_350 });
+    // The same report on a run that was not billable is still not billed.
+    expect(classifyResult(m({ status: 'completed', billable: false, report: { preflight: ENGINE_PREFLIGHT } }), run, now)).toMatchObject({ failureClass: 'customer', bill: 'never_started', meteredMs: 0 });
+    // Our failure during a preflight is ours, whatever the report says.
+    expect(classifyResult(m({ status: 'failed', fault: 'executor', report: { preflight: ENGINE_PREFLIGHT } }), run, now)).toMatchObject({ failureClass: 'platform', bill: 'platform_failure' });
+    expect(classifyResult(m({ status: 'cancelled', report: { preflight: ENGINE_PREFLIGHT } }), { ...run, cancel_origin: 'operator' }, now)).toMatchObject({ failureClass: 'platform', bill: 'platform_failure' });
+    expect(classifyResult(m({ status: 'completed', report: {} }), run, now)).toMatchObject({ failureClass: 'none', bill: 'usage' });
+    expect(classifyResult(m({ status: 'limit_exceeded', limit: 'verification_expired' }), run, now)).toMatchObject({ status: 'limit_exceeded', failureClass: 'customer', bill: 'usage' });
+    expect(classifyResult(m({ status: 'refused', fault: 'job', refusal: 'preflight_disabled', billable: false }), run, now)).toMatchObject({ status: 'refused', failureClass: 'customer', bill: 'never_started' });
   });
 });

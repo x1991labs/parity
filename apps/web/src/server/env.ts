@@ -298,7 +298,7 @@ export const config = {
     /** The periodic job re-checks a verification this long after its last successful check. */
     /**
      * Hours a verification of a SHARED-PLATFORM host name (`*.vercel.app`, `*.herokuapp.com`, …) authorises
-     * runs after its last successful check. Proposed: 8; awaiting the owner's confirmation. Never extended
+     * runs after its last successful check. Eight by default (owner, 29 November 2026). Never extended
      * automatically: a person checks again. Between 1 hour and 7 days.
      */
     get sharedVerificationHours(): number {

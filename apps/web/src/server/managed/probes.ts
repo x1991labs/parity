@@ -13,11 +13,15 @@
  * (probe-dispatch.ts), then a signed result. It is bound to one organisation,
  * one exact origin and one challenge, carries no credential, and is handed
  * only to an executor that said, in a signed poll, that it can carry out
- * probes. `crates/parity-executor` does not implement the job kind yet
- * (infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1
- * concludes"), so today no executor says so and the HTTP method verifies
- * nothing anywhere: asking answers 503 `verification_probe_unavailable`
- * before anything is stored or counted.
+ * probes (`crates/parity-executor` does: `probe.rs`). While no such executor
+ * is connected the HTTP method verifies nothing anywhere: asking answers 503
+ * `verification_probe_unavailable` before anything is stored or counted.
+ *
+ * A PROBE IS NEVER BILLED (owner, 29 November 2026: "Do not charge customers
+ * for destination ownership verification"). Nothing in this module or in
+ * probe-dispatch.ts imports the usage ledger; a probe reserves nothing, holds
+ * nothing and writes no ledger entry, whatever its outcome
+ * (tests/managed-probes.test.ts pins both).
  */
 import { createHash } from 'node:crypto';
 import { exec, maybeOne } from '../db.ts';

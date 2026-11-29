@@ -19,8 +19,8 @@
  *      both methods, a run from admission to result, the periodic job. The
  *      only outbound requests are to the configured DNS resolver.
  *   3. CONFIGURATION. There is no setting that makes this application fetch
- *      the well-known URL, and with an executor that polls as today's crate
- *      does, the HTTP method verifies nothing.
+ *      the well-known URL, and with an executor that names no `probe`
+ *      capability in its poll, the HTTP method verifies nothing.
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import net from 'node:net';
@@ -127,8 +127,10 @@ describe('where this application can open a connection', () => {
 
   test('the DNS adapter builds its URL from the operator\'s setting; the name asked about can only ever be a query parameter', () => {
     const text = readFileSync(path.join(WEB, 'src/server/adapters/dns/index.ts'), 'utf8');
-    expect(text).toContain('const url = new URL(endpoint);');
-    expect(text).toContain("url.searchParams.set('name', canonical(name));");
+    expect(text).toContain('const url = new URL(resolver);');
+    // The name is validated first (`queryName`), and only ever set as a query parameter.
+    expect(text).toContain("url.searchParams.set('name', asked);");
+    expect(text).toContain('const asked = queryName(name);');
     expect(text).toContain("redirect: 'error'");
     // One call site, with that URL.
     expect(text.match(/\bfetcher\s*\(/g)).toHaveLength(1);
@@ -219,7 +221,7 @@ describe('with every outbound request recorded', () => {
     txt.set(dns.challenge.dns.name, dns.challenge.dns.value);
     expect((await check(admin, dns.id)).body.destination.status).toBe('verified');
 
-    // HTTP method, a custom domain and two shared-platform names: with today's executor nothing happens at all…
+    // HTTP method, a custom domain and two shared-platform names: with an executor that names no capability nothing happens at all…
     const http = [await challenge(admin, 'https://staging.customer-co.com', 'http'), await challenge(admin, 'https://customer-app-git-main-team.vercel.app', 'http'), await challenge(admin, 'https://customer-api.herokuapp.com', 'http')];
     await poll(KEYS);
     for (const d of http) expect((await check(admin, d.id)).status).toBe(503);
@@ -294,13 +296,13 @@ describe('with every outbound request recorded', () => {
 
 // ---- 3. configuration -----------------------------------------------------------------------------
 
-describe('until an executor carries out probes', () => {
+describe('without an executor that carries out probes', () => {
   test('no configuration makes the HTTP method verify anything', async () => {
     const admin = await proAdmin();
     const recorder = record(() => ({ Status: 2 }));
     // Settings that used to select a probe, and ones somebody might try.
     Object.assign(process.env, { PARITY_MANAGED_HTTP_PROBE: 'fetch', PARITY_MANAGED_PROBE: 'fetch', PARITY_MANAGED_VERIFY_HTTP: '1', PARITY_MANAGED_DNS: 'doh', PARITY_MANAGED_DOH_URL: RESOLVER });
-    // The executor as it is today: it polls, signs correctly, and names no capability.
+    // An executor that predates probes: it polls, signs correctly, and names no capability.
     expect((await poll(KEYS)).status).toBe(204);
     for (const url of ['https://staging.customer-co.com', 'https://customer-app-git-main-team.vercel.app', 'https://customer-api.herokuapp.com']) {
       const d = await challenge(admin, url, 'http');

@@ -16,6 +16,29 @@
  * everywhere else, so no test and no development machine makes a DNS query by
  * accident.
  *
+ * WHAT THIS ADAPTER MAY CONTACT (owner, 29 November 2026: "Keep DNS TXT
+ * verification in the control plane, provided it uses the fixed trusted
+ * resolver, validates query inputs and never connects to addresses returned
+ * by DNS."):
+ *
+ *   - Exactly one URL: the operator's resolver. It is read from configuration,
+ *     must be `https` with no credentials, no query and no fragment
+ *     (`resolverEndpoint`), and a request to it never follows a redirect.
+ *   - The name asked about is a QUERY PARAMETER of that URL and is validated
+ *     first (`queryName`): an ASCII host name of at least two labels, each of
+ *     1–63 characters from `a-z 0-9 - _`, at most 253 in all, lower-cased,
+ *     and not an address in any spelling. Internationalised names are accepted
+ *     only in their `xn--` form, which is what the origin parser stores; a
+ *     name with any non-ASCII character is refused here rather than converted
+ *     a second time by different rules. A name that fails is not asked about:
+ *     the answer is "could not ask" and no request is made.
+ *   - Nothing in an answer is ever connected to, fetched or looked up again.
+ *     TXT data is compared as text; A and AAAA data is classified as text by
+ *     the address policy. There is no code here that follows a CNAME, a
+ *     redirect or an address.
+ *
+ * tests/managed-dns.test.ts pins all three.
+ *
  * An answer is one of three things, and callers must keep them apart:
  * records, "the name has none" (a definite answer), and "could not ask"
  * (which proves nothing either way).
@@ -60,11 +83,49 @@ export function resetLocalDns(): void {
   zone.queries.length = 0;
 }
 
-const canonical = (name: string): string => name.trim().replace(/\.$/, '').toLowerCase();
+const LABEL = /^[a-z0-9_-]{1,63}$/;
+
+/**
+ * The name to put in a query, or null when it is not one this adapter asks
+ * about. Lower-case; one trailing dot dropped. See the header for the rules.
+ */
+export function queryName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  // No trimming of anything but the root dot: whitespace in a name is a malformed name, not padding.
+  const name = (raw.endsWith('.') ? raw.slice(0, -1) : raw).toLowerCase();
+  if (name.length === 0 || name.length > 253) return null;
+  // Labels are checked one by one: anything outside the set (a space, a slash, `?`, `#`, `&`, `=`, `%`, `:`, `@`,
+  // `*`, a control character, any non-ASCII character) refuses the whole name.
+  const labels = name.split('.');
+  if (labels.length < 2 || !labels.every((label) => LABEL.test(label))) return null;
+  // An address in any spelling is not a name: dotted decimal, a bare number, hexadecimal or octal parts.
+  const last = labels[labels.length - 1]!;
+  if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) return null;
+  return name;
+}
+
+/**
+ * The resolver's URL, or null when the configured value is not one this
+ * adapter will send a query to. Only `https`; no credentials; no query or
+ * fragment of its own, so the two parameters this adapter sets are the only
+ * ones.
+ */
+export function resolverEndpoint(raw: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || /[?#]/.test(raw)) return null;
+  return url;
+}
 
 function createLocalResolver(): DnsResolver {
   const answer = (kind: 'TXT' | 'ADDR', table: Map<string, string[]>, name: string): DnsAnswer<string> => {
-    const key = canonical(name);
+    // The same rule as the real resolver: a name that is not a host name is not asked about.
+    const key = queryName(name);
+    if (key === null) return { status: 'unavailable', detail: 'the name is not a host name this service looks up' };
     zone.queries.push(`${kind} ${key}`);
     if (zone.unavailable.has(key)) return { status: 'unavailable', detail: 'the local resolver was told to fail for this name' };
     const records = table.get(key);
@@ -114,8 +175,14 @@ export function readDohAnswer(body: unknown, type: keyof typeof TYPE): DnsAnswer
 
 function createDohResolver(endpoint: string, fetcher: typeof fetch = fetch): DnsResolver {
   const ask = async (name: string, type: keyof typeof TYPE): Promise<DnsAnswer<string>> => {
-    const url = new URL(endpoint);
-    url.searchParams.set('name', canonical(name));
+    // Both checks come before anything is sent. A failure of either proves nothing about the name.
+    const resolver = resolverEndpoint(endpoint);
+    if (!resolver) return { status: 'unavailable', detail: 'this service\'s DNS resolver is misconfigured' };
+    const asked = queryName(name);
+    if (asked === null) return { status: 'unavailable', detail: 'the name is not a host name this service looks up' };
+    if (!Object.hasOwn(TYPE, type)) return { status: 'unavailable', detail: 'the record type is not one this service looks up' };
+    const url = new URL(resolver);
+    url.searchParams.set('name', asked);
     url.searchParams.set('type', type);
     try {
       const response = await fetcher(url, { headers: { accept: 'application/dns-json' }, redirect: 'error', signal: AbortSignal.timeout(DOH_TIMEOUT_MS) });

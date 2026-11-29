@@ -2,7 +2,9 @@
  * End to end, locally: the REAL `parity-executor` binary, built from the crate
  * as it is, polls this application's control-plane routes over HTTP, runs a
  * job against two local stub servers, and the result lands in the database
- * with the ledger settled.
+ * with the ledger settled. It also carries out VERIFICATION PROBES: a
+ * destination is verified by the well-known HTTP token because the real
+ * binary fetched it, behind its egress guard, from a local TLS stub.
  *
  * What is real: the executor process (`serve` and the `run-job` process it
  * starts), the engine inside it, its signature checks, its sealed-box opening,
@@ -38,12 +40,38 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { localDnsZone } from '../src/server/adapters/dns/index.ts';
 import { query } from '../src/server/db.ts';
-import { b64, cancelPayload, credentialsPlaintext, jobPayload, randomHex, seal, signEnvelope } from '../src/server/managed/wire.ts';
+import { PROBE_VERSION, b64, cancelPayload, credentialsPlaintext, jobPayload, probePayload, randomHex, seal, sha256Hex, signEnvelope, utf8 } from '../src/server/managed/wire.ts';
 import { heldOpen, spentInPeriod, periodOf } from '../src/server/usage-ledger.ts';
 import { actor, call, createProject, resetDb, setPlan, shutdown, type Actor } from './helpers.ts';
-import { EXECUTOR_ID, challenge, check, enableManaged, newKeys, probeRows, runRow, verified, type TestKeys } from './managed-helpers.ts';
+import { EXECUTOR_ID, challenge, check, destinationOf, enableManaged, newKeys, probeRows, runRow, verified, type TestKeys } from './managed-helpers.ts';
+
+/**
+ * THE ONE THING REPLACED IN THIS APPLICATION FOR THESE TESTS. The executor's
+ * test build is told that 127.0.0.1 is a public address
+ * (PARITY_EXECUTOR_TEST_PUBLIC), because that is where the stub APIs are. The
+ * control plane examines the address a probe reports with its own copy of the
+ * rule, and its rule has no such setting: it refuses 127.0.0.1, correctly.
+ * So, for these tests only and only while `LOOPBACK.public` is true, the
+ * control plane's `classifyAnswer` treats exactly `127.0.0.1` as public too.
+ * Every other address keeps its real classification, and one test switches
+ * the flag off to show the control plane's check standing on its own.
+ * There is no environment variable or request that does this.
+ */
+const LOOPBACK = vi.hoisted(() => ({ public: true }));
+vi.mock('../src/server/managed/address-policy.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/server/managed/address-policy.ts')>();
+  return {
+    ...actual,
+    classifyAnswer: (addresses: readonly string[], extraDenied?: Parameters<typeof actual.classifyAnswer>[1]) => {
+      if (!LOOPBACK.public) return actual.classifyAnswer(addresses, extraDenied);
+      const others = addresses.filter((address) => address.trim() !== '127.0.0.1');
+      return others.length === 0 && addresses.length > 0 ? ({ public: true } as const) : actual.classifyAnswer(others, extraDenied);
+    },
+  };
+});
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const BIN = process.env.MANAGED_E2E_EXECUTOR_BIN ?? path.join(ROOT, 'target/debug/parity-executor');
@@ -62,6 +90,13 @@ if (!HAVE_EXECUTOR) {
 
 const BASE_HOST = 'api.acme-shop.com';
 const CAND_HOST = 'staging.acme-shop.com';
+/** A shared-platform name (the Public Suffix List's private section): its authorisation lasts hours. */
+const PREVIEW_HOST = 'acme-preview-git-main.vercel.app';
+/** A name the test resolver sends to a private address. */
+const PRIVATE_HOST = 'internal.acme-shop.com';
+const PRIVATE_ADDRESS = '10.0.0.5';
+/** A name the test resolver sends to IPv6 loopback, which the test build does NOT treat as public. */
+const LOOPBACK6_HOST = 'v6.acme-shop.com';
 
 interface TestTls {
   key: Buffer;
@@ -76,7 +111,7 @@ function makeTls(): TestTls | null {
   const dir = mkdtempSync(path.join(tmpdir(), 'parity-e2e-tls-'));
   const openssl = (...args: string[]): boolean => spawnSync('openssl', args, { cwd: dir, encoding: 'utf8' }).status === 0;
   const key = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes'];
-  writeFileSync(path.join(dir, 'leaf.ext'), `subjectAltName=DNS:${BASE_HOST},DNS:${CAND_HOST}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n`);
+  writeFileSync(path.join(dir, 'leaf.ext'), `subjectAltName=DNS:${BASE_HOST},DNS:${CAND_HOST},DNS:${PREVIEW_HOST},DNS:${PRIVATE_HOST},DNS:${LOOPBACK6_HOST}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n`);
   const made =
     openssl('req', '-x509', ...key, '-keyout', 'root.key', '-out', 'root.pem', '-days', '2', '-subj', '/CN=Parity e2e throwaway root', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign') &&
     openssl('req', '-new', ...key, '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', `/CN=${BASE_HOST}`) &&
@@ -99,26 +134,76 @@ interface Hit {
   host: string;
   authorization: string | null;
   userAgent: string | null;
+  cookie: string | null;
+  run: string | null;
+}
+
+/** What a stub answers with for one exact path, instead of its JSON API. */
+interface Canned {
+  status: number;
+  headers?: Record<string, string>;
+  body?: string;
 }
 
 interface Stub {
   server: Server;
   port: number;
   hits: Hit[];
+  /** Exact path → a canned answer: the well-known token, a redirect, anything. */
+  canned: Map<string, Canned>;
+  /** When set, a request without exactly this `Authorization` is answered 401. */
+  requireAuthorization: string | null;
 }
 
 /** A stub API over TLS. `respond` gets the path and returns the JSON body; `delayMs` slows every answer. */
-function stub(respond: (path: string) => unknown, delayMs = 0): Promise<Stub> {
+function stub(respond: (path: string) => unknown, delayMs = 0, bind = '127.0.0.1'): Promise<Stub> {
   const hits: Hit[] = [];
+  const self: Pick<Stub, 'canned' | 'requireAuthorization'> = { canned: new Map(), requireAuthorization: null };
   const server = createTlsServer({ key: TLS!.key, cert: TLS!.cert }, (req, res) => {
-    hits.push({ method: req.method ?? '', path: req.url ?? '', host: req.headers.host ?? '', authorization: req.headers.authorization ?? null, userAgent: req.headers['user-agent'] ?? null });
-    const body = JSON.stringify(respond(req.url ?? ''));
+    hits.push({
+      method: req.method ?? '',
+      path: req.url ?? '',
+      host: req.headers.host ?? '',
+      authorization: req.headers.authorization ?? null,
+      userAgent: req.headers['user-agent'] ?? null,
+      cookie: req.headers.cookie ?? null,
+      run: (req.headers['x-parity-run'] as string | undefined) ?? null,
+    });
+    const canned = self.canned.get(req.url ?? '');
+    if (canned) {
+      const body = canned.body ?? '';
+      res.writeHead(canned.status, { 'content-length': Buffer.byteLength(body), ...canned.headers });
+      res.end(body);
+      return;
+    }
+    const refused = self.requireAuthorization !== null && req.headers.authorization !== self.requireAuthorization;
+    const body = JSON.stringify(refused ? { error: 'unauthorized' } : respond(req.url ?? ''));
     setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+      res.writeHead(refused ? 401 : 200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
       res.end(body);
     }, delayMs);
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: (server.address() as AddressInfo).port, hits })));
+  return new Promise((resolve) =>
+    server.listen(0, bind, () =>
+      resolve({
+        server,
+        port: (server.address() as AddressInfo).port,
+        hits,
+        canned: self.canned,
+        get requireAuthorization() {
+          return self.requireAuthorization;
+        },
+        set requireAuthorization(value: string | null) {
+          self.requireAuthorization = value;
+        },
+      }),
+    ),
+  );
+}
+
+/** Serves a destination's token where the challenge says, as the challenge says. */
+function serveChallenge(target: Stub, destination: any): void {
+  target.canned.set(new URL(destination.challenge.http.url).pathname, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: `${destination.challenge.http.body}\n` });
 }
 
 function readAll(req: IncomingMessage): Promise<Buffer> {
@@ -203,7 +288,7 @@ function startExecutor(keys: TestKeys, controlUrl: string, options: { dispatchPu
       PARITY_EXECUTOR_CANCEL_GRACE_MS: '3000',
       // TEST BUILDS ONLY: the two names resolve to loopback, loopback counts as public, and the
       // only trusted root is the throwaway one made above.
-      PARITY_EXECUTOR_TEST_RESOLVE: `${BASE_HOST}=127.0.0.1;${CAND_HOST}=127.0.0.1`,
+      PARITY_EXECUTOR_TEST_RESOLVE: `${BASE_HOST}=127.0.0.1;${CAND_HOST}=127.0.0.1;${PREVIEW_HOST}=127.0.0.1;${PRIVATE_HOST}=${PRIVATE_ADDRESS};${LOOPBACK6_HOST}=::1`,
       PARITY_EXECUTOR_TEST_PUBLIC: '127.0.0.1',
       PARITY_EXECUTOR_TEST_ROOT_CA: TLS!.rootFile,
   };
@@ -223,22 +308,25 @@ async function until<T>(what: string, probe: () => Promise<T | null | undefined 
   }
 }
 
-function planFor(base: Stub, cand: Stub, paths: string[], auth = true): { config: string } {
+function planFor(base: Stub, cand: Stub, paths: string[], auth = true, candidateHost = CAND_HOST): { config: string } {
   const env = (label: string, host: string, port: number, token: string): string => `  ${label}:\n    url: https://${host}:${port}\n${auth ? `    auth:\n      bearer: \${${token}}\n` : ''}`;
   return {
     config:
-      `version: 1\nenvironments:\n${env('baseline', BASE_HOST, base.port, 'BASELINE_TOKEN')}${env('candidate', CAND_HOST, cand.port, 'CANDIDATE_TOKEN')}` +
-      // No replays, no identity reads and no credential preflight, so the requests sent are exactly the ones listed.
-      // (The engine's preflight, on by default since the engine revision merged with this work, sends up to three
-      // reads to each environment first; with it on, this plan's six requests are twelve.)
-      `identity:\n  discover: 0\nexecution:\n  nondeterminism_check: "off"\n  preflight: false\n  concurrency: 1\nsources:\n  - requests:\n${paths.map((p, i) => `      - {name: request-${i}, path: ${p}}\n`).join('')}`,
+      `version: 1\nenvironments:\n${env('baseline', BASE_HOST, base.port, 'BASELINE_TOKEN')}${env('candidate', candidateHost, cand.port, 'CANDIDATE_TOKEN')}` +
+      // No replays and no identity reads. The credential preflight cannot be switched off in managed execution:
+      // before the scenarios, the engine reads up to three of the plan's distinct paths on each environment.
+      `identity:\n  discover: 0\nexecution:\n  nondeterminism_check: "off"\n  concurrency: 1\nsources:\n  - requests:\n${paths.map((p, i) => `      - {name: request-${i}, path: ${p}}\n`).join('')}`,
   };
 }
+
+/** Requests the mandatory preflight sends for a plan of `paths` distinct reads: up to three, to each environment. */
+const preflightRequests = (paths: number): number => 2 * Math.min(paths, 3);
 
 const KEYS = newKeys();
 let closers: (() => void | Promise<void>)[] = [];
 
 beforeEach(async () => {
+  LOOPBACK.public = true;
   await resetDb();
   enableManaged(KEYS, { PARITY_MANAGED_POLL_INTERVAL_MS: '100' });
 });
@@ -264,17 +352,43 @@ interface World {
   candidate: string;
 }
 
-async function world(options: { delayMs?: number; candidateTotal?: number; dispatchPublic?: Uint8Array } = {}): Promise<World> {
+interface WorldOptions {
+  delayMs?: number;
+  candidateTotal?: number;
+  dispatchPublic?: Uint8Array;
+  /** How the two origins are verified. `http`: by a probe the real executor carries out. Default: DNS, the local zone. */
+  verify?: 'dns' | 'http' | 'none';
+  /** The candidate's host name (the same stub answers for it). */
+  candidateHost?: string;
+}
+
+/** Verifies an origin by the well-known HTTP method: the token is served by `target`, and the real executor fetches it. */
+async function verifyByHttp(admin: Actor, url: string, target: Stub): Promise<any> {
+  const destination = await challenge(admin, url, 'http');
+  serveChallenge(target, destination);
+  const accepted = await check(admin, destination.id);
+  if (accepted.status !== 202) throw new Error(`the check was not accepted: ${accepted.status} ${JSON.stringify(accepted.body)}`);
+  return until(`${url} to be verified by the executor's probe`, async () => {
+    const now = await destinationOf(admin, destination.id);
+    if (now.last_check && now.status !== 'verified') throw new Error(`the probe did not verify ${url}: ${JSON.stringify(now.last_check)}`);
+    return now.status === 'verified' ? now : null;
+  });
+}
+
+async function world(options: WorldOptions = {}): Promise<World> {
   const admin = await actor();
   await setPlan(admin.orgId, 'pro');
   const project = await createProject(admin);
   const base = await stub((p) => (p.startsWith('/orders') ? { id: 1, total: 10, currency: 'EUR' } : { ok: true }), options.delayMs);
   const cand = await stub((p) => (p.startsWith('/orders') ? { id: 1, total: options.candidateTotal ?? 12, currency: 'EUR' } : { ok: true }), options.delayMs);
   const baseline = `https://${BASE_HOST}:${base.port}`;
-  const candidate = `https://${CAND_HOST}:${cand.port}`;
-  // The workspace proves control of both origins (DNS method, against the local zone).
-  await verified(admin, baseline);
-  await verified(admin, candidate);
+  const candidate = `https://${options.candidateHost ?? CAND_HOST}:${cand.port}`;
+  const method = options.verify ?? 'dns';
+  if (method === 'dns') {
+    // The workspace proves control of both origins (DNS method, against the local zone).
+    await verified(admin, baseline);
+    await verified(admin, candidate);
+  }
   const control = await controlPlane();
   const executor = startExecutor(KEYS, control.url, { dispatchPublic: options.dispatchPublic });
   closers.push(
@@ -288,6 +402,11 @@ async function world(options: { delayMs?: number; candidateTotal?: number; dispa
   );
   // Its first poll: it is running, it is who it says it is, and its clock is ours.
   await until('the executor\'s first poll', async () => (await query('SELECT executor_id FROM parity.managed_executors')).length > 0);
+  if (method === 'http') {
+    // The workspace proves control of both origins by serving a token; the executor is what fetches it.
+    await verifyByHttp(admin, baseline, base);
+    await verifyByHttp(admin, candidate, cand);
+  }
   return { admin, project, base, cand, control, executor, baseline, candidate };
 }
 
@@ -312,11 +431,15 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
     // The executor accepted the job signed here, opened the box sealed here, and ran the engine.
     expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored', sealed_credentials: null });
     expect(row.runner_ms).toBeGreaterThan(0);
-    expect(row.requests).toBe(6);
+    // Three scenarios on two environments, after the mandatory credential preflight read the three paths on each.
+    expect(row.requests).toBe(6 + preflightRequests(3));
+    expect(row.requests).toBe(12);
 
     // Each credential reached its own server and only that one, under the name the workspace verified.
-    expect(w.base.hits.map((h) => h.path)).toEqual(['/orders', '/health', '/status']);
-    expect(w.cand.hits.map((h) => h.path)).toEqual(['/orders', '/health', '/status']);
+    // First the preflight (the three distinct reads, in the engine's order), then the scenarios (in the plan's).
+    expect(w.base.hits.map((h) => h.path)).toEqual(['/health', '/orders', '/status', '/orders', '/health', '/status']);
+    expect(w.cand.hits.map((h) => h.path)).toEqual(['/health', '/orders', '/status', '/orders', '/health', '/status']);
+    expect(row.failure_reason).toBe('');
     expect(new Set(w.base.hits.map((h) => h.authorization))).toEqual(new Set([`Bearer ${BASE_TOKEN}`]));
     expect(new Set(w.cand.hits.map((h) => h.authorization))).toEqual(new Set([`Bearer ${CAND_TOKEN}`]));
     expect(w.base.hits.every((h) => h.host === `${BASE_HOST}:${w.base.port}` && h.method === 'GET')).toBe(true);
@@ -349,6 +472,8 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
     expect(w.control.answers.length).toBeGreaterThan(2);
     expect(w.control.answers.filter((a) => a.status >= 400)).toEqual([]);
     expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll', '/api/v1/executor/progress', '/api/v1/executor/results']));
+    // The run process's time is the meter, and the preflight is part of it: there is one ledger meter and no other charge.
+    expect(await query(`SELECT DISTINCT meter FROM x1991.usage_ledger WHERE org_id = $1`, [w.admin.orgId])).toEqual([{ meter: 'runner_second' }]);
   }, 90_000);
 
   test('a cancellation signed here stops the real executor; the partial run is billed for the time it used', async () => {
@@ -394,20 +519,12 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
     expect((await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie })).body.cost).toMatchObject({ billed_units: 0, billable_micro_usd: 0 });
   }, 90_000);
 
-  test('plain http is refused before anything reaches the executor, and the executor of today is offered no verification probe', async () => {
+  test('plain http is refused before anything reaches the executor', async () => {
     const w = await world();
     // The same two servers, asked for over plain http: not a destination.
     const plain = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline.replace('https://', 'http://'), candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders'], false), max_duration_s: 30 } });
     expect(plain.status).toBe(400);
     expect(plain.body.error).toMatchObject({ code: 'destination_refused', reason: 'plaintext_unsupported' });
-    // The real binary polls without naming the `probe` capability (the job kind is not in the crate yet), so the
-    // well-known HTTP method cannot verify anything: 503, no probe stored, and it never sees one.
-    expect(await query('SELECT capabilities FROM parity.managed_executors')).toEqual([{ capabilities: [] }]);
-    const d = await challenge(w.admin, 'https://preview-git-main-acme.vercel.app', 'http');
-    const res = await check(w.admin, d.id);
-    expect(res.status).toBe(503);
-    expect(res.body.error.code).toBe('verification_probe_unavailable');
-    expect(await probeRows()).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(w.base.hits.length + w.cand.hits.length).toBe(0);
     expect(w.control.answers.filter((a) => a.status >= 400)).toEqual([]);
@@ -415,8 +532,288 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
   }, 90_000);
 });
 
+describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the real executor', () => {
+  const ledgerRows = (): Promise<any[]> => query('SELECT kind FROM x1991.usage_ledger ORDER BY seq');
+
+  test('two destinations are verified by the HTTP token the executor fetched, then a managed run to them is admitted and completes', async () => {
+    // A custom domain and a shared-platform preview deployment, neither with any DNS record: only the token is served.
+    const w = await world({ verify: 'http', candidateHost: PREVIEW_HOST });
+    // The real binary named the capability in a signed poll; nothing in this application's configuration did.
+    expect(await query('SELECT capabilities FROM parity.managed_executors')).toEqual([{ capabilities: ['probe'] }]);
+
+    const destinations = (await call('GET', `/api/orgs/${w.admin.orgId}/managed/destinations`, { cookie: w.admin.cookie })).body.destinations as any[];
+    const custom = destinations.find((d) => d.host === BASE_HOST);
+    const preview = destinations.find((d) => d.host === PREVIEW_HOST);
+    expect(custom).toMatchObject({ status: 'verified', method: 'http', shared_platform: false, last_check: { outcome: 'verified' }, pending_check: null });
+    expect(preview).toMatchObject({ status: 'verified', method: 'http', shared_platform: true, last_check: { outcome: 'verified' }, pending_check: null });
+    // The shared-platform name is authorised for eight hours, the custom domain for thirty days.
+    const HOUR = 60 * 60 * 1000;
+    expect(Date.parse(preview.verified_until) - Date.parse(preview.last_check.at)).toBe(8 * HOUR);
+    expect(Date.parse(custom.verified_until)).toBeGreaterThan(Date.now() + 29 * 24 * HOUR);
+
+    // What the executor sent to verify: ONE request per destination, to the challenge URL, with no credential,
+    // under the names that were being verified, announcing what it is.
+    for (const [target, destination, host] of [[w.base, custom, BASE_HOST], [w.cand, preview, PREVIEW_HOST]] as const) {
+      expect(target.hits).toHaveLength(1);
+      const hit = target.hits[0]!;
+      expect(hit).toMatchObject({ method: 'GET', path: new URL(destination.challenge.http.url).pathname, host: `${host}:${target.port}`, authorization: null, cookie: null });
+      expect(hit.userAgent).toBe('parity-verification/1 (+https://parity.x1991labs.com; destination ownership check)');
+      expect(hit.run).toMatch(/^probe:prb_[0-9a-f]{24}$/);
+    }
+    // The probe rows: the four facts the executor signed, the address it validated and connected to, and nothing of the response.
+    const probes = await probeRows();
+    expect(probes).toHaveLength(2);
+    for (const probe of probes) expect(probe).toMatchObject({ status: 'completed', outcome: 'verified', answered: true, matched: true, address: '127.0.0.1', failure: 'none', executor_id: EXECUTOR_ID });
+    // Verification cost nothing: the ledger has no entry at all yet.
+    expect(await ledgerRows()).toEqual([]);
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+    // No DNS question was asked by this application for either origin.
+    expect(localDnsZone().queries).toEqual([]);
+
+    // Now the run.
+    const admitted = await call('POST', runs(w), {
+      cookie: w.admin.cookie,
+      body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders', '/health'], true, PREVIEW_HOST), credentials: { BASELINE_TOKEN: BASE_TOKEN, CANDIDATE_TOKEN: CAND_TOKEN }, max_duration_s: 60 },
+    });
+    expect(admitted.status).toBe(201);
+    const row = await finished(admitted.body.run.id);
+    expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored' });
+    expect(row.requests).toBe(4 + preflightRequests(2));
+    // After the one probe request: the preflight's reads and the scenarios', all with the run's credentials.
+    expect(w.base.hits.slice(1).map((h) => h.path)).toEqual(['/health', '/orders', '/orders', '/health']);
+    expect(w.cand.hits.slice(1).map((h) => h.path)).toEqual(['/health', '/orders', '/orders', '/health']);
+    expect(w.cand.hits.slice(1).every((h) => h.host === `${PREVIEW_HOST}:${w.cand.port}` && h.authorization === `Bearer ${CAND_TOKEN}`)).toBe(true);
+    // The job carried each destination's own expiry: hours for the preview, days for the custom domain.
+    const units = Math.ceil(row.metered_ms! / 1000);
+    expect(await ledgerRows()).toEqual([{ kind: 'reservation' }, { kind: 'settlement' }]);
+    expect(await spentInPeriod(w.admin.orgId, 'parity', periodOf(Date.now()))).toBe(units * 50);
+
+    // Nothing of what the stubs answered is in the executor's log, and the token is in no log line.
+    const log = w.executor.log();
+    expect(log).toContain('"event":"probe_finished"');
+    expect(log).not.toMatch(/pc1_/);
+    expect(log).not.toMatch(/tok_e2e_SECRET/);
+    expect(w.control.answers.filter((a) => a.status >= 400)).toEqual([]);
+    expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll', '/api/v1/executor/probe-results', '/api/v1/executor/progress', '/api/v1/executor/results']));
+  }, 120_000);
+
+  test('a stub that answers the wrong token, redirects, or sits at a forbidden address verifies nothing, and no run is admitted', async () => {
+    const w = await world({ verify: 'none' });
+    const settled = (id: string): Promise<any> => until(`the check of ${id} to be answered`, async () => {
+      const d = await destinationOf(w.admin, id);
+      return d.last_check && !d.pending_check ? d : null;
+    });
+    const probeOf = async (destinationId: string): Promise<any> => (await query('SELECT * FROM parity.managed_probes WHERE destination_id = $1 ORDER BY created_at DESC LIMIT 1', [destinationId]))[0];
+
+    // 1. The wrong token: another challenge's, served where this one's should be.
+    const wrong = await challenge(w.admin, w.baseline, 'http');
+    w.base.canned.set(new URL(wrong.challenge.http.url).pathname, { status: 200, headers: { 'content-type': 'text/plain' }, body: 'pc1_00000000000000000000000000000000_0000000000000000000000000000000000000000000000000000000000000000\n' });
+    expect((await check(w.admin, wrong.id)).status).toBe(202);
+    expect(await settled(wrong.id)).toMatchObject({ status: 'pending', last_check: { outcome: 'mismatch' } });
+    expect(await probeOf(wrong.id)).toMatchObject({ answered: true, matched: false, failure: 'token_mismatch', outcome: 'mismatch', address: '127.0.0.1' });
+    expect(w.base.hits).toHaveLength(1);
+
+    // 2. A redirect, to a URL on the other stub that DOES serve this workspace's token: never followed.
+    const redirected = await challenge(w.admin, w.candidate, 'http');
+    const path = new URL(redirected.challenge.http.url).pathname;
+    w.base.canned.set(path, { status: 200, headers: { 'content-type': 'text/plain' }, body: redirected.challenge.http.body });
+    w.cand.canned.set(path, { status: 302, headers: { location: `https://${BASE_HOST}:${w.base.port}${path}`, 'x-marker': 'MARKER_e2e_header' }, body: 'MARKER_e2e_body' });
+    expect((await check(w.admin, redirected.id)).status).toBe(202);
+    expect(await settled(redirected.id)).toMatchObject({ status: 'pending', last_check: { outcome: 'mismatch' } });
+    expect((await destinationOf(w.admin, redirected.id)).last_check.detail).toMatch(/redirect/i);
+    expect(await probeOf(redirected.id)).toMatchObject({ answered: true, matched: false, failure: 'redirect', outcome: 'mismatch' });
+    expect(w.cand.hits).toHaveLength(1);
+    expect(w.base.hits, 'the redirect target was not requested').toHaveLength(1);
+    // The same for a redirect to the metadata address.
+    await query('DELETE FROM parity.managed_check_counters');
+    w.cand.canned.set(path, { status: 307, headers: { location: 'http://169.254.169.254/latest/meta-data/', 'x-marker': 'MARKER_e2e_header' }, body: 'MARKER_e2e_body' });
+    expect((await check(w.admin, redirected.id)).status).toBe(202);
+    await until('the second probe', async () => (await probeRows()).filter((p) => p.destination_id === redirected.id && p.status === 'completed').length === 2);
+    expect(await probeOf(redirected.id)).toMatchObject({ failure: 'redirect', matched: false });
+
+    // 3. A name that resolves to a private address, with a server that would serve the token if it were asked.
+    const internal = await challenge(w.admin, `https://${PRIVATE_HOST}:${w.base.port}`, 'http');
+    serveChallenge(w.base, internal);
+    expect((await check(w.admin, internal.id)).status).toBe(202);
+    expect(await settled(internal.id)).toMatchObject({ status: 'pending', last_check: { outcome: 'mismatch' } });
+    expect(await probeOf(internal.id)).toMatchObject({ answered: false, matched: false, address: null, failure: 'address_not_public', outcome: 'mismatch' });
+    // 4. A name that resolves to IPv6 loopback, where a server holding the token really listens: not connected to.
+    const canary = await stub(() => ({ canary: true }), 0, '::1');
+    closers.push(() => void canary.server.close());
+    const v6 = await challenge(w.admin, `https://${LOOPBACK6_HOST}:${canary.port}`, 'http');
+    serveChallenge(canary, v6);
+    expect((await check(w.admin, v6.id)).status).toBe(202);
+    expect(await settled(v6.id)).toMatchObject({ status: 'pending', last_check: { outcome: 'mismatch' } });
+    expect(await probeOf(v6.id)).toMatchObject({ answered: false, matched: false, address: null, failure: 'address_not_public' });
+    expect(canary.hits, 'the forbidden address was never connected to').toEqual([]);
+
+    // Nothing was verified, so nothing can be run, and nothing was charged for any of it.
+    expect(await query(`SELECT id FROM parity.managed_destinations WHERE status = 'verified'`)).toEqual([]);
+    const refused = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders'], false), max_duration_s: 30 } });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('destination_not_verified');
+    expect(await ledgerRows()).toEqual([]);
+    // Every request the stubs saw was a probe's: one each for cases 1 and 2 (twice), none for 3 and 4.
+    expect(w.base.hits.length + w.cand.hits.length).toBe(3);
+    expect([...w.base.hits, ...w.cand.hits].every((h) => h.authorization === null && h.run?.startsWith('probe:'))).toBe(true);
+    // No status, header or body of any answer is in a probe row or in the executor's log.
+    const everything = JSON.stringify(await probeRows()) + w.executor.log();
+    expect(everything).not.toMatch(/pc1_|MARKER_e2e|location|169\.254|text\/plain|canary/i);
+    expect(w.control.answers.filter((a) => a.status >= 400)).toEqual([]);
+  }, 120_000);
+
+  test('the control plane examines the reported address itself: a match the executor found at an address that is not public verifies nothing', async () => {
+    // The control plane's own rule, unreplaced. The executor (a test build) still believes 127.0.0.1 is public,
+    // fetches the right token and reports a match there: exactly what a wrongly configured executor would do.
+    LOOPBACK.public = false;
+    const w = await world({ verify: 'none' });
+    const d = await challenge(w.admin, w.baseline, 'http');
+    serveChallenge(w.base, d);
+    expect((await check(w.admin, d.id)).status).toBe(202);
+    const after = await until('the check to be answered', async () => {
+      const now = await destinationOf(w.admin, d.id);
+      return now.last_check ? now : null;
+    });
+    expect(w.base.hits).toHaveLength(1);
+    expect(after).toMatchObject({ status: 'pending', last_check: { outcome: 'unavailable' } });
+    expect((await probeRows())[0]).toMatchObject({ answered: true, matched: true, address: '127.0.0.1', failure: 'none', outcome: 'unavailable', outcome_code: 'reported_address_not_public' });
+    expect(await query(`SELECT action FROM parity.audit_log WHERE action = 'managed.destination.probe_anomaly'`)).toHaveLength(1);
+    expect(await query(`SELECT id FROM parity.managed_destinations WHERE status = 'verified'`)).toEqual([]);
+  }, 90_000);
+
+  test('a probe signed by a key the real binary does not trust is rejected by it and proves nothing', async () => {
+    const w = await world({ verify: 'none', dispatchPublic: newKeys().dispatchPublic });
+    const d = await challenge(w.admin, w.baseline, 'http');
+    serveChallenge(w.base, d);
+    expect((await check(w.admin, d.id)).status).toBe(202);
+    // The executor does not trust this control plane's dispatch key: it rejects the probe and sends nothing.
+    const closed = await until('the probe to be closed', async () => {
+      const probe = (await probeRows())[0];
+      return probe && probe.status !== 'queued' && probe.status !== 'dispatched' ? probe : null;
+    });
+    expect(closed).toMatchObject({ status: 'expired', outcome: 'unavailable', outcome_code: 'rejected', matched: null });
+    expect((await destinationOf(w.admin, d.id)).status).toBe('pending');
+    expect(w.base.hits).toEqual([]);
+    expect(w.executor.log()).toContain('"event":"probe_rejected"');
+  }, 90_000);
+});
+
+describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', () => {
+  test('credentials an environment rejects: the real engine stops after its preflight, and the run is billed for the seconds it used', async () => {
+    const w = await world();
+    // The baseline accepts one token only; the run is given another.
+    w.base.requireAuthorization = `Bearer ${BASE_TOKEN}`;
+    const paths = Array.from({ length: 30 }, (_, i) => `/orders/${i}`);
+    const admitted = await call('POST', runs(w), {
+      cookie: w.admin.cookie,
+      body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, paths), credentials: { BASELINE_TOKEN: 'tok_e2e_SECRET_wrong_0000', CANDIDATE_TOKEN: CAND_TOKEN }, max_duration_s: 300 },
+    });
+    expect(admitted.status).toBe(201);
+    expect(admitted.body.cost).toMatchObject({ status: 'reserved', reserved_micro_usd: 300 * 50 });
+    const started = Date.now();
+    const row = await finished(admitted.body.run.id);
+    // Terminated promptly: seconds, not the five minutes it reserved.
+    expect(Date.now() - started).toBeLessThan(20_000);
+    // Three reads on each environment and not one of the thirty scenarios.
+    expect(row.requests).toBe(preflightRequests(30));
+    expect(w.base.hits).toHaveLength(3);
+    expect(w.cand.hits).toHaveLength(3);
+    // Customer-attributable, with the engine's own diagnostic in the run record.
+    expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'customer', report_status: 'stored' });
+    expect(row.failure_reason).toMatch(/^Credentials rejected: the baseline environment rejects the credentials \(401 to GET \/orders\/\d+/);
+    expect(row.failure_reason).toContain('No scenario was run.');
+    expect(row.failure_reason).toContain('In managed execution the credential preflight is mandatory');
+    expect(row.failure_reason).not.toContain('To run anyway');
+    expect(row.failure_reason).not.toMatch(/tok_e2e_SECRET/);
+    const read = await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie });
+    expect(read.body.run).toMatchObject({ failure_class: 'customer', failure_reason: row.failure_reason });
+    // Billed for the runner time actually used, rounded up to whole seconds; the rest of the 300 s is released.
+    const units = Math.ceil(row.metered_ms! / 1000);
+    expect(units).toBeGreaterThanOrEqual(1);
+    expect(units).toBeLessThan(20);
+    expect(read.body.cost).toMatchObject({ status: 'settled', reserved_units: 300, billed_units: units, billable_micro_usd: units * 50, waived: null });
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+    expect(await spentInPeriod(w.admin.orgId, 'parity', periodOf(Date.now()))).toBe(units * 50);
+    // The stored report is an ordinary run that compared nothing: not a pass.
+    const stored = await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie });
+    expect(stored.status).toBe(200);
+    expect(stored.body.run.verdict).not.toBe('pass');
+    expect(stored.body.run.summary).toMatchObject({ unchanged: 0, changed: 0 });
+  }, 90_000);
+
+  test('a plan that switches the preflight off never reaches the executor; a run without budget makes no request at all', async () => {
+    const w = await world();
+    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace('execution:\n', 'execution:\n  preflight: false\n') };
+    const off = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, max_duration_s: 30 } });
+    expect(off.status).toBe(400);
+    expect(off.body.error.code).toBe('preflight_required');
+
+    // Room for ten runner-seconds; the run asks for sixty.
+    expect((await call('PUT', `/api/orgs/${w.admin.orgId}/managed-usage/limit`, { cookie: w.admin.cookie, body: { limit_micro_usd: 10 * 50 } })).status).toBe(200);
+    const broke = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders'], false), max_duration_s: 60 } });
+    expect(broke.status).toBe(402);
+    expect(broke.body.error.code).toBe('spending_limit_reached');
+    // The executor keeps polling and is given nothing: not one request reaches either API, preflight included.
+    const polls = w.control.answers.length;
+    await until('three more polls', async () => w.control.answers.length >= polls + 3);
+    expect(w.base.hits.length + w.cand.hits.length).toBe(0);
+    expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+    expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll']));
+  }, 90_000);
+
+  test('a plan the executor itself must refuse (a spelling admission cannot see) sends nothing and costs nothing', async () => {
+    const w = await world();
+    // YAML lets a key be written with an escape; the engine's parser reads it as `preflight`.
+    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace('execution:\n', 'execution:\n  "pre\\u0066light": false\n') };
+    const admitted = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, max_duration_s: 30 } });
+    expect(admitted.status).toBe(201);
+    const row = await finished(admitted.body.run.id);
+    expect(row).toMatchObject({ status: 'refused', fault: 'job', refusal: 'preflight_disabled', failure_class: 'customer' });
+    expect(row.failure_reason).toContain('the credential preflight is mandatory');
+    expect(w.base.hits.length + w.cand.hits.length).toBe(0);
+    expect((await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie })).body.cost).toMatchObject({ billed_units: 0, billable_micro_usd: 0 });
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+  }, 90_000);
+
+  test('an eight-hour authorisation that runs out during a run: the real executor stops sending at that moment, and the time used is billed', async () => {
+    const w = await world({ verify: 'http', candidateHost: PREVIEW_HOST, delayMs: 200 });
+    const preview = (await query<any>('SELECT * FROM parity.managed_destinations WHERE host = $1', [PREVIEW_HOST]))[0]!;
+    // As if the preview had been verified eight hours ago less four seconds: valid now, at admission and at hand-out.
+    const HOUR = 60 * 60 * 1000;
+    const last = Date.now() - 8 * HOUR + 4_000;
+    await query('UPDATE parity.managed_destinations SET last_verified_at = $2, verified_at = $2 WHERE id = $1', [preview.id, last]);
+    const expiresAt = last + 8 * HOUR;
+    const probeHits = { base: w.base.hits.length, cand: w.cand.hits.length };
+    const paths = Array.from({ length: 40 }, (_, i) => `/item-${i}`);
+    const admitted = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, paths, false, PREVIEW_HOST), max_duration_s: 120 } });
+    expect(admitted.status).toBe(201);
+    const row = await finished(admitted.body.run.id);
+    // Stopped by the executor at the moment the authorisation ended: the plan needed about nine seconds.
+    expect(row).toMatchObject({ status: 'limit_exceeded', result_status: 'limit_exceeded', limit_kind: 'verification_expired', fault: 'none', failure_class: 'customer' });
+    expect(row.failure_reason).toMatch(/verification of a destination expired during the run/);
+    expect(row.finished_at! - expiresAt).toBeLessThan(6_000);
+    const sent = w.base.hits.length + w.cand.hits.length - probeHits.base - probeHits.cand;
+    expect(sent).toBeGreaterThan(0);
+    expect(sent).toBeLessThan(2 * 40 + 6);
+    // Nothing is sent to either destination afterwards.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(w.base.hits.length + w.cand.hits.length - probeHits.base - probeHits.cand).toBe(sent);
+    // Billed for the time used; the rest of the reservation is released.
+    const cost = (await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie })).body.cost;
+    expect(cost).toMatchObject({ status: 'settled', waived: null });
+    expect(cost.billed_units).toBeGreaterThanOrEqual(1);
+    expect(cost.billed_units).toBeLessThan(15);
+    expect(await heldOpen(w.admin.orgId, 'parity')).toBe(0);
+    // And the next run is refused at admission: the authorisation has expired.
+    const again = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan: planFor(w.base, w.cand, ['/orders'], false, PREVIEW_HOST), max_duration_s: 30 } });
+    expect(again.status).toBe(403);
+    expect(again.body.error.code).toBe('destination_expired');
+  }, 120_000);
+});
+
 describe.skipIf(!existsSync(VECTORS_BIN))('the crate\'s own verifier accepts what is signed and sealed here', () => {
-  test('a job, its sealed credentials and a cancellation made in TypeScript pass JobVerifier', () => {
+  test('a job, its sealed credentials, a cancellation and a verification probe made in TypeScript pass JobVerifier', () => {
     const keys = newKeys();
     const now = Math.floor(Date.now() / 1000);
     const jobId = `mrun_${randomHex(12)}`;
@@ -442,15 +839,31 @@ describe.skipIf(!existsSync(VECTORS_BIN))('the crate\'s own verifier accepts wha
       keys.dispatchSeed,
     );
     const cancel = signEnvelope('cancel', cancelPayload({ version: 1, job_id: jobId, executor_id: EXECUTOR_ID, issued_at: now, expires_at: now + 60 }), keys.dispatchSeed);
+    // A verification probe, signed as probe-dispatch.ts signs one.
+    const token = 'pc1_0123456789abcdef0123456789abcdef_check';
+    const probeId = `prb_${randomHex(12)}`;
+    const probe = signEnvelope(
+      'probe',
+      probePayload({ version: PROBE_VERSION, probe_id: probeId, tenant_id: 'org_check', executor_id: EXECUTOR_ID, issued_at: now, expires_at: now + 60, nonce: randomHex(16), origin: { scheme: 'https', host: 'preview-git-main-acme.vercel.app', port: 8443 }, challenge_id: 'ab'.repeat(16), expected_body_sha256: sha256Hex(utf8(token)), timeout_ms: 5000, max_body_bytes: 1024 }),
+      keys.dispatchSeed,
+    );
     const dir = mkdtempSync(path.join(tmpdir(), 'parity-check-'));
     const file = path.join(dir, 'input.json');
-    writeFileSync(file, JSON.stringify({ dispatch_public: b64(keys.dispatchPublic), sealing_secret: b64(keys.sealingSecret), executor_id: EXECUTOR_ID, now, job, cancel, credentials: values }));
+    writeFileSync(file, JSON.stringify({ dispatch_public: b64(keys.dispatchPublic), sealing_secret: b64(keys.sealingSecret), executor_id: EXECUTOR_ID, now, job, cancel, probe, credentials: values }));
     try {
       const out = spawnSync(VECTORS_BIN, ['check', file], { encoding: 'utf8' });
       expect(out.stderr).toBe('');
-      expect(JSON.parse(out.stdout)).toEqual({ ok: true, job_id: jobId, tenant_id: 'org_check', destinations: 1, credentials: 2 });
+      // The crate's verifier admitted the job and the probe, each once, and neither as the other.
+      expect(JSON.parse(out.stdout)).toEqual({
+        ok: true,
+        job_id: jobId,
+        tenant_id: 'org_check',
+        destinations: 1,
+        credentials: 2,
+        probe: { probe_id: probeId, tenant_id: 'org_check', host: 'preview-git-main-acme.vercel.app', port: 8443, challenge_id: 'ab'.repeat(16), expected_body_sha256: sha256Hex(utf8(token)) },
+      });
       // And it does refuse: the same input with the wrong dispatch key.
-      writeFileSync(file, JSON.stringify({ dispatch_public: b64(newKeys().dispatchPublic), sealing_secret: b64(keys.sealingSecret), executor_id: EXECUTOR_ID, now, job, cancel, credentials: values }));
+      writeFileSync(file, JSON.stringify({ dispatch_public: b64(newKeys().dispatchPublic), sealing_secret: b64(keys.sealingSecret), executor_id: EXECUTOR_ID, now, job, cancel, probe, credentials: values }));
       const refused = spawnSync(VECTORS_BIN, ['check', file], { encoding: 'utf8' });
       expect(refused.status).toBe(1);
       expect(refused.stderr).toMatch(/job refused: UnknownKey/);

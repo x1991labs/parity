@@ -24,8 +24,8 @@ export const CONTEXT = {
   cancel: 'parity-executor/cancel/v1\n',
   result: 'parity-executor/result/v1\n',
   request: 'parity-executor/request/v1\n',
-  // NOT IN THE CRATE YET (infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1 concludes").
-  // Their own contexts: a signed probe is never a job, and a probe result is never a run's result.
+  // Verification probes (`job.rs::PROBE_CONTEXT`, `PROBE_RESULT_CONTEXT`). Their own contexts: a signed probe
+  // is never a job, and a probe result is never a run's result.
   probe: 'parity-executor/probe/v1\n',
   probe_result: 'parity-executor/probe-result/v1\n',
 } as const;
@@ -36,11 +36,11 @@ export const EXECUTOR_PATH = {
   poll: '/v1/executor/poll',
   progress: '/v1/executor/progress',
   results: '/v1/executor/results',
-  /** Not in the crate yet: where a probe's signed result is delivered. */
+  /** `control.rs::PROBE_RESULT_PATH`: where a probe's signed result is delivered. */
   probeResults: '/v1/executor/probe-results',
 } as const;
 
-/** What an executor that can carry out verification probes names in the `capabilities` of its poll. */
+/** `control.rs::PROBE_CAPABILITY`: what an executor that carries out verification probes names in the `capabilities` of its poll. */
 export const PROBE_CAPABILITY = 'probe';
 
 /** `job.rs`: longest time between a job being issued and expiring, and the tolerated clock difference. */
@@ -349,7 +349,7 @@ export const validWireId = (id: string): boolean => /^[A-Za-z0-9_-]{1,64}$/.test
 /** A credential name the executor accepts (`job.rs::unseal`). */
 export const validCredentialName = (name: string): boolean => /^[A-Za-z0-9_]{1,64}$/.test(name);
 
-// ---- verification probes (defined here first; the crate's side is deferred) ---------------------
+// ---- verification probes (`job.rs::Probe`, `probe.rs`, `supervisor.rs::ProbeResult`) --------------
 //
 // A probe asks the executor for ONE request: `GET https://<host>[:<port>]/.well-known/parity-challenge/<challenge_id>`,
 // through the same egress guard as every request of a run (name rules, the address validated in the
@@ -364,6 +364,7 @@ export const validCredentialName = (name: string): boolean => /^[A-Za-z0-9_]{1,6
 // matched to exactly one probe.
 
 export const PROBE_VERSION = 1;
+/** `job.rs::MAX_PROBE_TIMEOUT_MS` is 10 000 and `MAX_PROBE_BODY_BYTES` 4 096: the executor caps what is asked for here. */
 export const PROBE_TIMEOUT_MS = 5_000;
 /** A token is about a hundred characters; a body longer than this is not one. */
 export const PROBE_MAX_BODY_BYTES = 1024;
@@ -393,7 +394,7 @@ export interface WireProbe {
   max_body_bytes: number;
 }
 
-/** The bytes of a probe, keys in this order (the order the crate's struct is to declare them in). */
+/** The bytes of a probe, keys in the order the crate's struct declares them (pinned by the vector test). */
 export function probePayload(probe: WireProbe): Uint8Array {
   return utf8(
     JSON.stringify({

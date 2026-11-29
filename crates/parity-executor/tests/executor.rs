@@ -1039,6 +1039,64 @@ async fn credentials_an_environment_rejects_stop_the_run_after_the_preflight_and
 }
 
 #[tokio::test]
+async fn the_time_limit_covers_the_preflight_too() {
+    // The run's maximum duration is what the customer's reservation was sized from. It starts
+    // with the run process, so a slow preflight cannot run past it: here each read takes 400 ms
+    // and the limit is 600 ms, which ends the run inside the preflight.
+    let world = World::new();
+    let (baseline, candidate) = pair(Duration::from_millis(400)).await;
+    let supervisor = world.supervisor(&resolve_all());
+    let plan = config(
+        (A_BASE, baseline.port()),
+        (A_CAND, candidate.port()),
+        &["/a", "/b", "/c", "/d", "/e", "/f"],
+        false,
+    );
+    let mut job = world.job(
+        "job_slow_preflight",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[],
+    );
+    job.limits.max_duration_ms = 600;
+    let started = Instant::now();
+    let result = run(&supervisor, &world.sign(&job)).await;
+    assert_eq!(result.status, RunStatus::LimitExceeded, "{:?}", result.detail);
+    assert_eq!(result.limit, Some(LimitKind::Duration));
+    assert!(result.billable && result.fault == Fault::None);
+    assert!(started.elapsed() < Duration::from_millis(3_000), "{:?}", started.elapsed());
+    // Runner time is the life of the run process, preflight included.
+    assert!(
+        (600..3_000).contains(&result.usage.runner_ms),
+        "runner_ms = {}",
+        result.usage.runner_ms
+    );
+    // What reached the servers: the preflight's first read on each environment, and at most the
+    // second, which the limit interrupted. A request the engine had already reserved when it was
+    // stopped is counted in the usage and abandoned before it is sent.
+    let seen = baseline.hits().len() + candidate.hits().len();
+    assert!((2..=4).contains(&seen), "{seen} requests reached the servers");
+    assert!(result.usage.requests <= 6, "{} requests counted", result.usage.requests);
+    // No scenario was compared: the six paths take 2.4 s on each side, the run had 0.6 s.
+    let report = result.report.expect("a partial report");
+    assert_eq!(report["run"]["cancelled"], true);
+    assert!(
+        outcomes(&report)
+            .iter()
+            .all(|(_, outcome)| outcome != "unchanged" && outcome != "changed"),
+        "{:?}",
+        outcomes(&report)
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        baseline.hits().len() + candidate.hits().len(),
+        seen,
+        "nothing was sent after the limit"
+    );
+}
+
+#[tokio::test]
 async fn a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing() {
     let world = World::new();
     let (baseline, candidate) = pair(Duration::ZERO).await;
