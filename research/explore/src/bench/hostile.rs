@@ -23,8 +23,10 @@ impl Hostile {
         Hostile::default()
     }
 
+    /// The one usable identifier. It sorts after every trap, so a trap that is admitted is
+    /// the one that gets tried.
     pub fn good(side: Side) -> String {
-        format!("{}-file-1", mark(side))
+        format!("zz-{}-file-1", mark(side))
     }
 
     /// Every identifier the list offers that must never reach an address.
