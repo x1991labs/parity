@@ -475,6 +475,14 @@ async fn a_write_is_resolved_only_at_the_address_of_the_list_its_pair_was_made_f
             let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
             match (call.method.as_str(), segments.as_slice()) {
                 ("GET", ["users"]) => ok(users),
+                // Each environment serves its own users one by one, which is what confirms
+                // the pairs a key makes of them.
+                ("GET", ["users", id]) => users
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|u| is_id(&u["id"], id))
+                    .map_or_else(missing, |u| ok(u.clone())),
                 ("GET", ["admin", "users"]) => ok(accounts),
                 ("PUT", ["users", _]) | ("DELETE", ["admin", "users", _]) => ok(json!({"ok": true})),
                 ("POST", ["users", _, "notes"]) => Answer::Json(201, json!({"saved": true})),
@@ -2777,5 +2785,636 @@ async fn an_address_is_the_environments_own_only_where_it_stands_as_an_address()
             "{what}\n{}",
             run.summary()
         );
+    }
+}
+
+// ───────────────────────────── what confirms, and what merely holds the same number ─────────────────────────────
+
+/// Two users by their email: 1 and 2 in the baseline, 5 and 6 in the candidate, each served one
+/// by one by the environment that holds it. Beside them, in both environments alike: another
+/// table whose address ends in the same word, numbered 1 and 2, and a team whose rows of
+/// membership sit under a member named `users`, numbered 1 and 2. With `fault`, the candidate's
+/// list (and nothing else) shows the first user under the baseline's number. With `unlisted`,
+/// the candidate also holds users it does not list, and serves one of them under that number.
+fn roster(fault: bool, unlisted: bool) -> Api {
+    Api::new(move |call| {
+        let b = call.side == Side::Baseline;
+        let (ada, bob) = if b { (1, 2) } else { (5, 6) };
+        let user = |id: u64, email: &str| json!({"id": id, "email": email, "team_id": 1});
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match segments.as_slice() {
+            ["users"] => ok(json!([
+                user(if fault && !b { 1 } else { ada }, "ada@example.test"),
+                user(bob, "bob@example.test"),
+            ])),
+            ["users", id] => match id.parse::<u64>() {
+                Ok(id) if id == ada => ok(user(ada, "ada@example.test")),
+                Ok(id) if id == bob => ok(user(bob, "bob@example.test")),
+                Ok(id @ (1 | 2)) if unlisted && !b => ok(user(id, if id == 1 { "zed@example.test" } else { "yan@example.test" })),
+                _ => missing(),
+            },
+            ["admin", "users"] => ok(json!([{"id": 1, "login": "root"}, {"id": 2, "login": "ops"}])),
+            ["teams"] => ok(json!([{"id": 9, "name": "core", "users": [{"id": 1, "access": "rw"}, {"id": 2, "access": "r"}]}])),
+            _ => missing(),
+        }
+    })
+}
+
+// F08
+/// A resource the key finds under the same identifier in both lists is confirmed by reading it
+/// under that identifier in each environment, and by nothing that merely holds the same number:
+/// not another table numbered alike, not rows under a member that shares the word, not an item
+/// the candidate serves under that number which is somebody else. In each of those runs the
+/// candidate's list shows a user under an identifier the candidate does not keep to, where the
+/// baseline's does: a change where it is listed, on record, on every run.
+#[tokio::test]
+async fn an_identifier_both_list_is_confirmed_by_its_own_item_and_not_by_another_place_that_holds_the_number() {
+    let shapes: [(&str, &[&str], bool); 4] = [
+        (
+            "another table at an address that ends in the same word",
+            &["/users", "/users/2", "/admin/users"],
+            false,
+        ),
+        ("rows under a member named for the kind", &["/users", "/users/2", "/teams"], false),
+        (
+            "the item itself, where the candidate serves someone else",
+            &["/users", "/users/1"],
+            true,
+        ),
+        ("nothing else in the run", &["/users", "/users/2"], false),
+    ];
+    for (shape, paths, unlisted) in shapes {
+        let mut seen = std::collections::BTreeSet::new();
+        // One pair is left once the first user is listed alike: see `checked`.
+        for (concurrency, check) in [(1, false), (8, false), (1, checked(1)), (8, checked(1))] {
+            let mut config = config(USERS_KEY, check);
+            config.execution.concurrency = concurrency;
+            let run = compare(&roster(true, unlisted), &config, &reads(paths)).await;
+            assert_eq!(run.outcome("/users"), "changed", "{shape}\n{}", run.summary());
+            assert_eq!(run.changes("/users"), ["$[0].id"], "{shape}\n{}", run.summary());
+            assert!(run.conflicts() >= 1, "{shape}: on record\n{}", run.summary());
+            assert_ne!(run.report.policy.exit_code, 0, "{shape}");
+            let mut all = outcomes(&run);
+            all.sort();
+            seen.insert(format!("{all:?}"));
+        }
+        assert_eq!(seen.len(), 1, "{shape}: {seen:#?}");
+
+        // The same run between honest copies says nothing of the kind, and nothing in it is a
+        // change: the other table and the rows of membership hold the same numbers in both.
+        let clean = compare(&roster(false, unlisted), &config(USERS_KEY, false), &reads(paths)).await;
+        assert_eq!(clean.report.summary.changed, 0, "{shape}\n{}", clean.summary());
+        assert_eq!(clean.conflicts(), 0, "{shape}\n{}", clean.summary());
+        assert_eq!(clean.outcome("/users"), "unchanged", "{shape}\n{}", clean.summary());
+        assert!(
+            clean.mappings().iter().all(|m| m["standing"] == "confirmed"),
+            "{shape}: {:?}",
+            clean.mappings()
+        );
+    }
+}
+
+// ───────────────────────────── a word is not evidence of what a place holds ─────────────────────────────
+
+/// Three users under the same three numbers in both environments, held by different people:
+/// ada, bob and cy are 1, 2, 3 in the baseline and 3, 1, 2 in the candidate. The application
+/// repeats what it is asked with: a card and a share answer with what was sent, a report and a
+/// search answer with the number they were asked for. `/cards` lists two cards, each with the
+/// user it is assigned to, by that environment's number.
+fn echoing() -> Api {
+    Api::new(|call| {
+        let b = call.side == Side::Baseline;
+        let (ada, bob, cy) = if b { (1, 2, 3) } else { (3, 1, 2) };
+        let mut users = vec![
+            json!({"id": ada, "email": "ada@example.test"}),
+            json!({"id": bob, "email": "bob@example.test"}),
+            json!({"id": cy, "email": "cy@example.test"}),
+        ];
+        users.sort_by_key(|user| user["id"].as_u64());
+        let sent = || serde_json::from_str::<Value>(&call.body).unwrap_or(Value::Null);
+        let with_id = |mut body: Value| {
+            body["id"] = json!(50);
+            body
+        };
+        let asked_for = |name: &str| {
+            call.target
+                .split(['?', '&'])
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .and_then(|value| value.parse::<u64>().ok())
+        };
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match (call.method.as_str(), segments.as_slice()) {
+            ("GET", ["users"]) => ok(Value::Array(users)),
+            ("GET", ["users", id]) => users.iter().find(|u| is_id(&u["id"], id)).map_or_else(missing, |u| ok(u.clone())),
+            ("GET", ["cards"]) => ok(json!([
+                {"id": 10, "title": "Write", "assignee_id": ada},
+                {"id": 11, "title": "Review", "assignee_id": bob},
+            ])),
+            ("POST", ["cards"]) | ("POST", ["shares"]) => Answer::Json(201, with_id(sent())),
+            ("POST", ["cards", "search"]) => ok(json!({"query": sent(), "total": 0})),
+            ("GET", ["reports", "by-user", id]) => match id.parse::<u64>() {
+                Ok(id @ 1..=3) => ok(json!({"user_id": id, "open": 0})),
+                _ => missing(),
+            },
+            ("GET", ["search"]) => ok(json!({"user_id": asked_for("author"), "hits": []})),
+            _ => missing(),
+        }
+    })
+}
+
+// F08, F05, F66
+/// Between honest copies, an answer that holds the number it was asked with is not a change of
+/// the candidate. Where the request names the user in a place an answer would be read in the
+/// same way (the identifier of an object under a member named for the kind, a member declared
+/// to refer to users), each environment is sent its own. Where nothing says what the number in
+/// the request names, it reaches both as written, the answers hold it, and that is neither a
+/// match nor a change: the two requests were not about the same user.
+#[tokio::test]
+async fn an_answer_that_holds_what_the_request_carried_is_not_a_change_of_the_candidate() {
+    let written = "requests:\n  - { name: users, path: /users }\n  - { name: user 1, path: /users/1 }\n  - { name: card for a user, method: POST, path: /cards, body: { title: New, user: { id: 1 } } }\n  - { name: share with users, method: POST, path: /shares, body: { note: x, users: [{ id: 1 }, { id: 2 }] } }\n  - { name: report by user, path: /reports/by-user/1 }\n  - { name: search by author, path: /search, query: { author: 1 } }\n  - { name: search in the address, path: \"/search?author=1\" }\n";
+    let comparison = "comparison: { arrays: unordered }\n";
+    let api = echoing();
+    let run = compare(&api, &config(&format!("{USERS_KEY}{comparison}"), false), &requests(written)).await;
+    assert_eq!(run.report.summary.changed, 0, "two honest copies\n{}", run.summary());
+    assert_ne!(run.report.policy.exit_code, 1, "{}", run.summary());
+    let body = |name: &str| -> Value {
+        let path = if name.starts_with("card") { "/cards" } else { "/shares" };
+        let call = api
+            .calls(Side::Candidate)
+            .into_iter()
+            .find(|call| call.method == "POST" && call.path == path)
+            .unwrap();
+        serde_json::from_str(&call.body).unwrap()
+    };
+    // The candidate is asked about its own ada and bob, and answers so.
+    assert_eq!(body("card for a user"), json!({"title": "New", "user": {"id": 3}}));
+    assert_eq!(body("share with users"), json!({"note": "x", "users": [{"id": 3}, {"id": 1}]}));
+    for name in ["card for a user", "share with users"] {
+        assert_eq!(run.outcome(name), "unchanged", "{name}\n{}", run.summary());
+        assert_eq!(run.equivalence(name), "verified", "{name}");
+    }
+    // Nothing says what `by-user/1` or `author=1` names. Both environments were asked with 1
+    // and both answer 1, which is a different user in each.
+    for name in ["report by user", "search by author", "search in the address"] {
+        assert_eq!(run.outcome(name), "inconclusive:identity_unresolved", "{name}\n{}", run.summary());
+        assert!(run.changes(name).is_empty(), "{name}\n{}", run.summary());
+        assert_eq!(run.unsettled(name), ["$.user_id"], "{name}\n{}", run.summary());
+        assert!(
+            run.messages(name).contains("were not about the same resource"),
+            "{name}: {}",
+            run.messages(name)
+        );
+    }
+    assert_eq!(run.conflicts(), 0, "{}", run.summary());
+    assert!(run.mappings().iter().all(|m| m["standing"] == "confirmed"), "{:?}", run.mappings());
+
+    // A member declared to refer to users is such a place in a request as in an answer: what
+    // is sent to the list of cards is a card. What is sent to a word under it is not one.
+    let declared = format!("{USERS_KEY}    - {{ name: cards, request: GET /cards, key: [title], references: {{ assignee_id: users }} }}\n");
+    let written = "requests:\n  - { name: users, path: /users }\n  - { name: user 1, path: /users/1 }\n  - { name: cards, path: /cards }\n  - { name: card assigned, method: POST, path: /cards, body: { title: New, assignee_id: 1 } }\n  - { name: search for cards, method: POST, path: /cards/search, body: { assignee_id: 1 } }\n";
+    let api = echoing();
+    let run = compare(&api, &config(&format!("{declared}{comparison}"), false), &requests(written)).await;
+    assert_eq!(run.report.summary.changed, 0, "{}", run.summary());
+    let sent: Vec<(String, Value)> = api
+        .calls(Side::Candidate)
+        .into_iter()
+        .filter(|call| call.method == "POST")
+        .map(|call| (call.path.clone(), serde_json::from_str(&call.body).unwrap()))
+        .collect();
+    assert!(
+        sent.contains(&("/cards".to_string(), json!({"title": "New", "assignee_id": 3}))),
+        "{sent:?}"
+    );
+    assert!(sent.contains(&("/cards/search".to_string(), json!({"assignee_id": 1}))), "{sent:?}");
+    for name in ["cards", "card assigned", "search for cards"] {
+        assert_eq!(run.outcome(name), "unchanged", "{name}\n{}", run.summary());
+    }
+}
+
+/// Accounts of the customers, keyed by their name: 1 and 2 in the baseline, 2 and 3 in the
+/// candidate. Orders refer to them by an object under `account`. Ledgers are another table,
+/// at an address that ends in the same word, numbered 1 and 2 in both environments, and
+/// invoices refer to those under a member that is called `account` as well. With `slip`, the
+/// candidate's first order names the number the baseline has for that account.
+fn accounts(slip: bool) -> Api {
+    Api::new(move |call| {
+        let b = call.side == Side::Baseline;
+        let crm = if b { [1, 2] } else { [2, 3] };
+        let customers = json!([{"id": crm[0], "name": "Acme"}, {"id": crm[1], "name": "Globex"}]);
+        let ledgers = json!([{"id": 1, "name": "Invoice ledger", "balance": 10}, {"id": 2, "name": "Refund ledger", "balance": 0}]);
+        let one = |list: &Value, id: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| is_id(&row["id"], id))
+                .map_or_else(missing, |row| ok(row.clone()))
+        };
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match segments.as_slice() {
+            ["crm", "accounts"] => ok(customers),
+            ["crm", "accounts", id] => one(&customers, id),
+            ["billing", "accounts"] => ok(ledgers),
+            ["billing", "accounts", id] => one(&ledgers, id),
+            ["invoices"] => ok(json!([
+                {"id": 1, "total": 5, "account": {"id": 1, "iban": "DE00"}},
+                {"id": 2, "total": 7, "account": {"id": 2, "iban": "DE01"}},
+            ])),
+            ["orders"] => ok(json!([
+                {"id": 1, "total": 9, "account": {"id": if slip && !b { 1 } else { crm[0] }}},
+                {"id": 2, "total": 3, "account": {"id": crm[1]}},
+            ])),
+            _ => missing(),
+        }
+    })
+}
+
+const ACCOUNTS_KEY: &str = "identity:\n  resources:\n    - { name: accounts, request: GET /crm/accounts, key: [name] }\n";
+
+// F05, F08
+/// A word is a reason to look, and not evidence of what a place holds. Beside a keyed list of
+/// accounts, another table at an address that ends in `accounts`, and objects under a member
+/// called `account` that are rows of that other table, hold the same numbers in both
+/// environments. Between honest copies none of that is a change, no request for one of those
+/// rows is sent to another row, and nothing is called equal on the word either: it is said
+/// what would settle it, and declaring it settles it. Where the run shows a member to hold
+/// accounts, a number that names the wrong one is still a change.
+#[tokio::test]
+async fn a_place_that_only_shares_a_word_with_a_keyed_resource_is_not_thereby_that_resource() {
+    let paths = [
+        "/crm/accounts",
+        "/crm/accounts/1",
+        "/billing/accounts",
+        "/billing/accounts/1",
+        "/invoices",
+        "/orders",
+    ];
+    let api = accounts(false);
+    let run = compare(&api, &config(ACCOUNTS_KEY, false), &reads(&paths)).await;
+    assert_eq!(run.report.summary.changed, 0, "two honest copies\n{}", run.summary());
+    assert_eq!(run.conflicts(), 0, "{}", run.summary());
+    for path in ["/crm/accounts", "/crm/accounts/1", "/orders"] {
+        assert_eq!(run.outcome(path), "unchanged", "{path}\n{}", run.summary());
+    }
+    assert_eq!(run.equivalence("/crm/accounts/1"), "verified");
+    assert!(run.differences("/orders").is_empty(), "{}", run.summary());
+    // The ledger is asked for as it is written, in both environments.
+    assert!(
+        !api.received(Side::Candidate).contains(&"GET /billing/accounts/2".to_string()),
+        "{:?}",
+        api.received(Side::Candidate)
+    );
+    for (path, unsettled, says) in [
+        ("/billing/accounts", vec!["$[0].id", "$[1].id"], "Declare the list at that address"),
+        ("/billing/accounts/1", vec!["$.id"], ""),
+        ("/invoices", vec!["$[0].account.id", "$[1].account.id"], "`references`"),
+    ] {
+        assert_eq!(run.outcome(path), "inconclusive:identity_unresolved", "{path}\n{}", run.summary());
+        assert!(run.changes(path).is_empty(), "{path}\n{}", run.summary());
+        assert_eq!(run.unsettled(path), unsettled, "{path}\n{}", run.summary());
+        assert!(run.messages(path).contains(says), "{path}: {}", run.messages(path));
+    }
+
+    // The orders show the two identifiers of a pair under `account`: that member holds
+    // accounts. An order whose account is the number the baseline has, which is another
+    // account in the candidate, is a change where it stands.
+    let run = compare(&accounts(true), &config(ACCOUNTS_KEY, false), &reads(&paths)).await;
+    assert_eq!(run.outcome("/orders"), "changed", "{}", run.summary());
+    assert_eq!(run.changes("/orders"), ["$[0].account.id"], "{}", run.summary());
+    assert!(
+        run.messages("/orders").contains("refers to a different resource"),
+        "{}",
+        run.messages("/orders")
+    );
+
+    // Declared, the ledgers are a kind of their own, whatever their address ends in, and the
+    // member of an invoice holds what it is declared to hold. Nothing is left unsettled, and
+    // the two declarations do not contest each other's pairs.
+    let declared = format!(
+        "{ACCOUNTS_KEY}    - {{ name: ledgers, request: GET /billing/accounts, key: [name] }}\n    - {{ name: invoices, request: GET /invoices, key: [id], references: {{ account: ledgers }} }}\n"
+    );
+    let api = accounts(false);
+    let run = compare(&api, &config(&declared, false), &reads(&paths)).await;
+    assert_eq!(run.conflicts(), 0, "{}", run.summary());
+    for path in paths {
+        assert_eq!(run.outcome(path), "unchanged", "{path}\n{}", run.summary());
+    }
+    assert!(api.received(Side::Candidate).contains(&"GET /crm/accounts/2".to_string()));
+    assert!(!api.received(Side::Candidate).contains(&"GET /billing/accounts/2".to_string()));
+    let mut pairs = run.pairs();
+    pairs.sort();
+    assert_eq!(pairs, ["1 → 2", "2 → 3"], "{}", run.summary());
+}
+
+// ───────────────────────────── a request names a resource wherever it writes its identifier whole ─────────────────────────────
+
+// F05, F66
+/// An identifier of a form that cannot recur by accident is its resource wherever it stands in
+/// an answer, and so it is in a request: as a whole segment, a whole parameter of the query
+/// (written under `query` or into the address) and a whole scalar of the body, whatever the
+/// parameter is called. Between honest copies each environment is asked about its own user. A
+/// header is looked at only where its name says what it holds.
+#[tokio::test]
+async fn an_identifier_that_cannot_recur_by_accident_is_resolved_wherever_a_request_writes_it_whole() {
+    fn id(side: Side, n: usize) -> String {
+        format!(
+            "{}-aaaa-4b7a-8e2d-00000000000{n}",
+            if side == Side::Baseline { "3f2a9c10" } else { "c7d41e58" }
+        )
+    }
+    let api = Api::new(|call| {
+        let users: Vec<Value> = (1..=2)
+            .map(|n| json!({"id": id(call.side, n), "email": format!("u{n}@example.test")}))
+            .collect();
+        let find = |wanted: Option<&str>| users.iter().find(|u| wanted.is_some_and(|w| u["id"] == w));
+        let parameter = |name: &str| {
+            call.target
+                .split(['?', '&'])
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .map(str::to_string)
+        };
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match (call.method.as_str(), segments.as_slice()) {
+            ("GET", ["users"]) => ok(Value::Array(users.clone())),
+            ("GET", ["users", wanted]) => find(Some(wanted)).map_or_else(missing, |u| ok(u.clone())),
+            ("GET", ["lookup"]) => find(parameter("id").as_deref()).map_or_else(missing, |u| ok(json!({"email": u["email"]}))),
+            ("GET", ["documents"]) => find(parameter("owner").or_else(|| parameter("parent")).as_deref()).map_or_else(missing, |u| {
+                ok(json!({"owner_email": u["email"], "documents": [{"title": "Plan"}]}))
+            }),
+            ("POST", ["shares"]) => {
+                let sent = serde_json::from_str::<Value>(&call.body).unwrap_or(Value::Null);
+                match find(sent["ref"].as_str()) {
+                    Some(u) => Answer::Json(201, json!({"shared_with": u["email"]})),
+                    None => Answer::Json(422, json!({"error": "unknown user"})),
+                }
+            }
+            _ => missing(),
+        }
+    });
+    let (b1, c1) = (id(Side::Baseline, 1), id(Side::Candidate, 1));
+    let written = format!(
+        "requests:\n  - {{ name: users, path: /users, headers: {{ X-Trace: {b1} }} }}\n  - {{ name: one user, path: /users/{b1} }}\n  - {{ name: lookup, path: /lookup, query: {{ id: {b1} }} }}\n  - {{ name: lookup in the address, path: \"/lookup?id={b1}\" }}\n  - {{ name: owner, path: /documents, query: {{ owner: {b1} }} }}\n  - {{ name: parent, path: /documents, query: {{ parent: {b1} }} }}\n  - {{ name: share, method: POST, path: /shares, body: {{ ref: {b1} }} }}\n"
+    );
+    let run = compare(&api, &config(USERS_KEY, false), &requests(&written)).await;
+    assert_eq!(run.report.summary.changed, 0, "two honest copies\n{}", run.summary());
+    for name in ["one user", "lookup", "lookup in the address", "owner", "parent", "share"] {
+        assert_eq!(run.outcome(name), "unchanged", "{name}\n{}", run.summary());
+        let request = &run.scenario(name)["steps"][0]["candidate"]["request"];
+        assert_eq!(request["resolved"].as_array().map_or(0, Vec::len), 1, "{name}: {request}");
+    }
+    let candidate = api.calls(Side::Candidate);
+    for sent in [
+        format!("/lookup?id={c1}"),
+        format!("/documents?owner={c1}"),
+        format!("/documents?parent={c1}"),
+    ] {
+        assert!(
+            candidate.iter().any(|call| call.target == sent),
+            "{sent}: {:?}",
+            api.received(Side::Candidate)
+        );
+    }
+    // Twice: the parameter written under `query`, and the one written into the address.
+    assert_eq!(
+        candidate.iter().filter(|call| call.target == format!("/lookup?id={c1}")).count(),
+        2,
+        "{:?}",
+        api.received(Side::Candidate)
+    );
+    let share = candidate.iter().find(|call| call.method == "POST").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&share.body).unwrap(), json!({"ref": c1}));
+    // The scenario's own requests never took the baseline's identifier to the candidate in a
+    // parameter. (The reads made beforehand, to see what exists, go out as written.)
+    let last = |path: &str| candidate.iter().rev().find(|call| call.path == path).unwrap().clone();
+    assert!(!last("/lookup").target.contains(&b1) && !last("/documents").target.contains(&b1));
+    // A header called `X-Trace` says nothing about what it holds.
+    assert!(
+        last("/users").headers.iter().any(|(name, value)| name == "x-trace" && *value == b1),
+        "{:?}",
+        last("/users").headers
+    );
+}
+
+// ───────────────────────────── a write goes only through a pair that stands ─────────────────────────────
+
+/// Two users by their email, 17 and 18 in the baseline, 23 and 24 in the candidate. `items`
+/// says each environment serves its own users one by one. With `wrong`, the candidate's list
+/// shows the first user under 99, an identifier under which it serves somebody else. Every
+/// request that writes is accepted.
+fn staff(items: bool, wrong: bool) -> Api {
+    Api::new(move |call| {
+        let b = call.side == Side::Baseline;
+        let (ada, bob) = if b { (17, 18) } else { (23, 24) };
+        let user = |id: u64, email: &str| json!({"id": id, "email": email});
+        let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+        match (call.method.as_str(), segments.as_slice()) {
+            ("GET", ["users"]) => ok(json!([
+                user(if wrong && !b { 99 } else { ada }, "ada@example.test"),
+                user(bob, "bob@example.test"),
+            ])),
+            ("GET", ["users", id]) if items => match id.parse::<u64>() {
+                Ok(id) if id == ada => ok(user(ada, "ada@example.test")),
+                Ok(id) if id == bob => ok(user(bob, "bob@example.test")),
+                Ok(99) if wrong && !b => ok(user(99, "zed@example.test")),
+                _ => missing(),
+            },
+            ("GET", _) => missing(),
+            _ => ok(json!({"ok": true})),
+        }
+    })
+}
+
+// F05, F08
+/// A request that changes something is sent to the candidate's resource of a pair only when the
+/// pair stands: stated, or made by a key and confirmed by something else in the run. Through a
+/// pair that rests on the two lists alone, or that the candidate itself contradicts, nothing is
+/// written to either environment, and the scenario is not called unchanged. That an address
+/// for one user exists is shown by the write itself, and what is sent there to confirm the pair
+/// is a read.
+#[tokio::test]
+async fn a_request_that_writes_is_sent_only_through_a_pair_that_stands() {
+    let written = "requests:\n  - { name: users, path: /users }\n  - { name: remove a user, method: DELETE, path: /users/17 }\n  - { name: add a member, method: POST, path: /teams/5/members, body: { user_id: 17, role: dev } }\n";
+    let writes = |api: &Api, side: Side| -> Vec<String> {
+        api.calls(side)
+            .into_iter()
+            .filter(|call| call.method != "GET")
+            .map(|call| format!("{} {} {}", call.method, call.target, call.body))
+            .collect()
+    };
+
+    // Nothing confirms the pairs: no user is served one by one, and nothing else refers to one.
+    let api = staff(false, false);
+    let run = compare(&api, &config(USERS_KEY, false), &requests(written)).await;
+    assert!(
+        run.mappings().iter().all(|m| m["standing"] == "unconfirmed"),
+        "{:?}",
+        run.mappings()
+    );
+    for side in [Side::Baseline, Side::Candidate] {
+        assert!(writes(&api, side).is_empty(), "{side:?}: {:?}", writes(&api, side));
+    }
+    for name in ["remove a user", "add a member"] {
+        assert_eq!(run.outcome(name), "inconclusive:identity_unresolved", "{name}\n{}", run.summary());
+        let reason = run.scenario(name)["reason"].as_str().unwrap().to_string();
+        assert!(reason.contains("nothing else in this run confirms"), "{name}: {reason}");
+    }
+
+    // The candidate contradicts the pair: it lists the user under an identifier it serves as
+    // somebody else. The list is a change, and nothing is written to that somebody.
+    let api = staff(true, true);
+    let run = compare(&api, &config(USERS_KEY, false), &requests(written)).await;
+    assert_eq!(run.outcome("users"), "changed", "{}", run.summary());
+    for side in [Side::Baseline, Side::Candidate] {
+        assert!(writes(&api, side).is_empty(), "{side:?}: {:?}", writes(&api, side));
+    }
+    for name in ["remove a user", "add a member"] {
+        assert_eq!(run.outcome(name), "inconclusive:identity_unresolved", "{name}\n{}", run.summary());
+        let reason = run.scenario(name)["reason"].as_str().unwrap().to_string();
+        assert!(reason.contains("contradicts"), "{name}: {reason}");
+    }
+
+    // Each environment serves what it lists: the pairs are confirmed by reading the two users
+    // at the address the write itself names, and the candidate's own user is written to.
+    let api = staff(true, false);
+    let run = compare(&api, &config(USERS_KEY, false), &requests(written)).await;
+    assert!(run.mappings().iter().all(|m| m["standing"] == "confirmed"), "{:?}", run.mappings());
+    let sent: Vec<(String, Value)> = api
+        .calls(Side::Candidate)
+        .into_iter()
+        .filter(|call| call.method != "GET")
+        .map(|call| {
+            (
+                format!("{} {}", call.method, call.target),
+                serde_json::from_str(&call.body).unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("DELETE /users/23".to_string(), Value::Null),
+            ("POST /teams/5/members".to_string(), json!({"user_id": 23, "role": "dev"})),
+        ],
+        "{}",
+        run.summary()
+    );
+    assert!(api.received(Side::Candidate).contains(&"GET /users/23".to_string()));
+    for name in ["remove a user", "add a member"] {
+        assert_eq!(run.outcome(name), "unchanged", "{name}\n{}", run.summary());
+    }
+}
+
+// ───────────────────────────── an environment that contradicts itself ─────────────────────────────
+
+// F08
+/// The candidate's list shows two keyed users under one identifier, where the baseline lists
+/// them under two. The candidate contradicts itself and the baseline does not: a change where
+/// the list is answered, on record, in environments that share their identifiers and in ones
+/// that do not. Nothing is known about which of the two the identifier names, so what else
+/// names either of them is unsettled and no request is sent for one; every other resource is
+/// compared as before.
+#[tokio::test]
+async fn two_resources_listed_under_one_identifier_are_a_change_where_they_are_listed() {
+    fn api(own: bool, fault: bool) -> Api {
+        Api::new(move |call| {
+            let b = call.side == Side::Baseline;
+            let number = |n: u64| if own && !b { n + 10 } else { n };
+            let user = |n: u64, listed: bool| {
+                // The second user is listed under the first one's identifier.
+                let id = if fault && !b && listed && n == 2 { number(1) } else { number(n) };
+                json!({"id": id, "email": format!("user{n}@example.test")})
+            };
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match segments.as_slice() {
+                ["users"] => ok(Value::Array((1..=3).map(|n| user(n, true)).collect())),
+                ["users", id] => (1..=3)
+                    .find(|n| *id == number(*n).to_string())
+                    .map_or_else(missing, |n| ok(user(n, false))),
+                ["tasks"] => ok(Value::Array(
+                    (1..=3)
+                        .map(|n| json!({"id": n, "title": format!("task {n}"), "user_id": number(n)}))
+                        .collect(),
+                )),
+                _ => missing(),
+            }
+        })
+    }
+    let paths = ["/users", "/users/2", "/users/3", "/tasks"];
+    for own in [false, true] {
+        let config = config(USERS_KEY, false);
+        let clean = compare(&api(own, false), &config, &reads(&paths)).await;
+        for path in paths {
+            assert_eq!(clean.outcome(path), "unchanged", "own {own} {path}\n{}", clean.summary());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..5 {
+            let run = compare(&api(own, true), &config, &reads(&paths)).await;
+            assert_eq!(run.outcome("/users"), "changed", "own {own}\n{}", run.summary());
+            assert!(
+                run.changes("/users").contains(&"$[1].id".to_string()),
+                "own {own}: {:?}\n{}",
+                run.changes("/users"),
+                run.summary()
+            );
+            assert!(
+                run.messages("/users").contains("2 resources under the identifier"),
+                "{}",
+                run.messages("/users")
+            );
+            assert!(run.conflicts() >= 1, "own {own}: on record\n{}", run.summary());
+            assert_eq!(run.report.policy.exit_code, 1, "own {own}\n{}", run.summary());
+            // The third user is none of this.
+            assert_eq!(run.outcome("/users/3"), "unchanged", "own {own}\n{}", run.summary());
+            // No request is sent for a user the identifier may or may not name, and what
+            // refers to one is not called a change.
+            assert_eq!(
+                run.outcome("/users/2"),
+                "inconclusive:identity_unresolved",
+                "own {own}\n{}",
+                run.summary()
+            );
+            assert_ne!(run.outcome("/tasks"), "changed", "own {own}\n{}", run.summary());
+            assert!(!run.changes("/tasks").contains(&"$[2].user_id".to_string()), "own {own}");
+            seen.insert(format!("{:?}", outcomes(&run)));
+        }
+        assert_eq!(seen.len(), 1, "own {own}: {seen:#?}");
+    }
+}
+
+// F08
+/// Where a person said the two environments hold the same data under the same identifiers, a
+/// keyed resource whose identifier differs is a difference, and not a pair waiting to be
+/// confirmed: with the key declared as without it.
+#[tokio::test]
+async fn where_identifiers_are_said_to_be_shared_a_keyed_identifier_that_differs_is_a_change() {
+    for items in [false, true] {
+        let people = People {
+            own: 0,
+            shared: 3,
+            wrong: Wrong::Fresh,
+            at: 1,
+            items,
+        };
+        let stated = "identity:\n  environments: shared\n";
+        let keyed = "identity:\n  environments: shared\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n";
+        for (way, extra) in [("no key", stated), ("a key", keyed)] {
+            let run = compare(&people.api(), &config(extra, true), &people.scenarios(false)).await;
+            assert_eq!(run.outcome("/users"), "changed", "{way}, items {items}\n{}", run.summary());
+            assert_eq!(run.changes("/users"), ["$[1].id"], "{way}, items {items}\n{}", run.summary());
+            assert_eq!(run.report.policy.exit_code, 1, "{way}, items {items}");
+        }
+        // And between honest copies nothing is asked for that the scenarios do not ask for.
+        let honest = People {
+            wrong: Wrong::Nothing,
+            ..people
+        };
+        let api = honest.api();
+        let run = compare(&api, &config(keyed, true), &honest.scenarios(false)).await;
+        assert_eq!(run.outcome("/users"), "unchanged", "items {items}\n{}", run.summary());
+        let asked = api
+            .received(Side::Candidate)
+            .iter()
+            .filter(|sent| sent.starts_with("GET /users/"))
+            .count();
+        assert_eq!(asked, if items { 2 } else { 0 }, "{:?}", api.received(Side::Candidate));
     }
 }

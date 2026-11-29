@@ -565,6 +565,7 @@ impl Comparison {
                 .flatten(),
             identity: self.identity.as_ref().map(|shared| shared.0.clone()),
             request: None,
+            carried: Vec::new(),
             approved: self
                 .approved
                 .iter()
@@ -610,6 +611,10 @@ pub struct CompiledComparison {
     /// It says which kind of resource the answer holds, and so where a pair of identifiers
     /// applies. Set by the runner for the rules of one step.
     pub request: Option<String>,
+    /// The literals that request carries to both environments as the scenario wrote them, in
+    /// places where nothing says which kind of resource they name. An answer that holds one
+    /// of them may hold it because it was asked with it. Set by the runner with `request`.
+    pub carried: Vec<String>,
     /// Approved rules for this step: identifier, kind, location, allowance in seconds.
     pub approved: Vec<(String, crate::rules::RuleKind, JsonPath, u64)>,
     /// For `volatile` rules: the format the values must keep, by rule identifier.

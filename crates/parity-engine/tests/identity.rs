@@ -1397,9 +1397,11 @@ async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidat
     };
     assert!(item(Side::Baseline).1.starts_with(&format!("/api/boards/{}?", BOARD_B[0])));
     let (_, candidate, headers) = item(Side::Candidate);
-    // The segment after `boards` is a board's identifier. A query parameter and a header that
-    // happen to hold the same characters are not named for a board, and are sent as written.
-    assert_eq!(candidate, format!("/api/boards/{}?expand=lists&like={}", BOARD_C[0], BOARD_B[0]));
+    // The address and the query value that are exactly the identifier; nothing else. The
+    // identifier is of a form that cannot recur by accident, so it is that board wherever a
+    // request writes it as a whole segment or a whole parameter, whatever the parameter is
+    // called. A header that holds the same characters is not looked at: its name says nothing.
+    assert_eq!(candidate, format!("/api/boards/{0}?expand=lists&like={0}", BOARD_C[0]));
     assert!(
         headers.iter().any(|(k, v)| k == "x-trace" && v == BOARD_B[0]),
         "a header is not an address: {headers:?}"
@@ -1413,7 +1415,7 @@ async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidat
         "with its query: {:?}",
         request.written
     );
-    assert_eq!(request.resolved.len(), 1, "{:?}", request.resolved);
+    assert_eq!(request.resolved.len(), 2, "{:?}", request.resolved);
     assert!(request.resolved[0].contains("boards[name=Launch]"), "{:?}", request.resolved);
     assert!(launch.steps[0]
         .baseline

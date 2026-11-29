@@ -892,6 +892,7 @@ async fn discover_identity<T: Transport>(
     let settings = &ctx.config.identity;
     let environments = &ctx.config.environments;
     let sensitive = |name: &str| ctx.redactor.is_sensitive_field(name);
+    let secret = |name: &str| secret_parameter(&ctx.redactor, name);
     let mut builder = crate::identity::Builder::new(settings, &sensitive);
     builder.variables(
         &environments.baseline.variables,
@@ -962,6 +963,7 @@ async fn discover_identity<T: Transport>(
             return Err(ConfigError::new(format!("{context}: `key` needs at least one member")));
         }
         builder.note_request();
+        builder.asked(&rule.request, asked(&request, &settings.fields, &secret, &|_| None));
         let step = step_for(request, index);
         match identity_read(ctx, &holder, &step, None).await {
             (Read::Json(b), Read::Json(c)) => {
@@ -1012,6 +1014,33 @@ async fn discover_identity<T: Transport>(
         ));
     }
 
+    // A request of any other kind that names one item by a literal address shows that such an
+    // address exists just as well: a write, a later step, an address written through a variable
+    // the scenario gives one fixed value. Only a read is ever sent to it.
+    for scenario in scenarios {
+        for (_, step) in phases(scenario) {
+            let Some(path) = step
+                .request
+                .path
+                .split('/')
+                .map(
+                    |segment| match segment.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
+                        Some(name) if !name.contains("{{") => fixed_variable(ctx, scenario, name.trim()),
+                        _ => (!segment.contains("{{")).then(|| segment.to_string()),
+                    },
+                )
+                .collect::<Option<Vec<String>>>()
+                .map(|segments| segments.join("/"))
+            else {
+                continue;
+            };
+            if path.contains('?') || item_reads.iter().any(|(read, _, _)| read.path == path) {
+                continue;
+            }
+            item_reads.push((crate::identity::ItemRead { collection: None, path }, scenario, step));
+        }
+    }
+
     if settings.discover > 0 {
         // Plain reads the run is going to make anyway, shortest address first: collections
         // before the things in them.
@@ -1043,6 +1072,12 @@ async fn discover_identity<T: Transport>(
         let needed = |step: &Step| !wanted.contains(format!("{} {}", step.request.method, step.request.path).as_str());
         reads.sort_by(|a, b| needed(a.2).cmp(&needed(b.2)).then(a.0.len().cmp(&b.0.len())).then(a.0.cmp(&b.0)));
         reads.truncate(settings.discover);
+        // What each of them carries as the scenario wrote it: an answer may repeat it.
+        for (_, scenario, step) in &reads {
+            let source = format!("{} {}", step.request.method, step.request.path);
+            let constant = |name: &str| fixed_variable(ctx, scenario, name);
+            builder.asked(&source, asked(&step.request, &settings.fields, &secret, &constant));
+        }
         let answers: Vec<(String, (Read, Read))> = futures::stream::iter(reads)
             .map(|(_, scenario, step)| async move {
                 let source = format!("{} {}", step.request.method, step.request.path);
@@ -1157,6 +1192,7 @@ async fn identity_read<T: Transport>(
         let mut step = step.clone();
         // Only reads are ever made to establish identity.
         step.request.method = "GET".to_string();
+        step.request.body = Body::None;
         if let Some(address) = address {
             step.request.path = address;
         }
@@ -1325,9 +1361,33 @@ fn compiled_for<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: Optio
         .collect();
     let mut compiled = base.compile().unwrap_or_else(|_| ctx.rules.clone());
     // Which kind of resource an answer holds, and so where a pair of identifiers applies,
-    // follows from the request it answers.
+    // follows from the request it answers. So does what the answer may merely repeat.
     compiled.request = step.map(|step| step.request.path.clone());
+    if let (Some(step), Some(identity)) = (step, compiled.identity.clone()) {
+        if identity.questions_equal_values() {
+            let secret = |name: &str| secret_parameter(&ctx.redactor, name);
+            let constant = |name: &str| fixed_variable(ctx, scenario, name);
+            compiled.carried = identity.carried(&step.request.path, &asked(&step.request, identity.fields(), &secret, &constant));
+        }
+    }
     compiled
+}
+
+/// The one value a scenario gives a variable of its own, where neither an environment nor an
+/// item found in a list supplies it: the scenario wrote that value, as it would a literal.
+fn fixed_variable<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, name: &str) -> Option<String> {
+    let environments = &ctx.config.environments;
+    if environments.baseline.variables.contains_key(name)
+        || environments.candidate.variables.contains_key(name)
+        || scenario.bindings.iter().any(|binding| binding.var == name)
+    {
+        return None;
+    }
+    match scenario.variables.get(name)? {
+        Value::String(text) if !text.contains("{{") => Some(text.clone()),
+        number @ Value::Number(_) => Some(scalar_text(number)),
+        _ => None,
+    }
 }
 
 async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> ScenarioResult {
@@ -1634,7 +1694,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             Outcome::Inconclusive,
             Some(ReasonCode::IdentityUnresolved),
             Some(format!(
-                "The two environments hold different identifiers at {}, and nothing establishes whether they name the same resources, so this is neither a match nor a change. Each difference says what is missing. Where a resource has no declared key, declare what identifies it under `identity.resources` (a natural key such as an email or a slug), or state the pair under `identity.map`.",
+                "The identifiers at {} could not be settled between the two environments: nothing establishes whether they name the same resources, so this is neither a match nor a change. Each difference says what is missing. Where a resource has no declared key, declare what identifies it under `identity.resources` (a natural key such as an email or a slug), or state the pair under `identity.map`. Where a member holds the identifier of another declared resource under a name of its own, list it under `references` on the entry of the resource that holds it.",
                 unresolved.join(", ")
             )),
         )
@@ -2150,6 +2210,138 @@ fn secret_parameter(redactor: &Redactor, name: &str) -> bool {
             .contains(crate::redact::REDACTED)
 }
 
+/// A scalar of a request as the scenario wrote it: a literal, or a variable the scenario
+/// itself gives one fixed value (`constant`). Nothing that an environment supplied.
+fn written_literal(value: &Value, constant: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    match value {
+        Value::String(text) => match text.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
+            Some(name) if !name.contains("{{") => constant(name.trim()),
+            _ => (!text.contains("{{")).then(|| text.clone()),
+        },
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// The parameters written into the address itself, after its `?`: each as it is written, and,
+/// where both its name and its value are literals, the two decoded.
+fn inline_query(tail: &str) -> Vec<(&str, Option<(String, String)>)> {
+    let decode = |text: &str| {
+        percent_encoding::percent_decode_str(&text.replace('+', " "))
+            .decode_utf8()
+            .ok()
+            .map(|decoded| decoded.into_owned())
+    };
+    tail.split('&')
+        .map(|pair| {
+            let decoded = pair
+                .split_once('=')
+                .filter(|_| !pair.contains("{{"))
+                .and_then(|(name, value)| decode(name).zip(decode(value)));
+            (pair, decoded)
+        })
+        .collect()
+}
+
+/// What is done with one scalar of a JSON body: where it stands, whether as the identifier of
+/// the object that holds it, and the value. Returns what to put in its place, if anything.
+type BodyVisit<'a> = dyn FnMut(&[crate::jsonpath::PathElem], bool, &Value) -> Option<Value> + 'a;
+
+/// Every scalar of a JSON body with where it stands: under which members, and whether as the
+/// identifier of the object that holds it. `visit` may replace it.
+fn body_scalars(value: &mut Value, path: &mut Vec<crate::jsonpath::PathElem>, own: bool, fields: &[String], visit: &mut BodyVisit<'_>) {
+    use crate::jsonpath::PathElem;
+    match value {
+        Value::Object(object) => {
+            let own_member = crate::identity::id_member(object, fields).ok().flatten().map(str::to_string);
+            for (key, inner) in object.iter_mut() {
+                path.push(PathElem::Key(key.clone()));
+                body_scalars(inner, path, own_member.as_deref() == Some(key.as_str()), fields, visit);
+                path.pop();
+            }
+        }
+        // A list under a member is that member's values: `role_ids: [3, 4]`.
+        Value::Array(items) => {
+            for (at, inner) in items.iter_mut().enumerate() {
+                path.push(PathElem::Index(at));
+                body_scalars(inner, path, false, fields, visit);
+                path.pop();
+            }
+        }
+        scalar => {
+            if let Some(put) = visit(path, own, scalar) {
+                *scalar = put;
+            }
+        }
+    }
+}
+
+/// The member a scalar of a body stands under (for an element of a list, the list's member).
+fn member_of(path: &[crate::jsonpath::PathElem]) -> Option<&str> {
+    path.iter().rev().find_map(|elem| match elem {
+        crate::jsonpath::PathElem::Key(key) => Some(key.as_str()),
+        crate::jsonpath::PathElem::Index(_) => None,
+    })
+}
+
+/// The literals a request carries as the scenario wrote them, each with where it stands: the
+/// segments of its address, the parameters of its query, the scalars of its JSON body. Not its
+/// headers, and never a parameter named as a secret.
+fn asked(
+    request: &crate::scenario::RequestSpec,
+    fields: &[String],
+    secret: &dyn Fn(&str) -> bool,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Vec<crate::identity::Asked> {
+    use crate::identity::{Asked, AskedAt};
+    let mut out = Vec::new();
+    let (address, tail) = match request.path.split_once('?') {
+        Some((address, tail)) => (address, Some(tail)),
+        None => (request.path.as_str(), None),
+    };
+    let segments: Vec<&str> = address.split('/').collect();
+    for at in 1..segments.len() {
+        if let Some(text) = written_literal(&Value::String(segments[at].to_string()), constant).filter(|text| !text.is_empty()) {
+            out.push(Asked {
+                at: AskedAt::Segment {
+                    under: segments[..at].join("/"),
+                    previous: segments[at - 1].to_string(),
+                },
+                text,
+            });
+        }
+    }
+    let inline = tail.map(inline_query).unwrap_or_default();
+    let parameters = inline.into_iter().filter_map(|(_, decoded)| decoded).chain(
+        request
+            .query
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), written_literal(value, constant)?))),
+    );
+    for (name, text) in parameters {
+        if !secret(&name) && !text.is_empty() {
+            out.push(Asked {
+                at: AskedAt::Parameter { name },
+                text,
+            });
+        }
+    }
+    if let Body::Json(template) = &request.body {
+        let mut body = template.clone();
+        body_scalars(&mut body, &mut Vec::new(), false, fields, &mut |path, own, value| {
+            let named_secret = member_of(path).is_some_and(secret);
+            if let Some(text) = written_literal(value, constant).filter(|text| !named_secret && !text.is_empty()) {
+                out.push(Asked {
+                    at: AskedAt::Body { path: path.to_vec(), own },
+                    text,
+                });
+            }
+            None
+        });
+    }
+    out
+}
+
 /// Resolves the identifiers a request names, for one environment.
 ///
 /// A request written by hand, or recorded, names a resource by the identifier it has where it
@@ -2161,17 +2353,24 @@ fn secret_parameter(redactor: &Redactor, name: &str) -> bool {
 ///   In a request that writes, a pair made by a key is used only under the address of the
 ///   list it was made from: `DELETE /admin/users/17` is not sent to anything on the strength
 ///   of a key declared for `/users`;
-/// * a query parameter, a header or a member of a JSON body named as the identifier of that
-///   kind (`board_id`), or named for the kind and holding a value that can only be an
-///   identifier (`board: brd_7c1f…`).
+/// * a parameter of the query (written under `query` or into the address), a header or a
+///   member of a JSON body named as the identifier of that kind (`board_id`);
+/// * in a JSON body, also where an answer would say so: a member declared to refer to a
+///   resource, or the identifier of an object held under a member named for a kind
+///   (`user: {id}`);
+/// * a whole segment, a parameter of the query or a scalar of the body that is of a form which
+///   cannot recur by accident (a UUID, a long generated token): such a value is its resource
+///   wherever it stands, in a request as in an answer. A header is looked at only where its
+///   name says what it holds.
 ///
 /// Only as the scenario wrote it: a literal, or a variable the scenario itself gives one fixed
 /// value (`constant`). Nothing that an environment supplied (its own variables, what a step
 /// extracted, an item found in a list), never a parameter named as a secret, never the host or
 /// the credentials, and never part of a longer value. A value is replaced only by the
 /// candidate's identifier of a pair that was stated, declared or accepted, and the report
-/// shows both. Where the baseline's identifier would have to be replaced and cannot be, the
-/// request is not sent.
+/// shows both; in a request that changes something, only of a pair that was stated or that
+/// something in the run confirms. Where the baseline's identifier would have to be replaced
+/// and cannot be, the request is not sent.
 fn resolve_identifiers(
     identity: Option<&crate::identity::IdentityMap>,
     request: &crate::scenario::RequestSpec,
@@ -2195,6 +2394,7 @@ fn resolve_identifiers(
     let Some(identity) = identity else {
         return settled;
     };
+    let writes = !crate::scenario::is_safe_method(&request.method);
     let (mut spliced, mut resolved, mut unresolved) = (Vec::new(), Vec::new(), None);
     // The mark to put in place of `written`, a value standing where an identifier of `kind`
     // is named, when the candidate is to be sent its own. `named` says the place itself calls
@@ -2208,7 +2408,7 @@ fn resolve_identifiers(
         }
         let resolution = match under {
             Some(under) => identity.resolve_for_writing(kind, under, written),
-            None => identity.resolve_in(kind, written, named),
+            None => identity.resolve_in(kind, written, named, writes),
         };
         match resolution {
             Resolution::Counterpart(counterpart, label) => {
@@ -2241,88 +2441,88 @@ fn resolve_identifiers(
             }
         }
     };
-    // A scalar as the scenario wrote it: a literal, or a variable with one fixed value.
-    let literal = |value: &Value| -> Option<String> {
-        match value {
-            Value::String(text) => match text.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")) {
-                Some(name) if !name.contains("{{") => constant(name.trim()),
-                _ => (!text.contains("{{")).then(|| text.clone()),
-            },
-            Value::Number(number) => Some(number.to_string()),
-            _ => None,
-        }
-    };
+    let literal = |value: &Value| written_literal(value, constant);
 
-    // The address: a whole segment after the segment of a kind.
+    // The address: a whole segment after the segment of a kind, or one that is an identifier
+    // of a form that names its resource wherever it stands.
     let (address, tail) = match request.path.split_once('?') {
         Some((address, tail)) => (address, Some(tail)),
         None => (request.path.as_str(), None),
     };
     let segments: Vec<&str> = address.split('/').collect();
-    let writes = !crate::scenario::is_safe_method(&request.method);
     let mut path: String = segments
         .iter()
         .enumerate()
         .map(|(at, segment)| {
-            let place = at.checked_sub(1).and_then(|before| identity.segment_place(segments[before]));
+            let written = literal(&Value::String(segment.to_string()));
+            let place = at
+                .checked_sub(1)
+                .and_then(|before| identity.segment_place_under(&segments[..at].join("/"), segments[before]))
+                .or_else(|| {
+                    written
+                        .as_deref()
+                        .filter(|text| crate::identity::collision_proof(text))
+                        .map(|_| None)
+                });
             let under = writes.then(|| segments[..at].join("/"));
             place
-                .zip(literal(&Value::String(segment.to_string())))
+                .zip(written)
                 .and_then(|(kind, written)| settle(kind, &written, false, under.as_deref()))
                 .unwrap_or_else(|| segment.to_string())
         })
         .collect::<Vec<_>>()
         .join("/");
+    // A parameter written into the address is a parameter like one written under `query`.
     if let Some(tail) = tail {
+        let parameters: Vec<String> = inline_query(tail)
+            .into_iter()
+            .map(|(as_written, decoded)| {
+                decoded
+                    .filter(|(name, _)| !secret(name))
+                    .and_then(|(name, value)| {
+                        let kind = identity.parameter_place(&name, &value)?;
+                        let put = settle(kind, &value, true, None)?;
+                        Some(format!("{}={put}", as_written.split('=').next().unwrap_or_default()))
+                    })
+                    .unwrap_or_else(|| as_written.to_string())
+            })
+            .collect();
         path.push('?');
-        path.push_str(tail);
+        path.push_str(&parameters.join("&"));
     }
     settled.path = path;
 
-    // A parameter named for a kind of resource: in the query, a header, the body.
-    let mut named = |name: &str, value: &Value| -> Option<Value> {
-        if secret(name) {
-            return None;
-        }
-        let written = literal(value)?;
-        let kind = identity.parameter_place(name, &written)?;
-        settle(kind, &written, true, None).map(Value::String)
-    };
     settled.query = request
         .query
         .iter()
-        .map(|(name, value)| (name.clone(), named(name, value).unwrap_or_else(|| value.clone())))
+        .map(|(name, value)| {
+            let put = (!secret(name))
+                .then(|| literal(value))
+                .flatten()
+                .and_then(|written| settle(identity.parameter_place(name, &written)?, &written, true, None));
+            (name.clone(), put.map(Value::String).unwrap_or_else(|| value.clone()))
+        })
         .collect();
     settled.headers = request
         .headers
         .iter()
         .map(|(name, value)| {
-            let put = named(name, &Value::String(value.clone())).and_then(|v| v.as_str().map(str::to_string));
+            let put = (!secret(name))
+                .then(|| literal(&Value::String(value.clone())))
+                .flatten()
+                .and_then(|written| settle(identity.header_place(name, &written)?, &written, true, None));
             (name.clone(), put.unwrap_or_else(|| value.clone()))
         })
         .collect();
-    fn members(value: &mut Value, under: Option<&str>, named: &mut dyn FnMut(&str, &Value) -> Option<Value>) {
-        match value {
-            Value::Object(object) => {
-                for (key, inner) in object.iter_mut() {
-                    members(inner, Some(key.as_str()), named);
-                }
-            }
-            // A list under a member is that member's values: `role_ids: [3, 4]`.
-            Value::Array(items) => {
-                for inner in items.iter_mut() {
-                    members(inner, under, named);
-                }
-            }
-            scalar => {
-                if let Some(put) = under.and_then(|name| named(name, scalar)) {
-                    *scalar = put;
-                }
-            }
-        }
-    }
     if let Some(body) = settled.body.as_mut() {
-        members(body, None, &mut named);
+        body_scalars(body, &mut Vec::new(), false, identity.fields(), &mut |path, own, value| {
+            if member_of(path).is_some_and(secret) {
+                return None;
+            }
+            let written = literal(value)?;
+            let kind = identity.body_place(&request.path, path, own, &written)?;
+            settle(kind, &written, true, None).map(Value::String)
+        });
     }
     settled.spliced = spliced;
     settled.resolved = resolved;

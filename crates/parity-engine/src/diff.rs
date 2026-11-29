@@ -714,7 +714,7 @@ impl Walker<'_> {
         if self.unsettled > 0 {
             difference.unsettled = Some(Unsettled::Identity);
             difference.unresolved_identity = true;
-            difference.message.push_str(" This is inside a resource whose identifiers differ and could not be paired, so it may be a difference between two different resources.");
+            difference.message.push_str(" This is inside a resource whose identifier could not be settled between the two environments, so it may be a difference between two different resources.");
         }
         self.out.push(difference);
     }
@@ -996,7 +996,7 @@ impl Walker<'_> {
         let Some(identity) = self.rules.identity.as_ref() else {
             return false;
         };
-        match at_site(self.rules, path, |site| identity.same_value_at(site, value)) {
+        match at_site(self.rules, path, |site| identity.same_value_at(site, value, &self.rules.carried)) {
             Judgement::Different(why) => {
                 let message = format!("`{}` refers to a different resource: {why}.", render(path));
                 self.push(DifferenceKind::ValueChanged, path, Some(value), Some(value), message);
@@ -1008,11 +1008,37 @@ impl Walker<'_> {
                     render(path),
                     preview(value)
                 );
+                // (Said of the identifier itself, not of something inside its resource.)
+                let inside = std::mem::take(&mut self.unsettled);
                 self.unsettle(path, value, value, Unsettled::Identity, message);
+                self.unsettled = inside;
                 true
             }
             _ => false,
         }
+    }
+
+    /// Why the identifier of the element at `index` of the list at `path` is a change by
+    /// itself. See [`crate::identity::IdentityMap::listed_twice`].
+    fn listed_twice(&self, path: &mut Vec<PathElem>, index: usize, field: &str, value: &Value, baseline_side: bool) -> Option<String> {
+        let identity = self.rules.identity.as_ref()?;
+        path.push(PathElem::Index(index));
+        path.push(PathElem::Key(field.to_string()));
+        let why = STANDING.with(|cell| {
+            identity.listed_twice(
+                &Site {
+                    request: self.rules.request.as_deref(),
+                    envelope: cell.borrow().0.as_deref(),
+                    path,
+                    own: true,
+                },
+                value,
+                baseline_side,
+            )
+        });
+        path.pop();
+        path.pop();
+        why
     }
 
     /// Two identifiers that differ, with nothing established about either.
@@ -1083,6 +1109,27 @@ impl Walker<'_> {
                 });
                 path.pop();
                 judged
+            }
+            // The same identifier in both, where it cannot be told whether it names the same
+            // resource in each: what else differs inside is a difference between what may be
+            // two different resources. Only between the two environments; an environment
+            // compared with itself has one set of identifiers.
+            (Some(x), Some(_)) if tallying() => {
+                path.push(PathElem::Key(field.to_string()));
+                let judged = STANDING.with(|cell| {
+                    identity.same_value_at(
+                        &Site {
+                            request: self.rules.request.as_deref(),
+                            envelope: cell.borrow().0.as_deref(),
+                            path,
+                            own: true,
+                        },
+                        x,
+                        &self.rules.carried,
+                    )
+                });
+                path.pop();
+                matches!(judged, Judgement::Unsettled(_)).then_some(Judgement::Unresolved)
             }
             _ => None,
         }
@@ -1234,7 +1281,32 @@ impl Walker<'_> {
         let (ids_b, ids_c) = (ids(b), ids(c));
         // The kind of resource this list holds, where it stands: only pairs of that kind align it.
         let kind = at_site(self.rules, path, |site| identity.items_kind(site));
-        if !ids_b.iter().any(|id| identity.counterpart_in(kind, id).is_some()) {
+        // Where only a word says what the list holds (a member named for the kind, an address
+        // that ends in the same word as the list the kind was declared for) and the two lists
+        // hold the same identifiers as written, they are compared as written: each element
+        // with the one that has its identifier. Whether an identifier then names the same
+        // resource in both is asked of each, where it stands.
+        let by_name = STANDING.with(|cell| {
+            path.push(PathElem::Index(0));
+            path.push(PathElem::Key(field.to_string()));
+            let by_name = identity.by_name_alone(&Site {
+                request: self.rules.request.as_deref(),
+                envelope: cell.borrow().0.as_deref(),
+                path,
+                own: true,
+            });
+            path.pop();
+            path.pop();
+            by_name
+        });
+        let sorted = |ids: &[Value]| {
+            let mut texts: Vec<String> = ids.iter().map(Value::to_string).collect();
+            texts.sort();
+            texts
+        };
+        let as_written = by_name && sorted(&ids_b) == sorted(&ids_c);
+        let counterpart = |id: &Value| identity.counterpart_in(kind, id).filter(|_| !as_written);
+        if !as_written && !ids_b.iter().any(|id| identity.counterpart_in(kind, id).is_some()) {
             // Resources in environments that generate their own identifiers, with nothing
             // saying which is which: there is no telling which element to compare with which.
             // Comparing them by position would report the differences between two different
@@ -1265,11 +1337,11 @@ impl Walker<'_> {
         let mut matched: Vec<(usize, usize)> = Vec::new();
         let mut left_b: Vec<usize> = Vec::new();
         for (i, id) in ids_b.iter().enumerate() {
-            let wanted = identity.counterpart_in(kind, id).unwrap_or(id);
+            let wanted = counterpart(id).unwrap_or(id);
             match at_c.get(&wanted.to_string()).copied().filter(|j| !taken[*j]) {
                 // An identifier that is merely equal on both sides is only the same resource
                 // when it is known to be shared, or is not a bare number.
-                Some(j) if identity.counterpart_in(kind, id).is_some() || id.is_string() || ids_c[j] == *id => {
+                Some(j) if counterpart(id).is_some() || id.is_string() || ids_c[j] == *id => {
                     taken[j] = true;
                     matched.push((i, j));
                 }
@@ -1285,6 +1357,35 @@ impl Walker<'_> {
         }
         for &j in &new {
             self.added(path, j, &c[j]);
+        }
+        // Elements left over because one environment lists two resources of this keyed list
+        // under one identifier, where the other lists them under two. Nothing says which
+        // element is which, so they are not compared with each other; the identifier is the
+        // change, and is reported where it stands.
+        let (twice_b, left_b): (Vec<usize>, Vec<usize>) = left_b
+            .into_iter()
+            .partition(|i| self.listed_twice(path, *i, field, &ids_b[*i], true).is_some());
+        let (twice_c, left_c): (Vec<usize>, Vec<usize>) = left_c
+            .into_iter()
+            .partition(|j| self.listed_twice(path, *j, field, &ids_c[*j], false).is_some());
+        for k in 0..twice_b.len().max(twice_c.len()) {
+            let (i, j) = (twice_b.get(k).copied(), twice_c.get(k).copied());
+            let why = i
+                .and_then(|i| self.listed_twice(path, i, field, &ids_b[i], true))
+                .or_else(|| j.and_then(|j| self.listed_twice(path, j, field, &ids_c[j], false)))
+                .unwrap_or_default();
+            path.push(PathElem::Index(i.or(j).unwrap_or_default()));
+            path.push(PathElem::Key(field.to_string()));
+            let message = format!("`{}` refers to a different resource: {why}.", render(path));
+            self.push(
+                DifferenceKind::ValueChanged,
+                path,
+                i.map(|i| &ids_b[i]),
+                j.map(|j| &ids_c[j]),
+                message,
+            );
+            path.pop();
+            path.pop();
         }
         if ordered && left_b.is_empty() && left_c.is_empty() && matched.windows(2).any(|w| w[0].1 > w[1].1) {
             // The same resources, in a different order. Each environment may well list them
