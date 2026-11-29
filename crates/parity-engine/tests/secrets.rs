@@ -2275,6 +2275,436 @@ async fn the_attributes_of_a_cookie_leave_every_recorded_address_intact() {
     assert_nowhere(&report, &[SESSION]);
 }
 
+// ───────────────────────────── the second repair ─────────────────────────────
+
+const THINGS_LISTED: &str = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /things:\n    get:\n      responses: { '200': { description: ok } }\n  /things/{id}:\n    get:\n      parameters:\n        - { name: id, in: path, required: true, schema: { type: string } }\n      responses: { '200': { description: ok } }\n";
+
+/// How a list of items is written in an answer.
+type Wrap = fn(Value) -> Value;
+
+/// A list of two things, wrapped as `wrap` says, and the item each is read by. `fault`: the
+/// candidate's item differs in one member.
+fn things(wrap: Wrap, fault: bool) -> Arc<Api> {
+    Api::new(move |side, request| {
+        let items = json!([{"id": 101, "name": "n0", "tier": "gold"}, {"id": 102, "name": "n1", "tier": "gold"}]);
+        match path(request) {
+            "/things" => answer(200, wrap(items)),
+            "/things/101" => answer(
+                200,
+                json!({"id": 101, "name": "n0", "tier": if fault && side == Side::Candidate { "silver" } else { "gold" }}),
+            ),
+            _ => answer(404, json!({"error": "not found"})),
+        }
+    })
+}
+
+/// F12, the second repair: an item read is refused for the place its own identifier sits at,
+/// and for no other. `redaction.paths` names a member that is called like the identifier
+/// somewhere else in the list answer (the page's own `id`, the owner's, the `id` of a card
+/// inside each item): the items' `id` is not redacted, the item is read, and a change planted
+/// in it is `changed`, as it is with nothing redacted. Before, each of these was
+/// `inconclusive: prerequisite_missing`, exit 0, with a reason that was not true.
+#[tokio::test]
+async fn a_member_named_like_the_identifier_elsewhere_in_a_list_answer_stops_no_item_read() {
+    let cases: [(&str, &str, Wrap); 4] = [
+        ("nothing redacted", "", |items| items),
+        (
+            "$.meta.id",
+            "redaction: { paths: [\"$.meta.id\"] }\n",
+            |items| json!({"data": items, "meta": {"id": "page-1", "total": 2}}),
+        ),
+        (
+            "$.owner.id",
+            "redaction: { paths: [\"$.owner.id\"] }\n",
+            |items| json!({"data": items, "owner": {"id": 9, "slug": "core"}}),
+        ),
+        ("$[*].card.id", "redaction: { paths: [\"$[*].card.id\"] }\n", |items| {
+            Value::Array(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| {
+                        let mut item = item.clone();
+                        item["card"] = json!({"id": format!("card_{}", item["id"]), "last4": "4242"});
+                        item
+                    })
+                    .collect(),
+            )
+        }),
+    ];
+    for (case, extra, wrap) in cases {
+        let config = config_with_replays(extra);
+        let scenarios = described(THINGS_LISTED, &config);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            let api = things(wrap, false);
+            let report = compare(&config, &scenarios, &api).await;
+            let item = scenario(&report, "GET /things/{");
+            assert_eq!(item.outcome, Outcome::Unchanged, "{case}: {:?} {:?}", item.reason_code, item.reason);
+            assert!(
+                api.addresses(Side::Baseline).contains(&"GET /things/101".to_string()),
+                "{case}: {:?}",
+                api.addresses(Side::Baseline)
+            );
+            seen.insert(verdicts(&report).join("\n"));
+        }
+        assert_eq!(seen.len(), 1, "{case}: identical runs gave different results: {seen:?}");
+        let api = things(wrap, true);
+        let report = compare(&config, &scenarios, &api).await;
+        let item = scenario(&report, "GET /things/{");
+        assert_eq!(item.outcome, Outcome::Changed, "{case}: {:?} {:?}", item.reason_code, item.reason);
+        assert_eq!(report.policy.exit_code, 1, "{case}");
+    }
+}
+
+/// And the place is still what decides: the identifier itself redacted, at its own path or
+/// because the whole list is, is never put in an address, number though it is.
+#[tokio::test]
+async fn an_identifier_below_a_redacted_place_of_a_list_answer_fills_no_address() {
+    let cases: [(&str, &str, Wrap); 3] = [
+        ("$[*].id", "redaction: { paths: [\"$[*].id\"] }\n", |items| items),
+        ("$.data", "redaction: { paths: [\"$.data\"] }\n", |items| json!({"data": items})),
+        (
+            "$.data[*]",
+            "redaction: { paths: [\"$.data[*]\"] }\n",
+            |items| json!({"data": items}),
+        ),
+    ];
+    for (case, extra, wrap) in cases {
+        let config = config_with_replays(extra);
+        let api = things(wrap, true);
+        let report = compare(&config, &described(THINGS_LISTED, &config), &api).await;
+        let item = scenario(&report, "GET /things/{");
+        assert_eq!(
+            (item.outcome, item.reason_code),
+            (Outcome::Inconclusive, Some(ReasonCode::PrerequisiteMissing)),
+            "{case}: {:?}",
+            verdicts(&report)
+        );
+        for side in [Side::Baseline, Side::Candidate] {
+            assert!(
+                !api.addresses(side).iter().any(|asked| asked.starts_with("GET /things/")),
+                "{case}: {:?}",
+                api.addresses(side)
+            );
+        }
+    }
+}
+
+/// The floor, the second repair: what an environment issues at a redacted place is withheld
+/// where the environment echoes it under an ordinary name, whatever it is made of and
+/// wherever it stands. A token with no digit in it; a token inside an object beneath a
+/// secret's name; a header credential and a cookie with no digit; a passphrase a person
+/// wrote in a workflow under `password`; and each of them in the host of a link, before the
+/// host of a link, and in a sentence that begins with an address. An ordinary word in the
+/// same places is left alone, and the environment's own address is still an address.
+#[tokio::test]
+async fn what_was_issued_at_a_redacted_place_is_withheld_wherever_it_is_echoed() {
+    const NO_DIGIT: &str = "AbCdEfGhIjKlMnOpQrStUvWx";
+    const NESTED: &str = "NESTEDa1b2c3d4e5f6";
+    const HEADER: &str = "HeaderTokenWithNoDigitsAtAll";
+    const COOKIE: &str = "CookieValueWithNoDigitsAtAll";
+    const WRITTEN: &str = "CorrectHorseBatteryStaple";
+    const IN_HOST: &str = "KEYb7c8d9e0f1a2";
+    const IN_SENTENCE: &str = "TOKc3d4e5f6a7b8";
+    const BEFORE_HOST: &str = "USRd4e5f6a7b8c9";
+    const AS_A_NAME: &str = "sess_a1B2c3D4e5f6";
+    let api = Api::new(|_, request| match path(request) {
+        "/login" => {
+            let mut reply = answer(
+                200,
+                json!({"session_token": NO_DIGIT, "access_token": {"value": NESTED, "kind": "opaque-kind", "scope": "read:users"},
+                       "api_key": IN_HOST, "secret": IN_SENTENCE, "refresh_token": BEFORE_HOST, "token": AS_A_NAME}),
+            );
+            reply.headers.push(("x-auth-token".into(), HEADER.into()));
+            reply.headers.push(("set-cookie".into(), format!("sid={COOKIE}; Path=/; HttpOnly")));
+            reply
+        }
+        "/account" => answer(
+            200,
+            json!({
+                "last_session": NO_DIGIT, "nested": NESTED, "header": HEADER, "cookie": COOKIE,
+                "error": format!("invalid password '{WRITTEN}' for admin"),
+                "console": format!("https://{IN_HOST}.console.example.test"),
+                "docs": format!("https://docs.example.test (use {IN_SENTENCE} as the key)"),
+                "webhook": format!("https://hook:{BEFORE_HOST}@hooks.example.test/in"),
+                "sessions": {AS_A_NAME: {"device": "laptop"}},
+                "current": AS_A_NAME,
+                "kind": "opaque-kind", "scope": "read:users", "self": "http://baseline.test/account",
+            }),
+        ),
+        _ => answer(404, json!({})),
+    });
+    let scenarios = workflows(&format!(
+        "name: account\nsteps:\n  - request: {{ method: POST, path: /login, body: {{ username: admin, password: \"{WRITTEN}\" }} }}\n  - request: GET /account\n"
+    ));
+    let report = compare(&config("report: { include_unchanged_bodies: true }\n"), &scenarios, &api).await;
+    assert_nowhere(
+        &report,
+        &[NO_DIGIT, NESTED, HEADER, COOKIE, WRITTEN, IN_HOST, IN_SENTENCE, BEFORE_HOST],
+    );
+    let body = report.scenarios[0].steps[1]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    // Each echo is withheld where it stands, and what stands around it is as it was.
+    assert_eq!(body["console"], json!("https://[REDACTED].console.example.test"));
+    assert_eq!(body["docs"], json!("https://docs.example.test (use [REDACTED] as the key)"));
+    assert_eq!(body["webhook"], json!("https://hook:[REDACTED]@hooks.example.test/in"));
+    assert_eq!(body["error"], json!("invalid password '[REDACTED]' for admin"));
+    // A token that an answer also uses as the name of a member is withheld as a value. As the
+    // name it stays: what names a place is never rewritten by what the run learned.
+    assert_eq!(body["current"], json!("[REDACTED]"));
+    assert_eq!(body["sessions"][AS_A_NAME], json!({"device": "laptop"}));
+    // Words inside the token object are words, and the environment's address is an address.
+    assert_eq!(body["kind"], json!("opaque-kind"));
+    assert_eq!(body["scope"], json!("read:users"));
+    assert_eq!(body["self"], json!("http://baseline.test/account"));
+    assert_eq!(report.scenarios[0].outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+}
+
+const THING: &str = "name: thing\nsteps:\n  - request: { method: GET, path: /thing, query: { sort: \"SORT\" } }\n";
+
+fn clock_apart() -> Arc<Api> {
+    Api::new(|side, _| {
+        let c = side == Side::Candidate;
+        answer(
+            200,
+            json!({"id": 1, "updated_at": if c { "2026-01-05T10:00:07Z" } else { "2026-01-05T10:00:00Z" }, "seen_at": if c { "2026-01-05T10:00:09Z" } else { "2026-01-05T10:00:00Z" }}),
+        )
+    })
+}
+
+/// A rule that cannot be written is not proposed, and the scenario does not say that one is.
+/// A variable the configuration names as a secret holds a word that is also the name of a
+/// member: the member's name is withheld wherever it is written, no rule can name it, and the
+/// reason says that, and what to do, where before it ended "A rule is proposed for each:
+/// `parity rules`" with nothing proposed. The difference beside it still has its rule.
+#[tokio::test]
+async fn a_scenario_whose_rule_cannot_be_written_does_not_say_that_one_is_proposed() {
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", variables: { sort_token: updated_at } }\n  candidate: { url: \"http://candidate.test\", variables: { sort_token: updated_at } }\n",
+        &[],
+    );
+    let scenarios = workflows(&THING.replace("SORT", "{{sort_token}}"));
+    let report = compare(&config, &scenarios, &clock_apart()).await;
+    let thing = &report.scenarios[0];
+    assert_eq!(
+        (thing.outcome, thing.reason_code),
+        (Outcome::Inconclusive, Some(ReasonCode::RuleNeeded)),
+        "{:?}",
+        verdicts(&report)
+    );
+    let proposed: Vec<&str> = report.suggestions.iter().map(|s| s.rule.path.as_str()).collect();
+    assert_eq!(proposed, ["$.seen_at"], "{:?}", report.suggestions);
+    let reason = thing.reason.as_deref().unwrap();
+    assert!(!reason.contains("A rule is proposed for each"), "{reason}");
+    assert!(
+        reason.contains("A rule is proposed for some of them (`parity rules`), and for 1 none can be"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("withholds") && reason.contains("If the value is not a secret"),
+        "{reason}"
+    );
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("1 rule was not proposed")),
+        "{:?}",
+        report.policy.warnings
+    );
+    // Every proposal a difference refers to is one the report holds.
+    for difference in &thing.steps[0].differences {
+        assert_eq!(difference.proposal.is_some(), difference.path == "$.seen_at", "{difference:?}");
+    }
+
+    // With nothing else to propose, it says that no rule is.
+    let alone = Api::new(|side, _| {
+        answer(
+            200,
+            json!({"id": 1, "updated_at": if side == Side::Candidate { "2026-01-05T10:00:07Z" } else { "2026-01-05T10:00:00Z" }}),
+        )
+    });
+    let report = compare(&config, &scenarios, &alone).await;
+    let reason = report.scenarios[0].reason.as_deref().unwrap();
+    assert!(report.suggestions.is_empty(), "{:?}", report.suggestions);
+    assert!(
+        reason.contains("No rule is proposed") && !reason.contains("A rule is proposed"),
+        "{reason}"
+    );
+}
+
+/// What a workflow reads from the environment is withheld wherever it is a value. Where the
+/// same word is the name of a member, it is the name: the difference is reported at
+/// `$.updated_at`, its message says `$.updated_at`, and the rule for it is proposed and can
+/// be written. Before, the message said `$.[REDACTED]` beside a path that did not, and the
+/// rule was dropped under a reason that said it was proposed.
+#[tokio::test]
+async fn a_value_read_from_the_environment_that_is_also_a_members_name_costs_no_rule() {
+    std::env::set_var("PARITY_TEST_SORT_FIELD", "updated_at");
+    let scenarios = workflows(&THING.replace("SORT", "{{$env.PARITY_TEST_SORT_FIELD}}"));
+    let api = Api::new(|side, request| {
+        let c = side == Side::Candidate;
+        answer(
+            200,
+            json!({"id": 1, "updated_at": if c { "2026-01-05T10:00:07Z" } else { "2026-01-05T10:00:00Z" }, "sorted_by": address(&request.url).split('=').nth(1)}),
+        )
+    });
+    let report = compare(&config("report: { include_unchanged_bodies: true }\n"), &scenarios, &api).await;
+    let thing = &report.scenarios[0];
+    let difference = &thing.steps[0].differences[0];
+    assert_eq!(difference.path, "$.updated_at");
+    assert!(difference.message.starts_with("`$.updated_at`"), "{}", difference.message);
+    let suggestion = report
+        .suggestions
+        .iter()
+        .find(|s| s.rule.path == "$.updated_at")
+        .unwrap_or_else(|| panic!("no rule proposed at $.updated_at: {:?}", report.suggestions));
+    assert_eq!(difference.proposal.as_ref(), Some(&suggestion.rule.id));
+    let reason = thing.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("differ at $.updated_at") && reason.ends_with("A rule is proposed for each: `parity rules`."),
+        "{reason}"
+    );
+    // As a value it is withheld: in the address that was asked, and where the answer echoes it.
+    let asked = thing.steps[0].baseline.as_ref().unwrap();
+    assert!(
+        asked.request.as_ref().unwrap().url.ends_with("sort=%5BREDACTED%5D"),
+        "{:?}",
+        asked.request
+    );
+    assert_eq!(
+        asked.response.as_ref().unwrap().body.as_ref().unwrap()["sorted_by"],
+        json!("[REDACTED]")
+    );
+}
+
+/// The copy `parity import` makes of a collection writes `{{$left_out.NAME}}` where a
+/// credential it took out stood in another request. The collection loads; the requests
+/// beside it are sent and compared as before; that one request is not sent, and is reported
+/// inconclusive with what to do about it. Once both environments define the variable, it is
+/// sent with each environment's own value, and the value is written nowhere, although the
+/// variable's name (`x_session`) is not one that marks a secret.
+#[tokio::test]
+async fn a_request_that_waits_for_a_left_out_credential_stops_nothing_else() {
+    const KEY_B: &str = "ROTATEKEYb-1a2b3c4d5e";
+    const KEY_C: &str = "ROTATEKEYc-6f7a8b9c0d";
+    let collection = json!({
+        "info": {"name": "App", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [
+            {"name": "orders", "request": {"method": "GET", "url": "http://h.test/orders", "header": [{"key": "X-Session", "value": KEY_B}]}},
+            {"name": "rotate", "request": {"method": "POST", "url": format!("http://h.test/keys/{KEY_B}/rotate"),
+                "body": {"mode": "raw", "raw": format!("{{\"note\":\"was {KEY_B}\"}}")}}},
+            {"name": "ping", "request": {"method": "GET", "url": "http://h.test/ping"}},
+        ]
+    });
+    let (copy, _) = parity_engine::sources::postman::without_credentials(&collection);
+    assert!(!copy.to_string().contains(KEY_B), "{copy}");
+    let (scenarios, _) = parity_engine::sources::postman::import(&copy, "app.postman.json").unwrap();
+    assert_eq!(scenarios.len(), 3);
+    // Nothing has to be defined for the copy to load.
+    assert!(scenarios.iter().all(|s| s.undefined_variables(&[]).is_empty()));
+    let api = || Api::new(|_, request| answer(200, json!({"asked": address(&request.url)})));
+
+    let unsupplied = api();
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", allow_mutations: true }\n  candidate: { url: \"http://candidate.test\", allow_mutations: true }\nexecution: { nondeterminism_check: off }\n",
+        &[],
+    );
+    let report = compare(&config, &scenarios, &unsupplied).await;
+    let rotate = scenario(&report, "rotate");
+    assert_eq!(
+        (rotate.outcome, rotate.reason_code),
+        (Outcome::Inconclusive, Some(ReasonCode::TemplateError)),
+        "{:?}",
+        verdicts(&report)
+    );
+    let reason = rotate.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("left out when the collection was imported") && reason.contains("define `x_session`"),
+        "{reason}"
+    );
+    for name in ["orders", "ping"] {
+        assert_eq!(scenario(&report, name).outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+    }
+    for side in [Side::Baseline, Side::Candidate] {
+        let asked = unsupplied.addresses(side);
+        assert!(
+            asked.contains(&"GET /orders".to_string()) && asked.contains(&"GET /ping".to_string()),
+            "{asked:?}"
+        );
+        assert!(
+            !asked.iter().any(|a| a.contains("/keys/")),
+            "the request was sent without its credential: {asked:?}"
+        );
+    }
+
+    let supplied = api();
+    let config = config_from(
+        &format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", allow_mutations: true, variables: {{ x_session: \"{KEY_B}\" }} }}\n  candidate: {{ url: \"http://candidate.test\", allow_mutations: true, variables: {{ x_session: \"{KEY_C}\" }} }}\nexecution: {{ nondeterminism_check: off }}\nreport: {{ include_unchanged_bodies: true }}\n"
+        ),
+        &[],
+    );
+    let report = compare(&config, &scenarios, &supplied).await;
+    assert!(supplied.addresses(Side::Baseline).contains(&format!("POST /keys/{KEY_B}/rotate")));
+    assert!(supplied.addresses(Side::Candidate).contains(&format!("POST /keys/{KEY_C}/rotate")));
+    assert!(supplied.received(Side::Candidate).join("\n").contains(&format!("was {KEY_C}")));
+    assert_nowhere(&report, &[KEY_B, KEY_C]);
+}
+
+/// The same when the place the credential is repeated at is a variable of the collection: a
+/// request that uses the variable waits for the credential like one that holds the reference
+/// itself. The text of the reference is never sent in the credential's place.
+#[tokio::test]
+async fn a_variable_that_repeats_a_left_out_credential_is_never_sent_as_its_own_text() {
+    const KEY: &str = "VARIABLEKEY-1a2b3c4d5e";
+    let collection = json!({
+        "info": {"name": "App", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "variable": [{"key": "tenant", "value": KEY}, {"key": "region", "value": "eu"}],
+        "item": [
+            {"name": "orders", "request": {"method": "GET", "url": "http://h.test/orders/{{region}}", "header": [{"key": "X-Session", "value": KEY}]}},
+            {"name": "tenant", "request": {"method": "GET", "url": "http://h.test/tenants/{{tenant}}/usage"}},
+        ]
+    });
+    let (copy, _) = parity_engine::sources::postman::without_credentials(&collection);
+    assert!(!copy.to_string().contains(KEY), "{copy}");
+    let (scenarios, _) = parity_engine::sources::postman::import(&copy, "app.postman.json").unwrap();
+    assert!(scenarios.iter().all(|s| s.undefined_variables(&[]).is_empty()));
+    let api = Api::new(|_, request| answer(200, json!({"asked": address(&request.url)})));
+    let report = compare(&config(""), &scenarios, &api).await;
+    assert_eq!(scenario(&report, "orders").outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+    let tenant = scenario(&report, "tenant");
+    assert_eq!(
+        (tenant.outcome, tenant.reason_code),
+        (Outcome::Inconclusive, Some(ReasonCode::TemplateError)),
+        "{:?}",
+        verdicts(&report)
+    );
+    assert!(
+        tenant.reason.as_deref().unwrap().contains("define `x_session`"),
+        "{:?}",
+        tenant.reason
+    );
+    for side in [Side::Baseline, Side::Candidate] {
+        let asked = api.addresses(side);
+        assert!(
+            !asked.is_empty() && asked.iter().all(|address| address == "GET /orders/eu"),
+            "only the request that needs no credential is sent: {asked:?}"
+        );
+    }
+}
+
 /// F13 note 5: the last pass does not get slower with the number of values learned. Five
 /// thousand tokens against a document of a few megabytes is sealed in about the time one is.
 /// (Measured, not asserted to a deadline: run with `--ignored --nocapture`.)

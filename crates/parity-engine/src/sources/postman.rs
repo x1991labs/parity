@@ -16,48 +16,156 @@ use serde_json::Value;
 /// Headers the client sets itself.
 const DROPPED_HEADERS: [&str; 2] = ["host", "content-length"];
 
+/// The credentials taken out of a collection, each with a name for it: what the rest of the
+/// collection is then searched for.
+#[derive(Default)]
+struct Taken {
+    /// A value, and what it was called where it was found (`X-Api-Key`, `bearer token`).
+    found: Vec<(String, String)>,
+    /// The collection's own variables: a name given to a credential is none of them.
+    variables: Vec<String>,
+}
+
+impl Taken {
+    fn take(&mut self, value: &str, called: &str) {
+        if !value.is_empty() && !value.starts_with("{{") && !self.found.iter().any(|(known, _)| known == value) {
+            self.found.push((value.to_string(), called.to_string()));
+        }
+    }
+
+    /// What is searched for in the rest of the collection: the values made the way a token is
+    /// ([`crate::redact::token_like`]), each with a name of its own. A password that is a
+    /// word, the name of a header and the user of a Basic helper are not: they are in a
+    /// collection for other reasons, and are left out only where they were found.
+    fn elsewhere(&self) -> Vec<(String, String)> {
+        let mut names: Vec<String> = Vec::new();
+        let mut out = Vec::new();
+        for (value, called) in self.found.iter().filter(|(value, _)| crate::redact::token_like(value)) {
+            let base = variable_name(called);
+            let mut name = base.clone();
+            let mut count = 1;
+            while names.contains(&name) || self.variables.contains(&name) {
+                count += 1;
+                name = format!("{base}_{count}");
+            }
+            names.push(name.clone());
+            out.push((value.clone(), name));
+        }
+        out
+    }
+}
+
+/// A name a variable can have, from what a credential was called: `X-Api-Key` is `x_api_key`.
+fn variable_name(called: &str) -> String {
+    let mut name = String::new();
+    for c in called.chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c.to_ascii_lowercase());
+        } else if !name.is_empty() && !name.ends_with('_') {
+            name.push('_');
+        }
+    }
+    let name = name.trim_end_matches('_');
+    if name.is_empty() {
+        "credential".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Members of a collection that say what something is called or what kind of thing it is.
+/// They are not searched for credentials: a header is still called `X-Api-Key`, and a form
+/// field `password`, whatever was taken out of their values.
+const NAMING: [&str; 10] = [
+    "key",
+    "type",
+    "mode",
+    "method",
+    "protocol",
+    "listen",
+    "language",
+    "schema",
+    "id",
+    "_postman_id",
+];
+
+/// Members that hold text about a request and are never sent: what stands for a credential
+/// there is written as words, not as a reference.
+const ABOUT: [&str; 2] = ["name", "description"];
+
 /// What a collection must not keep when it is copied into a project: the values of its `auth`
 /// helpers, of headers, query parameters and members of a body that are credentials by their
 /// name, and of variables named as secrets; saved responses and scripts, which Parity never
 /// reads and which hold whatever was on the screen when they were saved. And then every other
-/// place of the collection that holds one of the values that were taken out, or a value that
-/// is a credential by its shape: a description, another request's address, a body. Returns the
-/// copy and what was left out.
+/// place of the collection that holds one of the credentials that were taken out, or a value
+/// that is a credential by its shape: a description, another request's address, a body.
+///
+/// There a reference is written, `{{$left_out.NAME}}`, one name for each credential. The
+/// collection still loads, every other request is sent as before, and the request that holds
+/// the reference is not sent until both environments define `NAME`: it is reported as
+/// inconclusive, with that as the reason. What is searched for is narrow on purpose, see
+/// [`Taken::elsewhere`]: replacing a word wherever it stands would turn requests that hold no
+/// credential into requests that cannot be sent.
+///
+/// Returns the copy and what was left out.
 pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
-    /// What a copy says where a credential stood inside other text. Written as a variable of
-    /// the collection that nothing defines: the request is not sent until someone supplies it.
-    const LEFT_OUT: &str = "{{credential_left_out}}";
     fn note(left_out: &mut Vec<String>, what: String) {
         if !left_out.contains(&what) {
             left_out.push(what);
         }
     }
-    /// A value that is taken out, remembered so that it is taken out everywhere else too.
-    fn taken(text: &str, values: &mut Vec<String>) {
-        if !text.is_empty() && !text.starts_with("{{") && !values.iter().any(|known| known == text) {
-            values.push(text.to_string());
-        }
-    }
-    fn blank(value: &mut Value, values: &mut Vec<String>) {
+    /// Empties a value in place. `called`: what it is called, when it is a credential that
+    /// the rest of the collection is searched for.
+    fn blank(value: &mut Value, called: Option<&str>, taken: &mut Taken) {
         match value {
             Value::String(text) => {
-                taken(text, values);
+                if let Some(called) = called {
+                    taken.take(text, called);
+                }
                 text.clear();
             }
             Value::Number(_) => *value = Value::String(String::new()),
-            Value::Array(items) => items.iter_mut().for_each(|item| blank(item, values)),
-            Value::Object(map) => {
-                for (key, item) in map.iter_mut() {
-                    // `key` and `type` name the setting; `value` holds it.
-                    if key != "key" && key != "type" {
-                        blank(item, values);
-                    }
-                }
-            }
+            Value::Array(items) => items.iter_mut().for_each(|item| blank(item, called, taken)),
+            Value::Object(map) => map.values_mut().for_each(|item| blank(item, called, taken)),
             _ => {}
         }
     }
-    fn named(entries: &mut Value, credential: &dyn Fn(&str) -> bool, kind: &str, left_out: &mut Vec<String>, values: &mut Vec<String>) {
+    /// The settings of an `auth` helper: none is kept, since Parity runs no helper. The ones
+    /// that are the helper's secrets are credentials of the collection: a setting named as
+    /// one (`password`, `token`, `clientSecret`), and the `value` of an API key. The user of
+    /// a Basic helper, the name of the header a key travels in and the word `header` are not.
+    fn settings(value: &mut Value, kind: &str, taken: &mut Taken) {
+        let secret = |name: &str| crate::redact::credential_member(name) || (kind == "apikey" && name == "value");
+        match value {
+            // Collection v2.1: a list of `{ key, value, type }`. `key` and `type` say which
+            // setting it is; `value` holds it.
+            Value::Array(entries) => {
+                for entry in entries {
+                    let name = entry.get("key").and_then(Value::as_str).map(str::to_string);
+                    let Value::Object(members) = entry else {
+                        blank(entry, None, taken);
+                        continue;
+                    };
+                    for (member, item) in members.iter_mut().filter(|(member, _)| *member != "key" && *member != "type") {
+                        let called = name
+                            .as_deref()
+                            .filter(|name| member == "value" && secret(name))
+                            .map(|name| format!("{kind} {name}"));
+                        blank(item, called.as_deref(), taken);
+                    }
+                }
+            }
+            // Collection v2.0: `{ name: value }`.
+            Value::Object(map) => {
+                for (name, setting) in map.iter_mut() {
+                    let called = secret(name).then(|| format!("{kind} {name}"));
+                    blank(setting, called.as_deref(), taken);
+                }
+            }
+            other => blank(other, None, taken),
+        }
+    }
+    fn named(entries: &mut Value, credential: &dyn Fn(&str) -> bool, kind: &str, left_out: &mut Vec<String>, taken: &mut Taken) {
         for entry in entries.as_array_mut().into_iter().flatten() {
             let Some(key) = entry.get("key").and_then(Value::as_str).map(str::to_string) else {
                 continue;
@@ -69,7 +177,7 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             if credential(&key) || shaped {
                 if let Some(value) = entry.get_mut("value") {
                     if value.as_str().is_some_and(|text| !text.is_empty() && !text.starts_with("{{")) {
-                        taken(value.as_str().unwrap_or_default(), values);
+                        taken.take(value.as_str().unwrap_or_default(), &key);
                         *value = Value::String(String::new());
                         note(left_out, format!("{kind} `{key}`"));
                     }
@@ -78,7 +186,7 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
         }
     }
     /// The members of a JSON body that are credentials by their name, blanked.
-    fn members(value: &mut Value, left_out: &mut Vec<String>, values: &mut Vec<String>) -> bool {
+    fn members(value: &mut Value, left_out: &mut Vec<String>, taken: &mut Taken) -> bool {
         let mut changed = false;
         match value {
             Value::Object(map) => {
@@ -86,18 +194,18 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
                     if crate::redact::credential_member(name) && !item.is_null() && !item.is_boolean() {
                         let templated = item.as_str().is_some_and(|text| text.starts_with("{{"));
                         if !templated {
-                            blank(item, values);
+                            blank(item, Some(name), taken);
                             note(left_out, format!("body member `{name}`"));
                             changed = true;
                         }
                     } else {
-                        changed |= members(item, left_out, values);
+                        changed |= members(item, left_out, taken);
                     }
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    changed |= members(item, left_out, values);
+                    changed |= members(item, left_out, taken);
                 }
             }
             _ => {}
@@ -105,17 +213,17 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
         changed
     }
     /// A body written as JSON in a string (`raw`, the variables of a GraphQL request).
-    fn json_text(text: &mut String, left_out: &mut Vec<String>, values: &mut Vec<String>) {
+    fn json_text(text: &mut String, left_out: &mut Vec<String>, taken: &mut Taken) {
         if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
-            if members(&mut parsed, left_out, values) {
+            if members(&mut parsed, left_out, taken) {
                 *text = parsed.to_string();
             }
         }
     }
-    fn walk(value: &mut Value, left_out: &mut Vec<String>, values: &mut Vec<String>) {
+    fn walk(value: &mut Value, left_out: &mut Vec<String>, taken: &mut Taken) {
         let Value::Object(map) = value else {
             if let Value::Array(items) = value {
-                items.iter_mut().for_each(|item| walk(item, left_out, values));
+                items.iter_mut().for_each(|item| walk(item, left_out, taken));
             }
             return;
         };
@@ -132,48 +240,54 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
         }
         if let Some(auth) = map.get_mut("auth") {
             if let Some(kind) = auth.get("type").and_then(Value::as_str).map(str::to_string) {
-                if let Some(settings) = auth.get_mut(kind.as_str()) {
-                    blank(settings, values);
+                if let Some(helper) = auth.get_mut(kind.as_str()) {
+                    settings(helper, &kind, taken);
                     note(left_out, format!("`auth` ({kind})"));
                 }
             }
         }
         if let Some(headers) = map.get_mut("header") {
-            // What a cookie header holds is remembered cookie by cookie.
+            // What a header holds besides its whole value: the token after a scheme word, and
+            // of a cookie header each cookie, under the cookie's own name.
             for entry in headers.as_array().into_iter().flatten() {
                 if let (Some(key), Some(value)) = (entry.get("key").and_then(Value::as_str), entry.get("value").and_then(Value::as_str)) {
                     if crate::redact::credential_header(key) && !value.starts_with("{{") {
-                        for part in crate::redact::header_values(key, value) {
-                            taken(&part, values);
+                        for (called, part) in crate::redact::header_credentials(key, value) {
+                            taken.take(&part, &called);
                         }
                     }
                 }
             }
-            named(headers, &crate::redact::credential_header, "header", left_out, values);
+            named(headers, &crate::redact::credential_header, "header", left_out, taken);
         }
         if let Some(variables) = map.get_mut("variable") {
-            named(variables, &crate::redact::credential_member, "variable", left_out, values);
+            for entry in variables.as_array().into_iter().flatten() {
+                if let Some(key) = entry.get("key").and_then(Value::as_str) {
+                    taken.variables.push(key.to_string());
+                }
+            }
+            named(variables, &crate::redact::credential_member, "variable", left_out, taken);
         }
         // A body, in each of the forms a collection writes one.
         if let Some(body) = map.get_mut("body").and_then(Value::as_object_mut) {
             let credential = |name: &str| crate::redact::credential_member(name) || crate::redact::credential_query(name);
             for form in ["urlencoded", "formdata"] {
                 if let Some(entries) = body.get_mut(form) {
-                    named(entries, &credential, "body member", left_out, values);
+                    named(entries, &credential, "body member", left_out, taken);
                 }
             }
             if let Some(Value::String(raw)) = body.get_mut("raw") {
-                json_text(raw, left_out, values);
+                json_text(raw, left_out, taken);
             }
             if let Some(Value::String(variables)) = body.get_mut("graphql").and_then(|graphql| graphql.get_mut("variables")) {
-                json_text(variables, left_out, values);
+                json_text(variables, left_out, taken);
             }
         }
         if let Some(url) = map.get_mut("url") {
             let mut removed: Vec<String> = Vec::new();
             if let Some(query) = url.get_mut("query") {
                 let before = left_out.len();
-                named(query, &crate::redact::credential_query, "query parameter", left_out, values);
+                named(query, &crate::redact::credential_query, "query parameter", left_out, taken);
                 removed.extend(left_out[before..].iter().cloned());
                 // The same pairs are written out again in `raw`.
                 for entry in query.as_array().into_iter().flatten() {
@@ -195,7 +309,16 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             if let Some(raw) = raw {
                 if let Ok(parsed) = url::Url::parse(raw) {
                     if let Some(password) = parsed.password() {
-                        taken(&percent_encoding::percent_decode_str(password).decode_utf8_lossy(), values);
+                        taken.take(&percent_encoding::percent_decode_str(password).decode_utf8_lossy(), "url password");
+                    }
+                }
+                // A key in the query of an address written as one string.
+                if let Some((_, query)) = raw.split_once('?') {
+                    let query = query.split('#').next().unwrap_or_default();
+                    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                        if crate::redact::credential_query(&name) {
+                            taken.take(&value, &name);
+                        }
                     }
                 }
                 let (address, credentials) = raw_without_credentials(raw);
@@ -206,52 +329,70 @@ pub fn without_credentials(root: &Value) -> (Value, Vec<String>) {
             }
         }
         for item in map.values_mut() {
-            walk(item, left_out, values);
+            walk(item, left_out, taken);
         }
     }
-    /// Every string of the copy, without the values that were taken out and without anything
-    /// that is a credential by its shape.
-    fn everywhere(value: &mut Value, scrub: &dyn Fn(&str) -> Option<String>, found: &mut bool) {
+    /// Every string of the copy that is a value or text, without the credentials that were
+    /// taken out and without anything that is a credential by its shape. `about`: inside text
+    /// about a request, which is never sent.
+    fn everywhere(value: &mut Value, about: bool, scrub: &dyn Fn(&str, bool) -> Option<String>, found: &mut bool) {
         match value {
             Value::String(text) => {
-                if let Some(next) = scrub(text) {
+                if let Some(next) = scrub(text, about) {
                     *text = next;
                     *found = true;
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|item| everywhere(item, scrub, found)),
-            Value::Object(map) => map.values_mut().for_each(|item| everywhere(item, scrub, found)),
+            Value::Array(items) => items.iter_mut().for_each(|item| everywhere(item, about, scrub, found)),
+            Value::Object(map) => {
+                for (member, item) in map.iter_mut() {
+                    if !NAMING.contains(&member.as_str()) {
+                        everywhere(item, about || ABOUT.contains(&member.as_str()), scrub, found);
+                    }
+                }
+            }
             _ => {}
         }
     }
     let mut copy = root.clone();
     let mut left_out = Vec::new();
-    let mut values = Vec::new();
-    walk(&mut copy, &mut left_out, &mut values);
-    // A credential somebody typed is one from six bytes; shorter, it is a word.
-    let replacements = crate::redact::Replacements::new(
-        values
-            .into_iter()
-            .filter(|value| value.len() >= 6)
-            .map(|value| (value, LEFT_OUT.to_string())),
+    let mut taken = Taken::default();
+    walk(&mut copy, &mut left_out, &mut taken);
+    let elsewhere = taken.elsewhere();
+    let in_words = |name: &str| format!("{{left out: {name}}}");
+    let sent = crate::redact::Replacements::new(
+        elsewhere
+            .iter()
+            .map(|(value, name)| (value.clone(), crate::template::left_out(name))),
     );
-    let scrub = |text: &str| -> Option<String> {
-        let mut out = (!replacements.is_empty()).then(|| replacements.apply(text)).flatten();
-        if let Some(next) = crate::redact::without_credential_shapes(out.as_deref().unwrap_or(text), LEFT_OUT) {
+    let said = crate::redact::Replacements::new(elsewhere.iter().map(|(value, name)| (value.clone(), in_words(name))));
+    let scrub = |text: &str, about: bool| -> Option<String> {
+        let values = if about { &said } else { &sent };
+        let mut out = (!values.is_empty()).then(|| values.apply(text)).flatten();
+        let shaped = if about {
+            in_words(SHAPED)
+        } else {
+            crate::template::left_out(SHAPED)
+        };
+        if let Some(next) = crate::redact::without_credential_shapes(out.as_deref().unwrap_or(text), &shaped) {
             out = Some(next);
         }
         out
     };
     let mut found = false;
-    everywhere(&mut copy, &scrub, &mut found);
+    everywhere(&mut copy, false, &scrub, &mut found);
     if found {
         note(
             &mut left_out,
-            "the same values where the collection repeats them (written `{{credential_left_out}}`)".to_string(),
+            "the same values where the collection repeats them (written `{{$left_out.…}}`: a request that holds one is not sent until both environments define that variable under `variables`)"
+                .to_string(),
         );
     }
     (copy, left_out)
 }
+
+/// What stands for a value that is a credential by its shape, wherever it was found.
+const SHAPED: &str = "credential";
 
 /// A URL as a collection writes it, without the user and password before its host and
 /// without the values of query parameters that are credentials by their name.
@@ -779,7 +920,8 @@ mod tests {
             "{{clientSecret}}",
             "remember",
             "grant_type",
-            "{{base}}/keys/{{credential_left_out}}/rotate",
+            "{{base}}/keys/{{$left_out.api_key}}/rotate",
+            "rotates {left out: api_key}; signed with {left out: credential}",
         ] {
             assert!(text.contains(kept), "`{kept}` is not in the copy: {text}");
         }
@@ -788,11 +930,17 @@ mod tests {
             "body member `password`",
             "body member `api_key`",
             "header `X-Session`",
-            "the same values where the collection repeats them (written `{{credential_left_out}}`)",
         ] {
             assert!(left_out.iter().any(|what| what == named), "{named}: {left_out:?}");
         }
-        // The copy is the same collection: what could be read before can be read now.
+        assert!(
+            left_out
+                .iter()
+                .any(|what| what.contains("{{$left_out.…}}") && what.contains("not sent until")),
+            "{left_out:?}"
+        );
+        // The copy is the same collection: what could be read before can be read now, and
+        // the copy needs nothing defined that the collection did not need.
         let (before, _) = import(&collection, "app.postman.json").unwrap();
         let (after, _) = import(&copy, "app.postman.json").unwrap();
         assert_eq!(
@@ -800,6 +948,147 @@ mod tests {
             before.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
         assert!(!after.is_empty());
+        for (was, is) in before.iter().zip(&after) {
+            assert_eq!(is.undefined_variables(&[]), was.undefined_variables(&[]), "{}", is.name);
+        }
+        // The request that repeats the key is the one that waits for it, and says for what.
+        let rotate = after.iter().find(|s| s.name == "rotate").unwrap();
+        assert_eq!(rotate.steps[0].request.path, "/keys/{{$left_out.api_key}}/rotate");
+        let vars = crate::template::Vars::new();
+        let context = crate::template::TemplateContext::new(&vars, "r", 1, "now", "s").without_process_environment();
+        assert_eq!(
+            context.render(&rotate.steps[0].request.path),
+            Err(crate::template::TemplateError::LeftOut("api_key".into()))
+        );
+    }
+
+    /// The blocking defect of the copy: what a collection holds beside its credentials is
+    /// copied as it is. The user of a Basic helper, the name of the header a key travels in,
+    /// the word `header`, a grant type and a form field called `password` are in a collection
+    /// for other reasons too, and a request that holds one of them holds no credential: its
+    /// address, its query, its body and its name are the same in the copy, and the copy
+    /// needs nothing defined that the collection did not need.
+    #[test]
+    fn what_a_collection_holds_beside_its_credentials_is_copied_as_it_is() {
+        let schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+        let collection = json!({
+            "info": {"name": "App", "schema": schema},
+            "auth": {"type": "basic", "basic": [
+                {"key": "username", "value": "admin@example.com", "type": "string"},
+                {"key": "password", "value": "BASICPASS-1a2b3c4d5e", "type": "string"}]},
+            "item": [
+                {"name": "sign in", "request": {"method": "POST", "url": "http://h.test/api/login",
+                    "body": {"mode": "raw", "raw": "{\"email\":\"admin@example.com\",\"remember\":true}"}}},
+                {"name": "mine", "request": {"method": "GET", "url": {"raw": "http://h.test/api/orders?owner=admin@example.com", "path": ["api", "orders"],
+                    "query": [{"key": "owner", "value": "admin@example.com"}]}}},
+                {"name": "list with header", "request": {"method": "POST",
+                    "auth": {"type": "apikey", "apikey": [
+                        {"key": "key", "value": "X-Api-Key", "type": "string"},
+                        {"key": "value", "value": "APIKEYAUTH-5b4a3c2d1e", "type": "string"},
+                        {"key": "in", "value": "header", "type": "string"}]},
+                    "header": [{"key": "Accept", "value": "application/json"}, {"key": "X-Api-Key-Version", "value": "2"}],
+                    "url": "http://h.test/api/search",
+                    "description": "Send X-Api-Key in the header.",
+                    "body": {"mode": "raw", "raw": "{\"where\":\"header\",\"show\":\"X-Api-Key\",\"name\":\"X-Api-Keys\"}"}}},
+                {"name": "token by password", "request": {"method": "POST",
+                    "auth": {"type": "oauth2", "oauth2": {"grant_type": "client_credentials", "accessTokenUrl": "http://h.test/oauth/token",
+                        "clientId": "service-account", "clientSecret": "CLIENTSECRET-6f7a8b9c0d", "addTokenTo": "header", "scope": "orders:read"}},
+                    "url": "http://h.test/oauth/token",
+                    "body": {"mode": "urlencoded", "urlencoded": [{"key": "grant_type", "value": "client_credentials"}, {"key": "password", "value": "password"},
+                        {"key": "client_secret", "value": "secret"}, {"key": "scope", "value": "orders:read"}]}}},
+                {"name": "password policy", "request": {"method": "GET", "url": "http://h.test/api/password/policy"}},
+                {"name": "list secrets", "request": {"method": "GET", "url": "http://h.test/api/secrets"}},
+                {"name": "my profile", "request": {"method": "GET", "url": "http://h.test/api/users/service-account"}},
+            ]
+        });
+        let (copy, left_out) = without_credentials(&collection);
+        let text = copy.to_string();
+        for secret in ["BASICPASS-1a2b3c4d5e", "APIKEYAUTH-5b4a3c2d1e", "CLIENTSECRET-6f7a8b9c0d"] {
+            assert!(!text.contains(secret), "{secret} is in the copy: {text}");
+        }
+        assert!(!text.contains("left_out") && !text.contains("left out"), "{text}");
+        assert!(!left_out.iter().any(|what| what.contains("repeats")), "{left_out:?}");
+        // No setting of a helper is kept, the ones that are not secrets included.
+        assert_eq!(copy.pointer("/auth/basic/0/value"), Some(&json!("")));
+        assert_eq!(copy.pointer("/item/3/request/auth/oauth2/accessTokenUrl"), Some(&json!("")));
+        // Every request is the request it was.
+        let (before, warned_before) = import(&collection, "app.postman.json").unwrap();
+        let (after, warned_after) = import(&copy, "app.postman.json").unwrap();
+        // (Six of the seven: a form body is one Parity does not send, before or after.)
+        assert_eq!(before.len(), 6);
+        assert_eq!(after.len(), before.len());
+        for (was, is) in before.iter().zip(&after) {
+            assert_eq!(is.id, was.id);
+            assert_eq!(is.name, was.name);
+            assert_eq!(is.description, was.description);
+            assert_eq!(
+                format!("{:?}", is.steps[0].request),
+                format!("{:?}", was.steps[0].request),
+                "{}",
+                is.name
+            );
+            assert!(
+                is.undefined_variables(&[]).is_empty(),
+                "{}: {:?}",
+                is.name,
+                is.undefined_variables(&[])
+            );
+        }
+        assert_eq!(warned_after.len(), warned_before.len(), "{warned_after:?}");
+        // The names of a form's fields are names: they are what they were.
+        assert_eq!(copy.pointer("/item/3/request/body/urlencoded/1/key"), Some(&json!("password")));
+        assert_eq!(copy.pointer("/item/3/request/body/urlencoded/2/key"), Some(&json!("client_secret")));
+        assert_eq!(
+            copy.pointer("/item/3/request/body/urlencoded/0/value"),
+            Some(&json!("client_credentials"))
+        );
+    }
+
+    /// One name for each credential that the rest of a collection is searched for, none of
+    /// them a variable the collection has; a value that only begins like a credential is
+    /// another value; and what names a thing is not searched.
+    #[test]
+    fn each_credential_a_collection_repeats_has_a_name_of_its_own() {
+        let schema = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+        let collection = json!({
+            "info": {"name": "App", "schema": schema},
+            "variable": [{"key": "x_api_key", "value": "v2"}],
+            "item": [
+                {"name": "as one", "request": {"method": "GET", "url": "http://h.test/a", "header": [{"key": "X-Api-Key", "value": "FIRSTKEY-1a2b3c4d5e"}]}},
+                {"name": "as another", "request": {"method": "GET", "url": "http://h.test/b", "header": [{"key": "X-Api-Key", "value": "OTHERKEY-6f7a8b9c0d"}]}},
+                {"name": "rotate FIRSTKEY-1a2b3c4d5e", "request": {"method": "POST",
+                    "url": {"raw": "http://h.test/keys/FIRSTKEY-1a2b3c4d5e/rotate?to=OTHERKEY-6f7a8b9c0d&v={{x_api_key}}", "path": ["keys", "FIRSTKEY-1a2b3c4d5e", "rotate"],
+                        "query": [{"key": "to", "value": "OTHERKEY-6f7a8b9c0d"}, {"key": "v", "value": "{{x_api_key}}"}]},
+                    "header": [{"key": "FIRSTKEY-1a2b3c4d5e", "value": "x"}],
+                    "body": {"mode": "raw", "raw": "{\"note\":\"FIRSTKEY-1a2b3c4d5e9 is not FIRSTKEY-1a2b3c4d5e\"}"}}},
+            ]
+        });
+        let (copy, _) = without_credentials(&collection);
+        let text = copy.to_string();
+        assert_eq!(
+            copy.pointer("/item/2/request/url/raw"),
+            Some(&json!(
+                "http://h.test/keys/{{$left_out.x_api_key_2}}/rotate?to={{$left_out.x_api_key_3}}&v={{x_api_key}}"
+            ))
+        );
+        assert_eq!(
+            copy.pointer("/item/2/request/url/path/1"),
+            Some(&json!("{{$left_out.x_api_key_2}}"))
+        );
+        assert_eq!(
+            copy.pointer("/item/2/request/url/query/0/value"),
+            Some(&json!("{{$left_out.x_api_key_3}}"))
+        );
+        assert_eq!(copy.pointer("/item/2/name"), Some(&json!("rotate {left out: x_api_key_2}")));
+        assert!(
+            text.contains("FIRSTKEY-1a2b3c4d5e9 is not {{$left_out.x_api_key_2}}"),
+            "a longer value is another value: {text}"
+        );
+        // The name of a header is a name, whatever it is.
+        assert_eq!(copy.pointer("/item/2/request/header/0/key"), Some(&json!("FIRSTKEY-1a2b3c4d5e")));
+        let (scenarios, _) = import(&copy, "app.postman.json").unwrap();
+        assert_eq!(scenarios.len(), 3);
+        assert!(scenarios.iter().all(|s| s.undefined_variables(&[]).is_empty()));
     }
 
     #[test]

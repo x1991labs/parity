@@ -18,6 +18,10 @@ pub enum TemplateError {
     Unterminated(String),
     #[error("unknown built-in `{0}` (available: $run, $seed, $now, $uuid, $unique, $open, $env.NAME)")]
     UnknownBuiltin(String),
+    /// A place a credential was left out of when a collection was imported, with nothing
+    /// supplied for it.
+    #[error("a credential stood here and was left out when the collection was imported; the request is not sent until both environments define `{0}` under `variables` in parity.yaml (for a value kept in the environment of the process: `{0}: ${{NAME}}`)")]
+    LeftOut(String),
     #[error("environment variable `{0}` referenced by `$env` is not set")]
     MissingEnv(String),
     /// `$env` in text that a person did not write for Parity: an API description, a collection.
@@ -26,6 +30,36 @@ pub enum TemplateError {
     /// The address would not stay where the environment's URL puts it.
     #[error("{0}")]
     Destination(String),
+}
+
+/// How the reference begins that an import writes where a credential stood in a collection:
+/// `{{$left_out.NAME}}`. See [`left_out`].
+const LEFT_OUT: &str = "left_out.";
+
+/// What an import writes in a collection where a credential stood that it left out: a
+/// reference that nothing has to define for the collection to load, that makes the one
+/// request it is in impossible to send until both environments define `name`, and that says
+/// so. (A collection cannot read the environment of the process, so `$env` is not it.)
+pub fn left_out(name: &str) -> String {
+    format!("{{{{${LEFT_OUT}{name}}}}}")
+}
+
+/// The name under which a variable context lists the variables that wait for a credential an
+/// import left out, each with the name that has to be defined. It begins with `$`, so no
+/// template can read it and no scenario can define it.
+const WAITING: &str = "$waiting";
+
+/// Marks the variable `name` as one whose own value is a place a credential was left out of
+/// ([`left_out`]) for which nothing was supplied: `missing` is what has to be defined. A
+/// request that uses the variable is then not sent, for that reason, where the text of the
+/// reference would otherwise be sent in its place.
+pub fn waits_for(vars: &mut Vars, name: &str, missing: &str) {
+    let entry = vars
+        .entry(WAITING.to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if let Value::Object(waiting) = entry {
+        waiting.insert(name.to_string(), Value::String(missing.to_string()));
+    }
 }
 
 /// The name under which a variable context lists the variables whose values are withheld from
@@ -105,7 +139,8 @@ pub struct TemplateContext<'a> {
     counter: Cell<u32>,
     /// Whether `$env.NAME` may be read. Only for text a person wrote for Parity.
     env_allowed: bool,
-    /// Every value read from the process environment while rendering.
+    /// Every value read from the process environment while rendering, and every value
+    /// supplied where an import left a credential out.
     env_read: RefCell<Vec<String>>,
 }
 
@@ -131,8 +166,9 @@ impl<'a> TemplateContext<'a> {
         self
     }
 
-    /// The values read from the process environment since the context was made. They are
-    /// secrets by where they are kept, whatever they are sent as.
+    /// The values read from the process environment since the context was made, and those
+    /// supplied where an import left a credential out. They are secrets by where they are
+    /// kept, whatever they are sent as.
     pub fn environment_values(&self) -> Vec<String> {
         self.env_read.borrow().clone()
     }
@@ -163,12 +199,34 @@ impl<'a> TemplateContext<'a> {
                         self.env_read.borrow_mut().push(value.clone());
                         Ok((Value::String(value), true))
                     }
-                    None => Err(TemplateError::UnknownBuiltin(expr.to_string())),
+                    None => match other.strip_prefix(LEFT_OUT) {
+                        // What an import wrote where a credential stood: the variable of that
+                        // name when the configuration supplies one, and no request otherwise.
+                        // It reads nothing a plain `{{name}}` could not read; it differs in
+                        // that nothing has to define it for the file to load, and in that
+                        // what it yields is withheld from everything written.
+                        Some(name) => match self.vars.get(name.trim()) {
+                            Some(Value::String(value)) if !value.is_empty() => {
+                                self.env_read.borrow_mut().push(value.clone());
+                                Ok((Value::String(value.clone()), true))
+                            }
+                            Some(Value::Number(value)) => {
+                                self.env_read.borrow_mut().push(value.to_string());
+                                Ok((Value::Number(value.clone()), true))
+                            }
+                            _ => Err(TemplateError::LeftOut(name.trim().to_string())),
+                        },
+                        None => Err(TemplateError::UnknownBuiltin(expr.to_string())),
+                    },
                 },
             };
         }
         let mut parts = expr.split('.');
         let root = parts.next().unwrap_or_default();
+        // A variable whose own value waits for a credential that was left out (`waits_for`).
+        if let Some(missing) = self.vars.get(WAITING).and_then(|waiting| waiting.get(root)).and_then(Value::as_str) {
+            return Err(TemplateError::LeftOut(missing.to_string()));
+        }
         let mut current = self.vars.get(root).ok_or_else(|| TemplateError::Undefined(root.to_string()))?;
         for part in parts {
             current = match current {
@@ -392,6 +450,59 @@ mod tests {
         assert_eq!(ctx.render("{{missing}}"), Err(TemplateError::Undefined("missing".into())));
         assert!(matches!(ctx.render("{{$nope}}"), Err(TemplateError::UnknownBuiltin(_))));
         assert!(matches!(ctx.render("{{oops"), Err(TemplateError::Unterminated(_))));
+    }
+
+    /// What an import writes where it left a credential out of a collection. Nothing has to
+    /// define it for the collection to load; rendering it fails, by name, until the variable
+    /// is supplied; and what is supplied is sent and never shown. It reads no more than a
+    /// plain variable does, so text that may not read the process environment may use it.
+    #[test]
+    fn a_place_a_credential_was_left_out_of_waits_for_its_variable() {
+        let reference = left_out("x_session");
+        assert_eq!(reference, "{{$left_out.x_session}}");
+        let mut used = Vec::new();
+        references(&format!("/keys/{reference}/rotate"), &mut used);
+        assert!(used.is_empty(), "{used:?}");
+
+        let mut v = vars();
+        for context in [
+            TemplateContext::new(&v, "r1", 42, "now", "s/1"),
+            TemplateContext::new(&v, "r1", 42, "now", "s/1").without_process_environment(),
+        ] {
+            assert_eq!(context.render(&reference), Err(TemplateError::LeftOut("x_session".into())));
+            let said = context.render(&reference).unwrap_err().to_string();
+            assert!(
+                said.contains("left out") && said.contains("`x_session`") && said.contains("both environments"),
+                "{said}"
+            );
+        }
+        // An empty value is not a credential.
+        v.insert("x_session".into(), json!(""));
+        let context = TemplateContext::new(&v, "r1", 42, "now", "s/1");
+        assert_eq!(context.render(&reference), Err(TemplateError::LeftOut("x_session".into())));
+
+        v.insert("x_session".into(), json!("SESSION-1a2b3c4d5e"));
+        let context = TemplateContext::new(&v, "r1", 42, "now", "s/1").without_process_environment();
+        let rendered = context
+            .render_text_shown(&format!("/keys/{reference}/rotate"), &|s| s.to_string())
+            .unwrap();
+        assert_eq!(rendered.sent, "/keys/SESSION-1a2b3c4d5e/rotate");
+        assert_eq!(rendered.shown, "/keys/[REDACTED]/rotate");
+        let whole = context.render_json_shown(&json!({"key": reference})).unwrap();
+        assert_eq!(whole.sent, json!({"key": "SESSION-1a2b3c4d5e"}));
+        assert_eq!(whole.shown, json!({"key": "[REDACTED]"}));
+        assert!(context.environment_values().contains(&"SESSION-1a2b3c4d5e".to_string()));
+
+        // A variable whose own value is such a place: what uses the variable waits with it.
+        let mut v = vars();
+        waits_for(&mut v, "key", "x_session");
+        let context = TemplateContext::new(&v, "r1", 42, "now", "s/1");
+        assert_eq!(
+            context.render("/keys/{{key}}/rotate"),
+            Err(TemplateError::LeftOut("x_session".into()))
+        );
+        assert_eq!(context.render("{{name}}").unwrap(), json!("Ada"));
+        assert!(matches!(context.render("{{$waiting}}"), Err(TemplateError::UnknownBuiltin(_))));
     }
 
     #[test]

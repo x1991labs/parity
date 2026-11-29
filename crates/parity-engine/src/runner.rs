@@ -321,15 +321,45 @@ pub async fn run<T: Transport>(
         .collect();
     if !unwritable.is_empty() {
         suggestions.retain(|s| !unwritable.contains(&s.rule.id));
-        for difference in scenarios.iter_mut().flat_map(|s| &mut s.steps).flat_map(|s| &mut s.differences) {
-            if difference.proposal.as_ref().is_some_and(|id| unwritable.contains(id)) {
-                difference.proposal = None;
+        for scenario in scenarios.iter_mut() {
+            let mut without = 0;
+            for difference in scenario.steps.iter_mut().flat_map(|s| &mut s.differences) {
+                if difference.proposal.as_ref().is_some_and(|id| unwritable.contains(id)) {
+                    difference.proposal = None;
+                    without += 1;
+                }
+            }
+            // The scenario was told that a rule is proposed for each of its differences
+            // before it was known that one cannot be. What it says is put right.
+            if without > 0 {
+                if let Some(reason) = scenario.reason.as_mut().filter(|reason| reason.ends_with(RULE_FOR_EACH)) {
+                    let others = scenario
+                        .steps
+                        .iter()
+                        .flat_map(|s| &s.differences)
+                        .any(|difference| difference.proposal.is_some());
+                    reason.truncate(reason.len() - RULE_FOR_EACH.len());
+                    reason.push_str(&if others {
+                        format!(
+                            "A rule is proposed for some of them (`parity rules`), and for {without} none can be: {NO_RULE_CAN_BE_WRITTEN}"
+                        )
+                    } else {
+                        format!("No rule is proposed: {NO_RULE_CAN_BE_WRITTEN}")
+                    });
+                }
             }
         }
     }
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
+    if !unwritable.is_empty() {
+        let count = unwritable.len();
+        policy.warnings.push(format!(
+            "{count} {} not proposed: {NO_RULE_CAN_BE_WRITTEN}",
+            if count == 1 { "rule was" } else { "rules were" }
+        ));
+    }
     let pages = scenarios
         .iter()
         .filter(|s| s.reason_code == Some(ReasonCode::NotTheOperation))
@@ -677,6 +707,12 @@ async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario
 }
 
 // ───────────────────────────── rules: what is in force, and what is proposed ─────────────────────────────
+
+/// How the reason of a scenario that needs a rule ends, while a rule is proposed for each of
+/// its differences.
+const RULE_FOR_EACH: &str = "A rule is proposed for each: `parity rules`.";
+/// And why one is not, when the rule itself is the obstacle.
+const NO_RULE_CAN_BE_WRITTEN: &str = "the operation or the location the rule would name is written with a value this run withholds (a secret of the configuration, a value read from the environment, or one an environment returned at a redacted place), and a rule can be neither written with that value nor matched without it. If the value is not a secret, take it out of what marks it as one (a variable named as a secret, `$env`, `redaction`), and the rule will be proposed.";
 
 /// Builds the proposals of a run from its differences, marks each difference with the rule
 /// that would settle it, and counts what the approved rules decided.
@@ -1440,7 +1476,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             Outcome::Inconclusive,
             Some(ReasonCode::RuleNeeded),
             Some(format!(
-                "The two answers differ at {}, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to compare those locations, so this is neither a match nor a change. A rule is proposed for each: `parity rules`.",
+                "The two answers differ at {}, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to compare those locations, so this is neither a match nor a change. {RULE_FOR_EACH}",
                 unsettled.join(", ")
             )),
         )
@@ -1869,6 +1905,11 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             // A value from a redacted place is never what an address is filled with.
             .filter(|_| !withheld_binding(ctx, binding))
             .map(|(b, c)| if baseline_side { b } else { c });
+        // What does fill one was read from a place that is not redacted: it is an identifier,
+        // and stays one where an answer repeats it inside an object beneath a secret's name.
+        if let Some(identifier) = &found {
+            ctx.redactor.bound(&scalar_text(identifier));
+        }
         vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
     }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.
@@ -1882,6 +1923,13 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             }
             match rendered {
                 Ok(rendered) => (rendered.sent.clone(), rendered.shown != rendered.sent),
+                // The variable's own value is a place an import left a credential out of,
+                // and nothing was supplied for it. The text of the reference is not a value:
+                // what uses the variable is not sent, and says what has to be defined.
+                Err(TemplateError::LeftOut(missing)) => {
+                    crate::template::waits_for(&mut vars, name, &missing);
+                    continue;
+                }
                 Err(_) => (value.clone(), false),
             }
         };
@@ -2194,14 +2242,15 @@ fn written_by_a_person(scenario: &Scenario) -> bool {
 }
 
 /// Whether the value an item of a list would give a path parameter is one that is never put
-/// in an address. It is decided by place, not by what the value is or by what the run has
-/// seen so far: the parameter is named as a secret, or the member of the listed item that
+/// in an address. It is decided by place, not by what the value is made of or by what the run
+/// has seen so far: the parameter is named as a secret, or the member of the listed item that
 /// would fill it sits at a redacted place of the list's own answer (a path the configuration
-/// lists, a member named as a secret), as recorded once while identity was established. A
-/// number, a short code and a long token are refused alike, and the answer is the same on
-/// every run, for both environments, and for every replay of the request. Besides: a value
-/// that is a credential the configuration gave the run, which is known before anything is
-/// sent.
+/// lists, a member named as a secret, anything below either), as recorded once while identity
+/// was established. The place is the item's own: a member of the same name elsewhere in the
+/// answer holds another value and says nothing about it. A number, a short code and a long
+/// token are refused alike, and the answer is the same on every run, for both environments,
+/// and for every replay of the request. Besides: a value that is a credential the
+/// configuration gave the run, which is known before anything is sent.
 fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::Binding) -> bool {
     if ctx.redactor.is_sensitive_field(&binding.param) {
         return true;
@@ -2212,11 +2261,11 @@ fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::B
     let Some(member) = identity.0.existing_member_for(&binding.collection, &binding.param) else {
         return false;
     };
-    ctx.redactor.withholds_member_of(&binding.collection, member)
-        || identity
-            .0
-            .existing_for(&binding.collection, &binding.param)
-            .is_some_and(|(b, c)| [b, c].iter().any(|value| ctx.redactor.is_configured_secret(&scalar_text(value))))
+    let Some((b, c)) = identity.0.existing_for(&binding.collection, &binding.param) else {
+        return ctx.redactor.is_sensitive_field(member);
+    };
+    ctx.redactor.withholds_member_of(&binding.collection, member, [&b, &c])
+        || [b, c].iter().any(|value| ctx.redactor.is_configured_secret(&scalar_text(value)))
 }
 
 /// Splits `https://user:pass@host` into the bare URL and its credentials.

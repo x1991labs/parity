@@ -402,10 +402,24 @@ test('a configuration error and `init` never print the password in an environmen
     'a key given as the user': `https://${PW}@staging.example.test`,
     'a scheme that is not one': `htps://ci:${PW}@staging.example.test/api`,
     'a password with # and / in it': `https://ci:Up/w#${PW}@staging.example.test`,
+    // The second repair: wherever else an address carries a value, and under any name.
+    'a key in the query of an address with no scheme': `${answering.url.replace('http://', '')}/api?token=${PW}`,
+    'a key in the query under a name that is not a credential\'s': `${answering.url}/api?code=${PW}`,
+    'a session after a ; in the path': `${answering.url}/api;jsessionid=${PW}`,
+    'a token in the fragment': `${answering.url}/api#access_token=${PW}`,
   })) {
-    const run = await parity(['init', '--baseline', url, '--candidate', answering.url], { cwd: project({}) });
-    assert.ok(!run.out.includes(PW) && !run.out.includes(encodeURIComponent(PW)), `${what}: ${run.out}`);
+    for (const [side, args] of Object.entries({ baseline: ['--baseline', url, '--candidate', answering.url], candidate: ['--baseline', answering.url, '--candidate', url] })) {
+      for (const extra of [[], ['--no-discover']]) {
+        const run = await parity(['init', ...args, ...extra], { cwd: project({}) });
+        assert.ok(!run.out.includes(PW) && !run.out.includes(encodeURIComponent(PW)), `${what}, as the ${side} ${extra.join(' ')}: ${run.out}`);
+      }
+    }
   }
+  // A configuration error about an address with no scheme does not print its key either.
+  const keyed = project({ 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "127.0.0.1:9/api?token=${PW}" }\n  candidate: { url: "http://127.0.0.1:9" }\nsources: []\n` });
+  const refused = await parity(['validate'], { cwd: keyed });
+  assert.equal(refused.code, 3, refused.out);
+  assert.ok(!refused.out.includes(PW), refused.out);
 });
 
 // ───────────────────────────── recordings ─────────────────────────────
@@ -758,4 +772,155 @@ test('an import writes no credential that a recording repeats under another name
   assert.match(rec, /path: \/session\/\{\{\$env\.IMPORTED_TOKEN\}\}\/items/);
   const valid = await parity(['validate'], { cwd: dir });
   assert.equal(valid.code, 0, valid.out);
+});
+
+// ───────────────────────────── the second repair of the importers ─────────────────────────────
+
+const SCHEMA = 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json';
+
+/** An application that answers every request with what it was asked. */
+const echoing = () => (request) => ({ json: { asked: `${request.method} ${request.path}`, query: Object.fromEntries(request.query), body: request.body } });
+
+const verdictsOf = (report) => Object.fromEntries(report.scenarios.map((s) => [s.name, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`]));
+
+// The blocking defect of the copy of a collection. An ordinary collection keeps things beside
+// its credentials that are in it for other reasons: the user of a Basic helper is the e-mail
+// of a sign-in, the name of the header a key travels in is a header's name, `header` is a
+// word. After `parity import`, `parity compare` runs: every request is sent as the collection
+// has it, and nothing has to be defined first. Before, the copy held a variable that nothing
+// defines wherever one of those words stood, and every compare of the project exited 3.
+test('after importing a collection the project runs, and what stands beside a credential is sent as it was', async () => {
+  const SECRETS = { basic_password: 'BASICPASS-1a2b3c4d5e', api_key: 'APIKEYAUTH-5b4a3c2d1e', client_secret: 'CLIENTSECRET-6f7a8b9c0d' };
+  const collection = (host) => ({
+    info: { name: 'app', schema: SCHEMA },
+    auth: { type: 'basic', basic: [{ key: 'username', value: 'admin@example.com', type: 'string' }, { key: 'password', value: SECRETS.basic_password, type: 'string' }] },
+    item: [
+      { name: 'sign in', request: { method: 'POST', url: `${host}/api/login`, header: [{ key: 'Content-Type', value: 'application/json' }], body: { mode: 'raw', raw: JSON.stringify({ email: 'admin@example.com', remember: true }) } } },
+      { name: 'mine', request: { method: 'GET', url: { raw: `${host}/api/orders?owner=admin@example.com`, path: ['api', 'orders'], query: [{ key: 'owner', value: 'admin@example.com' }] } } },
+      { name: 'list with header', request: { method: 'POST',
+        auth: { type: 'apikey', apikey: [{ key: 'key', value: 'X-Api-Key', type: 'string' }, { key: 'value', value: SECRETS.api_key, type: 'string' }, { key: 'in', value: 'header', type: 'string' }] },
+        header: [{ key: 'Content-Type', value: 'application/json' }], url: `${host}/api/search`, description: 'Send X-Api-Key in the header.',
+        body: { mode: 'raw', raw: JSON.stringify({ where: 'header', show: 'X-Api-Key' }) } } },
+      { name: 'my profile', request: { method: 'GET',
+        auth: { type: 'oauth2', oauth2: [{ key: 'clientId', value: 'service-account', type: 'string' }, { key: 'clientSecret', value: SECRETS.client_secret, type: 'string' }, { key: 'grant_type', value: 'client_credentials', type: 'string' }, { key: 'addTokenTo', value: 'header', type: 'string' }] },
+        url: `${host}/api/users/service-account` } },
+      { name: 'password policy', request: { method: 'GET', url: `${host}/api/password/policy?grant=client_credentials` } },
+    ],
+  });
+  const [b, c] = [await listen(echoing()), await listen(echoing())];
+  const dir = project({
+    'in/app.postman.json': JSON.stringify(collection(b.url)),
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b.url}" }\n  candidate: { url: "${c.url}" }\nsources:\n`,
+  });
+  const imported = await parity(['import', 'in/app.postman.json'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.out);
+  assert.match(readFileSync(path.join(dir, 'parity.yaml'), 'utf8'), /- postman: \.\/app-postman\.postman\.json/);
+
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.out);
+  const copy = readFileSync(path.join(dir, 'app-postman.postman.json'), 'utf8');
+  assertNowhere(SECRETS, { 'the copy': copy, 'what the import printed': imported.out });
+  assert.ok(!copy.includes('left_out') && !copy.includes('left out'), copy);
+  const report = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+  assert.deepEqual(verdictsOf(report), { 'sign in': 'unchanged', mine: 'unchanged', 'list with header': 'unchanged', 'my profile': 'unchanged', 'password policy': 'unchanged' }, run.out);
+  for (const server of [b, c]) {
+    const asked = server.log.map((r) => `${r.method} ${r.url} ${r.body}`);
+    for (const expected of [
+      'POST /api/login {"email":"admin@example.com","remember":true}',
+      'GET /api/orders?owner=admin%40example.com ',
+      'POST /api/search {"where":"header","show":"X-Api-Key"}',
+      'GET /api/users/service-account ',
+      'GET /api/password/policy?grant=client_credentials ',
+    ]) assert.ok(asked.includes(expected), `${expected} was not asked as recorded: ${asked.join(' | ')}`);
+  }
+});
+
+// A credential that a collection does repeat (a key in a header, and again in the address of
+// another request) is left out of both places. The copy still loads, the requests beside it
+// are compared, and the one request that needs the key is not sent: it is inconclusive, and
+// says which variable to define. Once both environments define it, the request is sent with
+// each environment's own key, which is written nowhere.
+test('a request of a collection that repeats a credential waits for it and stops nothing else', async () => {
+  const KEY = 'ROTATEKEY-1a2b3c4d5e';
+  const OWN = { baseline: 'OWNKEYb-6f7a8b9c0d1e', candidate: 'OWNKEYc-2f3a4b5c6d7e' };
+  const collection = (host) => ({
+    info: { name: 'app', schema: SCHEMA },
+    item: [
+      { name: 'orders', request: { method: 'GET', url: `${host}/api/orders`, header: [{ key: 'X-Session', value: KEY }] } },
+      { name: 'rotate', request: { method: 'POST', url: { raw: `${host}/api/keys/${KEY}/rotate`, path: ['api', 'keys', KEY, 'rotate'] }, description: `rotates ${KEY}` } },
+      { name: 'ping', request: { method: 'GET', url: `${host}/api/ping` } },
+    ],
+  });
+  const [b, c] = [await listen(echoing()), await listen(echoing())];
+  const config = (variables) => `version: 1\nenvironments:\n  baseline: { url: "${b.url}"${variables ? `, variables: { x_session: "\${KEY_B}" }` : ''} }\n  candidate: { url: "${c.url}"${variables ? `, variables: { x_session: "\${KEY_C}" }` : ''} }\nsources:\n`;
+  const dir = project({ 'in/app.postman.json': JSON.stringify(collection(b.url)), 'parity.yaml': config(false) });
+  const imported = await parity(['import', 'in/app.postman.json'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.out);
+  const copy = readFileSync(path.join(dir, 'app-postman.postman.json'), 'utf8');
+  assertNowhere({ key: KEY }, { 'the copy': copy, 'what the import printed': imported.out });
+  assert.match(copy, /\/api\/keys\/\{\{\$left_out\.x_session\}\}\/rotate/);
+  assert.match(imported.out, /not sent until both environments define that variable/);
+
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.out);
+  const report = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+  assert.deepEqual(verdictsOf(report), { orders: 'unchanged', rotate: 'inconclusive:template_error', ping: 'unchanged' }, run.out);
+  assert.match(report.scenarios.find((s) => s.name === 'rotate').reason, /left out when the collection was imported.*define `x_session`/);
+  assert.ok(!b.log.some((r) => r.path.startsWith('/api/keys/')), 'the request was sent without its credential');
+
+  // Supplied, from the environment of the process, for each environment its own.
+  writeFileSync(path.join(dir, 'parity.yaml'), `${config(true)}  - postman: ./app-postman.postman.json\n`);
+  const supplied = await parity(['compare'], { cwd: dir, env: { KEY_B: OWN.baseline, KEY_C: OWN.candidate } });
+  assert.equal(supplied.code, 0, supplied.out);
+  const after = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+  assert.deepEqual(verdictsOf(after), { orders: 'unchanged', rotate: 'unchanged', ping: 'unchanged' }, supplied.out);
+  assert.ok(b.log.some((r) => r.url === `/api/keys/${OWN.baseline}/rotate`), b.log.map((r) => r.url).join(' '));
+  assert.ok(c.log.some((r) => r.url === `/api/keys/${OWN.candidate}/rotate`), c.log.map((r) => r.url).join(' '));
+  const outputs = { compare: supplied.out };
+  for (const file of filesUnder(dir)) if (!file.startsWith('in/')) outputs[file] = readFileSync(path.join(dir, file), 'utf8');
+  for (const format of ['html', 'markdown', 'junit']) outputs[`report --format ${format}`] = (await parity(['report', '--format', format], { cwd: dir })).out;
+  assertNowhere({ key: KEY, ...OWN }, outputs);
+});
+
+// What a recording is searched for is a credential, not a word, and what the import wrote is
+// never searched again. A cookie `theme=default`, the password `password` and a pin of six
+// digits are left out where they stand; the theme in another address, a member called
+// `password_changed_at` and an order number that holds the digits are imported as recorded,
+// and those requests are sent. A password that is part of the name of its own variable does
+// not turn the reference into one that no variable can satisfy.
+test('an import leaves a word that is also a credential where it is, and its own references as they are', async () => {
+  const [b, c] = [await listen(echoing()), await listen(echoing())];
+  const curl = (host) => [
+    `curl ${host}/api/me -b 'theme=default; sid=SIDVALUE-1a2b3c4d5e'`,
+    `curl ${host}/api/themes/default`,
+    `curl '${host}/api/items?sort=default&limit=5'`,
+    `curl ${host}/api/login -H 'Content-Type: application/json' -d '{"username":"ci","password":"PASSWORD"}'`,
+    `curl ${host}/api/password/policy`,
+    `curl '${host}/api/users?fields=name,password_changed_at'`,
+    `curl '${host}/api/unlock?pin=123456'`,
+    `curl ${host}/api/orders/1234567`,
+    `curl ${host}/api/sessions/SIDVALUE-1a2b3c4d5e/refresh`,
+  ].join('\n');
+  const dir = project({ 'in/calls.sh': curl(b.url), 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b.url}" }\n  candidate: { url: "${c.url}" }\nsources:\n` });
+  const imported = await parity(['import', 'in/calls.sh'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.out);
+  const file = readFileSync(path.join(dir, 'tests/parity/requests/calls.yaml'), 'utf8');
+  for (const kept of ['path: /api/themes/default', 'sort: default', 'path: /api/password/policy', 'fields: name,password_changed_at', 'path: /api/orders/1234567']) {
+    assert.ok(file.includes(kept), `${kept} was not imported as recorded:\n${file}`);
+  }
+  assert.ok(file.includes("password: '{{$env.IMPORTED_PASSWORD}}'"), file);
+  assert.ok(file.includes('path: /api/sessions/{{$env.IMPORTED_COOKIE_SID}}/refresh'), file);
+  assert.ok(!/\{\{[^}]*\{\{/.test(file), `a reference inside a reference:\n${file}`);
+  assertNowhere({ cookie: 'SIDVALUE-1a2b3c4d5e' }, { file, printed: imported.out });
+
+  const names = { me: 'GET /api/me', theme: 'GET /api/themes/default', items: 'GET /api/items ?sort&limit', login: 'POST /api/login', policy: 'GET /api/password/policy', users: 'GET /api/users ?fields', unlock: 'GET /api/unlock', order: 'GET /api/orders/1234567' };
+  const run = await parity(['compare'], { cwd: dir });
+  const verdicts = verdictsOf(JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8')));
+  for (const sent of ['me', 'theme', 'items', 'policy', 'users', 'unlock', 'order']) assert.equal(verdicts[names[sent]], 'unchanged', `${sent}: ${run.out}`);
+  assert.equal(verdicts[names.login], 'inconclusive:template_error', run.out);
+  // With the variables set, every request can be sent: no reference is one nothing satisfies.
+  const set = await parity(['compare'], { cwd: dir, env: { IMPORTED_PASSWORD: 'supplied-pw-1a2b3c', IMPORTED_COOKIE_SID: 'supplied-sid-4d5e6f' } });
+  const all = verdictsOf(JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8')));
+  assert.deepEqual([...new Set(Object.values(all))], ['unchanged'], set.out);
+  assert.ok(b.log.some((r) => r.url === '/api/sessions/supplied-sid-4d5e6f/refresh'));
 });

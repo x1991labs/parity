@@ -21,6 +21,11 @@
 //! a query parameter called `k`, in a note in a body and under `password_confirmation`: every
 //! other place of the recording that holds it is written with a reference to the environment
 //! in its place. So is a value that is a credential by its shape, wherever it stands.
+//!
+//! That search is for a credential and not for a word. Only a value made the way a token is
+//! is searched for, and only where it stands whole: a cookie `theme=default` and the password
+//! `password` are left out where they were found, and `default` and `password` everywhere
+//! else in the recording are what they were. What the importer itself wrote is not searched.
 
 use crate::config::ConfigError;
 use indexmap::IndexMap;
@@ -230,8 +235,10 @@ fn withhold_members_of(value: &mut Value, parent: Option<&str>, left_out: &mut V
 /// Takes the value of a credential out of text that names it in a syntax of its own: an XML
 /// element (`<password>…</password>`), a name followed by `:` or `=` and a quoted value
 /// (`password: "…"` in a GraphQL query, `"password":"…"` in JSON quoted inside a string,
-/// `password="…"` as an attribute), or a name, `=` and a bare value (`token=…` inside the
-/// value of a header). `None` when the text holds none.
+/// `password="…"` as an attribute), a name, `=` and a bare value (`token=…` inside the
+/// value of a header), or a name, `:` and a bare value made the way a token is
+/// (`client_secret:…`). An element or a quotation that is never closed holds the rest of the
+/// text. `None` when the text holds none.
 fn withhold_inline(text: &str, left_out: &mut Vec<String>, withheld: &mut Vec<Withheld>) -> Option<String> {
     let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || c == '.';
     let mut out = String::with_capacity(text.len());
@@ -253,8 +260,8 @@ fn withhold_inline(text: &str, left_out: &mut Vec<String>, withheld: &mut Vec<Wi
         }
         // Where the value begins and ends, in `after`.
         let value = if before == Some('<') && after.starts_with('>') {
-            // `<name>value</name>`
-            after[1..].find('<').map(|close| (1, 1 + close))
+            // `<name>value</name>`; to the end of the text when the element is never closed.
+            Some((1, after[1..].find('<').map_or(after.len(), |close| 1 + close)))
         } else {
             // `name: "value"`, `"name":"value"`, `name="value"`, with the quotes escaped or not.
             let mut at = 0;
@@ -274,18 +281,24 @@ fn withhold_inline(text: &str, left_out: &mut Vec<String>, withheld: &mut Vec<Wi
             skip(&mut at, &char::is_whitespace);
             let escaped = after[at..].starts_with('\\');
             at += usize::from(escaped);
+            let ends = |c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\'' | '<' | '>' | ')' | '\\');
             match after[at..].chars().next().filter(|c| *c == '"' || *c == '\'') {
                 Some(quote) => {
                     let from = at + 1;
                     let closing: String = if escaped { format!("\\{quote}") } else { quote.to_string() };
-                    after[from..].find(&closing).map(|close| (from, from + close))
+                    // To the end of the text when the quotation is never closed.
+                    Some((from, after[from..].find(&closing).map_or(after.len(), |close| from + close)))
                 }
                 // `name=value`: to the end of the word.
-                None if assigned => {
-                    let ends = |c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\'' | '<' | '>' | ')' | '\\');
-                    Some((bare, bare + after[bare..].find(ends).unwrap_or(after.len() - bare)))
+                None if assigned => Some((bare, bare + after[bare..].find(ends).unwrap_or(after.len() - bare))),
+                // `name: value` with nothing around the value. A name and a colon are how
+                // prose is written too (`password: required`), so the word that follows is
+                // taken only when it is made the way a token is, or is a credential by shape.
+                None => {
+                    let to = at + after[at..].find(ends).unwrap_or(after.len() - at);
+                    let word = &after[at..to];
+                    (crate::redact::token_like(word) || crate::redact::looks_like_a_credential(word)).then_some((at, to))
                 }
-                None => None,
             }
         };
         let Some((from, to)) = value.filter(|(from, to)| to > from) else {
@@ -364,9 +377,17 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
         if is_credential(&name) || shaped(&value) {
-            // The header as it was, what follows its scheme word, each cookie's own value.
-            for part in std::iter::once(value.trim().to_string()).chain(crate::redact::header_values(&name, &value)) {
-                withheld.push(Withheld::new(part, format!("header `{lower}`"), &lower));
+            // The header as it was, what follows its scheme word, and each cookie under the
+            // cookie's own name: two cookies are two things.
+            if lower == "cookie" {
+                withheld.push(Withheld::new(value.trim(), format!("header `{lower}`"), &lower));
+            }
+            for (called, part) in crate::redact::header_credentials(&name, &value) {
+                let what = match called.strip_prefix("cookie ") {
+                    Some(cookie) => format!("cookie `{cookie}`"),
+                    None => format!("header `{lower}`"),
+                };
+                withheld.push(Withheld::new(part, what, &called));
             }
             drop(format!("header `{lower}`"), lower, &mut left_out);
         } else if !is_transport_noise(&name) {
@@ -424,20 +445,109 @@ fn withhold_credentials(request: &mut Imported, dropped: &mut Vec<String>) {
 /// What stands for a value that is a credential by its shape, wherever it was found.
 const SHAPED: &str = "credential";
 
+/// `text` with `scrub` applied to what is not a reference: a `{{…}}` the importer wrote
+/// (`{{$env.IMPORTED_PASSWORD}}`, the `{{$open}}` of a recorded `{{`) is not a recorded value,
+/// and is never searched for one. `None` when nothing changed.
+fn outside_references(text: &str, scrub: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if !text.contains("{{") {
+        return scrub(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (piece, reference, after) = match rest.find("{{") {
+            Some(start) => match rest[start..].find("}}") {
+                Some(end) => (&rest[..start], &rest[start..start + end + 2], &rest[start + end + 2..]),
+                None => (rest, "", ""),
+            },
+            None => (rest, "", ""),
+        };
+        match scrub(piece) {
+            Some(next) => {
+                out.push_str(&next);
+                changed = true;
+            }
+            None => out.push_str(piece),
+        }
+        out.push_str(reference);
+        rest = after;
+    }
+    changed.then_some(out)
+}
+
+/// One variable for each credential that the rest of a recording is searched for. A
+/// credential is named after where it was found (`IMPORTED_X_API_KEY`, `IMPORTED_COOKIE_SID`),
+/// and the first one found under a name keeps it. Another value under the same name is
+/// another credential and is given a number (`IMPORTED_X_API_KEY_2`): one variable does not
+/// stand for two different values. A value that is part of another under the same name
+/// (`ci:secret` and `secret`, `Bearer abc` and `abc`) is the same credential in another form.
+///
+/// Not where a place of the recording already reads the name: a member of a body is written
+/// `{{$env.IMPORTED_PASSWORD}}` where it stood, by its name, and what else holds that
+/// password reads the same variable as the place it came from.
+fn name_credentials(requests: &mut [Imported]) {
+    struct Named {
+        value: String,
+        base: String,
+        variable: String,
+    }
+    let written = serde_json::to_string(&requests.iter().map(request_yaml).collect::<Vec<_>>()).unwrap_or_default();
+    let bases: Vec<String> = requests
+        .iter()
+        .flat_map(|request| &request.withheld)
+        .map(|w| w.variable.clone())
+        .collect();
+    let mut named: Vec<Named> = Vec::new();
+    for w in requests.iter_mut().flat_map(|request| &mut request.withheld) {
+        // Only what is searched for needs a name of its own.
+        if !crate::redact::token_like(&w.value) || written.contains(&format!("{{{{$env.{}}}}}", w.variable)) {
+            continue;
+        }
+        let same = named
+            .iter()
+            .find(|known| known.base == w.variable && (known.value.contains(&w.value) || w.value.contains(&known.value)));
+        let variable = match same {
+            Some(known) => known.variable.clone(),
+            None => {
+                let mut variable = w.variable.clone();
+                let mut count = 1;
+                while named.iter().any(|known| known.variable == variable) || (count > 1 && bases.contains(&variable)) {
+                    count += 1;
+                    variable = format!("{}_{count}", w.variable);
+                }
+                variable
+            }
+        };
+        named.push(Named {
+            value: w.value.clone(),
+            base: w.variable.clone(),
+            variable: variable.clone(),
+        });
+        w.variable = variable;
+    }
+}
+
 /// The second pass over a recording, once every request has given up its credentials: each
 /// of those values is the same credential wherever else the recording holds it, and a value
 /// shaped like a credential is one wherever it stands. In a path, a query, a header nobody
 /// lists, a body and a name, it is written as a reference to the environment, and the request
 /// says so. Returns what the person importing is told.
+///
+/// What is searched for is a value made the way a token is ([`crate::redact::token_like`]),
+/// where it stands whole. A cookie `theme=default`, a password that is the word `password`
+/// and a pin of six digits are left out where they were found, by their name, and are not
+/// searched for: `default`, `password` and `123456` elsewhere in a recording are a theme, a
+/// member's name and part of an order number, and a request that holds one of those holds no
+/// credential.
 fn leave_out_everywhere(requests: &mut [Imported]) -> Option<String> {
-    use crate::redact::{without_credential_shapes, Replacements};
+    use crate::redact::{token_like, without_credential_shapes, Replacements};
     use crate::template::literal;
-    // A credential somebody typed is one from six bytes, the floor of configured secrets;
-    // shorter, it is a word, and is left out only where its name marked it.
+    name_credentials(requests);
     let known: Vec<&Withheld> = requests
         .iter()
         .flat_map(|request| &request.withheld)
-        .filter(|w| w.value.len() >= 6 && !w.value.starts_with("{{"))
+        .filter(|w| token_like(&w.value) && !w.value.starts_with("{{"))
         .collect();
     let what: IndexMap<String, String> = known
         .iter()
@@ -447,15 +557,27 @@ fn leave_out_everywhere(requests: &mut [Imported]) -> Option<String> {
             "a value shaped like a credential".to_string(),
         )))
         .collect();
-    let values = Replacements::new(
+    let reference = |w: &Withheld| format!("{{{{$env.{}}}}}", w.variable);
+    let values = Replacements::new(known.iter().map(|w| (w.value.clone(), reference(w))));
+    // A credential that itself holds `{{` is written with it made literal, across what
+    // would otherwise be read as a reference.
+    let braced = Replacements::new(
         known
             .iter()
-            .flat_map(|w| [w.value.clone(), literal(&w.value)].map(|value| (value, format!("{{{{$env.{}}}}}", w.variable)))),
+            .filter(|w| w.value.contains("{{"))
+            .map(|w| (literal(&w.value), reference(w))),
     );
     let shaped = placeholder(SHAPED);
-    let scrub = |text: &str| -> Option<String> {
+    let recorded = |text: &str| -> Option<String> {
         let mut out = (!values.is_empty()).then(|| values.apply(text)).flatten();
         if let Some(next) = without_credential_shapes(out.as_deref().unwrap_or(text), &shaped) {
+            out = Some(next);
+        }
+        out
+    };
+    let scrub = |text: &str| -> Option<String> {
+        let mut out = (!braced.is_empty()).then(|| braced.apply(text)).flatten();
+        if let Some(next) = outside_references(out.as_deref().unwrap_or(text), &recorded) {
             out = Some(next);
         }
         // An address quoted inside a value, with a user and a password of its own.
@@ -639,13 +761,13 @@ fn body_from(text: &str, content_type: &str) -> (Option<Value>, Option<String>) 
 // ───────────────────────────── HAR ─────────────────────────────
 
 /// The secrets a recorded answer holds under members named as credentials: the member's own
-/// value, when it could not be there by accident ([`crate::redact::distinctive`]).
+/// value, when it is made the way a token is ([`crate::redact::token_like`]).
 fn issued(answer: &Value, out: &mut Vec<Withheld>) {
     match answer {
         Value::Object(map) => {
             for (name, value) in map {
                 match value {
-                    Value::String(text) if crate::redact::credential_member(name) && crate::redact::distinctive(text) => {
+                    Value::String(text) if crate::redact::credential_member(name) && crate::redact::token_like(text) => {
                         out.push(Withheld::new(text.clone(), format!("`{name}` that a recorded answer issued"), name));
                     }
                     other => issued(other, out),
@@ -748,7 +870,8 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
                 // Cookies as the recording lists them, beside the `Cookie` header.
                 for cookie in request.get("cookies").and_then(Value::as_array).into_iter().flatten() {
                     if let Some(value) = cookie.get("value").and_then(Value::as_str) {
-                        withheld.push(Withheld::new(value, "a cookie", "cookie"));
+                        let name = cookie.get("name").and_then(Value::as_str).unwrap_or_default();
+                        withheld.push(Withheld::new(value, format!("cookie `{name}`"), &format!("cookie {name}")));
                     }
                 }
                 // A secret the answer issued (`{"token": …}`) is a credential in the requests
@@ -1317,13 +1440,21 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                         "--cookie" => "cookie".to_string(),
                         other => other.to_string(),
                     };
-                    // The value as given, and the part of it that is the secret.
-                    let parts: Vec<String> = match known {
-                        "--cookie" => crate::redact::header_values("cookie", &given),
-                        _ => given.split_once(':').map(|(_, secret)| secret.to_string()).into_iter().collect(),
-                    };
-                    for part in std::iter::once(given.clone()).chain(parts) {
-                        withheld.push(Withheld::new(part, format!("`{name}`"), known));
+                    // The value as given, and the part of it that is the secret: what follows
+                    // the user, or each cookie under its own name.
+                    withheld.push(Withheld::new(given.clone(), format!("`{name}`"), known));
+                    match known {
+                        "--cookie" => {
+                            for (called, part) in crate::redact::header_credentials("cookie", &given) {
+                                let cookie = called.strip_prefix("cookie ").unwrap_or_default();
+                                withheld.push(Withheld::new(part, format!("cookie `{cookie}`"), &called));
+                            }
+                        }
+                        _ => {
+                            if let Some((_, secret)) = given.split_once(':') {
+                                withheld.push(Withheld::new(secret, format!("`{name}`"), known));
+                            }
+                        }
                     }
                     if !carried.contains(&name) {
                         carried.push(name);
@@ -1584,7 +1715,8 @@ fn to_yaml(value: &Value, header: &str) -> String {
 /// becomes a stand-alone request.
 pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) -> Outcome {
     // Whoever made the requests, nothing is written before this pass. (The importers above
-    // have already made it; made twice, it finds nothing the second time.)
+    // have already made it. Made twice, it finds nothing the second time: what it wrote the
+    // first time is a reference, and a reference is not searched.)
     notes.extend(leave_out_everywhere(&mut requests));
     let mut used = vec![false; requests.len()];
     let mut workflows: Vec<Value> = Vec::new();
@@ -2151,6 +2283,169 @@ curl https://api.example.test/settings -H 'Content-Type: application/json' -d '{
             assert!(file.contains(kept), "`{kept}` was not imported as recorded:\n{file}");
         }
         assert!(!file.contains("SECRETKEY-1a2b3c4d5e"), "{file}");
+    }
+
+    /// The second repair of F11: what is searched for in the rest of a recording is a
+    /// credential, not a word. A cookie `theme=default`, the password `password`, a pin of six
+    /// digits and `session=active` are left out where they stand, by their names; the theme
+    /// in another address, the member `password_changed_at`, an order number that contains
+    /// the digits and the word `inactive` are what they were, and those requests are sent as
+    /// recorded. Before, each became a reference to the environment and was not sent.
+    #[test]
+    fn a_word_that_is_also_somebodys_credential_is_imported_as_recorded() {
+        let curl = r#"
+curl http://api.example.test/api/me -b 'theme=default; sid=SIDVALUE-1a2b3c4d5e; csrf=CSRFVALUE-6f7a8b9c0d'
+curl http://api.example.test/api/themes/default
+curl 'http://api.example.test/api/items?sort=default&limit=5'
+curl http://api.example.test/api/settings -H 'Content-Type: application/json' -d '{"layout":"default","note":"as SIDVALUE-1a2b3c4d5e and CSRFVALUE-6f7a8b9c0d"}'
+curl http://api.example.test/api/login -H 'Content-Type: application/json' -d '{"username":"ci","password":"password"}'
+curl http://api.example.test/api/password/policy
+curl 'http://api.example.test/api/users?fields=name,password_changed_at'
+curl 'http://api.example.test/api/unlock?pin=123456'
+curl http://api.example.test/api/orders/1234567
+curl http://api.example.test/api/invoices/9123456
+curl 'http://api.example.test/api/devices?session=active'
+curl http://api.example.test/api/users/inactive
+curl http://api.example.test/api/subscriptions/active
+curl http://api.example.test/api/sessions/SIDVALUE-1a2b3c4d5e9
+"#;
+        let (requests, notes) = from_curl(curl).unwrap();
+        let file = write(requests.clone(), "calls.sh", notes).requests_yaml.unwrap();
+        for kept in [
+            "path: /api/themes/default",
+            "sort: default",
+            "layout: default",
+            "path: /api/password/policy",
+            "fields: name,password_changed_at",
+            "path: /api/orders/1234567",
+            "path: /api/invoices/9123456",
+            "path: /api/users/inactive",
+            "path: /api/subscriptions/active",
+            // A longer value that begins like a credential is another value.
+            "path: /api/sessions/SIDVALUE-1a2b3c4d5e9",
+            // What was left out where it stood still is, and each cookie has its own name.
+            "password: '{{$env.IMPORTED_PASSWORD}}'",
+            "note: as {{$env.IMPORTED_COOKIE_SID}} and {{$env.IMPORTED_COOKIE_CSRF}}",
+        ] {
+            assert!(file.contains(kept), "`{kept}` was not imported as recorded:\n{file}");
+        }
+        assert!(
+            !file.contains("CSRFVALUE-6f7a8b9c0d") && !file.contains("pin:") && !file.contains("session:"),
+            "{file}"
+        );
+        assert_eq!(file.matches("{{$env.IMPORTED_").count(), 3, "{file}");
+
+        // The same for a recording, whose cookies are listed one by one.
+        let recording = har(json!([
+            {"request": {"method": "GET", "url": "https://api.example.test/api/me", "headers": [{"name": "Cookie", "value": "tz=Europe/Berlin; consent=accepted"}],
+                         "cookies": [{"name": "tz", "value": "Europe/Berlin"}, {"name": "consent", "value": "accepted"}]},
+             "response": {"status": 200, "content": {"mimeType": "application/json", "text": "{}"}}},
+            entry("GET", "https://api.example.test/api/offers/accepted", None, 200, json!({})),
+            entry("POST", "https://api.example.test/api/profile", Some(json!({"timezone": "Europe/Berlin", "terms": "accepted"})), 200, json!({})),
+        ]));
+        let (requests, notes) = from_har(&recording, None).unwrap();
+        let outcome = write(requests, "rec.har", notes);
+        let files = format!(
+            "{}{}",
+            outcome.requests_yaml.unwrap_or_default(),
+            outcome.workflows_yaml.unwrap_or_default()
+        );
+        for kept in ["path: /api/offers/accepted", "timezone: Europe/Berlin", "terms: accepted"] {
+            assert!(files.contains(kept), "`{kept}` was not imported as recorded:\n{files}");
+        }
+        assert!(!files.contains("{{$env.IMPORTED_"), "{files}");
+    }
+
+    /// What the importer writes is never searched for what it left out. A credential that
+    /// happens to be part of the name of the variable that stands for it (`PASSWORD` under
+    /// `password`, `API_KEY` under `X-Api-Key`) left a reference inside a reference, which no
+    /// variable can satisfy: the request could never be sent. And the pass that is made
+    /// again when the file is written finds nothing the second time.
+    #[test]
+    fn a_reference_the_importer_wrote_is_never_rewritten() {
+        let curl = r#"
+curl http://api.example.test/api/login -H 'Content-Type: application/json' -d '{"username":"ci","password":"PASSWORD"}'
+curl http://api.example.test/api/orders -H 'X-Api-Key: API_KEY'
+curl http://api.example.test/api/keys -H 'Content-Type: application/json' -d '{"api_key":"API_KEY","label":"ci"}'
+curl -u 'USERNAME:PASSWORD' http://api.example.test/api/me
+curl http://api.example.test/api/users -H 'Content-Type: application/json' -d '{"username":"USERNAME","password":"PASSWORD"}'
+curl http://api.example.test/api/a -H 'X-Api-Key: IMPORTED9-1a2b3c4d5e'
+curl http://api.example.test/api/b -H 'X-Api-Key: OTHERKEY-6f7a8b9c0d'
+curl http://api.example.test/api/c -H 'Content-Type: application/json' -d '{"first":"IMPORTED9-1a2b3c4d5e","second":"OTHERKEY-6f7a8b9c0d","token":"IMPORTED9-1a2b3c4d5e"}'
+"#;
+        let (requests, notes) = from_curl(curl).unwrap();
+        let once = write(requests.clone(), "calls.sh", notes.clone());
+        let file = once.requests_yaml.clone().unwrap();
+        // Every reference is one reference.
+        for (at, _) in file.match_indices("{{") {
+            let inside = &file[at + 2..];
+            let end = inside
+                .find("}}")
+                .unwrap_or_else(|| panic!("a reference that does not end:\n{file}"));
+            assert!(!inside[..end].contains("{{"), "a reference inside a reference:\n{file}");
+        }
+        for said in [
+            "password: '{{$env.IMPORTED_PASSWORD}}'",
+            "api_key: '{{$env.IMPORTED_API_KEY}}'",
+            "username: USERNAME",
+            "label: ci",
+            // One variable for each credential: the second key under the same header is
+            // another key, and a place that reads a name of its own keeps it.
+            "first: '{{$env.IMPORTED_X_API_KEY}}'",
+            "second: '{{$env.IMPORTED_X_API_KEY_2}}'",
+            "token: '{{$env.IMPORTED_TOKEN}}'",
+        ] {
+            assert!(file.contains(said), "the file does not say `{said}`:\n{file}");
+        }
+        assert!(
+            !file.contains("IMPORTED9-1a2b3c4d5e") && !file.contains("OTHERKEY-6f7a8b9c0d"),
+            "{file}"
+        );
+        let parsed = crate::scenario::parse_requests(&file, std::path::Path::new("calls.yaml"), "calls.yaml").unwrap();
+        assert_eq!(parsed.len(), requests.len());
+        // Made again on what it made, the pass changes nothing.
+        let mut again = requests.clone();
+        assert_eq!(leave_out_everywhere(&mut again), None);
+        assert_eq!(again, requests);
+    }
+
+    /// F11, text that names a credential in its own way and is not well formed: a quotation
+    /// or an element that is never closed, and a name, a colon and a bare value. The value is
+    /// left out; a word after a colon in prose is not one.
+    #[test]
+    fn a_credential_named_in_text_that_is_not_well_formed_is_left_out() {
+        const SECRET: &str = "PLANTED-9z8y7x6w5v4u";
+        for (carrier, content_type) in [
+            (format!("\"password\":\"{SECRET}"), "text/plain"),
+            (format!("<password>{SECRET}"), "application/xml"),
+            (format!("{{\"q\":\"password: \\\"{SECRET}\"}}"), "application/json"),
+            (format!("client_secret:{SECRET}"), "text/plain"),
+            (format!("client_secret: {SECRET}"), "text/plain"),
+        ] {
+            let curl = format!("curl http://api.example.test/b -H 'Content-Type: {content_type}' --data-raw '{carrier}'");
+            let (requests, notes) = from_curl(&curl).unwrap();
+            let all = everything(&requests, &notes, "calls.sh");
+            assert!(!all.contains(SECRET), "`{carrier}`: the value was imported:\n{all}");
+            assert!(
+                all.contains("{{$env.IMPORTED_"),
+                "`{carrier}`: nothing stands where it stood:\n{all}"
+            );
+        }
+        for header in [format!("X-Custom: é token=\"{SECRET}"), format!("X-Odd: password:{SECRET}")] {
+            let (requests, notes) = from_curl(&format!("curl http://api.example.test/h -H '{header}'")).unwrap();
+            let all = everything(&requests, &notes, "calls.sh");
+            assert!(!all.contains(SECRET), "`{header}`: the value was imported:\n{all}");
+        }
+        // Prose is prose.
+        let (requests, notes) = from_curl(
+            r#"curl http://api.example.test/n -H 'Content-Type: application/json' -d '{"note":"password: required, token: see the wiki, secret: none"}'"#,
+        )
+        .unwrap();
+        let file = write(requests, "calls.sh", notes).requests_yaml.unwrap();
+        assert!(
+            file.contains("note: 'password: required, token: see the wiki, secret: none'"),
+            "{file}"
+        );
     }
 
     /// F11: a recording carries a credential in the query string, in a header no list names,

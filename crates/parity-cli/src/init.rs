@@ -191,10 +191,16 @@ teardown:
 
 pub async fn run(args: InitArgs, style: &Style) -> i32 {
     // Nothing this command prints holds a credential of the addresses it was given, however
-    // an address is malformed and whatever writes the message.
+    // an address is malformed and whatever writes the message. This command only has to say
+    // which address it means, so it prints no value an address carries after its path either:
+    // a key travels in a query under any name (`?code=…`).
     let carried: Vec<String> = [&args.baseline, &args.candidate]
         .into_iter()
-        .flat_map(|address| parity_engine::redact::address_secrets(address))
+        .flat_map(|address| {
+            let mut carried = parity_engine::redact::address_secrets(address);
+            carried.extend(parity_engine::redact::address_values(address));
+            carried
+        })
         .collect();
     if let Ok(redactor) = parity_engine::redact::Redactor::new(&Default::default(), &carried) {
         crate::ui::guard(redactor);
