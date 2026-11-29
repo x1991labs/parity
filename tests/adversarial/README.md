@@ -45,7 +45,7 @@ Exit code of `run.mjs`: without `--expect`, 0 when every script gave a verdict a
 ended in error; with `--expect`, 0 when nothing differs from `expected.json` and 1 when anything
 does; 2 for a wrong argument or a missing binary.
 
-The runner has tests of its own, with made-up findings and no binary:
+The runner has tests of its own, on made-up findings with a stand-in for the binary:
 `node --test tests/adversarial/run.test.mjs`.
 
 ## What is here
@@ -85,7 +85,7 @@ It takes the binary, the repository and its scratch directory from `lib/local.mj
 outside the repository and on nothing another script left behind, and does not pass `CI` on to
 the binary. Inside the repository the scripts use two things besides the binary: the evaluation
 rig's fault proxy (`scripts/eval/harness.mjs`: `proxy`, `leaves`, `rng`, `FAULT_KINDS`,
-`IDENTITY_KINDS`), used by nine reproductions, and the bundled example as shipped
+`IDENTITY_KINDS`), used by nine reproductions and two explorations, and the bundled example as shipped
 (`examples/shop-api/`: `server.mjs`, `openapi.yaml`, `parity.yaml`, `tests/`), used by eight.
 A change to either changes what those scripts do.
 
@@ -173,8 +173,9 @@ If a script is wrong, say so in the finding and write a second one beside it.
 
 ## Explorations
 
-Seven scripts of the review print evidence and decide nothing: sweeps of the rig's faults over a
-synthetic application, and the decision table of the credential check. They are kept with their
+Seven scripts of the review print evidence and decide nothing: two sweeps of the rig's faults
+over a synthetic application, two small probes, and the decision table of the credential check
+with the program that prints it and a simulation of the check. They are kept with their
 findings under `explorations` in `finding.json`, made runnable from here like the others, and
 `run.mjs` does not run them. Run one by hand:
 
