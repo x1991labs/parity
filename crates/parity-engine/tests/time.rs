@@ -1918,6 +1918,11 @@ async fn f02_a_number_recorded_just_before_the_run_is_compared_as_the_number_it_
 /// of their last update, and notes with the time each was made. Both environments stamp the
 /// same reading of the clock for the same request.
 fn kept_state(form: Form) -> Arc<Api> {
+    kept_state_stamped(form, false)
+}
+
+/// [`kept_state`], where `tick_apart` has the baseline stamp one tick before the candidate.
+fn kept_state_stamped(form: Form, tick_apart: bool) -> Arc<Api> {
     let old = OffsetDateTime::now_utc() - time::Duration::days(1);
     // Per environment: when the settings were last updated, and when each note was made.
     #[derive(Clone)]
@@ -1934,10 +1939,17 @@ fn kept_state(form: Form) -> Arc<Api> {
         let mut state = state.lock().unwrap();
         let Kept { updated, notes } = state.entry(asked.side == Side::Baseline).or_insert_with(|| fresh.clone());
         let note = |id: usize, at: OffsetDateTime| json!({"id": id, "text": "note", "created_at": form.write(at)});
+        let stamped = |asked: &Asked| {
+            if tick_apart && asked.side == Side::Baseline {
+                asked.now - form.tick()
+            } else {
+                asked.now
+            }
+        };
         match (asked.method, asked.path) {
             ("GET", "/settings") => (200, json!({"theme": "light", "updated_at": form.write(*updated)})),
             ("PUT", "/settings") => {
-                *updated = asked.now;
+                *updated = stamped(asked);
                 (200, json!({"theme": "dark", "updated_at": form.write(*updated)}))
             }
             ("GET", "/notes") => {
@@ -1947,8 +1959,9 @@ fn kept_state(form: Form) -> Arc<Api> {
             }
             ("GET", "/notes/latest") => (200, note(notes.len(), *notes.last().unwrap())),
             ("POST", "/notes") => {
-                notes.push(asked.now);
-                (201, note(notes.len(), asked.now))
+                let at = stamped(asked);
+                notes.push(at);
+                (201, note(notes.len(), at))
             }
             _ => (404, json!({"error": "not found"})),
         }
@@ -1999,6 +2012,52 @@ async fn f02_runs_one_after_the_other_against_kept_state_give_the_same_outcomes(
             }
         }),
     )
+    .await;
+}
+
+/// F02 — the other half of the same experiment, stated so that it is not mistaken for the
+/// first: the copies keep their state and stamp a tick apart. Nothing is restored between the
+/// runs, so the second run does not start from the state the first started from. The first
+/// reads what was there before any run, the same in both copies: a match. Every later run
+/// reads what the run before it wrote, a tick apart: two recorded times a moment apart, which
+/// is what the two copies then hold, and is reported as that (with a rule proposed where the
+/// time is text), in every later run alike. The run did not make the environments record those
+/// times, so they are compared by value. That the outcome of a read moves between the first
+/// run and the second is the state having moved; restoring it before each run
+/// (`state.reset`) is what keeps identical runs identical.
+#[tokio::test]
+async fn f02_kept_state_stamped_a_tick_apart_is_what_the_copies_then_hold() {
+    let scenarios = workflows(
+        "workflows:\n  - name: read settings\n    steps:\n      - request: GET /settings\n  - name: latest note\n    steps:\n      - request: GET /notes/latest\n  - name: update settings\n    steps:\n      - request: { method: PUT, path: /settings, body: { theme: dark } }\n  - name: add note\n    steps:\n      - request: { method: POST, path: /notes, body: { text: note } }\n",
+    );
+    futures::future::join_all([Form::DateTime, Form::Rfc3339Millis, Form::EpochSeconds].into_iter().map(|form| {
+        let scenarios = scenarios.clone();
+        async move {
+            let api = kept_state_stamped(form, true);
+            let mut runs = Vec::new();
+            for _ in 0..4 {
+                runs.push(compare(&config(""), &scenarios, &api).await);
+            }
+            let writes = ["inconclusive:rule_needed", "inconclusive:rule_needed"];
+            assert_eq!(verdicts(&runs[0])[..2], ["unchanged", "unchanged"], "{form:?}, the first run");
+            assert_eq!(verdicts(&runs[0])[2..], writes, "{form:?}, the first run");
+            for (n, run) in runs.iter().enumerate().skip(1) {
+                assert_eq!(
+                    verdicts(run)[..2],
+                    ["inconclusive:rule_needed", "inconclusive:rule_needed"],
+                    "{form:?}, run {}",
+                    n + 1
+                );
+                assert_eq!(verdicts(run)[2..], writes, "{form:?}, run {}", n + 1);
+                assert_eq!(proposals(run), proposals(&runs[1]), "{form:?}, run {}", n + 1);
+                // What the read shows is called what it is: two times the copies hold, not
+                // a time taken or recorded during this run.
+                let read = &run.scenarios[0].steps[0].differences[0];
+                assert!(read.message.contains("it is a value they hold"), "{form:?}: {}", read.message);
+                assert!(!read.message.contains("during this run"), "{form:?}: {}", read.message);
+            }
+        }
+    }))
     .await;
 }
 

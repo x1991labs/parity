@@ -3318,7 +3318,8 @@ impl Open {
 ///
 /// A time that is a moment from the other environment's, or coincides with it, is asked for
 /// again from both environments once their clocks have moved on, whether or not it lies within
-/// the run: what each environment then gives says what the time is ([`settle_times`]).
+/// the run: what each environment then gives says what the time is ([`settle_readings`],
+/// [`candidate_stamps`]).
 ///
 /// A scenario that writes is replayed only where `execution.replay_mutating` says so, against
 /// both environments (so that their state stays in step), as before.

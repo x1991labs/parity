@@ -390,7 +390,7 @@ thread_local! {
     static TALLY: std::cell::RefCell<Option<Normalized>> = const { std::cell::RefCell::new(None) };
     /// Set while a comparison between the two environments is made that is not the one the
     /// report counts: the same answers looked at a second way, or a later answer to the same
-    /// request ([`apart`]). See [`recording`].
+    /// request ([`apart_from_the_report`]). See [`recording`].
     static UNRECORDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -3432,6 +3432,72 @@ mod tests {
             RunSpan::of(Some("Sun, 29 Nov 2026 10:00:00 GMT"), began, sent, received),
             RunSpan::of(Some("Sun, 29 Nov 2026 10:00:00 GMT"), began, sent, received)
         );
+    }
+
+    /// F02 — the time of one request that changes state, on the answering server's clock. The
+    /// run began at 10:00:00.700 on the engine's clock; the request left 5.2 s later and its
+    /// answer had arrived 0.1 s after that. What a server records while carrying it out lies
+    /// within it; what was there before the request does not, however long the run has been
+    /// going; and two requests that follow each other closely are one stretch of time.
+    #[test]
+    fn the_time_of_a_request_is_anchored_to_that_request() {
+        use std::time::Duration;
+        let began = at("2026-11-29T10:00:00.700Z");
+        let (sent, received) = (Duration::from_millis(5200), Duration::from_millis(5300));
+        let header = Some("Sun, 29 Nov 2026 10:00:05 GMT");
+        let request = RunSpan::of_request(header, began, sent, received);
+        let run = RunSpan::of(header, began, sent, received);
+        let recorded_within = |spans: &[RunSpan], value: Value| recorded_within(&value, spans);
+        // Recorded while the request was carried out: to the millisecond, to the second, as a
+        // number under any name, and inside a longer text.
+        for value in [
+            json!("2026-11-29T10:00:05.950Z"),
+            json!("2026-11-29T10:00:05Z"),
+            json!("2026-11-29T10:00:06Z"),
+            json!(1795946405),
+            json!("W/\"1795946405950\""),
+        ] {
+            assert!(recorded_within(&[request], value.clone()), "{value}");
+        }
+        // There before the request was sent, though within the run; and still to come.
+        for value in [
+            json!("2026-11-29T10:00:01.500Z"),
+            json!("2026-11-29T10:00:03Z"),
+            json!(1795946402),
+            json!("2026-11-29T10:00:09Z"),
+            json!("W/\"1795946401950\""),
+            json!("no time in this text"),
+        ] {
+            assert!(!recorded_within(&[request], value.clone()), "{value}");
+        }
+        assert!(run.holds(&read_text("2026-11-29T10:00:01.500Z", true).unwrap()));
+        // Nothing the run changed: nothing was recorded by it.
+        assert!(!recorded_within(&[], json!("2026-11-29T10:00:05Z")));
+        // Without a header the engine's clock stands in, a second either way.
+        let undated = RunSpan::of_request(None, began, sent, received);
+        assert!(recorded_within(&[undated], json!("2026-11-29T10:00:05.950Z")));
+        assert!(!recorded_within(&[undated], json!("2026-11-29T10:00:03.000Z")));
+        // A request that follows closely is the same stretch of time; one a minute later is
+        // another, and so is one whose time was read from another clock.
+        let mut stretch = request;
+        let next = RunSpan::of_request(
+            Some("Sun, 29 Nov 2026 10:00:07 GMT"),
+            began,
+            Duration::from_millis(6400),
+            Duration::from_millis(6500),
+        );
+        assert!(stretch.absorb(&next));
+        assert!(recorded_within(&[stretch], json!("2026-11-29T10:00:08Z")));
+        assert!(recorded_within(&[stretch], json!("2026-11-29T10:00:05Z")));
+        let later = RunSpan::of_request(
+            Some("Sun, 29 Nov 2026 10:01:07 GMT"),
+            began,
+            Duration::from_millis(66_400),
+            Duration::from_millis(66_500),
+        );
+        assert!(!stretch.absorb(&later) && !stretch.absorb(&undated));
+        assert!(!recorded_within(&[stretch], json!("2026-11-29T10:00:40Z")));
+        assert!(recorded_within(&[stretch, later], json!("2026-11-29T10:01:07Z")));
     }
 
     /// F20 — what is part of how a time is written, and what is not.
