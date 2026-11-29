@@ -1,7 +1,10 @@
 # Round 2: diagnosis and proposed remediation scope
 
-Status, 29 November 2026: **proposal, awaiting the owner's approval. The comparison engine is
-unchanged since `engine-freeze-1` and stays so until this is approved or amended.**
+Status, 29 November 2026: **approved by the owner on 29 November 2026 at 00:08 UTC, all six
+items (section 6). The items are committed on `main`: item 1 `6aab12c`, item 5 `25bcc7c`, item 2
+`0837760`, item 3 `7bfbc5a`, item 4 `7e6d6e9` with `1af6ad4`, item 6 `781b38c`. They are under
+review before the freeze. Nothing has been measured, the rig changes are not on `main`, and
+there is no `engine-freeze-2` tag.** Sections 1 to 5 are the plan as it was approved, unchanged.
 
 Evidence: the saved reports of acceptance round 1 (`tests/acceptance/round-1/`), read without
 running anything. Counts below are from the first default run of each application unless a line
@@ -185,3 +188,168 @@ against every hard criterion.
 R1 (hard criterion), R5 (hard criterion), R2, R3, R4, R6, then the rig. Each with its test
 first. Then the internal examples, the exposed applications as regression checks, a rehearsal
 of the rig on exposed applications, the freeze, and the round.
+
+## 6. The owner's approval and its requirements
+
+The owner's message of 29 November 2026, 00:08 UTC, reproduced whole and unedited. It is the
+specification the six items are reviewed against. Its section numbers are the message's own and
+follow the item numbers used in the commits, not the order of work in section 5.
+
+> # Round 2 — Final engine quality authorization
+>
+> Approve all six items in ROUND2_PLAN.md.
+>
+> This is the final bounded engine remediation phase before formal acceptance round 2. Do not expand its scope without a demonstrated correctness or security requirement.
+>
+> ## 1. Normalization safety
+>
+> Approve prohibiting generated rules over entire responses, objects, collections and text bodies.
+>
+> Enforce this in both the proposal generator and configuration loader.
+>
+> Preserving presence, type and format alone does not establish semantic equivalence. A changed value can remain a meaningful regression despite satisfying all three.
+>
+> Every proposed rule must identify:
+>
+> - The exact operation and response path.
+> - The evidence supporting the proposal.
+> - Which differences would be disregarded.
+> - Which invariants remain enforced.
+> - Which meaningful changes the rule could potentially conceal.
+>
+> Reject rules that are excessively broad or unsupported by the available evidence.
+>
+> Do not automatically accept any proposed rule.
+>
+> If volatile normalization cannot pass the adversarial acceptance criteria, disable it for the beta.
+>
+> ## 2. Timestamp recognition
+>
+> Approve RFC 3339, common date-time formats and epoch timestamps.
+>
+> For numeric epochs, use conservative field-name hints, plausible ranges and unambiguous units. Do not interpret arbitrary integers as timestamps.
+>
+> Recognition is for reporting and rule proposals only.
+>
+> Never automatically normalize a timestamp based on its name, format or apparent proximity to another timestamp.
+>
+> Where appropriate, use repeated observations to distinguish execution-time variability from persistent business timestamps.
+>
+> Preserve meaningful temporal relationships and report uncertainty.
+>
+> ## 3. Resource identity
+>
+> Approve case-insensitive recognition of identifier member names.
+>
+> Preserve the actual case-sensitive semantics of JSON properties. If multiple properties conflict under case-insensitive recognition, report ambiguity.
+>
+> Additional generated identifiers may be mapped only when supported by established resource correspondence and consistent relationships.
+>
+> Do not establish identity solely through matching object contents, identifier naming conventions or inferred natural keys.
+>
+> Enforce one-to-one mappings and detect conflicting evidence.
+>
+> ## 4. Request rewriting
+>
+> Approve candidate request rewriting when an explicit or verified resource correspondence exists.
+>
+> This is necessary to execute logically equivalent workflows against independently initialized environments.
+>
+> Requirements:
+>
+> - Preserve the original scenario definition.
+> - Resolve identifiers independently for each environment.
+> - Rewrite only the specific request parameter associated with the established resource identity.
+> - Never perform arbitrary string replacement across requests.
+> - Show the original and resolved requests in the report.
+> - Treat ambiguous or missing correspondence as inconclusive.
+> - Verify that incorrect relationships and identifier substitutions remain detectable.
+>
+> Rewriting must not modify credentials, destination authorization or unrelated request values.
+>
+> ## 5. Credential preflight
+>
+> Approve preserving authentication metadata from imported requests and the three-outcome preflight.
+>
+> A public operation succeeding does not establish that credentials are valid.
+>
+> Distinguish rejected credentials, established credential acceptance and credential validity not established.
+>
+> Preserve the six-request maximum.
+>
+> Do not count an unestablished credential check as a successful authentication verification.
+>
+> Ensure credentials remain redacted throughout discovery, execution and reporting.
+>
+> ## 6. List-to-item discovery
+>
+> Keep this item within round 2.
+>
+> Meaningful successful-path coverage is commercially important and directly affects our onboarding experience.
+>
+> Only establish list-to-item relationships where operation structure, parameter semantics and identifier evidence support them.
+>
+> Do not invent resource identifiers or infer arbitrary relationships.
+>
+> Empty collections must be reported as unavailable test prerequisites, not successful item-read coverage.
+>
+> Keep pagination, multi-parameter resource addresses and broader workflow-generation changes outside this phase.
+>
+> ## 7. Evaluation
+>
+> Preserve the previously agreed acceptance thresholds and denominators.
+>
+> Prepare six fresh applications and reserve targets before starting the evaluation.
+>
+> Meet the minimum injected-fault count. Handle rate limits and infrastructure failures without modifying the comparison engine or silently dropping difficult cases.
+>
+> Freeze and tag the engine before formal evaluation.
+>
+> Preserve all first-pass evidence.
+>
+> Report default results and results after approved rules separately.
+>
+> In addition to the existing hard and soft criteria, explicitly report:
+>
+> - How many rules were proposed.
+> - How many meaningful regressions remained masked or inconclusive.
+> - How much successful-path coverage was gained.
+> - How much manual configuration was required.
+> - Which capabilities would need disabling if acceptance fails.
+>
+> ## 8. Stopping condition
+>
+> Round 2 is the final formal R&D round.
+>
+> If nonessential automatic capabilities fail, disable them and narrow the beta scope.
+>
+> Verify that the resulting release configuration satisfies the hard correctness and security criteria.
+>
+> Do not initiate another open-ended optimization cycle.
+>
+> Parity does not need to automatically understand every API before launch. It needs to be trustworthy, useful and transparent within its supported capabilities.
+>
+> Continue executor verification and other independent production-readiness work in parallel.
+>
+> Preserve the existing design and commercial model.
+
+Where the implementation knowingly differs from the text of section 2:
+
+- **Item 1.** R1 says `volatile` "is replaced by a rule that keeps" presence, JSON type and
+  format class. As committed (`6aab12c`), the kinds `volatile`, `secret` and `recorded_time` are
+  off unless the configuration names them under `experimental_rules`, because a fault at such a
+  rule's own location cannot be seen (`crates/parity-engine/tests/rules.rs`,
+  `a_rule_is_on_by_default_only_if_a_fault_at_its_own_location_is_still_seen`). This applies
+  R1's own fallback before the round instead of after it, and the owner's "If volatile
+  normalization cannot pass the adversarial acceptance criteria, disable it for the beta." The
+  previous session decided it and reported it to the owner only in its last message
+  (29 November, 00:31 UTC). No answer from the owner is on record.
+- **Item 3.** R3 says the rule for a second identifier "is applied only when approved". As
+  committed (`7bfbc5a`), no rule is proposed: a second identifier seen with the same counterpart
+  in two requests is paired without approval (evidence `derived`). The owner's section 3 above
+  allows a mapping "only when supported by established resource correspondence and consistent
+  relationships", and section 3 of this plan lists "Any change to what is automatic" as out of
+  scope. Whether the committed code meets both is under review, and not settled.
+- Other differences between this plan's text and the code are review findings, and whether they
+  were intended is not established. They are recorded in `agents/STATE.md` and in
+  `RESEARCH_LEDGER.md` (entry E-open), not here.

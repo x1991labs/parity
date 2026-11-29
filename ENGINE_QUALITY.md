@@ -202,3 +202,104 @@ explain, and one proposal kind that conceals.
 
 Round 2 is the last formal round (section 5). Its remediation scope must be written down and
 approved before work starts.
+
+## 9. Amendments of 29 November 2026
+
+Three messages from the owner (00:05, 00:08 and 00:36), quoted as written. Times are UTC.
+Nothing in sections 1 to 8 was edited; where this section differs from them, this section is
+the later instruction.
+
+### 9.1 Round 1 is formally failed (00:05)
+
+> Round 1 is formally failed. Accept the five completed applications as the available evidence. Unleash is spent and no reserve application is necessary, since it cannot change the decision.
+>
+> Preserve the frozen engine, raw results and evaluation protocol.
+
+The five are Mailpit, Grocy, CTFd, Traccar and Planka (section 8). The same message set
+conditions for what follows, on normalisation and on the criteria:
+
+> Whole-response volatile rules are prohibited.
+>
+> Generated normalization proposals must never suppress an entire response, arbitrary object subtree or collection.
+
+> If a normalization capability cannot satisfy the hard acceptance criteria, disable that capability for the beta rather than weakening the criteria.
+
+> Round 2 remains the final formal acceptance round.
+>
+> Do not reduce the fault count, remove difficult scenarios, change denominators or weaken acceptance criteria to obtain a passing result.
+
+### 9.2 Round 2 is authorised (00:08)
+
+> Approve all six items in ROUND2_PLAN.md.
+>
+> This is the final bounded engine remediation phase before formal acceptance round 2. Do not expand its scope without a demonstrated correctness or security requirement.
+
+The whole message, with its requirements for each item, is reproduced in
+[`ROUND2_PLAN.md`](./ROUND2_PLAN.md) section 6. It is what the six items are reviewed against.
+
+### 9.3 What round 2 reports in addition (00:08, section 7 of that message)
+
+> Preserve the previously agreed acceptance thresholds and denominators.
+
+> Freeze and tag the engine before formal evaluation.
+>
+> Preserve all first-pass evidence.
+>
+> Report default results and results after approved rules separately.
+>
+> In addition to the existing hard and soft criteria, explicitly report:
+>
+> - How many rules were proposed.
+> - How many meaningful regressions remained masked or inconclusive.
+> - How much successful-path coverage was gained.
+> - How much manual configuration was required.
+> - Which capabilities would need disabling if acceptance fails.
+
+The message gives these five no threshold. They are reported beside the criteria of section 3.
+
+### 9.4 The two-round limit becomes a checkpoint (00:36)
+
+From section 4 of the owner's mandate of 29 November ("Engine R&D strategy"):
+
+> Continue the approved round 2 remediation plan.
+>
+> Afterward, use its results to determine whether architectural improvements are necessary.
+>
+> The previous two-round limit is no longer an absolute termination condition for engine development. It remains a checkpoint for deciding whether the current architecture is working.
+>
+> Do not respond to repeated failures by indefinitely adding application-specific heuristics.
+
+This amends section 5 and decision D5. "There is no round 3 before the beta" and "research on
+that capability stops anyway" no longer end engine development by themselves. The message of
+00:08 still said "Round 2 is the final formal R&D round."; the message above came 28 minutes
+later and is the current instruction on the limit. Round 2 is still run once, as specified, and
+its result is the checkpoint. What follows it is decided from that result and is not decided
+here.
+
+The long-term research targets, from section 7 of the same mandate, exactly as written:
+
+> The long-term research targets are:
+>
+> - 95%+ detection of independently seeded, eligible regressions.
+> - Zero known concealed faults.
+> - Zero fabricated successes.
+> - Zero known incorrect identity pairings.
+> - Below 1% false-positive scenarios on supported, equivalently prepared environments.
+> - 90%+ successful-path coverage of eligible operations where prerequisites can be established.
+> - Minimal manual configuration.
+> - A meaningful first comparison within two minutes on supported APIs.
+>
+> These are ambitious targets, not claims about current performance or guarantees for arbitrary APIs.
+>
+> Report uncertainty and evaluation limitations.
+
+They are targets for research. They are not acceptance criteria and they replace no threshold.
+
+**Unchanged for round 2:** every criterion, threshold and denominator of section 3 and
+section 7, the fault kinds, and the protocol of section 4. The mandate says the same of every
+evaluation: "Do not inflate detection figures by excluding difficult scenarios, changing
+denominators or counting inconclusive results as detections."
+
+The same mandate asks for an engineering research ledger and says how applications are classed
+("Once an application influences engine development, it is no longer held out."). Both are in
+[`RESEARCH_LEDGER.md`](./RESEARCH_LEDGER.md).

@@ -1,390 +1,238 @@
 # State
 
-Last updated: 2026-11-29. Update this file whenever you finish, start or abandon work.
-A line here is a claim; the "check" column is how to verify it. Do not trust it blindly.
+Rewritten 29 November 2026, about 01:25 UTC, from a recovery pass that re-ran or re-read what is
+below (its reports are in `/tmp/parity-handover/`, not in the repository). Times are UTC. A line
+is a claim: where a check is given, run it before relying on it. Update this file when you
+finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md` §9 (the owner's
+amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim) and
+`REMEDIATION.md` (the programme up to the first freeze).
 
-## Now: the remediation programme (owner, 2026-11-28)
+## Now: the handover of 29 November 2026
 
-**`REMEDIATION.md` is the source of truth** for what is done, with the test that proves each
-row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting anything.
+- `main` and `origin/main` are at `781b38c`; nothing made since is pushed. Six modified files
+  under `docs/` are uncommitted on purpose: leave them. Check: `git status --short`.
+- At 00:35 the repository moved from `~/.t3/projects/x1991labs` (now a symlink) to
+  `~/Documents/Coding/x1991labs`; worktrees stay under `~/.t3/worktrees/x1991labs/`. `~/Documents`
+  syncs to iCloud, the 12 GB `target/` included. The owner has been told and has decided nothing.
+- The owner stopped the previous orchestrating session at 00:30, and with it two delegated tasks.
+  Their work was committed as it was left, on `t3/executor-destination-probe` (`473236e`) and
+  `t3/prepare-round-two-targets` (`98813e7`), and continues there tonight. New tonight:
+  `work/ci-ledger` (CI self-test, usage-ledger overshoot, ingest sanitisation, an Action test).
+  All three are unmerged and had newer commits by 01:22, none verified here. **None is
+  finished.** Check: `git log --oneline main..<branch>`.
+- Engine: round 2 is approved and committed, **not measured**, and under adversarial review
+  tonight. The owner's mandate of 00:36: "The previous two-round limit is no longer an absolute
+  termination condition for engine development. It remains a checkpoint for deciding whether the
+  current architecture is working." At 00:42: "Continue autonomously within the approved
+  engineering scope overnight."
+- **Never run `parity` or `scripts/eval-acceptance*.mjs` against an application in
+  `tests/acceptance/round-2/SELECTION.md`** (on `t3/prepare-round-two-targets`; named below). They
+  must not meet the engine before the freeze: the first run is the result.
+- **Provision, deploy, publish and push nothing. The four release gates stay shut.**
+- **Code is attributed to the owner alone** (00:44: "also never attribute code to anyone but me"):
+  no `Co-Authored-By`, no "Generated with", no other author, no agent or tool credited anywhere.
 
-- Phases 1 and 2: accepted by the owner.
-- Phase 3 (distribution): prepared and rehearsed on real Linux, macOS (arm64 and Intel) and
-  Windows runners. `x1991labs/parity-action` and `x1991labs/homebrew-tap` exist, **private**,
-  placeholder only. Nothing is published. Waiting on incorporation, the founder's signing key
-  (`distribution/KEYS.md`), legal review (`distribution/LEGAL-QUESTIONS.md`) and approval.
-- Phase 4 (production workspace): preparation started (suite passes on PostgreSQL 17; restore
-  drill). Nothing provisioned.
-- Phase 5 (managed execution): specification revision 2; **the executor and the control-plane
-  side are both implemented and tested locally, gated off** (see below). The owner ruled that
-  read-only execution is not enough and nothing customer-controlled is reachable until the
-  outbound path is verified on the real host. Not provisioned; the release gates are all still
-  open. **Half done, on purpose: verification by the well-known HTTP token.** The control plane
-  no longer makes that request (owner, 2026-11-28); it is a probe job for the executor, built
-  on the control-plane side only. The executor's side is specified and **not built** because
-  `crates/` is frozen for acceptance round 1. Next, once the round concludes: implement
-  `infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1 concludes".
-  placeholder only. Nothing is published. Waiting on the founder for the signing key
-  (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
-- Phase 4 (production workspace): procedures written and rehearsed locally; **nothing
-  provisioned, no migration applied to any remote database.** Read `docs/operations/README.md`.
-  Environment separation check (`npm run env:check -- staging|production`, refuses today because
-  neither exists), migrations with a staging gate (`npm run db:migrate:env`), readiness endpoint
-  (`GET /api/health/ready`), rollback and forward-fix procedure, monitoring specification (no alert
-  is configured anywhere), restore drill at 100,000 runs. Check: `scripts/rehearse-migrations.sh`
-  and `scripts/restore-drill.sh --synthetic 100000` in `apps/web`, against a local PostgreSQL.
-- Assisted proposals (`parity propose`): built, with an offline rule-based provider and a model
-  provider tested against a local stand-in. Never measured with a real model (no credentials).
-- Third-party benchmark: `scripts/bench-external.sh` (Gitea, go-httpbin, json-server in local
-  containers). It found defects the internal fixtures could not; see `REMEDIATION.md`.
-- **Managed-execution executor: implemented locally** in `crates/parity-executor` (guarded
-  transport, Ed25519-signed jobs, sealed credentials, one process per run, limits, cancellation,
-  outbound-only polling). 107 tests, all on loopback: `cargo test -p parity-executor`. Read
-  `infra/executor/ARCHITECTURE.md` first: §6 says what is proven and what is not, §7 lists the
-  open decisions. **Nothing is provisioned or deployed.** The control-plane side now exists (next
-  item); the stand-in under `tests/support/` is for the crate's own tests. Not run anywhere: `infra/executor/nftables.conf` and `parity-executor.service`,
-  the separate run user, anything on Linux. Tests reach loopback through the `test-hooks`
-  feature; a build with it fails `parity-executor self-check` and must never be deployed.
-- **Managed-execution control plane: implemented locally, gated off** (2026-11-28), in
-  `apps/web/src/server/managed/` with migrations `20261128210000_parity_managed_execution` and
-  `20261129000000_parity_managed_probes` (**applied nowhere**): destination verification,
-  admission with an atomic ledger reservation, the executor's polling protocol (signed jobs,
-  cancellations and verification probes, sealed credentials, leases, idempotent results),
-  settlement, a kill switch. No UI. Read `MANAGED_EXECUTION.md` §5.1, §5.7, §12 (gate table:
-  proven locally versus not) and §16, then `docs/operations/managed-execution.md`. Check: in
-  `apps/web`, the hosted suite on Postgres (513 tests: 512 pass and one, which needs the crate's vectors program, is skipped); for the end-to-end test build the
-  binary first with `cargo build -p parity-executor --features test-hooks`, otherwise
-  `managed-e2e.test.ts` is **skipped** (it says so) and proves nothing. It also needs the
-  `openssl` command: the two stub APIs speak TLS with certificates made for the run.
-  - **Verification, as decided by the owner on 2026-11-28 (second round; quoted in
-    `MANAGED_EXECUTION.md` §5.1):**
-    - **The web application sends no request to a customer's host.** `adapters/probe` and
-      `PARITY_MANAGED_HTTP_PROBE` are deleted. `tests/managed-boundary.test.ts` lists every
-      outbound call site in `apps/web/src`, `apps/web/cloudflare` and `packages/email/src` and
-      fails on a new one: **if you add a `fetch`, a socket or a client library, add it to that
-      list with where it connects, and never with a destination a customer supplies.** Discovery
-      or "import from URL", when built, must be an executor job.
-    - **The well-known HTTP check is a probe job for the executor** (`probes.ts`,
-      `probe-dispatch.ts`, wire types in `wire.ts`): `POST …/check` answers 202 and the
-      destination changes only when a signed result arrives. **The crate does not implement it**,
-      so with the real executor the check answers `503 verification_probe_unavailable` and
-      nothing verifies by HTTP. The tests use a stand-in executor (`tests/managed-helpers.ts`,
-      `runProbe`), which is the reference for the crate's implementation.
-    - **Shared-platform host names** (`*.vercel.app`, `*.herokuapp.com`, …: the Public Suffix
-      List's private section) are verified for their exact origin, for 8 hours
-      (`PARITY_MANAGED_SHARED_VERIFICATION_HOURS`; **the number is a proposal awaiting the
-      owner**), never renewed by the periodic job.
-    - **Tokens are bound** (HMAC) to organisation, origin, challenge and expiry (`challenge.ts`);
-      the binding is checked before a check starts and before a verification is written. The
-      key is derived from `PARITY_DATA_KEY`; previous data keys keep old tokens valid.
-    - **Plain http is not a destination**: refused at challenge, admission and hand-out.
-    - The DNS-TXT lookup stays in the web application (it asks a public resolver and connects
-      to nothing the answer names): analysed in §5.1, flagged for the owner (§14 row 24).
-  - With `PARITY_MANAGED_EXECUTION` shut every managed route answers 503. Keep it shut. A test
-    finds the managed routes by reading route sources for `@/server/managed/`: a new route that
-    imports from there is covered automatically, one that does not is not.
-  - Wire compatibility with the crate is pinned by `tests/fixtures/executor/vectors.json`,
-    generated from the crate (README beside it). If the crate's wire format changes, regenerate
-    and expect `managed-wire.test.ts` to fail first.
-  - Never verified: real DNS, a verification probe carried out by a real executor, anything on
-    Workers, whether a Worker may hold a poll for 25 s. Nine protocol observations for the
-    executor's owner are in `infra/executor/ARCHITECTURE.md` §8; the crate was not changed.
-    Decisions waiting for the owner: `MANAGED_EXECUTION.md` §14, rows 12, 13, 15–18 and 21–26.
-  - **Found on 2026-11-28, not fixed here (outside this work):**
-    - `managed-e2e.test.ts` as merged **failed** against an executor built from the merged
-      `crates/` (12 requests where it expected 6): the engine now sends a credential preflight
-      by default (`execution.preflight`, up to three reads per environment). The test's plan
-      now sets `preflight: false`. Nobody has decided whether a managed run should preflight,
-      or whether its requests count against the run's limits and the customer's bill.
-    - `tests/quotas.test.ts` "the organisation quota holds the rest back…" fails when run in
-      the last 30 minutes of a UTC day, on the unmodified tree too: held email waits
-      `min(now + 30 min, next UTC day)` (`outbox.ts`, `HOLD_MS`), and the test then looks one
-      second before midnight. A defect of the test, not of the quota.
-    - `docs/reference/entitlements.md` (the "Methods", "Token" and "Expiry" rows of its
-      verification table) still describes verification as first proposed (`parity-verification`,
-      the token in the URL, "specified, not built") and knows nothing of the short period for
-      shared platforms, plain http being refused, or the executor making the request.
-      `legal/TERMS-OF-SERVICE.md` (managed execution, item 1) is still true as worded.
-    - `cargo test -p parity-executor` was not run on the merged tree.
-  - New dependencies in `apps/web`: `@noble/curves`, `@noble/ciphers`, `@noble/hashes` (pure
-    JavaScript Ed25519, X25519, XSalsa20-Poly1305, BLAKE2b) and `tldts` (Public Suffix List).
-- Managed execution executor: the owner approved a dedicated Rust server **on Google Cloud**,
-  $10 a month to start. Plan: `infra/executor/DEPLOYMENT_PLAN.md`. **Do not provision** until the
-  owner approves the configuration (five questions at the end of the plan).
-- Two third-party sets, kept apart: `scripts/bench-external.sh` is the development set (the
-  engine was changed because of it); `scripts/eval-heldout.mjs` is held out. **Never change the
-  engine in response to the held-out set in the same piece of work.** If you fix something it
-  showed, retire that application from the set and add a new one.
-- Held-out results (2026-11-28) are in `REMEDIATION.md`. Their worst finding (identical Directus
-  installations reported as changed on every run) is **fixed** by resource identity
-  (`crates/parity-engine/src/identity.rs`, `docs/identity.md`, `tests/identity.rs`). Directus,
-  PostgREST and httpbin are therefore development examples now; the held-out set was replaced.
-- `scripts/eval-heldout.mjs` runs `target/release/parity` unless `PARITY_BIN` is set. A stale
-  release binary silently measures the old engine: build it first, or set `PARITY_BIN`.
-- Phase 6: specification only. **`docs/reference/entitlements.md` is the authoritative commercial
-  model** (owner, 2026-11-28): Free (no general-purpose managed execution, time-limited CI trial),
-  Pro $9.99/month for one user, Team $19.99/seat (proposed), managed execution billed per
-  runner-second (provisional $0.00005, not benchmarked). It lists eleven places where the code
-  disagrees (no trial, Pro not limited to one user, notifications Team-only, seats unenforced,
-  no metering or spend ledger) and nine open decisions. **No code was changed for it.**
-- Legal: drafts only, each marked "DRAFT — not reviewed by a lawyer — not in force":
-  `distribution/public/BINARY-LICENSE.md`, `legal/TERMS-OF-SERVICE.md`, `legal/PRIVACY-POLICY.md`.
-  The review packet is `distribution/LEGAL-QUESTIONS.md`. **Publication is blocked on the
-  incorporation of x1991 Labs, Inc.**; never publish under the founder's personal name. Keep the
-  word DRAFT in the licence until it is reviewed: `stage.mjs` uses it as the gate.
-- Sigstore and provenance: job `provenance` in `.github/workflows/release.yml`, **off by default
-  and never run**. Keyless signing writes the private repository's name and commit hashes to a
-  public log for good, so do not tick "sigstore" or set `PARITY_SIGSTORE_KEYLESS` without the
-  owner's say-so. Attestations cannot work here (private repository, GitHub Free plan). The
-  installers still verify only the founder's signature. Checklist for the first rehearsal:
-  `distribution/SUPPLY-CHAIN.md`. Release-workflow actions are pinned to commit hashes.
-- Held-out results (2026-11-28) are in `REMEDIATION.md`. Worst finding, **not fixed**: two
-  identical Directus installations are reported as changed on every run, because pre-existing
-  per-instance random ids are not paired. httpbin was never completed.
-- Phase 6: usage accounting for managed execution is built (`apps/web/src/server/usage-ledger.ts`,
-  migration `20261128200000_x1991_usage_ledger`, 62 tests). Its only caller is the managed
-  control plane (`server/managed/runs.ts`, `executor.ts`), which is gated off: the gate
-  `PARITY_MANAGED_EXECUTION` is shut, and it has no Stripe dependency by design
-  (a test pins that — do not import billing code into it). Rate 50 micro-dollars per runner-second,
-  provisional, not benchmarked. Plans in `server/entitlements.ts` follow the owner's definitions;
-  `NAMED_ENTITLEMENTS` there says which named entitlements have nothing behind them (six). No live
-  billing.
-- Four release gates in `apps/web/src/server/gates.ts` (registration, uploads, managed execution,
-  live billing). A deployed build starts with all four shut: **a production deploy now needs
-  `PARITY_UPLOADS=1` and `PARITY_PUBLIC_REGISTRATION=1` (or an allowlist) set on purpose**, and
-  `PARITY_ENVIRONMENT`. Development defaults are unchanged.
+## Engine and evaluation
 
-- **The engine is frozen at `b664c42` (owner, 2026-11-28).** Do not change `crates/` until the
-  owner approves `ENGINE_QUALITY.md` (acceptance criteria, two-round stopping condition).
-  `EVALUATION.md` is the evidence and lists the frozen engine's known defects. The first is a
-  regression from this phase: a `servers` URL without a scheme (Directus) is taken for a base
-  path and nothing is reached. Not fixed, on instruction.
-- Release blockers for the next phase, set by the owner: automatic content-only identity
-  pairing, and automatic timestamp suppression (`resource_times`). Results must distinguish
-  observed equivalence, verified correspondence, user-approved normalization and unresolved
-  differences; likely noise gets a proposed rule, accepted with one command and persisted.
-- Evaluation rules: every result carries the engine revision (the rig refuses a binary older
-  than the last engine commit); first-pass results stay unmodified in `tests/heldout/`; a
-  rerun on an application already seen is a regression check, never validation. Exposed so
-  far: Directus, PostgREST, httpbin, Vikunja, Meilisearch (engine changed because of them) and
-  Mealie, Gotify, Homebox (seen, not fixed against).
-- **Acceptance round 1: the rig is prepared and the applications are untouched (2026-11-28).**
-  Six applications and a reserve list of four were selected and committed before any was
-  started: `tests/acceptance/round-1/SELECTION.md` (Mailpit, Grocy, Unleash, CTFd, Traccar,
-  Planka; reserve Linkding, Shlink, Flipt, Pi-hole). Targets: `scripts/eval/targets-acceptance-1.mjs`;
-  runner: `scripts/eval-acceptance.mjs` (defaults to 20 repeats and 30 faults). **Parity has
-  never been run against any of the ten. Do not run `scripts/eval-acceptance.mjs`, or `parity`
-  by hand, against them before the frozen revision of the round: the first run is the result.**
-  To check that they still start and are seeded, use the script that does not touch Parity.
-  Check: `PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs --dry-onboard`
-  (106 checks, 0 failed; output kept in `tests/acceptance/round-1/`). Not done, because it
-  needs Parity: the targets' `onboard()` has only been exercised on a stand-in `parity.yaml`,
-  and the harness does not yet read `wrongCredentials`, `publicRoutes` or `secrets`.
-- The Docker VM disk on this machine fills up (it invalidated one evaluation pass). Check
-  `docker run --rm alpine df -h /` before a long run.
+- **Tags** (`git tag -l`). `engine-freeze-0` = `b664c42`, the engine of `EVALUATION.md`.
+  `engine-freeze-1` = `95de69f`, the engine of round 1. No `engine-freeze-2`: not frozen now.
+- **Round 1: not met**, at `engine-freeze-1`, on Mailpit, Grocy, CTFd, Traccar and Planka (Unleash
+  was lost to its own rate limit). Failed: H1 (after accepting proposed rules, 4 of 116 faults
+  concealed and 17 of 68 planted, all behind a `volatile` rule for a whole answer), H6 (5 of 9
+  runs with rejected credentials stopped), S1 to S5. The owner: "Round 1 is formally failed."
+  Evidence: `ENGINE_QUALITY.md` §8; `tests/acceptance/round-1/results-303d750.json`, `reports/`.
+- **Round 2: approved** 29 November, 00:08: "Approve all six items in ROUND2_PLAN.md", with
+  requirements per item (`ROUND2_PLAN.md` §6). Committed: item 1 `6aab12c`, 5 `25bcc7c`, 2
+  `0837760`, 3 `7bfbc5a`, 4 `7e6d6e9` with `1af6ad4`, 6 `781b38c`. Implemented, under review, not
+  measured; tests per item in `REMEDIATION.md` row AF5. Item 1 went further than the plan's text:
+  the rule kinds `volatile`, `secret` and `recorded_time` are off unless the configuration names
+  them under `experimental_rules`, because a fault at such a rule's own location cannot be seen.
+  The previous session decided that under the plan's fallback clause and told the owner only in
+  its last message. Check: `experimental()` in `crates/parity-engine/src/rules.rs`.
+- **Reproduced by one pass, verification pending** (details: `RESEARCH_LEDGER.md`, E-open). Item 3
+  pairs a second identifier automatically, and a consistently wrong reference was reported
+  unchanged. Item 5's credential check does not stop wrong credentials when the two shortest
+  addresses are public, and stops working credentials on a single 401. An accepted `clock` rule
+  on an epoch number hides a value moved by one. An empty 200 where JSON is promised counts as
+  unchanged on success. Two environments both answering an HTML page with 200 pass with exit 0.
+  The six uncommitted `docs/` files contain 16 statements the code contradicts.
+- **Before the freeze, in order:** (1) the review's findings fixed, each with a test; (2) the six
+  `docs/` files corrected and committed; (3) the rig merged from `t3/prepare-round-two-targets` and
+  verified (at `98813e7` three things were not written, `scripts/eval-acceptance-2.mjs`, fault
+  draws that continue to the minimum and a pause between blocks, and 3 of the 10 targets had a
+  verification on record; commits since take up the draws and the pause, and the entry script
+  was still absent at 01:22); (4) the internal benchmark, `node scripts/measure-discovery.mjs`;
+  (5) regression checks on exposed applications, whose images are no longer on disk; (6) a
+  rehearsal of the rig on exposed applications; (7) the freeze: tag `engine-freeze-2`, release
+  binary built from that commit; (8) round 2, once. Merging `t3/executor-destination-probe`
+  between (7) and (8) would move the last engine commit: it changes `crates/parity-executor` and
+  `Cargo.lock`.
+- **Exposed to the engine, never evidence again:** Gitea, go-httpbin, json-server; Directus,
+  PostgREST, Kong's httpbin; Vikunja, Meilisearch, Mealie, Gotify, Homebox; Mailpit, Grocy,
+  Unleash, CTFd, Traccar, Planka. Swagger Petstore is not eligible either (both selection files).
+- **Untouched, for round 2:** Jellyfin, Komga, Weaviate, InfluxDB, Umami, Linkding; reserves in
+  order Shlink, Healthchecks, Flipt, RabbitMQ. A check between 00:40 and 00:52 found no evidence
+  that any has met the engine. One application is compared with writes; no reserve can replace it.
+- **Rules.** Every result carries the engine revision. `scripts/eval/acceptance.mjs` and
+  `harness.mjs` refuse a binary built before the last engine commit, by date only. First-pass
+  results stay unmodified. A rerun on an application already seen is a regression check, never
+  validation: "Once an application influences engine development, it is no longer held out."
+  Criteria, thresholds and denominators (`ENGINE_QUALITY.md` §3, §7) are unchanged for round 2.
 
-- **Acceptance round 1 (2026-11-29): not met** at `engine-freeze-1`. Results and the criteria
-  are in `ENGINE_QUALITY.md` §8; raw evidence in `tests/acceptance/round-1/`. Failed: H1 (a
-  `volatile` rule proposed for the whole answer `$` concealed faults on CTFd), H6 (preflight
-  does not stop curl-imported scenario sets that include a public route), S1 to S5. **Do not
-  change `crates/` until the owner approves the round 2 remediation scope.** Round 2 is the
-  last formal round. Mailpit, Grocy, Unleash, CTFd, Traccar and Planka are now exposed.
-- Managed execution control plane: built in `apps/web/src/server/managed/`, gated off, verified
-  end to end against the real executor binary locally (5 tests). Verification over HTTP is
-  designed as an executor probe job; **the executor side is not built** (deferred crate change,
-  `infra/executor/ARCHITECTURE.md`), so nothing can be verified by HTTP yet.
+## Managed execution
 
-Things learned the hard way in this programme
+Gate `PARITY_MANAGED_EXECUTION`: shut. Nothing is provisioned, no key exists, no gate of
+`MANAGED_EXECUTION.md` §12 has passed. On `main` the executor (`crates/parity-executor`) and the
+control plane (`apps/web/src/server/managed/`) are implemented and tested locally, and nothing can
+be verified by HTTP token: the executor's half of the probe is absent (`ls
+crates/parity-executor/src/probe.rs`). The web application sends no request to a customer's host;
+`apps/web/tests/managed-boundary.test.ts` lists every outbound call site and fails on a new one.
 
-- One clean run proves nothing about false positives. `scripts/measure-discovery.mjs` compares
-  each identical pair repeatedly; two real defects (F1, F2) showed up in 1–2% of runs only.
-- `tests/e2e` runs `target/debug/parity`. Run `cargo build` before it, or you are testing an
-  old binary.
-- Before every commit: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`
-  (MSRV 1.80: no `Option::is_none_or`), `cargo test --workspace`, `node --test tests/e2e/`,
-  `npm test -w @x1991/parity-web`, `npx tsc --noEmit -p apps/web`.
-- Docker on this machine resolves names unreliably; pass `--dns 1.1.1.1`
-  (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
-  with the Docker VM; mount paths under the home directory.
-- Migrations `20261128190000_parity_run_coverage`, `20261128200000_x1991_usage_ledger`,
-  `20261128210000_parity_managed_execution` and `20261129000000_parity_managed_probes` are in the
-  repository and **applied nowhere**. Adding a migration: also add its name to
-  `apps/web/src/server/ops/schema.ts` (a test fails otherwise), and keep it additive.
-- The Docker VM on this machine has almost no free disk (about 220 MB on 28 November; 58 GB of
-  other projects' images). A production-sized PostgreSQL does not fit in a container volume: put
-  the data directory on the host (`-v ~/somewhere:/var/lib/postgresql/data -e PGDATA=…/pgdata`).
-  Filling that disk affects every container on the machine.
-- The pricing page (`components/site/pricing-data.ts`) and the project settings string "Part of
-  the Team plan." still describe notifications as Team; in code they are Pro and Team since the
-  owner's plan definitions. The design is frozen, so they were left: ask before changing.
-- amd64-only container images do not run on this machine (no emulation). Use multi-arch images.
-- A hosted test that fails half-way can leave a row in the test database's `schema_migrations`
-  (the readiness test deletes and re-inserts one); the next run then fails in `platform.test.ts`
-  with a count that is off by one. Use a throwaway database, or delete the stray row.
-- The hosted suite runs on real Postgres with `PARITY_TEST_DATABASE_URL=… npx vitest run
-  --no-file-parallelism`. Without that flag it fails wholesale and means nothing. Port 55439 on
-  this machine is another project's Postgres; use a different port.
-- Pushing to `main` cancels the Performance run in progress (same concurrency group).
-- The design is frozen. Text added to the workspace in this programme (run facts rows, the
-  "bodies were not uploaded" message) uses existing components and styles only.
+The work lives on `t3/executor-destination-probe`. As left (`473236e`): the probe, expiry enforced
+during a run, a mandatory preflight, plain http refused, and the control-plane half. Before it
+was committed that worktree passed 146 executor tests (1 ignored) and 550 hosted tests. Merged
+with `main` it had no textual conflict and **was not green**: 2 executor tests and 3 of its 14
+end-to-end tests failed against round 2 item 5's preflight. One test failed in about 7% of
+runs, `planDisablesPreflight` refused plans it should accept, and its documents were not
+updated. Two commits since (`ed12f79`, `6612f8e`) take up the last two code defects by their
+subjects; they are not verified here. The owner's decisions of 00:05 on 29 November are in
+rows 18, 21, 31, 34 and 35 of the table below.
 
-## Deployed
+## Distribution
 
-- **x1991labs.com (corporate site)** — source in `sites/labs/` (Astro 7 + TypeScript, static,
-  no client JS; standalone package, not an npm workspace; see its README). Content and product
-  availability come from `sites/labs/src/config/site.ts`.
-  **Live** since 2026-11-28 with the owner's approval: Worker `x1991labs-site`, custom domains
-  `x1991labs.com` + `www`, zone setting "Always Use HTTPS" on. Each further deploy needs the
-  owner's say-so. `wrangler` is not logged in on this machine and `cf deploy` ignores
-  `wrangler.jsonc`, so the deploy was done by copying `dist/` to a temp folder with an
-  equivalent `cloudflare.config.ts` and running `cf deploy` there. After `wrangler login`,
-  `npm run deploy` in `sites/labs` does the same thing.
-- **parity.x1991labs.com (pre-launch site)** — live since 2026-11-28 at the owner's request:
-  public pages only, Worker `parity-site` (wrangler env `site`), workspace and API switched
-  off, pre-release notice shown. Details and redeploy command in `apps/web/CLOUDFLARE.md`.
-  `wrangler` is now logged in on this machine. Launch scope decided: **without** managed cloud
-  execution.
-- **Sending domain `mail.x1991labs.com`** — verified in Resend, test email delivered
-  2026-11-28. Replaces the temporary `mail.zharnikov.dev`, which is fully removed.
+Gate: nothing is published, and nobody outside can install Parity. Work is on `main`. Installers,
+Homebrew formula, Action and release workflow were rehearsed on GitHub's runners on 28 November
+(run 46188003168, engine of `baf40a1`); the workflow has changed since (`3a344e9`) and has not run
+again. No tag is pushed. `x1991labs/parity-action` and `x1991labs/homebrew-tap` are private
+placeholders. Publication waits on incorporation, the founder's signing key
+(`distribution/release.pub.pem` does not exist), legal review, and approval.
+`scripts/release/stage.mjs` refuses a licence that says DRAFT: keep the word. To fix before the
+Action is published: the docs say `@v1`, the release procedure makes only `vX.Y.Z`, and
+`docs/github-actions.md` names the private repository.
 
-## Paused (owner, 2026-11-28)
+## Commercial model
 
-- Managed cloud execution: not part of the first launch. Since this note was written the
-  executor and the control plane were implemented locally and gated off (see the top of this
-  file); nothing is provisioned and the gate stays shut.
-- (The Cloudflare Workers layer was reviewed on 2026-11-28; findings fixed or listed in
-  `apps/web/CLOUDFLARE.md`, which is also the first-deployment checklist.)
+Gate `PARITY_ALLOW_LIVE_BILLING`: shut; no live billing. `docs/reference/entitlements.md` is the
+owner's model (Free; Pro $9.99 a month, one user; Team $19.99 a seat, proposed; managed execution
+at a provisional $0.00005 per runner-second); its status columns are behind the code. Enforced:
+Free's limits. Not enforced: the CI trial, one-user Pro, seats beyond checkout, shared workspaces
+as Team only. Notifications are Pro in code and Team in the pricing page and one settings string
+(the design is frozen: ask before changing copy). The usage ledger is built and applied to no
+database; on `main` one sequence bills above the hard limit (a credit voided while a run holds a
+reservation), which `work/ci-ledger` is working on. Stripe has never been contacted.
 
-## Design frozen (owner, 2026-11-28)
+## Hosted workspace and deployed sites
 
-The redesign below is approved, committed and **deployed** to `parity.x1991labs.com`
-(Worker `parity-site`, version `047ba239`, commit `dcaefa5`). The design is frozen: no visual
-changes unless the owner names a concrete usability problem.
+Gates `PARITY_PUBLIC_REGISTRATION` and `PARITY_UPLOADS`: shut in a deployed build
+(`apps/web/src/server/gates.ts`; only the value `1` opens a gate). Nothing is provisioned for the
+workspace. Seven migrations are in `supabase/migrations/`; `REMEDIATION.md` says none is applied
+remotely, the audit (`PRODUCT_READINESS.md` §9) saw three recorded on the Supabase project, and
+which is true is not established. Recorded live on 28 November, not re-checked tonight:
+`x1991labs.com` (Worker `x1991labs-site`, `sites/labs/`), `parity.x1991labs.com` (Worker
+`parity-site`, public pages only; `apps/web/CLOUDFLARE.md`), the sending domain
+`mail.x1991labs.com`. Every deploy needs the owner's say-so. The design is frozen.
 
-Next, in this order: (1) the product readiness and usability audit the owner will send — an
-accurate account of what exists, what a real customer can do with it, and what separates it from
-a commercially usable release — **before any new functionality**; then (2) managed cloud
-execution, CLI binary distribution, production security and commercial readiness.
+## Verified tonight (29 November, 00:38 to 01:00, at `781b38c`)
 
-Verified in production on 2026-11-28: all public routes, `/downloads/` archive and checksum,
-HSTS / nosniff / frame / referrer / permissions headers, Brotli on pages, JSON and JS, immutable
-caching of hashed assets, no horizontal overflow at 320–1440px, Lighthouse 100×4 on five pages.
-Not present: a Content-Security-Policy on the Parity site (the corporate site has one).
-
-- Diff tints name the side (`--x-side-baseline` ink, `--x-side-candidate` violet), never
-  red/green: a candidate value is not correct because it is new.
-- `node scripts/package-shop-api-example.mjs` builds the standalone Shop API example
-  into `apps/web/public/downloads/` (served at `/downloads/`, archive and `.sha256` committed).
-  The owner approved MIT **for this example only**; all Parity product code stays proprietary.
-  The script copies an allowlist and refuses to package anything that points into the product
-  tree. Re-run it whenever `examples/shop-api` changes.
-- The owner accepted the limits documented in `apps/web/PERFORMANCE.md` for now.
-- **Design is frozen after this deployment.** Next is a product readiness and usability audit
-  (owner's prompt), before any new functionality.
-
-
-- **Homepage redesign and workspace copy pass.** Uncommitted in the working tree; the live
-  `parity.x1991labs.com` still serves the previous page. The owner must approve before any deploy.
-  - Homepage (`apps/web/src/app/(site)/page.tsx`, `landing.css`,
-    `components/site/product-visuals.tsx`): left-aligned editorial layout after the owner's
-    brief — definition, one large product visual, philosophy, four feature sections each shown
-    through a static rendering of the real interface, changelog (`src/lib/changelog.ts`), closing
-    action. Headline and supporting copy are the owner's wording (`SITE.tagline`,
-    `SITE.description`); do not reword them. No eyebrows, pills, gradients, bento grids, centred
-    hero or two-tone headline. Every value in the visuals is copied from
-    `fixtures/reports/07-pr-128-release.json` and the demo index; keep it that way.
-  - The embedded interactive viewer was removed from the homepage (it lives at `/demo`).
-  - Public-site chrome (`components/site/site.css`, header, footer) uses px sizes and its own
-    `.p-*` classes: unlayered CSS outranks Tailwind utilities, so do not mix `md:hidden` with them.
-  - Workspace: explanatory paragraphs, redundant subtitles, badges and keyboard hints removed
-    (owner's "every visible element must earn its place" brief). Security and data-loss warnings
-    stayed. Policy text moved into run Details; sidebar "Projects" is now the group link.
-  - Changelog entries must describe things that are in the repository on the stated date; work
-    that lands together is one entry.
-  - Pricing and documentation use the same type scale and grid as the homepage (`.p-*`, `.pr-*`,
-    `.d-*` in `components/site/site.css`); the mark's candidate bar is `--x-accent` everywhere,
-    including the workspace and the demo.
-  - Before launch the header has no button: the hero's "Explore the demo" link is the one path to
-    the demo. Homepage copy must not describe Parity as local-only — managed cloud execution is
-    named as planned and must stay labelled that way until it exists.
-
-  - **Craft pass (third round).** Run view: one-line run header, workflow collapsed to the
-    selected step, diff first-class (red/green sides, unchanged lines folded to one line of
-    context), review actions appear inside the difference being reviewed, review rail beside the
-    diff when the pane is ≥1040px, scenario details behind a disclosure. Sidebar is 200px and
-    collapsible (`S`, remembered in `localStorage`). Selection and focus use `--x-accent` /
-    `--x-selected`; `.x-side` puts the mark's two bars beside every Baseline/Candidate label.
-  - Homepage visual is one regression (four matching statuses, then the two differing values),
-    not a dashboard. Pricing is one comparison (`PLAN_ROWS` in `pricing-data.ts`, which must
-    mirror `server/entitlements.ts`).
-  - **Commercial consistency.** Parity is proprietary freemium. Public docs no longer tell anyone
-    to clone or build the private repository; installation says the CLI is not distributed yet.
-    `docs/architecture.md` and `docs/reference/hosted-api.md` carry `internal: true` and are not
-    published. Links that leave `docs/` render as plain text. No public page links to GitHub.
-    Managed cloud execution is described as planned everywhere (homepage, pricing, security).
-    Vulnerability reports go to `security@x1991labs.com` (catch-all mail routing).
-  - Clerk's bot protection sets third-party cookies and costs Lighthouse best-practices points on
-    `/app`. The owner said not to disable it; see `apps/web/PERFORMANCE.md`.
-
-## Working and verified
-
-- **Performance budgets** — see `apps/web/PERFORMANCE.md`. Public pages at Lighthouse
-  100/100/100/100 on the production build; workspace at 100 (desktop) with a 10,000-scenario
-  run in the local Workers preview. Enforced by `npm run perf:public` (Lighthouse CI) and
-  `npm run perf:workspace`, both in `.github/workflows/performance.yml`. Clerk loads only under
-  `/app`, `/sign-in`, `/sign-up` (`ClerkBoundary`); never mount it in the root layout.
-- **Mail routing** — Cloudflare Email Routing forwards `*@x1991labs.com` and
-  `*@mail.x1991labs.com` to the owner (catch-all rule).
-
-| Area | Status | Check |
+| Area | What was run | Result |
 |---|---|---|
-| Engine + CLI | `init`, `import`, `compare`, `validate`, `report`, `upload`. See `REMEDIATION.md` for what is verified and how. | `cargo test --workspace` (98 tests), `node --test tests/e2e/` (38 tests), `node scripts/measure-discovery.mjs` |
-| GitHub Action | Written; simulated locally with a fake runner environment, including an argument-injection attempt. First real run on GitHub started with the initial push. | `gh run list --repo x1991labs/parity` |
-| Example API | Two behaviours, nine switchable differences, OpenAPI spec, five workflows, CI workflow to copy. | `examples/shop-api/README.md` |
-| Diff viewer and demo | `/demo` on seven real engine reports; light and dark; phone width; 5,000 scenarios keep ~50 rows in the DOM. | `npm run dev`, open `/demo`; `npx vitest run tests/ui` in `apps/web` |
-| Design primitives | `packages/ui`: tokens, button, inputs, dialog, command palette, hotkeys, theme, toast. | used by every screen |
-| Email package | `parity/run-failed` template, Resend + local providers, webhook verification. | `npm test -w @x1991/email` (88 tests) |
-| Repository | `x1991labs/parity`, private, `main`. | `git remote -v` |
+| Rust formatting, lints | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | Both exit 0 |
+| Rust tests | `cargo test --workspace` | 284 passed, 0 failed, 1 ignored. Engine 175 (unit 90, `audit` 33, `identity` 29, `preflight` 8, `rules` 7, `runner` 8), CLI 2, executor 107 and the 1 ignored (`a_production_build_has_no_test_hooks`, not run) |
+| End to end | `cargo build`, then `node --test tests/e2e/` | 44 passed of 44 |
+| Release binary | `cargo build --release -p parity-cli` | Built at 00:42:59 from `781b38c`. The one it replaced was dated 28 November 23:21:11, before every round 2 commit |
+| Hosted typecheck | `npx tsc --noEmit -p apps/web --incremental false` | Exit 0 |
+| Hosted suite, PostgreSQL 17 | In `apps/web`: `PARITY_TEST_DATABASE_URL=… npx vitest run --no-file-parallelism` | 513 tests: 507 passed, 6 skipped, 0 failed. The 6 are `managed-e2e.test.ts`: `target/debug/parity-executor` was not a `test-hooks` build |
+| Managed end to end | The same, `tests/managed-e2e.test.ts` alone, `MANAGED_E2E_EXECUTOR_BIN` set to a `test-hooks` build | 5 passed, 1 skipped (it needs the crate's vectors program) |
+| Hosted suite, embedded database; email package | `npm test -w @x1991/parity-web`; `npm test -w @x1991/email` | 513 tests: 507 passed, 6 skipped, 0 failed; 88 passed |
+| Commercial tests | `vitest run` on the `usage-ledger`, `billing`, `gates` and `entitlements` test files, embedded database | 122 passed (62, 22, 24, 14) |
+| Installer, macOS half | `bash scripts/release/test-install.sh --mac-binary <copy of the release binary>` | 13 passed, 0 failed |
+| CI on GitHub | Run 46206604414 on `781b38c` (`gh run list --repo x1991labs/parity`) | **Failure.** One job fails, "Parity against its own backend" (`tests/self/run.mjs`, exit 4, `$.secret` inconclusive); the other four pass. Red on every completed run since `6606d61` (28 November 23:13); last green `34ce105`. `work/ci-ledger` is working on it |
+| Not established | | A build on Rust 1.80 (the lockfile's dependencies declare up to 1.88; CI uses stable). The hosted suite in one standard run with the executor built. The ledger's concurrency tests where CI runs: on `main`, on the embedded database, they return early and count as passed |
 
-## In progress (may be owned by a running agent — check before touching)
+## Known defects not yet fixed
 
-| Area | Status |
+| # | Customer-visible, from a walk through the CLI at `781b38c` (the numbers are that walk's) |
 |---|---|
-| Hosted backend (`apps/web/src/server`, `src/app/api`, `supabase/migrations`, backend tests) | Being reworked onto Clerk organisations, Postgres, blob-store artifacts, adapters for billing/analytics/email, outbox, cron, OpenNext config. Routes, adapters, migrations and tests exist on disk; not yet confirmed passing. |
-| Landing page, pricing, docs site (`apps/web/src/app/(site)`, `docs/*.md`) | Being written. Several doc pages exist; site routes are partial. |
+| E1 | `parity import` of `openapi.yaml` or `collection.postman.json` says it registered the source and did not (`crates/parity-cli/src/import.rs:71` matches the commented template line); `compare` then compares nothing |
+| E2 | The rule-review loop does not converge: after 14 runs and five accepted rules 9 scenarios were still inconclusive, accepted rules are reported as having decided nothing with advice to remove them, and the text promises a proposal where none is made |
+| E3 | Both environments answering an HTML page with 200 is a pass, exit 0 |
+| E4 | A wrong base path on one side is reported as changed behaviour, exit 1, with no hint to check the address |
+| E5 | Recorded and hand-written requests report generated identifiers as changes; for a cURL import that is the whole first result |
+| E6 | `README.md`, the quickstart, two more documentation pages and the landing page show output the engine no longer produces (73, 14, 2 against 67, 20, 2) |
+| E7 | The shipped example ends with a warning that credentials were not established although they worked |
+| E8 | `parity init` gives the wrong next step when it finds no description, and ignores an import that already exists |
+| E9 | Output is long (about 150 lines for the example) and its summary is hard to read; `-q` drops only the header and the footer |
+| E10 | Without a state reset a second run silently loses coverage, and drift appears as a change |
+| E11 | `validate`, `rules`, `propose` and `compare --dry-run` stop when the API credential's variable is not set |
+| E12 | The example server exits silently, listening on nothing, when its path has a space or a symlink in it |
+| E13 | Smaller: `parity accept` is not a command and nothing points to `parity rules accept`; a `--filter` matching nothing overwrites the report with an empty one; an address without a scheme gets "relative URL without a base"; "1 scenarios" |
 
-## Written but not yet exercised end to end
+| Structural, in the engine at `781b38c` (measurements: `RESEARCH_LEDGER.md`, "Open research questions") |
+|---|
+| Every request is generated before any is sent. Nothing reads an error body or tries another value |
+| Success falls with the number of path parameters: 104 of 144 operations with none, 70 of 152 with one, 8 of 55 with two or more |
+| There is no graph of operations or resources: each scenario creates its own prerequisites (Unleash: setup failed in 60 of the 77 scenarios that had any) |
+| A value read from a list is offered to a later request only if its resource is established in both environments |
+| An empty 200 counts as a success, and no per-operation record says what was discovered, attempted and answered |
+| Natural keys are proposed from ten fixed lower-case member names, never composite; a list answer with two array members is not seen as a list |
+| Also: `parity --version` prints no commit; the declared MSRV of 1.80 is contradicted by the lockfile; `tests/quotas.test.ts` fails in the last 30 minutes of a UTC day; the TypeScript mirror of the report (`packages/report/src/index.ts`) knows none of the round 2 fields; ingestion strips URL credentials from `request.url` but not from `request.written` |
 
-- Workspace screens under `/app` (projects, runs, run view with review, project settings,
-  workspace settings). They typecheck against `lib/api-types.ts`; they have not been run against
-  the finished backend.
-- `.github/workflows/ci.yml` references `tests/self/run.mjs` (Parity against two instances of its
-  own backend), which does not exist yet. That job fails until it is written.
+## Decisions waiting for the owner
 
-## Not started
+Numbered as in the recovery pass's list of 48; rows 21, 31 and 34 were decided on 29 November.
+LQ = `distribution/LEGAL-QUESTIONS.md`; ENT = the open decisions of
+`docs/reference/entitlements.md`; MX = `MANAGED_EXECUTION.md` §14; DP =
+`infra/executor/DEPLOYMENT_PLAN.md` §8; ARCH = `infra/executor/ARCHITECTURE.md` §7; R, C, W, D =
+rows of `REMEDIATION.md`.
 
-- Cloudflare specifics requested by the owner: Hyperdrive for the database connection, a Queue
-  for asynchronous email delivery, per-plan quotas and spending safeguards, a locally reproducible
-  Workers preview, and a written vinext evaluation (decision: stay on OpenNext).
-- Applying the migrations to the Supabase project (it is empty) and obtaining a `DATABASE_URL`.
-- R2 bucket, Queue and Worker: nothing is provisioned.
-- A real test email through Resend from the application flow.
-- Stripe test-mode and PostHog connections (adapters only; no credentials yet).
-- Publishing CLI binaries. The release workflow builds, signs and install-tests five targets
-  and has been rehearsed by hand; no tag has been pushed and nothing is published.
-- Watch workflow.
-- Licence file; the licence for `apps/web` is undecided.
+| # | Decision or action | Recorded | Blocks |
+|---|---|---|---|
+| 1 | Incorporate x1991 Labs, Inc. (decided; an action) | LQ X1, L1 | Binaries, terms, privacy policy, Stripe, company accounts |
+| 2 | Generate and hold the release signing key | `distribution/KEYS.md` | Any release |
+| 3, 4 | Legal review of the three drafts; the liability cap, options A to F | LQ X2, L3, X3 | Publication, sign-up; licence §9, terms §16 |
+| 5 | Sigstore keyless signing and provenance, on or off | R9 | Nothing else. It publishes the repository's name and commit hashes for good |
+| 6 | Make `parity-action` and `homebrew-tap` public; publish | R2 to R4 | Every customer journey |
+| 7 | Whether unattended CI use of the binary is paid | ENT 1; LQ L10 | Licence grant, public copy, the trial |
+| 8 | Third-party packaging and the trade mark | LQ L8 | Homebrew core, Nix |
+| 9 | The other open legal positions (consumers, export control, termination, refunds, taxes, DPA, transfers, retention, breach notice and more) | LQ | Terms and privacy policy in force |
+| 10 | A new account's first managed comparison: sample APIs only, promotional credits, or Pro first | MX row 10; ENT 2 | Browser onboarding design |
+| 11 | Trial length and scope (14 days, no card, proposed) | ENT 3; LQ S9 | The CI trial |
+| 12 | What a runner-second is: rounding and minimum | ENT 4; LQ B2; MX row 9 | Terms §7.1. Implemented as proposed |
+| 13, 14 | What "automation" means on Pro; which plan review belongs to | ENT 5, 6 | That entitlement; the plan definitions |
+| 15 | Team price ($19.99 a seat, proposed) | ENT 7; LQ S10; MX row 8 | Seats, live billing |
+| 16 | Default spending limit for new workspaces | ENT 8; LQ B7 | Nothing: the code already uses $5, unconfirmed |
+| 17 | The rate, after a benchmark | ENT 9; LQ B1; C8 | Needs the executor provisioned |
+| 18 | Who pays, case by case. Answered in part at 00:05: "Do not charge customers for destination ownership verification, queue time or infrastructure failures attributable to x1991 Labs." | MX row 16; ARCH item 11; LQ B5 | Terms §7.3 |
+| 19 | Go-ahead to correct the pricing page and "Part of the Team plan." | C6 | Copy that contradicts the code |
+| 20 | Stripe test credentials; authorisation of live billing | C2, C4 | Billing |
+| 21 | **Decided 00:05:** "Credential preflight is mandatory for managed comparisons. Count its execution time toward actual per-second runner usage. Do not introduce a separate per-request fee." | The owner's message only | To be written into MX |
+| 22–25 | Executor configuration A (one VM) or B (Cloud Run); region; a new GCP project, its billing and owner; who generates and holds the keys | DP 1, 2, 3, 5 | Provisioning, every gate that needs a host, the rate benchmark |
+| 26–28, 30, 32, 33 | Confirm what is implemented: what a failed re-check revokes; 30 days and a re-check after 7; a job handed out once; managed reports count against upload quotas; renewing a shared-platform verification; a custom domain's token has no end | MX rows 12, 13, 15, 18, 22, 23 | Nothing. Confirmation only |
+| 29 | Managed reports stored whole or as differences (needs a `share` field in the job) | MX row 17 | An executor protocol change |
+| 31 | **Decided 00:05:** "Approve eight-hour authorization for exact-origin HTTPS token verification on shared-platform hostnames." | The owner's message; MX row 21 still says awaiting | To be written into MX |
+| 34 | **Decided 00:05:** "Keep DNS TXT verification in the control plane, provided it uses the fixed trusted resolver, validates query inputs and never connects to addresses returned by DNS." | The owner's message; MX row 24 still says to confirm | To be written into MX |
+| 35 | Review of the probe's wire format before it is built. Overtaken at 00:05: "Approve implementing the executor-side verification probe now." It is built on the unmerged branch; no review is recorded | MX row 26 | Nothing now |
+| 36, 37 | Cloudflare's addresses cannot be on the deny-list; odd ports against a static firewall | ARCH items 4, 7 | Firewall design |
+| 38 | Approval to deploy the test Worker and domain; a dedicated Cloudflare account if Gateway egress is used | MX | The nine tests of `MANAGED_EXECUTION.md` §5.6 |
+| 39–41 | Clerk production instance; R2, queues, pooling and a Supabase connection string or Hyperdrive; staging names and hostname | W2, W4, W1 | Sign-up; hosted deployment; staging |
+| 42 | Recovery objectives; an off-provider copy of the data key | W5a | Accepting customer data |
+| 43, 44 | Approval before anything is deployed or made public; moving infrastructure to company accounts (after 1) | Standing; `PRODUCT_READINESS.md` §8, §11 | Deployment |
+| 45 | The owner's view of two departures from the approved plan: three rule kinds off (item 1), pairing on evidence without approval (item 3) | `ROUND2_PLAN.md` §6 | The freeze |
+| 46 | Cadence of fresh evaluations after acceptance (one application a month, proposed) | `ENGINE_QUALITY.md` §5 | Nothing now |
+| 47, 48 | Which real public test APIs may be used for onboarding journeys; inference credentials and one authorised real call | `MANAGED_EXECUTION.md` §11; D5 | Measuring browser onboarding; measuring proposals |
+| New | Raised tonight: whether the repository stays under `~/Documents` (iCloud); whether managed execution is in the first launch (an older note said without it, a later decision calls it a primary commercial capability); `@v0.1.0` or a moving `@v1` for the Action; the GitHub plan (no branch protection on Free with a private repository) | Here only | Nothing tonight |
 
-## Decisions waiting on the owner
+## Things learned the hard way
 
-- Supabase connection string (or Hyperdrive setup) for the hosted app.
-- Approval before anything is deployed to Cloudflare or made public.
-
-## Known limitations to keep visible
-
-- Rate limiting is in-memory, so per isolate on Workers.
-- Generated scenarios are a bounded sample; stateless requests cannot reach state-dependent
-  behaviour. Workflows cover that.
-- Dark-mode email rendering in Gmail and Outlook is designed from known behaviour, not observed.
-- The Action installs a pinned, signature-verified release that does not exist publicly yet;
-  this repository's CI builds from source and passes `parity-path`.
+| Lesson | What to do |
+|---|---|
+| One clean run proves nothing about false positives: it is what hid two defects (F1, F2 in `REMEDIATION.md`) | Compare identical pairs repeatedly, as `scripts/measure-discovery.mjs` does (`PARITY_MEASURE_REPEATS`, default 10) |
+| **A stale binary measures the old engine.** `tests/e2e` runs `target/debug/parity`; the evaluation scripts, `scripts/measure-discovery.mjs` and `scripts/bench-external.sh` run `target/release/parity`. Nothing rebuilds either. Tonight the release binary predated all of round 2. Only the evaluation scripts check its age, by date, and `parity --version` prints no commit | `cargo build` before the end-to-end tests; `cargo build --release -p parity-cli` from the commit you mean to measure |
+| **A commit tonight (`7e6d6e9`) did not compile its own tests.** Do not bisect to it or pick it alone | Before every commit, joined with `&&`: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build`, `node --test tests/e2e/`, `npm test -w @x1991/parity-web`, `npx tsc --noEmit -p apps/web` |
+| **Uncommitted work in a worktree is protected by nothing.** When the session was stopped, 20 files of control-plane code and the round 2 rig existed only as uncommitted files | Commit on your branch before you stop |
+| **The repository moved, and `~/Documents` syncs to iCloud.** Older documents and session logs say `~/.t3/projects/x1991labs` | A symlink at the old path keeps them working. Whether the repository stays here is the owner's to decide |
+| The Docker VM is 96% full (2.3 GB free of 58.8 GB at 00:45, 2.0 GB at 01:17). A full disk invalidated one evaluation pass | `docker run --rm alpine df -h /` before a long run. Do not prune: other projects' containers share the VM, and port 55439 is one of theirs |
+| On real PostgreSQL the hosted suite is run serially (`apps/web/tests/helpers.ts`). `managed-e2e.test.ts` is skipped, and says so, unless `target/debug/parity-executor` is a `test-hooks` build; a plain `cargo build` replaces that build, which happened during tonight's run | `npx vitest run --no-file-parallelism`; `cargo build -p parity-executor --features test-hooks` first. Never deploy such a build |
+| A push to `main` cancels the CI and Performance runs in progress: five of the seven round 2 commits have no CI verdict | Check that the commit you rely on has a completed run |
+| `apps/web/tests/operations.test.ts` fails when `supabase/migrations/` and the list in `apps/web/src/server/ops/schema.ts` disagree | Add a new migration's name to that list in the same change, and keep the migration additive |
+| Recorded on 28 November, not re-checked tonight: Docker on this machine resolves names unreliably; `/tmp` is not shared with the Docker VM; amd64-only images do not run; a hosted test that fails half-way can leave a row in the test database's `schema_migrations`, and the next run fails in `platform.test.ts` with a count off by one | `--dns 1.1.1.1` (`PARITY_TEST_DOCKER_DNS=1.1.1.1`); mount paths under the home directory; multi-arch images; a throwaway database |

@@ -1,0 +1,889 @@
+# Parity: engineering research ledger
+
+Proprietary. Not for publication.
+
+The owner asked for this ledger on 29 November 2026: "Maintain an engineering research ledger
+recording successful and unsuccessful approaches. The accumulated knowledge is part of our
+intellectual property."
+
+It records what was tried on the engine and on the way the engine is measured, what was
+measured, and what was decided, including what failed and what was reversed. `agents/STATE.md`
+says where things stand; `ENGINE_QUALITY.md` holds the criteria; this file holds the experiments.
+
+**Entries E-001 to E-028 were reconstructed on 29 November 2026** from the documents, the commit
+history and the saved result files of 28 and 29 November. They were not written at the time.
+Where the record does not give a field, the entry says "not recorded". Nothing was invented to
+fill one.
+
+## Rules for an entry
+
+The owner's requirement, as written: "Each significant R&D experiment must have:"
+
+> - A clearly identified failure mechanism.
+> - A hypothesis.
+> - A reproducible baseline.
+> - A proposed general solution.
+> - Objective success metrics.
+> - Adversarial tests.
+> - A comparison against the previous engine.
+> - A decision to retain, revise or discard the change.
+
+Each entry also gives the date, the engine revision, the evidence files, and what we would do
+differently. In addition:
+
+- The hypothesis and the success metrics are written before the work. If they were not, the
+  entry says "not recorded"; they are never written afterwards to fit the result.
+- Every figure is a count over its denominator, at a named revision, with the file it is in.
+- An experiment that failed, was reversed or was invalidated stays in the ledger and says so in
+  its title.
+- An entry is not rewritten when later work changes the picture. A dated line is added to it.
+- "What we would do differently" in the reconstructed entries was written on 29 November, in
+  hindsight. It is a judgement, not a record.
+- An entry that only measures, and changes nothing, says so in the fields that do not apply.
+
+## How applications are classed
+
+The owner's words: "Keep separate:"
+
+> - Unit and adversarial tests.
+> - Internal demonstration fixtures.
+> - Previously exposed development applications.
+> - Genuinely untouched held-out applications.
+>
+> Once an application influences engine development, it is no longer held out.
+
+Membership on 29 November 2026:
+
+| Class | Members | Where |
+|---|---|---|
+| Unit and adversarial tests | No application. In-process synthetic servers only. On 29 November at `781b38c`: 175 engine tests, 2 CLI tests, 107 executor tests and 1 ignored, 44 end-to-end tests | `crates/*/src`, `crates/*/tests`, `tests/e2e/parity.test.mjs` |
+| Internal demonstration fixtures | Shop (`examples/shop-api`), Inventory (`tests/fixtures/apis/inventory.mjs`), Notes (`tests/fixtures/apis/notes.mjs`), and Parity's own backend against itself (`tests/self`). Written in this repository; never evidence of general accuracy | `scripts/measure-discovery.mjs`, `tests/self/run.mjs` |
+| Previously exposed development applications | Gitea, go-httpbin, json-server (development set from the start). Directus, PostgREST, Kong's httpbin (first held-out set, retired on 28 November; httpbin was only ever smoke-run). Vikunja, Meilisearch (second held-out set, retired within hours). Mealie, Gotify, Homebox (second held-out set; the engine was changed at `347b213` for defects they showed, EVALUATION §5.2 and §5.5, so they are exposed, although `scripts/eval/targets-heldout.mjs` still calls them held out). Mailpit, Grocy, Unleash, CTFd, Traccar, Planka (acceptance round 1; round 2's items were designed from their saved reports). Swagger Petstore is listed as not eligible in both selection files; no run of it is recorded | `scripts/bench-external.sh`, `scripts/eval/targets-development.mjs`, `targets-heldout.mjs`, `targets-acceptance-1.mjs` |
+| Genuinely untouched held-out applications | The ten of round 2. Selected: Jellyfin, Komga, Weaviate, InfluxDB, Umami, Linkding. Reserves in order: Shlink, Healthchecks, Flipt, RabbitMQ. A check on 29 November between 00:40 and 00:52 UTC found no evidence that any of them has been run through Parity. Nine have been started without Parity while the rig was prepared; RabbitMQ has never been pulled. Pi-hole, a round 1 reserve, was never pulled or started and is in no set | `tests/acceptance/round-2/SELECTION.md` on branch `t3/prepare-round-two-targets` (commit `a0d3c54`); not on `main` |
+
+Nothing learnt about a held-out application's API while preparing it may be used in engine work
+before the freeze. A rerun on an exposed application is a regression check, never validation.
+
+## Entries
+
+### E-001 The audit's run of the Shop example (a first measurement)
+
+- **When, revision.** 28 November 2026, `39dd981`.
+- **Failure mechanism.** None yet. The run is the demonstration in the product audit. It showed
+  noise from generated identifiers, timestamps and an API key; regressions that appear only in
+  multi-step flows; false regressions from unequal starting state; and matching errors counted
+  as unchanged.
+- **Hypothesis.** Not recorded. An audit, not a change.
+- **Baseline.** This is the baseline. With no hand-written configuration: 84 scenarios, 16
+  changed, about eight of them noise, four of the seven seeded regressions missed. With the
+  configuration shipped in the example: 89 scenarios, 73 unchanged, 14 changed, 2 inconclusive.
+  Of 72 unchanged generated scenarios 36 compared a 422, 24 a 404 and 4 a 409; 8 compared a
+  successful response. A used baseline against a fresh candidate, identical code: two false
+  regressions (409 against 201).
+- **General solution.** None in the audit. Its findings became phases 1 and 2 of the tracker.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** None.
+- **Against the previous engine.** None. First measurement.
+- **Decision.** Phase 1, correctness and trust, started from it.
+- **Evidence.** `PRODUCT_READINESS.md` §3A and §5, where the output is quoted. No result file is
+  cited.
+- **What we would do differently.** Save the raw report of a demonstration run with its
+  revision. The counts 73, 14 and 2 are still printed in `README.md`, three documentation pages
+  and the landing page's product visual. One pass on 29 November got 67 unchanged, 20 changed
+  and 2 inconclusive from the engine at `781b38c` on the same example, and no record says which
+  change moved them or which result is intended.
+
+### E-002 Resource-aware generation: create, extract the identifier, act on it (retained)
+
+- **When, revision.** 28 November 2026. The tracker states no revision; the commit whose
+  subject is "Generation that reaches the success path" is `9002d25`. Measured later that day,
+  "after F1–F3", with the release binary.
+- **Failure mechanism.** Generated requests to an item address used a made-up identifier, were
+  answered 404 by both sides and counted as unchanged (E-001: 8 of 72 on a success).
+- **Hypothesis.** Not recorded.
+- **Baseline.** Shop with chaining off: 5 of 14 operations reached on success, 3 of 7 seeded
+  regressions found, 0 of 60 identical runs reporting a change.
+- **General solution.** Infer from path shape and schemas which request creates a resource,
+  extract its identifier and use it in the requests that act on it.
+- **Success metrics.** The tracker's acceptance line says "measured rise in scenarios matched on
+  success". No figure was set beforehand.
+- **Adversarial tests.** `openapi::requests_act_on_resources_that_exist`,
+  `openapi::chaining_does_not_guess`.
+- **Against the previous engine.** Shop 5 → 10 of 14 operations and 3 → 6 of 7 regressions.
+  Inventory 8 of 8 and 5 of 5. Notes, from a recording, 8 of 8 and 5 of 5. 0 of 60 identical
+  runs changed on each.
+- **Decision.** Retained. Phase 2 accepted by the owner.
+- **Evidence.** `REMEDIATION.md`, "Phase 2 measurements"; `scripts/measure-discovery.mjs`.
+- **What we would do differently.** These three are fixtures written in this repository. On
+  third-party applications the same generator later reached between 2 of 42 and 51 of 74
+  operations (EVALUATION §5.7). A change to generation should be measured on applications nobody
+  wrote for the purpose before it is called accepted.
+
+### E-003 Distinct values for each variation of a creating request (retained)
+
+- **When, revision.** 28 November 2026. The tracker states no revision; the commit whose
+  subject begins "Generated variations no longer race each other" is `bcf4979`.
+- **Failure mechanism.** Two identical environments were reported as different on CI: two
+  variations of one creating request sent the same e-mail address and raced.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Found on CI. How often it happened before the fix is not recorded.
+- **General solution.** Every variation of a creating request gets its own value for members
+  that are unique by convention, except the member the variation is about.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** `openapi::variations_of_a_creating_request_do_not_collide`.
+- **Against the previous engine.** After: 30 of 30 identical runs clean.
+- **Decision.** Retained. The internal benchmark now compares each identical pair repeatedly
+  (`PARITY_MEASURE_REPEATS`, default 10).
+- **Evidence.** `REMEDIATION.md`, rows F1 and the line after the F table.
+- **What we would do differently.** Measure the rate before fixing. "30 of 30" cannot be compared
+  with a number nobody took.
+
+### E-004 Reads before writes, and writers one at a time (retained)
+
+- **When, revision.** 28 November 2026. The tracker states no revision; the commit whose
+  subject begins "Scenarios no longer observe each other's writes" is `82450c6`.
+- **Failure mechanism.** About one identical-version run in fifty reported a change. A request
+  listing a collection ran while other scenarios wrote to it, and the two environments
+  interleaved differently.
+- **Hypothesis.** Not recorded.
+- **Baseline.** About 1 run in 50.
+- **General solution.** Read-only scenarios run before anything writes. Writing scenarios run one
+  at a time unless `execution.mutating_concurrency` is raised.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** `audit::scenarios_do_not_observe_each_others_writes`.
+- **Against the previous engine.** 480 of 480 identical runs clean across the three fixtures.
+- **Decision.** Retained. The owner ruled that the default is not to be raised.
+- **Evidence.** `REMEDIATION.md`, row F2, and the owner's decisions recorded there for phase 2.
+- **What we would do differently.** One clean run was what hid this defect and E-003. Nothing in
+  the record says what serial writes cost in run time; that should have been measured with it.
+
+### E-005 Cloudflare's options against the destination-security requirements (a review)
+
+- **When, revision.** 28 November 2026, specification revision 2 (`88b3f53`). Nothing was run.
+- **Failure mechanism.** A hosted run that connects to an address other than the one it
+  validated can be turned against private networks and metadata endpoints.
+- **Hypothesis.** Not recorded.
+- **Baseline.** None. A review of documentation and of the open-source runtime. The document
+  says its quotations "were read through a summarising tool and must be re-opened before this
+  section is cited externally".
+- **General solution.** The native engine in a hardened executor outside Cloudflare, with a
+  resolver that validates and pins the address. About $6–10 a month.
+- **Success metrics.** Six requirements, (a) to (f), stated in §5.4, and nine tests, T1 to T9,
+  in §5.6. None of the nine has been run: they need a deployed test Worker and a test domain.
+- **Adversarial tests.** For the executor built afterwards, on loopback only: the rebinding,
+  forbidden-range and redirect tests listed in `REMEDIATION.md` rows M2 to M5.
+- **Against the previous engine.** Not applicable.
+- **Decision.** The external executor is the path. Cloudflare-native paths stay open behind
+  tests. Finding that decided it: nothing on Cloudflare is documented to connect to the
+  validated address.
+- **Evidence.** `MANAGED_EXECUTION.md` §5.4 to §5.6.
+- **What we would do differently.** The conclusion rests on documentation. Tests T4 and T8 gate
+  the chosen path and have still not been run.
+
+### E-006 Release rehearsal on real runners (retained, nothing published)
+
+- **When, revision.** 28 November 2026, 20:44 UTC, workflow run 46188003168 at `baf40a1`.
+- **Failure mechanism.** Nobody outside the repository can install the CLI.
+- **Hypothesis.** Not recorded.
+- **Baseline.** None before it.
+- **General solution.** Five targets built by the release workflow; a checksum list signed
+  offline by the founder (the rehearsal used a throwaway key); installers that verify the
+  signature and then the checksum, with no way to skip.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** A modified archive, a modified checksum list, a missing signature and
+  another key are each refused; a Homebrew formula with a wrong checksum is refused; an
+  unstaged installer refuses to run.
+- **Against the previous engine.** Not applicable.
+- **Decision.** Retained. Nothing is published. Measured: all jobs green; the installer test 24
+  of 24 locally; `brew install` on three systems from a local tap; `spctl` answers `rejected`
+  for the unsigned macOS binary.
+- **Evidence.** `REMEDIATION.md` rows R1 to R6. On 29 November the macOS half of
+  `scripts/release/test-install.sh` was run again: 13 passed, 0 failed.
+- **What we would do differently.** The workflow was changed by 148 lines after its last green
+  rehearsal (`3a344e9`) and has not run since, and the rehearsed binaries were the engine of
+  `baf40a1`. A rehearsal is of one revision of the workflow and one of the engine; record both
+  and repeat it when either changes.
+
+### E-007 Workflow proposals from offline rules (retained; the model's value not measured)
+
+- **When, revision.** 28 November 2026, `e34f15e`. The measured revision is not stated.
+- **Failure mechanism.** After E-002 the Shop example still missed one seeded regression,
+  `duplicate_payments`, which needs a three-step chain the generator does not infer.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Shop 10 of 14 operations and 6 of 7 regressions. Inventory 8 of 8 and 5 of 5.
+- **General solution.** `parity propose`: proposals are inert files outside the sources, checked
+  against the description before they are written. Providers: built-in rules, a recorded answer,
+  and a language model behind an explicit flag.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** End-to-end, against a local stand-in for the model: no secret in what
+  is sent, an invented endpoint rejected, a credential header rejected.
+- **Against the previous engine.** With every proposal accepted unedited: Shop 11 of 14 and 7 of
+  7; Inventory unchanged; 0 of 30 identical runs changed.
+- **Decision.** Retained with the rule-based provider. What a model adds over the rules, and
+  what inference costs, were not measured: no credentials.
+- **Evidence.** `REMEDIATION.md`, "D5".
+- **What we would do differently.** "Accepted unedited" is not review, and two fixtures are not
+  a measurement of proposals. The owner's mandate now asks for exactly the missing comparison:
+  "Measure whether inference actually improves results over the offline rule-based approach."
+
+### E-008 The development set: Gitea, go-httpbin, json-server (retained, with limits)
+
+- **When, revision.** 28 November 2026, `5d4e11a` and `a3149a9`.
+- **Failure mechanism.** Five, none visible on the fixtures. An API that links to itself, so
+  every answer carries the installation's own address. A description at an address discovery
+  did not try. A token issued per installation and returned as plain text. A line-delimited
+  stream containing the address. An endpoint that answers at random.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Gitea against itself: 424 of 500 scenarios changed; its description not found;
+  the token reported in 20 of 20 runs. go-httpbin: 3 of 8 runs changed.
+- **General solution.** A string that differs only by each environment's own address is equal,
+  counted and printed. More conventional locations for a description. An endpoint whose path
+  ends in a secret-like name compared by presence. The baseline sampled up to four more times
+  when the candidate varies; a match on a varying response is inconclusive.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** Not recorded per fix in the tracker.
+- **Against the previous engine.** Gitea 424 of 500 → 0 from that cause; description found, 406
+  operations; token 20 of 20 → 0. go-httpbin 3 of 8 → 0–2 of 20. Last run, 20 comparisons each:
+  Gitea 3 of 20, the others 0 of 20. Two real upgrades produced differences that match the
+  releases' own changes.
+- **Decision.** Retained. Four limits recorded: time-dependent state, a coin-flip endpoint
+  (E-009), poor read-only coverage of a large API on an empty installation (76 of 500 scenarios
+  answered successfully on Gitea), and an inserted list element reported as a cascade.
+  Decision D1 later took secret presence off the list of what is automatic (E-021) and left
+  the environment's own address as the one automatic normalisation. Whether the plain-text
+  token rule survived that is not established here.
+- **Evidence.** `REMEDIATION.md`, "Development set"; `scripts/bench-external.sh`. No raw result
+  file is cited.
+- **What we would do differently.** Keep the raw output. The tracker says of these numbers that
+  they "now flatter" the engine; without the files they cannot even be rerun against.
+
+### E-009 An endpoint that fails half the time (a documented limit)
+
+- **When, revision.** Not stated. The text is in the committed `docs/comparison-rules.md`.
+- **Failure mechanism.** An endpoint that answers at random on both sides will have agreed with
+  itself a few times by luck, and the candidate is then held responsible.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Not recorded.
+- **General solution.** The extra baseline samples of E-008. They lower the chance of a wrong
+  attribution and cannot remove it.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** Not recorded.
+- **Against the previous engine.** Not recorded.
+- **Decision.** Documented limit: a 50% failure endpoint was still reported as changed in about
+  7% of runs, and needs an `ignore` rule or an `exclude`.
+- **Evidence.** `docs/comparison-rules.md`, the list under "Nondeterminism detection".
+- **What we would do differently.** Record how the 7% was obtained: the number of runs is not
+  written down anywhere.
+
+### E-010 The first held-out set: Directus, PostgREST (a first reading)
+
+- **When, revision.** 28 November 2026, engine `928f6d5`.
+- **Failure mechanism.** None beforehand. It found one: identifiers that existed before the run
+  and differ consistently between two installations are not paired.
+- **Hypothesis.** Not recorded.
+- **Baseline.** This is one. Eight comparisons of two identical installations and twenty fault
+  draws per application, faults injected into the candidate's answers through a proxy.
+- **General solution.** None in this entry. Three follow-ups were written down: pairing of
+  pre-existing identifiers, discovery at the root address and `/spec.json`, discovery with the
+  configured credential.
+- **Success metrics.** None set.
+- **Adversarial tests.** The injected faults: a dropped member, a changed type or value, a
+  member set to null, a shortened list, a changed status.
+- **Against the previous engine.** None. Results: Directus as found, 0 of 8 runs changed and 17
+  of 17 faults detected on 1 route. Directus with its full description, **8 of 8 runs changed**
+  and 15 of 19 faults detected. PostgREST 0 of 8 and 11 of 11 on 2 routes. Operations answered
+  successfully: 2 of 5, 22 of 43, 6 of 11.
+- **Decision.** The follow-ups became E-012 and the discovery changes made in the same commit.
+  The set was retired to development. Kong's httpbin
+  was never completed: a run took about 54 seconds and the measurement was lost three times to
+  faults in the measuring proxy.
+- **Evidence.** `REMEDIATION.md`, "Held-out set"; `tests/heldout/results-2026-11-28.json`.
+- **What we would do differently.** Nothing in how it was run. It is the model for a first
+  reading: one pass, raw output kept, engine not changed in the same piece of work.
+
+### E-011 What a runner-second costs (an estimate, not a benchmark)
+
+- **When, revision.** 28 November 2026 (`3a344e9`). Nothing was provisioned or measured.
+- **Failure mechanism.** The provisional rate of $0.00005 per runner-second has no cost behind
+  it.
+- **Hypothesis.** Not recorded.
+- **Baseline.** None.
+- **General solution.** Not applicable.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** Not applicable.
+- **Against the previous engine.** Not applicable.
+- **Decision.** The rate stays provisional. Break-even at that rate is 22 billed hours a month
+  for a $4 machine, 58 for $10.50 and 89 for $16; the prices are marked as unconfirmed.
+- **Evidence.** `docs/reference/entitlements.md`, "Our cost per runner-second".
+- **What we would do differently.** Nothing until an executor exists. Not measured: how many
+  concurrent runs the machine sustains, how long real runs take, what share of time is billable.
+
+### E-012 Pairing resources automatically on matching content (kept, then REVERSED)
+
+- **When, revision.** 28 November 2026. Introduced at `923fe0f`, narrowed at `b664c42`, removed
+  at `347b213`.
+- **Failure mechanism.** Two identical Directus installations each generate their own
+  identifiers at first start, and every run of the fuller comparison reported a change (E-010).
+- **Hypothesis.** Not recorded. The intended fix was written down before the work, as a
+  follow-up: "consistent pairing of pre-existing identifiers that differ between the two sides".
+- **Baseline.** E-010, Directus with its full description: 8 of 8 runs changed, 15 of 19 faults.
+- **General solution.** Pair resources on stated evidence. Two of the evidence tiers were
+  automatic and rested on resemblance: a member that identifies by meaning and is unique, and
+  whole content when unique. Up to 60 extra reads of each environment per run.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** `tests/identity.rs`, 17 tests then, among them
+  `identity_does_not_conceal_regressions` and five more that between them planted eleven
+  defects. All passed.
+- **Against the previous engine.** On the application it was built for: 8 of 8 → 0 of 8 runs
+  changed, 15 → 18 of 19 faults detected, 1151 → 1250 requests, median run 1.3 s → 2.8 s on a
+  debug build.
+- **What it concealed.** At `923fe0f`, on first contact with Meilisearch (E-014): a fault that
+  replaced the identifier of one document, and one that replaced a count named `id`, were both
+  reported as unchanged. The engine had paired "same content, different identifier" in a single
+  object, in environments where every other identifier was the same.
+- **Decision.** Kept at `923fe0f`. Narrowed at `b664c42`, where one object alone no longer
+  established a pair and the two faults were detected (E-019). Reversed by the owner's decision
+  D1: "Remove automatic equivalence based on matching object contents, inferred natural keys,
+  creation timestamps, clock values, array ordering or secret presence." At `347b213` both tiers
+  became proposed natural keys that pair nothing until a person declares them (E-021).
+- **Evidence.** `REMEDIATION.md` rows Q1, Q2 and Q7;
+  `tests/heldout/development-after-identity-2026-11-28.json`; `EVALUATION.md` §2 and §5.3;
+  `tests/heldout/heldout-2-first-pass-2026-11-28.json`.
+- **What we would do differently.** Its own adversarial tests passed, and its only measurement
+  was on the application it was written for. An untouched application found the concealment
+  within hours. Anything that makes two different values equal needs faults planted by
+  something other than the tests written alongside it, on an application it was not built for,
+  before it is on by default.
+
+### E-013 Setting aside creation times automatically (REVERSED)
+
+- **When, revision.** 28 November 2026. Introduced at `923fe0f` as `normalize: resource_times`,
+  on by default; removed as a default at `347b213`.
+- **Failure mechanism.** Resources created separately in each installation carry each
+  installation's own creation times, which read as changes.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Not recorded separately from E-012.
+- **General solution.** Past timestamps inside a separately created, paired resource are set
+  aside; a list in the order of generated values is accepted from four elements.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** Three tests in `tests/identity.rs` at the time; all passed. The cost
+  was documented when it shipped: a regression in a computed past timestamp on such a resource
+  "is not detected while the rule is on".
+- **Against the previous engine.** Not measured apart from E-012.
+- **What it concealed.** On Mealie at `923fe0f`, a creation time moved by three days on a paired
+  resource was reported as unchanged. The evaluation's words: "This is the timestamp rule
+  working as designed, and the design is the problem." It was still concealed at `b664c42`, the
+  1 concealed fault of the final pass.
+- **Decision.** Reversed by decision D1 at `347b213`. Its rule form, `recorded_time`, was then
+  switched off by default in round 2 item 1 (`6aab12c`).
+- **Evidence.** `EVALUATION.md` §2 item 3, §4 and §5.2; `REMEDIATION.md` row Q4.
+- **What we would do differently.** The concealment was known and documented on the day the rule
+  became a default. A documented concealment is still a concealment. The question to ask of a
+  default is not whether its cost is written down but whether a planted fault at its own
+  location is still seen.
+
+### E-014 First contact with the second held-out set: Mealie, Vikunja, Gotify, Meilisearch
+
+- **When, revision.** 28 November 2026, engine `923fe0f`.
+- **Failure mechanism.** None beforehand. A measurement.
+- **Hypothesis.** Not recorded.
+- **Baseline.** This is one. Ten identical comparisons and 24 fault draws per application.
+- **General solution.** None in this entry.
+- **Success metrics.** None set.
+- **Adversarial tests.** The injected faults of E-010.
+- **Against the previous engine.** None; first contact. What it showed:
+  - **Fabricated success.** Vikunja's description puts the API under `/api/v2`. The engine
+    ignored that, every request reached the web application's front page with a 200, and 487
+    scenarios were reported as unchanged on success. Operations really reached: none.
+  - **Concealed faults.** 2 on Meilisearch, with 3 more masked (E-012). 1 on Mealie (E-013).
+  - **False changes on every run**, 10 of 10, on Mealie and Meilisearch, from values each
+    installation computes or derives for itself.
+  - Gotify: 84 scenarios rejected by both environments and 43 failed in their setup.
+  - Faults detected: Mealie 18 of 21, Gotify 4 of 4, Meilisearch 14 of 19, Vikunja 0 of 0.
+    Pairs correct on Mealie: 20 of 20.
+- **Decision.** Two defects were fixed the same day (E-015, E-019) and Vikunja and Meilisearch
+  were retired to the development set. The timestamp rule was named a design problem.
+- **Evidence.** `EVALUATION.md` §2; `tests/heldout/heldout-2-first-pass-2026-11-28.json`.
+- **What we would do differently.** Nothing in how it was run. The evaluation calls it "the only
+  table in this report that is independent evidence", and every later rerun on these four is a
+  regression check.
+
+### E-015 The description's base path, and a web page is not a JSON answer (retained; INTRODUCED A REGRESSION)
+
+- **When, revision.** 28 November 2026, `256fec6`.
+- **Failure mechanism.** The fabricated success of E-014.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-014, Vikunja: 0 operations really reached, 487 scenarios unchanged on success.
+- **General solution.** The path in an OpenAPI 3 server address, or a Swagger 2 base path, is
+  part of every request. A web page where the description promises JSON is not a match.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** `tests/audit.rs`: `a_descriptions_base_path_is_part_of_every_request`,
+  `a_web_page_in_place_of_json_is_not_a_match`.
+- **Against the previous engine.** Vikunja, as a regression check at `b664c42`: 51 of 74
+  operations answered, from none.
+- **The regression it introduced.** Directus publishes a server address without a scheme,
+  `127.0.0.1:8055`. The new code took it for a path, every request went to a wrong address, and
+  0 of 43 operations were reached where `923fe0f` had reached 23. Nothing was reported as a
+  success, but the comparison was empty. Also recorded at the first freeze, its cause not
+  attributed: a Swagger 2 base path added even when the environment's address already ended
+  with it (fixed at `01d527a`).
+- **Decision.** Retained. The regression was fixed in E-020.
+- **Evidence.** `EVALUATION.md` §1, §4 and §5.1, §5.9.
+- **What we would do differently.** The change was kept without rerunning the applications
+  already in hand, and the regression surfaced only because the next pass happened to include
+  Directus (E-017). A change to how requests are addressed is rerun on every exposed
+  application before it is kept. Two gaps of the same kind were reproduced on 29 November and
+  are in E-open.
+
+### E-016 Restore drill and migration rehearsal (retained, local only)
+
+- **When, revision.** 28 November 2026 (`1af8327`). A local PostgreSQL on a laptop, once.
+- **Failure mechanism.** No procedure for migrating or restoring the hosted database had been
+  exercised.
+- **Hypothesis.** Not recorded.
+- **Baseline.** None.
+- **General solution.** Migrations applied to a named database through a staging gate; a restore
+  drill at a synthetic 100,000 runs.
+- **Success metrics.** Not recorded beforehand.
+- **Adversarial tests.** A file edited after being applied is refused; production is refused
+  until staging has applied and verified the identical file.
+- **Against the previous engine.** Not applicable.
+- **Decision.** Retained. Measured: 849,056 rows in 28 tables, 368 MiB; backup 1.5 s, restore
+  12.0 s, verification 6.7 s. A previous schema with 159,200 rows migrated with every existing
+  table byte-identical; the gate blocked twice, then opened.
+- **Evidence.** `REMEDIATION.md` rows W3 and W5a.
+- **What we would do differently.** Nothing locally. The managed provider's backups have never
+  been restored and no recovery objective is defined.
+
+### E-017 The second evaluation pass (INVALIDATED by a full disk)
+
+- **When, revision.** 28 November 2026, `dad2fee`.
+- **Failure mechanism.** Not applicable. A measurement that failed as a measurement.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-014.
+- **General solution.** Not applicable.
+- **Success metrics.** Not applicable.
+- **Adversarial tests.** Not applicable.
+- **Against the previous engine.** Unusable. The Docker disk reached 100% during the pass.
+  PostgREST failed to start. Homebox, new in this pass, rejected 114 of 125 scenarios; the next
+  pass showed the same with disk space free, so the disk does not explain it, and its cause was
+  never established. The rig miscounted faults on item reads as concealed.
+- **Decision.** Discarded whole: "Nothing from this pass is used as a result", except that it
+  revealed the regression of E-015.
+- **Evidence.** `EVALUATION.md` §3 and §5.6;
+  `tests/heldout/heldout-2-second-pass-dad2fee-2026-11-28.json`;
+  `tests/heldout/development-dad2fee-2026-11-28.json`.
+- **What we would do differently.** Check `docker run --rm alpine df -h /` before a pass, and
+  keep an invalid pass out of every table. On 29 November the same disk had 2.3 GB free of
+  58.8 GB, and one round 2 application had already refused writes during preparation because
+  the disk was above 90% full.
+
+### E-018 The rig: masked is not concealed; results carry the engine revision (retained)
+
+- **When, revision.** 28 November 2026, `91ade9c` and `5db35af`. The rig, not the engine.
+- **Failure mechanism.** Three miscounts. A fault lost inside a scenario that already reports a
+  false change was counted as concealed. Faults on item reads were miscounted as concealed. A
+  result did not say which engine produced it.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-017.
+- **General solution.** Four outcomes for a fault: detected, inconclusive, masked, concealed.
+  Item-read faults matched on the candidate's address. Every result records the revision, and
+  the rig refuses a binary built before the last engine commit.
+- **Success metrics.** Not applicable.
+- **Adversarial tests.** None recorded for the rig. No automated test in the repository runs
+  anything under `scripts/eval/`.
+- **Against the previous engine.** Not applicable.
+- **Decision.** Retained.
+- **Evidence.** `EVALUATION.md` §1; `scripts/eval/harness.mjs`, `scripts/eval/acceptance.mjs`.
+- **What we would do differently.** The refusal compares dates only, and `parity --version`
+  prints no commit, so nothing ties a binary's contents to a revision.
+  `scripts/measure-discovery.mjs` and `scripts/bench-external.sh` use the same release binary
+  with no check at all. On 29 November that binary was found to predate all seven round 2
+  commits; its build time, 23:21:11, is the one recorded in round 1's results.
+
+### E-019 One object alone does not show identifiers are per environment; the pass at the first freeze
+
+- **When, revision.** 28 November 2026, `b664c42`, tagged `engine-freeze-0`. The result files
+  record `5db35af`, which differs only in the rig.
+- **Failure mechanism.** The concealment of E-012 on Meilisearch.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-014.
+- **General solution.** A single object no longer establishes that identifiers are generated
+  per environment. Lists still did.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** Not recorded in the evaluation.
+- **Against the previous engine.** A regression check, not validation: every one of the seven
+  applications had been seen before. Meilisearch's two concealed identifier faults were now
+  detected. Across the seven: 67 of 74 injected faults detected, 1 inconclusive, 5 masked, 1
+  concealed (E-013). A change on 10 of 10 identical runs on three applications. Directus 0 of
+  43 operations (E-015). The evaluation says the total "must not be quoted as a detection rate".
+- **Decision.** The engine was frozen here. The evaluation's verdict: the engine is "not ready
+  for an unrestricted public release".
+- **Evidence.** `EVALUATION.md` §4 to §7;
+  `tests/heldout/heldout-2-final-pass-b664c42-2026-11-28.json`;
+  `tests/heldout/development-b664c42-2026-11-28.json`.
+- **What we would do differently.** The narrowing left pairing by resemblance in place for
+  lists, and it was removed whole a few hours later (E-021). See the lesson on closing a class.
+
+### E-020 A server address without a scheme is an address (retained)
+
+- **When, revision.** 28 November 2026, `34ce105`. The first task of the phase, by the owner's
+  instruction: "Fix the scheme-less server address regression as the first task of the new
+  phase. Add a regression test and include it in subsequent verification."
+- **Failure mechanism.** The regression of E-015.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-019: Directus 0 of 43 operations.
+- **General solution.** A server address written without a scheme is read as an address, not
+  as a base path.
+- **Success metrics.** Not recorded.
+- **Adversarial tests.** Eight cases added to
+  `tests/audit.rs::a_descriptions_base_path_is_part_of_every_request`.
+- **Against the previous engine.** Not measured. A unit test only. No run on Directus was
+  recorded after `b664c42`, so what the present engine does there is not established.
+- **Decision.** Retained.
+- **Evidence.** `git show 34ce105`.
+- **What we would do differently.** Rerun the application that showed the defect. The fix is
+  verified only against the eight spellings chosen when it was written.
+
+### E-021 Nothing is assumed equal: proposed rules, declared identity, a credential preflight (retained, then revised)
+
+- **When, revision.** 28 November 2026, `347b213`, with `01d527a` and `952817d`.
+- **Failure mechanism.** Automatic rules concealed regressions (E-012, E-013). False changes had
+  no way to be resolved. Rejected credentials produced a run full of inconclusive scenarios: 84
+  on Gotify, 114 on Homebox.
+- **Hypothesis.** No numeric expectation was recorded. The design was written before the work in
+  `ENGINE_QUALITY.md` section 1: four classes of result, suggestions instead of silence, a rule
+  accepted by one command and remembered. The owner's instruction: "These may become suggested
+  rules, but must not silently alter comparison verdicts."
+- **Baseline.** E-019, the engine at the first freeze.
+- **General solution.** Only the environment's own address is automatic. Everything else that
+  differs is unsettled and may carry a proposed rule (`volatile`, `secret`, `clock`,
+  `recorded_time`, `unordered`, `natural_key`), accepted by name with `parity rules` and stored
+  in the project. Identity only by declaration. A preflight of at most six requests.
+- **Success metrics.** The criteria H1 to H6 and S1 to S6 of `ENGINE_QUALITY.md` section 3,
+  approved and frozen before the round that measured them.
+- **Adversarial tests.** `tests/identity.rs`, notably
+  `declared_keys_and_approved_rules_do_not_conceal_regressions`; `tests/preflight.rs`;
+  `tests/audit.rs::clocks_and_secrets_are_not_normalised_unless_a_person_says_so`.
+- **Against the previous engine.** A rehearsal on two exposed applications, PostgREST and
+  Vikunja, 3 runs and 12 fault draws, engine `952817d`: 1 of 1268 scenarios unchanged on success
+  against a stand-in candidate; 1 of 4 faults planted at rules concealed; Vikunja changed in 3
+  of 3 runs after the proposals were accepted. Detected: 7 of 7 and 8 of 10.
+- **Decision.** Retained. Revised at once (E-023), measured in round 1 (E-025, not met), and
+  revised again in round 2 (E-028). One part of it failed outright: E-022.
+- **Evidence.** `tests/acceptance/round-rehearsal/results-6606d61.json`; `ENGINE_QUALITY.md`
+  sections 1, 6 and 7.
+- **What we would do differently.** This entry and its two companions (E-022, E-023) are the
+  only engine changes before round 2 that were measured against metrics fixed beforehand, and
+  their failure was unambiguous for that reason. Do that every time.
+
+### E-022 A `volatile` rule wherever something varies, a whole answer included (UNSUCCESSFUL, discarded)
+
+- **When, revision.** Introduced on 28 November 2026 with E-021 (`347b213`). Measured at
+  `engine-freeze-1` in round 1. Discarded on 29 November at `6aab12c`.
+- **Failure mechanism.** The one it was meant for: a value that changes on every request.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Not recorded.
+- **General solution.** Propose a rule that accepts any value of the same JSON type wherever a
+  scalar is seen to vary between two runs of the baseline.
+- **Success metrics.** H1, as for E-021.
+- **Adversarial tests.** The first rehearsal concealed 1 of 4 faults planted at rules, and the
+  fix that followed stopped `volatile` rules over a list (E-023). A rule over a whole answer was
+  not tested.
+- **Against the previous engine.** Round 1. A text body that varies per request, an HTML error
+  page with a nonce or a calendar export, is a single string to the engine, so it qualified as
+  a scalar that varies and a rule was proposed at `$`. A rule applies to its operation, so once
+  accepted it also covered that operation's JSON answers, where "same type on both sides" holds
+  for any two objects. 4 proposals of 20, on CTFd (3 operations) and Grocy (1). **Every
+  concealed fault of the round came from it: 4 of 116 after acceptance, 17 of 68 planted at and
+  beside rules.**
+- **Decision.** Discarded. The owner, 29 November: "Whole-response volatile rules are
+  prohibited." Since `6aab12c` no value rule is proposed for an answer, an object, a list or a
+  text body; a rules file is refused when a rule's path has that shape; a value rule settles
+  nothing unless both values are scalars; and `volatile`, `secret` and `recorded_time` are off
+  unless the configuration names them under `experimental_rules`, because a fault at such a
+  rule's own location cannot be seen. That last step was the previous session's decision under
+  the plan's fallback, reported to the owner only in its last message.
+- **Evidence.** `ROUND2_PLAN.md` section 1, M5; `ENGINE_QUALITY.md` section 8, H1;
+  `tests/acceptance/round-1/results-303d750.json`.
+- **What we would do differently.** The owner's instruction after the round is the method that
+  was missing before it: "Test every supported normalization rule against faults planted at its
+  scope and adjacent to it."
+
+### E-023 Fixes from the first rehearsal, and the second freeze (retained)
+
+- **When, revision.** 28 November 2026, `1c7a4f2`, then `95de69f`, tagged `engine-freeze-1`.
+- **Failure mechanism.** The three findings of E-021's rehearsal.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-021's rehearsal.
+- **General solution.** A list with no identifier in common is generated per environment
+  whatever other lists share. A key is proposed only where identifiers differ. No `volatile`
+  rule over a list. Then, in `95de69f`: a numeric identifier in use in both environments,
+  replaced by another, is a change.
+- **Success metrics.** The criteria, as for E-021.
+- **Adversarial tests.** Two unit tests in `src/identity.rs` and
+  `tests/audit.rs::a_list_that_varies_is_not_proposed_as_volatile_elements`, all in `1c7a4f2`.
+  `95de69f` added none.
+- **Against the previous engine.** Second rehearsal, 4 runs and 15 draws, engine `1c7a4f2`:
+  0 of 1268 against the stand-in; concealed 0 of 20 by default, 0 of 20 with rules, 0 of 40
+  planted at rules; Vikunja changed in 0 of 4 runs after accepting. Vikunja's reads answered
+  fell from 51 to 45 of 74. Detected: 8 of 8 and 10 of 12.
+- **Decision.** Retained and frozen. `95de69f` changed the engine after the second rehearsal and
+  no rehearsal is recorded after it.
+- **Evidence.** `tests/acceptance/round-rehearsal/results-1c7a4f2.json`.
+- **What we would do differently.** The rehearsal found a rule that was too broad, and the fix
+  closed the instance it found, a list, and left the class open, a whole answer (E-022). And the
+  frozen revision was not the rehearsed one.
+
+### E-024 Two launches of round 1 that ran nothing (UNSUCCESSFUL; nothing was exposed)
+
+- **When, revision.** 28 November 2026, about 23:21 UTC, between the freeze and the round.
+- **Failure mechanism.** A scripted edit left `scripts/eval-acceptance.mjs` empty, so the first
+  launch of the round ran nothing. By the previous session's own summary, a second launch
+  stopped on a JavaScript syntax error and also ran nothing.
+- **Hypothesis.** Not applicable.
+- **Baseline.** Not applicable.
+- **General solution.** The entry point was restored from `164f9c6` (commit `6de7fa2`).
+- **Success metrics.** Not applicable.
+- **Adversarial tests.** None.
+- **Against the previous engine.** Not applicable.
+- **Decision.** No application was run by either launch, so the round's first contact was
+  intact. The third launch is E-025.
+- **Evidence.** The subject of commit `6de7fa2`: "Restore the acceptance entry point (it had
+  been emptied by a bad edit; no application was run)". The second launch rests on the session
+  summary alone, which is not in the repository.
+- **What we would do differently.** In a held-out round the first run is the result, and a
+  launch that had half run would have spent the applications. The rig was also changed once
+  more (`303d750`, 5 lines added and 3 removed in `scripts/eval/acceptance.mjs`) five seconds
+  before the round began, with no rehearsal after it. Rehearse the exact rig revision on
+  exposed applications immediately before the round, and change nothing after.
+
+### E-025 Acceptance round 1 (NOT MET)
+
+- **When, revision.** 28 November 2026, 23:22 to 23:36 UTC. `engine-freeze-1`, last engine
+  commit `95de69f`; the results record `303d750`, the commit checked out. 20 identical runs and
+  30 fault draws per application, seed 7.
+- **Failure mechanism.** None beforehand. The measurement of E-021 to E-023.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-019 for the engine. For the applications there is none: first contact with
+  six applications. Mailpit, Grocy, CTFd, Traccar and Planka completed. Unleash was lost when
+  it answered one of the rig's own requests with 429, and is spent.
+- **General solution.** Not applicable.
+- **Success metrics.** `ENGINE_QUALITY.md` sections 3 and 7, frozen before the round.
+- **Adversarial tests.** The rig's faults, a stand-in candidate, wrong credentials, planted
+  secrets, and faults planted at and beside every accepted rule.
+- **Against the previous engine.** Not comparable: different applications. Result:
+  - H1 **no**: concealed 0 of 116 by default, 4 of 116 after accepting the proposals, 17 of 68
+    planted at and beside rules, all on CTFd (E-022). Volume short: 116 of 150 injected, 25 of
+    50 aimed at identifiers and times.
+  - H2 yes: 0 of 1638. H3 yes on little evidence: 0 wrong, 3 pairs judged of 51 the rig knows.
+    H4 yes: 0 unstable in 200 runs. H5 yes: 0 of 16 credentials in 64 outputs.
+  - H6 **no**: 5 of 9 runs with rejected credentials stopped; 0 of 200 with working ones.
+  - S1 no: changed between identical copies on 11 of 68, 44 of 282, 5 of 446, 0 of 12 and 6 of
+    11 scenarios. S2 no: still changed in 20 of 20 runs on four applications after accepting.
+    S3 no: detected 12 of 23, 10 of 24, 22 of 22, 23 of 23, 10 of 24. S4 no: reads answered 4
+    of 17, 21 of 41, 48 of 74. S5 no. S6 yes: at most 3.3 s and 28 MB.
+- **Decision.** Not met. The owner, 29 November: "Round 1 is formally failed. Accept the five
+  completed applications as the available evidence."
+- **Evidence.** `ENGINE_QUALITY.md` section 8; `tests/acceptance/round-1/results-303d750.json`,
+  `output-303d750.txt`, `reports/`, `SELECTION.md`. The Unleash report exists only in the rig's
+  cache on the machine that ran it, not in the repository.
+- **What we would do differently.** Section 8 gives S3 as met on 2 of 5; the raw file records it
+  as met on 0 of 6, because 22 and 23 faults are under the minimum of 25 per application. Same
+  verdict, but the document should carry the rig's count. The fault volume fell short because 7
+  of 30 draws per application had nothing to act on, and one application was lost to a rate
+  limit: both are the rig's, and both were foreseeable from E-010, where 9 of 20 draws on
+  PostgREST had nowhere to apply.
+
+### E-026 Removing a protection by hand to see its test fail (retained as a practice)
+
+- **When, revision.** 28 and 29 November 2026, in three pieces of work. Revisions not stated.
+- **Failure mechanism.** A test that passes may not be testing the protection it names.
+- **Hypothesis.** Not recorded.
+- **Baseline.** Not applicable.
+- **General solution.** Remove the protection, run the tests, see one fail, restore it.
+- **Success metrics.** At least one test fails with the protection removed.
+- **Adversarial tests.** This is one.
+- **Against the previous engine.** Not applicable. Done for: the executor's address policy (the
+  rebinding tests fail without it); the usage ledger's row lock (40 simultaneous reservations
+  for room for 10 then overspend); five control-plane protections (each removal failed at least
+  one test).
+- **Decision.** Retained, by hand. Nothing automates it.
+- **Evidence.** `REMEDIATION.md` row M3, the "Evidence, second round" paragraph of phase 5, and
+  the usage-accounting row of phase 6.
+- **What we would do differently.** It was not done for the round 2 items: the verification of
+  29 November says that whether the new tests would fail without the implementation was not
+  checked. Do it for every test that guards a hard criterion.
+
+### E-027 Diagnosis of round 1 by mechanism, from the saved reports (retained)
+
+- **When, revision.** 29 November 2026, 00:06 UTC (`5f52992`). Nothing was run.
+- **Failure mechanism.** Ten, M1 to M10 in `ROUND2_PLAN.md`. Of 819 scenarios, 66 were reported
+  as changed between identical copies: 46 from timestamps recognised only in RFC 3339 (M1), 10
+  from identifiers recognised only under three spellings (M2), 6 from requests written with the
+  baseline's identifier (M3), 4 from values an installation computes for itself (M4). One
+  mechanism caused every concealed fault (M5, E-022) and one every preflight miss (M6).
+- **Hypothesis.** Not applicable to the diagnosis. It is where the hypotheses of E-028 come from.
+- **Baseline.** E-025.
+- **General solution.** Six engine items and a list of rig changes, each general and none
+  naming an application, as the owner required: "Group findings by underlying mechanism, not
+  application."
+- **Success metrics.** Stated per item and in section 4 of the plan, before the work.
+- **Adversarial tests.** Named per item in the plan.
+- **Against the previous engine.** Not applicable.
+- **Decision.** Approved by the owner on 29 November at 00:08 UTC, all six items.
+- **Evidence.** `ROUND2_PLAN.md`, with the owner's message in its section 6.
+- **What we would do differently.** Nothing in the method: it is the only step in this ledger
+  that wrote down expected effects before the work. Its counts come from the saved reports by
+  reading; nothing was rerun to check them.
+
+### E-028 Round 2, items 1 to 6 (IMPLEMENTED, NOT MEASURED)
+
+- **When, revision.** 29 November 2026, 00:12 to 00:29 UTC. Item 1 `6aab12c`, item 5 `25bcc7c`,
+  item 2 `0837760`, item 3 `7bfbc5a`, item 4 `7e6d6e9` with `1af6ad4`, item 6 `781b38c`.
+- **Failure mechanism.** M5, M6, M1, M2, M3 and M9 of E-027, in that order of items.
+- **Hypothesis.** The plan's stated expectations, written before the work:
+  - Item 1: "False positives: none. Detection: removes every concealment seen in round 1."
+  - Item 2: "removes 46 of 66 changed scenarios (they become inconclusive with a proposal, then
+    settled by accepted rules)", and unmasks the faults in those scenarios.
+  - Item 3: "removes the remaining 10 of 66", and "converts masked faults into inconclusive
+    until a key is declared, and into detected afterwards".
+  - Item 4: "removes 6 of 66", and those scenarios reach the success path once a key is accepted.
+  - Item 5: "H6: stops the four runs it missed."
+  - Item 6: "Coverage only. It does not affect any hard criterion."
+  - For the round (plan, section 4): H1 and H6 "have identified single causes with direct
+    fixes"; S1 "is likely to be met only where M4 is absent"; S2 "will not be met on an
+    application dominated by M4"; S3 "will improve where false changes disappear"; S4 "will
+    remain a documented limitation on applications whose item addresses need more than R6".
+- **Baseline.** E-025, round 1 at `engine-freeze-1`.
+- **General solution.** As committed, which is not in every case as planned. Item 1 switches
+  three rule kinds off instead of replacing `volatile` by a format-class rule (E-022). Item 3
+  pairs a second identifier on evidence seen in two requests, with no rule and no approval.
+- **Success metrics.** The criteria, thresholds and denominators of `ENGINE_QUALITY.md` sections
+  3 and 7, unchanged, and the five further reports the owner asked for (section 9.3 there).
+- **Adversarial tests.** 24 tests added, all passing at `781b38c`: `tests/rules.rs` (7),
+  `tests/preflight.rs` (3 added), `tests/identity.rs` (9 added), 5 unit tests. Item 3 has unit
+  tests only and no test that runs a comparison. `7e6d6e9` does not compile its own tests;
+  `1af6ad4` repairs it 74 seconds later.
+- **Against the previous engine.** **None. Nothing has been measured.** No evaluation, internal
+  benchmark or regression check has run on these commits. The one thing done is a replay of
+  saved round 1 answers through the engine at `781b38c`, with no request sent: one Grocy read is
+  now `rule_needed` instead of changed; Mailpit's `/messages` is now `identity_unresolved` with
+  no key proposed; and of 22 operations classed as "made-up path value", none becomes a
+  successful read by default (13 replayed, the rest by reading).
+- **Decision.** Open. It waits on E-open, then the internal benchmark, regression checks on
+  exposed applications, a rehearsal of the rig, the freeze, and round 2, once.
+- **Evidence.** `git log 5f52992..781b38c`; `ROUND2_PLAN.md` sections 2, 4 and 6. The six
+  documentation files for the items are written and uncommitted.
+- **What we would do differently.** 2,394 lines went in between 00:07 and 00:29 with no
+  measurement between items, one commit that did not compile, and one item without a
+  comparison-level test. "Each with its test first" (plan, section 5) is not established. An
+  item is not finished when its tests pass; it is finished when the entry has a number in
+  "against the previous engine".
+
+### E-open Review of the round 2 items before the freeze (IN PROGRESS)
+
+- **When, revision.** 29 November 2026, at `781b38c`.
+- **Failure mechanism.** The question is whether E-028's items do what the owner's approval
+  requires, before an untouched set of applications is spent on finding out.
+- **Hypothesis.** Not recorded.
+- **Baseline.** E-028.
+- **Reproduced so far.** Each by one pass of the handover assessment: on servers it started on
+  the loopback address, by replaying saved answers, or, for the last, by reading. **Each is
+  reproduced by one pass, verification pending.**
+  1. Item 3. A second identifier is paired automatically. A reference that is wrong in the
+     candidate on both routes that show it (a different owner for the same task) was reported
+     as unchanged, classed as observed equality, with no rule and no key. Under the rig's fault
+     model a fault sits on one route and would end inconclusive, not unchanged.
+  2. Item 5. With wrong credentials in both environments and the two shortest addresses public,
+     the check ended "not established" and the run was not stopped (exit 0). With working
+     credentials and one operation that answers 401, the run was stopped (exit 2). H6 requires
+     the first always to stop and the second never to.
+  3. Item 2. An accepted `clock` rule on an epoch number hides a value moved by one, which is
+     exactly the rig's own `value_change` fault on a number.
+  4. An empty 200 where JSON is promised counts as unchanged on success. In round 1, 19 of
+     Grocy's 98 such scenarios were empty answers; the replay at `781b38c` gives the same.
+  5. Two environments that both answer an HTML page with 200 pass with exit 0.
+  6. The six uncommitted documentation files contain 16 statements the code contradicts.
+- **Also.** Reproduced by the mapping pass: a rules file holding a switched-off kind stops
+  every command, including the `parity rules remove` its own message recommends. Found by
+  reading, not run: the reduced upload does not reduce the resolved-request record added by
+  item 4, which carries what a pair was made on.
+- **Result.** Verification in progress.
+- **Decision.** None yet.
+- **Evidence.** The handover reports of 29 November, which are not in the repository. What they
+  ran is summarised in `agents/STATE.md`.
+
+## Standing lessons
+
+Each is backed by the entries named. They are what the entries show. Where the owner has made
+one of them a rule, the rule is in `agents/RULES.md` or `ENGINE_QUALITY.md` and governs.
+
+1. **One clean run proves nothing about false positives.** Two defects appeared in about one
+   run in fifty or only on CI. Compare identical pairs repeatedly. (E-003, E-004)
+2. **Only first contact is evidence.** Numbers from an application the engine was changed for
+   flatter it; both serious false assurances were found by untouched applications within hours.
+   (E-008, E-012, E-014, E-019)
+3. **Whatever makes two different values equal can hide a regression that produces another
+   value of the same kind.** Content pairing and creation times passed their own tests,
+   `volatile` passed a rehearsal, and each concealed a planted fault. (E-012, E-013, E-022)
+4. **A documented concealment is still a concealment.** The test of a default is whether a
+   fault planted at its own location is still seen. (E-013, E-022)
+5. **A 200 is not a success.** Web pages were counted as coverage once, and by one pass's
+   reproduction empty bodies still are. (E-014, E-015, E-open)
+6. **Close the class, not the instance.** Pairing was narrowed to exclude a single object,
+   and `volatile` to exclude a list; each time the next instance was left to an evaluation to
+   find. (E-019, E-022, E-023)
+7. **A change to how requests are addressed or generated is rerun on every exposed application
+   before it is kept.** One fix emptied a whole comparison, and its repair has still not been
+   rerun on the application that showed it. (E-015, E-020)
+8. **Write the hypothesis and the metric before the work.** Almost no entry before E-021 has
+   either. The criteria fixed before round 1 and the expectations written into the round 2 plan
+   are what made those results impossible to argue with. (E-021, E-025, E-027, E-028)
+9. **Tests passing is not a measurement.** 24 new tests pass, and the passes that looked for
+   defects on 29 November reproduced five in the engine, three of them in the new items.
+   (E-026, E-028, E-open)
+10. **The rig fails too.** A full disk, a rate limit, an emptied script, a stale binary and an
+    unrehearsed last-minute change each cost or endangered a result. Rehearse the exact rig, and
+    discard a failed pass whole. (E-017, E-018, E-024, E-025)
+11. **Fault volume is met by drawing more, never by counting less, and inconclusive is not
+    detection.** Count detected, inconclusive, masked and concealed apart, over what the rig
+    did. (E-018, E-025)
+12. **Keep the raw output with its revision.** Three early results cannot be rerun against,
+    because only their summaries were kept. (E-001, E-008, E-009)
+
+## Open research questions
+
+From the assessment of the engine's architecture on 29 November 2026, at `781b38c`. The
+measurements are from the saved round 1 reports, which keep the bodies of changed and
+inconclusive scenarios only, so causes were assigned from the status, the address sent, the
+description and neighbouring operations. Unleash's report is the only evidence about writes and
+is not in the repository. These are questions, with what motivates them. They are not plans.
+
+1. **Does generating every request before any is sent set a ceiling on what can be reached?**
+   Every request value is chosen when the sources are loaded. No code reads the body of a 4xx
+   or 5xx answer, and nothing is tried again with another value. On the four round 1
+   applications that serve a description (Unleash counted over all methods, the others over
+   reads), the valid request of an operation was answered below 400 by both sides for 104 of
+   144 operations with no path parameter.
+2. **Why does success fall with each path parameter, and what would stop it?** 104 of 144 with
+   none, 70 of 152 with one, 8 of 55 with two or more. Only one late-bound value exists: one
+   path parameter, on a safe request, filled from a list read beforehand. Of 22 operations whose
+   path parameter was filled with a made-up value, round 2 item 6 turns none into a successful
+   read by default.
+3. **Would a graph of operations and resources make creating requests succeed?** There is none:
+   dependencies are inferred per operation from path shape and member names, flattened into each
+   scenario, and dropped. On Unleash 77 scenarios had setup steps and the setup failed in 60.
+   The valid write succeeded for 35 of 129 operations: 19 of 44 with no path parameter, 15 of
+   47 with one, 1 of 38 with two or more.
+4. **Can exploring an environment be separated from pairing it with the other one?** A value
+   read from a list is offered to a later request only if its resource is established in both
+   environments. Where each installation generates its own identifiers, nothing is offered
+   without a declared key: by replay, all 7 of Mailpit's item reads that item 6 now ties to a
+   list are still sent with a made-up identifier and answered 404. (A second cause there: a
+   list answer with two array members is not recognised as a list.) Exploration needs each
+   environment's own value; comparison needs correspondence; today the second blocks the first.
+5. **How much of what fails could be repaired from what the application says?** The error
+   bodies carry the constraint: a project that "does not exist", a value that "must be a valid
+   email", a content type that was not provided. Nothing reads them, and the reports keep 43 of
+   259 such bodies on Unleash.
