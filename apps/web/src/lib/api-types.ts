@@ -738,6 +738,8 @@ export interface ManagedDestinationResponse {
 
 export type ManagedRunStatus = 'queued' | 'dispatched' | 'completed' | 'cancelled' | 'limit_exceeded' | 'refused' | 'failed';
 
+export type ManagedCredentialOutcome = 'accepted' | 'rejected' | 'not_established';
+
 export interface ManagedRunDto {
   id: string;
   project_id: string;
@@ -757,6 +759,16 @@ export interface ManagedRunDto {
   /** `platform` = attributable to us and not billed. */
   failure_class: 'none' | 'customer' | 'platform' | null;
   failure_reason: string | null;
+  /**
+   * What the credential check made before the scenarios established, for each
+   * environment, as the engine reported it. `accepted`: an operation that needs
+   * credentials answered with them. `rejected`: the environment refused them; no
+   * scenario was run. `not_established`: neither; only operations that answer
+   * anyone were reached, so nothing shows that the credentials work. Null:
+   * nothing was reported (the run never reached the check). Null and
+   * `not_established` are NOT a successful check.
+   */
+  credential_check: { baseline: ManagedCredentialOutcome; candidate: ManagedCredentialOutcome; message: string } | null;
   /** Execution time reported by the executor, and what was metered from it. Queue time is separate and never billed. */
   usage: { runner_ms: number; metered_ms: number; executor_queued_ms: number; requests: number; response_bytes: number } | null;
   /** The stored report (the ordinary run view), when there is one. */

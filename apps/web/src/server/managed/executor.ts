@@ -50,7 +50,7 @@ import { z } from 'zod';
 import type { ProjectRow } from '../access.ts';
 import { rateLimit } from '../adapters/ratelimit/index.ts';
 import { recordAudit } from '../audit.ts';
-import { exec, maybeOne, query, tx } from '../db.ts';
+import { exec, jsonb, maybeOne, query, tx } from '../db.ts';
 import { config } from '../env.ts';
 import { HttpError, rateLimited } from '../errors.ts';
 import { appOrigin, clientIp, json, readBody } from '../http.ts';
@@ -337,23 +337,92 @@ const rejectionSchema = z.object({
 /** Refusals that mean WE dispatched something unusable (our keys, our limits), not the customer's plan. */
 const PLATFORM_REFUSALS = new Set(['credentials', 'limits']);
 
+/** A sentence of the engine's that tells the reader how to switch the check off: not available here. */
+const mentionsTheSwitch = (sentence: string): boolean => /execution\.preflight|preflight:\s*false/i.test(sentence);
+
+/** The engine's text, bounded, without any sentence about switching the check off. */
+function engineDiagnostic(message: unknown): string {
+  if (typeof message !== 'string') return '';
+  const kept = message
+    .slice(0, 2_000)
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => sentence.trim().length > 0 && !mentionsTheSwitch(sentence))
+    .join(' ')
+    .trim()
+    .slice(0, 600);
+  return kept.length > 0 && !/[.!?]$/.test(kept) ? `${kept}.` : kept;
+}
+
+const sidesOf = (value: unknown): ('baseline' | 'candidate')[] =>
+  Array.isArray(value) ? (['baseline', 'candidate'] as const).filter((side) => value.includes(side)) : [];
+
 /**
- * The engine's own diagnostic when its credential preflight stopped the run:
- * an environment rejected the credentials it was given, so no scenario was
- * run. Read from the report, which the engine redacted. Null when the
- * preflight found nothing to stop for (or there is no report).
+ * The engine's credential preflight stopped the run: an environment rejected
+ * the credentials it was given, so no scenario was run. Read from the
+ * STRUCTURE of the report (`preflight`, present only when the check stopped
+ * the run, and the environments it names), which the engine redacted. Null
+ * when the check stopped nothing (or there is no report).
  *
- * The preflight is mandatory in managed execution, so the engine's closing
- * hint (how to switch it off) is replaced by what applies here.
+ * The reason written into the run record names the environment in this
+ * application's own words and then quotes the engine's diagnostic. The
+ * engine's wording, and the number and order of the requests it describes,
+ * are the engine's and change with it: nothing here depends on them, except
+ * that a sentence telling the reader how to switch the check off is left out,
+ * because in managed execution it cannot be.
  */
-export function preflightRejection(report: unknown): { rejected: string[]; message: string } | null {
+export function preflightRejection(report: unknown): { rejected: ('baseline' | 'candidate')[]; message: string } | null {
   const preflight = (report as { preflight?: unknown } | null | undefined)?.preflight;
   if (!preflight || typeof preflight !== 'object') return null;
   const { rejected, message } = preflight as { rejected?: unknown; message?: unknown };
-  if (typeof message !== 'string' || message.length === 0) return null;
-  const sides = Array.isArray(rejected) ? rejected.filter((side): side is string => side === 'baseline' || side === 'candidate') : [];
-  const text = message.replace(/\s*To run anyway: `execution\.preflight: false`\.\s*$/, '').slice(0, 600);
-  return { rejected: sides, message: `${text} In managed execution the credential preflight is mandatory; correct the credentials and start a new run.` };
+  const sides = sidesOf(rejected);
+  const said = engineDiagnostic(message);
+  if (sides.length === 0 && said.length === 0) return null;
+  const who = sides.length === 2 ? 'both environments' : sides.length === 1 ? `the ${sides[0]} environment` : 'an environment';
+  return {
+    rejected: sides,
+    message: `Credentials rejected by ${who} before any scenario ran.${said ? ` ${said}` : ''} In managed execution the credential preflight is mandatory; correct the credentials and start a new run.`,
+  };
+}
+
+export type CredentialOutcome = 'accepted' | 'rejected' | 'not_established';
+export interface CredentialCheck {
+  baseline: CredentialOutcome;
+  candidate: CredentialOutcome;
+  /** The engine's own account of what it asked and what that does and does not show. */
+  message: string;
+}
+
+/**
+ * What the engine's credential check established for each environment, as
+ * the report states it (`credentials`): accepted, rejected, or NOT
+ * ESTABLISHED. Null when the report states nothing (no report, an engine that
+ * reports only rejections, a run that never reached the check).
+ *
+ * The rule this function exists for: nothing here ever turns into
+ * `accepted`. An outcome is `accepted` only when the engine's report says
+ * exactly that for that environment. A missing value, a value this build does
+ * not know, and a check that reached only operations that answer anyone are
+ * all `not_established`; and null means the same to a reader: nothing shows
+ * that the credentials work. A run whose check stopped it is `rejected` for
+ * the environments it names, whatever else the report says.
+ *
+ * A run whose credentials were not established is not stopped (an API whose
+ * operations answer anyone has nothing to reject), is billed like any run,
+ * and says so in its record: see `credential_check` in the run.
+ */
+export function credentialCheck(report: unknown): CredentialCheck | null {
+  const outcome = (value: unknown): CredentialOutcome => (value === 'accepted' || value === 'rejected' ? value : 'not_established');
+  const stated = (report as { credentials?: unknown } | null | undefined)?.credentials;
+  const stopped = (report as { preflight?: unknown } | null | undefined)?.preflight;
+  const rejected = stopped && typeof stopped === 'object' ? sidesOf((stopped as { rejected?: unknown }).rejected) : [];
+  if ((!stated || typeof stated !== 'object') && rejected.length === 0) return null;
+  const { baseline, candidate, message } = (stated && typeof stated === 'object' ? stated : {}) as { baseline?: unknown; candidate?: unknown; message?: unknown };
+  const said = engineDiagnostic(message) || (stopped && typeof stopped === 'object' ? engineDiagnostic((stopped as { message?: unknown }).message) : '');
+  return {
+    baseline: rejected.includes('baseline') ? 'rejected' : outcome(baseline),
+    candidate: rejected.includes('candidate') ? 'rejected' : outcome(candidate),
+    message: said,
+  };
 }
 
 interface Settlement {
@@ -392,7 +461,7 @@ export function classifyResult(m: ResultMessage, run: Pick<ManagedRunRow, 'hande
   const rejection = m.status === 'completed' ? preflightRejection(m.report) : null;
   const expired = m.status === 'limit_exceeded' && m.limit === 'verification_expired';
   const customer = rejection
-    ? { failureClass: 'customer' as const, failureReason: `Credentials rejected: ${rejection.message}` }
+    ? { failureClass: 'customer' as const, failureReason: rejection.message }
     : expired
       ? { failureClass: 'customer' as const, failureReason: detail || 'the verification of a destination expired during the run; verify the host again and start a new run' }
       : { failureClass: 'none' as const, failureReason: '' };
@@ -449,6 +518,8 @@ async function acceptResult(m: ResultMessage, keys: ExecutorKeys, origin: string
     if (run.status !== 'dispatched') return run.result_received_at !== null ? { accepted: true, duplicate: true } : { accepted: false, reason: 'run_already_closed' };
 
     const s = classifyResult(m, run, now);
+    // What the engine's credential check established, as its report states it. Never inferred.
+    const credentials = credentialCheck(m.report);
     const settled = await settleUsage({
       orgId: run.org_id,
       product: PARITY_PRODUCT,
@@ -466,12 +537,13 @@ async function acceptResult(m: ResultMessage, keys: ExecutorKeys, origin: string
       `UPDATE parity.managed_runs
           SET status = $3, result_received_at = $4, result_status = $5, result_detail = $6, limit_kind = $7, refusal = $8, fault = $9, failure_class = $10,
               failure_reason = $11, runner_ms = $12, executor_queued_ms = $13, metered_ms = $14, requests = $15, response_bytes = $16, refused_requests = $17,
-              run_id = $18, report_status = $19, report_detail = $20, sealed_credentials = NULL, finished_at = $4, updated_at = $4
+              run_id = $18, report_status = $19, report_detail = $20, credential_check = $21::jsonb, sealed_credentials = NULL, finished_at = $4, updated_at = $4
         WHERE id = $1 AND org_id = $2`,
       [
         run.id, run.org_id, s.status, now, m.status, (m.detail ?? '').slice(0, 1_000), m.limit ?? null, m.refusal ?? null, m.fault, s.failureClass,
         s.failureReason, m.usage.runner_ms, m.usage.queued_ms, s.meteredMs, m.usage.requests, m.usage.response_bytes, m.usage.refused_requests,
         report.status === 'stored' ? report.runId : null, report.status, report.status === 'rejected' ? report.detail : '',
+        credentials ? jsonb(credentials) : null,
       ],
     );
     await recordAudit({
@@ -490,6 +562,8 @@ async function acceptResult(m: ResultMessage, keys: ExecutorKeys, origin: string
         billed_units: settled.entry.units,
         billable_micro_usd: settled.entry.billable_micro_usd,
         report: report.status,
+        // Outcomes only; the engine's text stays in the run record.
+        credential_check: credentials ? { baseline: credentials.baseline, candidate: credentials.candidate } : null,
       },
       at: now,
     });

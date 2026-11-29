@@ -315,13 +315,43 @@ function planFor(base: Stub, cand: Stub, paths: string[], auth = true, candidate
     config:
       `version: 1\nenvironments:\n${env('baseline', BASE_HOST, base.port, 'BASELINE_TOKEN')}${env('candidate', candidateHost, cand.port, 'CANDIDATE_TOKEN')}` +
       // No replays and no identity reads. The credential preflight cannot be switched off in managed execution:
-      // before the scenarios, the engine reads up to three of the plan's distinct paths on each environment.
+      // before the scenarios, the engine sends some reads of its own to each environment. How many, in which
+      // order, and whether one goes without credentials is the engine's business and changes with it: no
+      // test here counts them (see `expectAccounted` and `expectOwnCredentialsOnly`).
       `identity:\n  discover: 0\nexecution:\n  nondeterminism_check: "off"\n  concurrency: 1\nsources:\n  - requests:\n${paths.map((p, i) => `      - {name: request-${i}, path: ${p}}\n`).join('')}`,
   };
 }
 
-/** Requests the mandatory preflight sends for a plan of `paths` distinct reads: up to three, to each environment. */
-const preflightRequests = (paths: number): number => 2 * Math.min(paths, 3);
+/**
+ * The request accounting of a run that ran to its end, without assuming how many reads the
+ * credential preflight made: every request the run counted is one the two servers saw, there are
+ * at least the `scenarioRequests` its scenarios need, and the total is within the limit the job
+ * was signed with.
+ */
+function expectAccounted(row: any, seen: Hit[], scenarioRequests: number): void {
+  expect(Number(row.requests)).toBe(seen.length);
+  expect(seen.length).toBeGreaterThanOrEqual(scenarioRequests);
+  expect(seen.length).toBeLessThanOrEqual(row.limits.max_requests);
+  expect(Number(row.refused_requests)).toBe(0);
+}
+
+/**
+ * What matters about credentials, whatever the preflight asks and in whatever order: every request
+ * a server saw carried that environment's own credential or NONE (the engine may ask an operation
+ * once without credentials, to learn whether it answers anyone); at least one carried it; and no
+ * request carried any other credential of these tests, in any header or in its path.
+ */
+function expectOwnCredentialsOnly(hits: Hit[], own: string): void {
+  expect(hits.length).toBeGreaterThan(0);
+  for (const hit of hits) {
+    expect([null, `Bearer ${own}`]).toContain(hit.authorization);
+    expect(hit.cookie).toBeNull();
+    const others = JSON.stringify(hit).replaceAll(own, '');
+    expect(others).not.toMatch(/tok_e2e_SECRET/);
+  }
+  expect(hits.some((hit) => hit.authorization === `Bearer ${own}`)).toBe(true);
+}
+const pathsOf = (hits: Hit[]): Set<string> => new Set(hits.map((hit) => hit.path));
 
 const KEYS = newKeys();
 let closers: (() => void | Promise<void>)[] = [];
@@ -432,20 +462,27 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('the real executor against the real cont
     // The executor accepted the job signed here, opened the box sealed here, and ran the engine.
     expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored', sealed_credentials: null });
     expect(row.runner_ms).toBeGreaterThan(0);
-    // Three scenarios on two environments, after the mandatory credential preflight read the three paths on each.
-    expect(row.requests).toBe(6 + preflightRequests(3));
-    expect(row.requests).toBe(12);
-
-    // Each credential reached its own server and only that one, under the name the workspace verified.
-    // First the preflight (the three distinct reads, in the engine's order), then the scenarios (in the plan's).
-    expect(w.base.hits.map((h) => h.path)).toEqual(['/health', '/orders', '/status', '/orders', '/health', '/status']);
-    expect(w.cand.hits.map((h) => h.path)).toEqual(['/health', '/orders', '/status', '/orders', '/health', '/status']);
+    // Three scenarios on two environments, and whatever the mandatory credential preflight read before them:
+    // every request the run counted is one a server saw, and the total is within the job's limit.
+    expectAccounted(row, [...w.base.hits, ...w.cand.hits], 6);
+    // Each environment was asked for each of the plan's paths and for nothing else, and the scenarios came
+    // last, in the plan's order.
+    for (const target of [w.base, w.cand]) {
+      expect(pathsOf(target.hits)).toEqual(new Set(['/orders', '/health', '/status']));
+      expect(target.hits.slice(-3).map((h) => h.path)).toEqual(['/orders', '/health', '/status']);
+    }
     expect(row.failure_reason).toBe('');
-    expect(new Set(w.base.hits.map((h) => h.authorization))).toEqual(new Set([`Bearer ${BASE_TOKEN}`]));
-    expect(new Set(w.cand.hits.map((h) => h.authorization))).toEqual(new Set([`Bearer ${CAND_TOKEN}`]));
-    expect(w.base.hits.every((h) => h.host === `${BASE_HOST}:${w.base.port}` && h.method === 'GET')).toBe(true);
-    expect(w.cand.hits.every((h) => h.host === `${CAND_HOST}:${w.cand.port}`)).toBe(true);
+    // Each credential reached its own server and only that one, under the name the workspace verified.
+    expectOwnCredentialsOnly(w.base.hits, BASE_TOKEN);
+    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN);
+    expect(w.base.hits.every((h) => h.host === `${BASE_HOST}:${w.base.port}` && h.method === 'GET' && h.run === id)).toBe(true);
+    expect(w.cand.hits.every((h) => h.host === `${CAND_HOST}:${w.cand.port}` && h.method === 'GET' && h.run === id)).toBe(true);
     expect(w.base.hits[0]!.userAgent).toMatch(/managed execution/);
+    // These stubs answer anyone, with or without a credential, so nothing showed that the credentials work.
+    // The record must not say they were accepted: either the engine reported its outcomes (and neither is
+    // "accepted", nor "rejected": the run was not stopped), or it reported none and nothing is claimed.
+    const check = (await call('GET', `${runs(w)}/${id}`, { cookie: w.admin.cookie })).body.run.credential_check;
+    if (check !== null) expect(check).toMatchObject({ baseline: 'not_established', candidate: 'not_established' });
 
     // The report is an ordinary stored run in the project: one difference, the other two unchanged.
     const stored = await call('GET', `/api/orgs/${w.admin.orgId}/runs/${row.run_id}`, { cookie: w.admin.cookie });
@@ -579,11 +616,18 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the 
     expect(admitted.status).toBe(201);
     const row = await finished(admitted.body.run.id);
     expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'none', report_status: 'stored' });
-    expect(row.requests).toBe(4 + preflightRequests(2));
-    // After the one probe request: the preflight's reads and the scenarios', all with the run's credentials.
-    expect(w.base.hits.slice(1).map((h) => h.path)).toEqual(['/health', '/orders', '/orders', '/health']);
-    expect(w.cand.hits.slice(1).map((h) => h.path)).toEqual(['/health', '/orders', '/orders', '/health']);
-    expect(w.cand.hits.slice(1).every((h) => h.host === `${PREVIEW_HOST}:${w.cand.port}` && h.authorization === `Bearer ${CAND_TOKEN}`)).toBe(true);
+    // After the one probe request to each: the preflight's reads and the scenarios', for the plan's two paths
+    // and nothing else, each with its own environment's credential or (a read of the preflight's) none.
+    const ofRun = { base: w.base.hits.slice(1), cand: w.cand.hits.slice(1) };
+    expectAccounted(row, [...ofRun.base, ...ofRun.cand], 4);
+    for (const hits of [ofRun.base, ofRun.cand]) {
+      expect(pathsOf(hits)).toEqual(new Set(['/orders', '/health']));
+      expect(hits.slice(-2).map((h) => h.path)).toEqual(['/orders', '/health']);
+      expect(hits.every((h) => h.run === row.id)).toBe(true);
+    }
+    expectOwnCredentialsOnly(ofRun.base, BASE_TOKEN);
+    expectOwnCredentialsOnly(ofRun.cand, CAND_TOKEN);
+    expect(ofRun.cand.every((h) => h.host === `${PREVIEW_HOST}:${w.cand.port}`)).toBe(true);
     // The job carried each destination's own expiry: hours for the preview, days for the custom domain.
     const units = Math.ceil(row.metered_ms! / 1000);
     expect(await ledgerRows()).toEqual([{ kind: 'reservation' }, { kind: 'settlement' }]);
@@ -700,7 +744,7 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('verification probes carried out by the 
 });
 
 describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', () => {
-  test('credentials an environment rejects: the real engine stops after its preflight, and the run is billed for the seconds it used', async () => {
+  test('credentials an environment rejects: the real engine stops before any scenario, and the run is billed for the seconds it used', async () => {
     const w = await world();
     // The baseline accepts one token only; the run is given another.
     w.base.requireAuthorization = `Bearer ${BASE_TOKEN}`;
@@ -715,19 +759,30 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     const row = await finished(admitted.body.run.id);
     // Terminated promptly: seconds, not the five minutes it reserved.
     expect(Date.now() - started).toBeLessThan(20_000);
-    // Three reads on each environment and not one of the thirty scenarios.
-    expect(row.requests).toBe(preflightRequests(30));
-    expect(w.base.hits).toHaveLength(3);
-    expect(w.cand.hits).toHaveLength(3);
-    // Customer-attributable, with the engine's own diagnostic in the run record.
+    // The run stopped before any scenario: the thirty scenarios need sixty requests, and each environment was
+    // asked for fewer of the plan's paths than one pass over them asks. (How many reads the check made, and
+    // in which order, is the engine's business.) What was counted is what the servers saw.
+    expectAccounted(row, [...w.base.hits, ...w.cand.hits], 1);
+    expect(w.base.hits.length + w.cand.hits.length).toBeLessThan(60);
+    expect(pathsOf(w.base.hits).size).toBeLessThan(30);
+    expect(pathsOf(w.cand.hits).size).toBeLessThan(30);
+    // Each environment was sent its own credential or none: the wrong token went to the baseline only.
+    expectOwnCredentialsOnly(w.base.hits, 'tok_e2e_SECRET_wrong_0000');
+    expectOwnCredentialsOnly(w.cand.hits, CAND_TOKEN);
+    // Customer-attributable. The reason names the environment (in this application's words, from the structure
+    // of the engine's report), carries the engine's own diagnostic whatever its wording, says what applies in
+    // managed execution, and does not pass on the engine's hint at switching the check off.
     expect(row).toMatchObject({ status: 'completed', result_status: 'completed', fault: 'none', failure_class: 'customer', report_status: 'stored' });
-    expect(row.failure_reason).toMatch(/^Credentials rejected: the baseline environment rejects the credentials \(401 to GET \/orders\/\d+/);
-    expect(row.failure_reason).toContain('No scenario was run.');
-    expect(row.failure_reason).toContain('In managed execution the credential preflight is mandatory');
-    expect(row.failure_reason).not.toContain('To run anyway');
+    expect(row.failure_reason).toMatch(/^Credentials rejected by the baseline environment before any scenario ran\. \S/);
+    expect(row.failure_reason).toMatch(/ In managed execution the credential preflight is mandatory; correct the credentials and start a new run\.$/);
+    expect(row.failure_reason.length).toBeGreaterThan('Credentials rejected by the baseline environment before any scenario ran. In managed execution the credential preflight is mandatory; correct the credentials and start a new run.'.length);
+    expect(row.failure_reason).not.toContain('execution.preflight');
     expect(row.failure_reason).not.toMatch(/tok_e2e_SECRET/);
     const read = await call('GET', `${runs(w)}/${row.id}`, { cookie: w.admin.cookie });
     expect(read.body.run).toMatchObject({ failure_class: 'customer', failure_reason: row.failure_reason });
+    // The record of the check: rejected for the baseline, and the candidate (which answers anyone) not "accepted".
+    expect(read.body.run.credential_check).toMatchObject({ baseline: 'rejected', candidate: 'not_established' });
+    expect(JSON.stringify(read.body.run.credential_check)).not.toMatch(/tok_e2e_SECRET|execution\.preflight/);
     // Billed for the runner time actually used, rounded up to whole seconds; the rest of the 300 s is released.
     const units = Math.ceil(row.metered_ms! / 1000);
     expect(units).toBeGreaterThanOrEqual(1);
@@ -799,7 +854,8 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     expect(row.finished_at! - expiresAt).toBeLessThan(6_000);
     const sent = w.base.hits.length + w.cand.hits.length - probeHits.base - probeHits.cand;
     expect(sent).toBeGreaterThan(0);
-    expect(sent).toBeLessThan(2 * 40 + 6);
+    // Not the whole plan: its forty scenarios alone need eighty requests.
+    expect(sent).toBeLessThan(2 * 40);
     // Nothing is sent to either destination afterwards.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(w.base.hits.length + w.cand.hits.length - probeHits.base - probeHits.cand).toBe(sent);

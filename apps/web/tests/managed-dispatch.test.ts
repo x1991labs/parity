@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
-import { classifyResult, preflightRejection } from '../src/server/managed/executor.ts';
+import { classifyResult, credentialCheck, preflightRejection } from '../src/server/managed/executor.ts';
 import { PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
@@ -1063,16 +1063,25 @@ describe('results are settled into the ledger from the reported runner time', ()
 
 // ---- the billing rules the owner decided (29 November 2026) ---------------------------------------------------
 
-/** What the engine says when its credential preflight stops a run (crates/parity-engine `runner.rs::check_credentials`). */
+/**
+ * A report member of the kind the engine writes when its credential preflight stops a run. The
+ * STRUCTURE is what the control plane reads (`preflight` present, `rejected` naming environments).
+ * The wording, and the number and order of the requests it lists, are the engine's and change with
+ * it: the tests below use this text as an example and pass it through; none depends on it.
+ */
+const DIAGNOSTIC = 'the baseline environment rejects the credentials (asked: GET /orders, GET /health). No scenario was run. Check `auth` under `environments` for the baseline; an API that issues a token per installation needs a different one for each.';
 const ENGINE_PREFLIGHT = {
   rejected: ['baseline'],
-  message:
-    'the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run. Check `auth` under `environments` for the baseline; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.',
+  message: `${DIAGNOSTIC} To run anyway: \`execution.preflight: false\`.`,
   probes: [
-    { request: 'GET /orders', secured: false, baseline: 401, candidate: 200 },
-    { request: 'GET /health', secured: false, baseline: 401, candidate: 200 },
+    { request: 'GET /orders', with_credentials: true, secured: false, baseline: 401, candidate: 200 },
+    { request: 'GET /orders', with_credentials: false, secured: false, baseline: 401, candidate: 200 },
+    { request: 'GET /health', with_credentials: true, secured: false, baseline: 401, candidate: 200 },
   ],
 };
+/** The same check as the engine reports it for every run, whatever it found (`credentials`). */
+const engineCredentials = (baseline: string, candidate: string, message: string): Record<string, unknown> => ({ baseline, candidate, message, probes: ENGINE_PREFLIGHT.probes, requests: 6 });
+const NOT_ESTABLISHED = 'whether the credentials work was not established: GET /health answered, and nothing shows that it needs credentials. An operation that answers anyone proves nothing about them. Scenarios that are refused will say so in their own results';
 const withPreflight = (config: string, setting: string): string => `${config}execution:\n  ${setting}\n`;
 
 describe('billing rules: the credential preflight is mandatory and is runner time like any other', () => {
@@ -1207,19 +1216,20 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     const s = await scene();
     const { run, job } = await dispatched(s, { credentials: { BASELINE_TOKEN: SECRET }, max_duration_s: 600 });
     await ageHandOut(run.id, 5_000);
-    // The engine ran: six reads (three on each environment), 1.35 s of runner time, no scenario.
-    const report = { ...makeReport(), preflight: ENGINE_PREFLIGHT };
+    // The engine ran: its credential check and no scenario, 1.35 s of runner time.
+    const report = { ...makeReport(), preflight: ENGINE_PREFLIGHT, credentials: engineCredentials('rejected', 'not_established', ENGINE_PREFLIGHT.message) };
     const message = { ...resultMessage(job, { status: 'completed', runnerMs: 1_350, report }), usage: { runner_ms: 1_350, queued_ms: 20, requests: 6, response_bytes: 240, refused_requests: 0 } };
     expect((await postResultMessage(KEYS, message)).body).toEqual({ accepted: true, duplicate: false });
 
     const after = (await getRun(s, run.id)).body;
-    // Customer-attributable, with the engine's diagnostic in the run record (and not its hint to switch the check off).
+    // Customer-attributable. The reason names the environment in this application's own words, quotes the
+    // engine's diagnostic whole, and leaves out the engine's hint at switching the check off.
     expect(after.run).toMatchObject({ status: 'completed', failure_class: 'customer', usage: { runner_ms: 1_350, metered_ms: 1_350, requests: 6 } });
-    expect(after.run.failure_reason).toContain('the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run.');
-    expect(after.run.failure_reason).toContain('Check `auth` under `environments` for the baseline');
-    expect(after.run.failure_reason).toContain('In managed execution the credential preflight is mandatory');
-    expect(after.run.failure_reason).not.toContain('To run anyway');
+    expect(after.run.failure_reason).toBe(`Credentials rejected by the baseline environment before any scenario ran. ${DIAGNOSTIC} In managed execution the credential preflight is mandatory; correct the credentials and start a new run.`);
+    expect(after.run.failure_reason).not.toContain('execution.preflight');
     expect(after.run.failure_reason).not.toContain(SECRET);
+    // And the record of the check itself: rejected where the engine said so, and nothing claimed for the other side.
+    expect(after.run.credential_check).toMatchObject({ baseline: 'rejected', candidate: 'not_established' });
     // Billed for what was used, rounded as the ledger rounds (R1: whole seconds, up): 1.35 s is 2 runner-seconds.
     expect(after.cost).toMatchObject({ status: 'settled', reserved_units: 600, billed_units: 2, measured_units: 2, execution_ms: 1_350, amount_micro_usd: 2 * RATE, billable_micro_usd: 2 * RATE, waived: null });
     // The rest of the reservation is released: 598 of 600 runner-seconds are free again at once.
@@ -1232,18 +1242,86 @@ describe('billing rules: the credential preflight is mandatory and is runner tim
     expect((await runRow(run.id)).sealed_credentials).toBeNull();
   });
 
-  test('what counts as a rejected preflight in a report', () => {
+  test('what counts as a rejected preflight in a report: its structure, whatever the engine\'s wording', () => {
     expect(preflightRejection(undefined)).toBeNull();
     expect(preflightRejection(null)).toBeNull();
     expect(preflightRejection({})).toBeNull();
     expect(preflightRejection({ preflight: null })).toBeNull();
     expect(preflightRejection({ preflight: 'rejected' })).toBeNull();
-    expect(preflightRejection({ preflight: { rejected: ['baseline'] } })).toBeNull();
-    expect(preflightRejection({ preflight: { rejected: ['baseline'], message: '' } })).toBeNull();
-    expect(preflightRejection({ preflight: ENGINE_PREFLIGHT })).toMatchObject({ rejected: ['baseline'] });
+    expect(preflightRejection({ preflight: {} })).toBeNull();
+    expect(preflightRejection({ preflight: { rejected: [], message: '' } })).toBeNull();
+    // The check's outcomes without a stop are not a rejection.
+    expect(preflightRejection({ credentials: engineCredentials('not_established', 'accepted', NOT_ESTABLISHED) })).toBeNull();
+    const closing = 'In managed execution the credential preflight is mandatory; correct the credentials and start a new run.';
+    // The environments named are enough: the reason is written here.
+    expect(preflightRejection({ preflight: { rejected: ['baseline'] } })).toEqual({ rejected: ['baseline'], message: `Credentials rejected by the baseline environment before any scenario ran. ${closing}` });
+    expect(preflightRejection({ preflight: { rejected: ['candidate', 'baseline'], message: '' } })!.message).toBe(`Credentials rejected by both environments before any scenario ran. ${closing}`);
     expect(preflightRejection({ preflight: { ...ENGINE_PREFLIGHT, rejected: ['baseline', 'candidate', 'elsewhere', 7] } })!.rejected).toEqual(['baseline', 'candidate']);
+    expect(preflightRejection({ preflight: { message: 'something stopped the run' } })!.message).toBe(`Credentials rejected by an environment before any scenario ran. something stopped the run. ${closing}`);
+    // Three wordings of the same finding (the engine's of 28 November, its current one, and one it does not
+    // have yet): each is quoted, and in each the sentence about switching the check off is left out.
+    for (const [said, kept] of [
+      ['the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run. To run anyway: `execution.preflight: false`.', 'the baseline environment rejects the credentials (401 to GET /orders, GET /health). No scenario was run.'],
+      [ENGINE_PREFLIGHT.message, DIAGNOSTIC],
+      ['Set execution.preflight to false to skip this. The baseline answered 401 to 2 of 2 reads sent with its credentials', 'The baseline answered 401 to 2 of 2 reads sent with its credentials.'],
+    ] as const) {
+      expect(preflightRejection({ preflight: { rejected: ['baseline'], message: said } })!.message).toBe(`Credentials rejected by the baseline environment before any scenario ran. ${kept} ${closing}`);
+    }
     // Bounded: a report is the run process's output, and this text goes into the run record.
     expect(preflightRejection({ preflight: { rejected: [], message: 'x'.repeat(50_000) } })!.message.length).toBeLessThan(800);
+  });
+
+  test('the three outcomes of the credential check, read from the report: nothing is ever turned into "accepted"', () => {
+    // Stated by the engine: taken as stated.
+    expect(credentialCheck({ credentials: engineCredentials('accepted', 'accepted', 'both environments accepted the credentials on an operation that needs them (asked: GET /orders)') })).toEqual({ baseline: 'accepted', candidate: 'accepted', message: 'both environments accepted the credentials on an operation that needs them (asked: GET /orders).' });
+    expect(credentialCheck({ credentials: engineCredentials('not_established', 'accepted', NOT_ESTABLISHED) })).toEqual({ baseline: 'not_established', candidate: 'accepted', message: `${NOT_ESTABLISHED}.` });
+    expect(credentialCheck({ credentials: engineCredentials('rejected', 'not_established', 'x') })).toMatchObject({ baseline: 'rejected', candidate: 'not_established' });
+    // Nothing stated: nothing recorded. Null is not a successful check.
+    for (const report of [undefined, null, {}, { credentials: null }, { credentials: 'accepted' }, { credentials: true }, { summary: { total: 3 } }]) expect(credentialCheck(report), JSON.stringify(report)).toBeNull();
+    // Anything that is not exactly the word is "not established": a missing side, another capitalisation,
+    // a boolean, a status code, a value a later engine might add.
+    for (const value of [undefined, null, true, 'ACCEPTED', 'Accepted', 'ok', 'passed', 'verified', 200, ['accepted'], { accepted: true }, 'unknown', 'skipped']) {
+      expect(credentialCheck({ credentials: { baseline: value, candidate: value, message: 'm' } }), JSON.stringify(value)).toEqual({ baseline: 'not_established', candidate: 'not_established', message: 'm.' });
+    }
+    // A check that stopped the run is a rejection for the environments it names, whatever else is stated,
+    // and also when the engine states only the stop (the engine as it was before it reported outcomes).
+    expect(credentialCheck({ preflight: ENGINE_PREFLIGHT })).toEqual({ baseline: 'rejected', candidate: 'not_established', message: DIAGNOSTIC });
+    expect(credentialCheck({ preflight: ENGINE_PREFLIGHT, credentials: engineCredentials('accepted', 'accepted', 'contradiction') })).toMatchObject({ baseline: 'rejected', candidate: 'accepted' });
+    // The engine's hint at switching the check off is not passed on here either, and the text is bounded.
+    expect(credentialCheck({ credentials: engineCredentials('rejected', 'accepted', ENGINE_PREFLIGHT.message) })!.message).toBe(DIAGNOSTIC);
+    expect(credentialCheck({ credentials: engineCredentials('accepted', 'accepted', 'y'.repeat(50_000)) })!.message.length).toBeLessThanOrEqual(601);
+  });
+
+  test('credentials that were not established: the run is not stopped, is billed like any run, and its record says so and never "accepted"', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
+    const finish = async (report: object | undefined): Promise<any> => {
+      const { run, job } = await dispatched(s, { credentials: { BASELINE_TOKEN: SECRET }, max_duration_s: 600 });
+      await ageHandOut(run.id, 30_000);
+      const message = { ...resultMessage(job, { status: 'completed', runnerMs: 4_200, ...(report ? { report } : {}) }), usage: { runner_ms: 4_200, queued_ms: 0, requests: 12, response_bytes: 900, refused_requests: 0 } };
+      expect((await postResultMessage(KEYS, message)).body).toEqual({ accepted: true, duplicate: false });
+      return (await getRun(s, run.id)).body;
+    };
+    // The check reached only an operation that answers anyone on the baseline: the scenarios ran.
+    const unsure = await finish({ ...makeReport(), credentials: engineCredentials('not_established', 'accepted', NOT_ESTABLISHED) });
+    expect(unsure.run).toMatchObject({ status: 'completed', failure_class: 'none', failure_reason: null, report_status: 'stored', credential_check: { baseline: 'not_established', candidate: 'accepted', message: `${NOT_ESTABLISHED}.` } });
+    // Billed for the runner time used, like any completed run: the uncertainty is not a failure and not a discount.
+    expect(unsure.cost).toMatchObject({ status: 'settled', billed_units: 5, billable_micro_usd: 5 * RATE, waived: null });
+    // An engine that reports nothing about the check (or a run without a report): nothing is recorded, and nothing is claimed.
+    expect((await finish(makeReport())).run).toMatchObject({ status: 'completed', failure_class: 'none', credential_check: null });
+    expect((await finish(undefined)).run).toMatchObject({ status: 'completed', report_status: 'none', credential_check: null });
+    // Both accepted: recorded as the engine stated it.
+    expect((await finish({ ...makeReport(), credentials: engineCredentials('accepted', 'accepted', 'both environments accepted the credentials') })).run.credential_check).toMatchObject({ baseline: 'accepted', candidate: 'accepted' });
+    // The list shows the same, and the audit trail holds the outcomes (not the engine's text).
+    const listed = (await call('GET', s.runs, { cookie: s.admin.cookie })).body.runs as any[];
+    expect(listed.map((r) => r.credential_check?.baseline ?? null).sort()).toEqual(['accepted', 'not_established', null, null].sort());
+    const audit = await query<{ metadata: any }>(`SELECT metadata FROM parity.audit_log WHERE action = 'managed.run.finished' AND target_id = $1`, [unsure.run.id]);
+    expect(audit[0]!.metadata.credential_check).toEqual({ baseline: 'not_established', candidate: 'accepted' });
+    // No credential in any of it.
+    expect(JSON.stringify([unsure, listed, await query('SELECT credential_check FROM parity.managed_runs')])).not.toContain(SECRET);
+    // A run that never reached the check has nothing to say about it.
+    const queued = await admitted(s);
+    expect(queued.credential_check).toBeNull();
   });
 
   test('there is no per-request fee: the bill depends on runner time and on nothing else a result reports', async () => {

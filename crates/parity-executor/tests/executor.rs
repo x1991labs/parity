@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use support::{loopback_pair, Reply, Server, TlsServer};
-use world::{config, outcomes, preflight_requests, run, World, CHALLENGE_ID, CHALLENGE_PATH, EXECUTOR};
+use world::{assert_accounted, assert_only_own_credentials, config, outcomes, run, World, CHALLENGE_ID, CHALLENGE_PATH, EXECUTOR};
 
 const A_BASE: &str = "api.acme-shop.com";
 const A_CAND: &str = "staging.acme-shop.com";
@@ -81,9 +81,10 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
     );
     assert_eq!(result.nonce, job.nonce);
     assert!(result.usage.runner_ms > 0);
-    // Two scenarios on two environments, after the mandatory credential preflight read both paths.
-    assert_eq!(result.usage.requests, 4 + preflight_requests(2));
-    let report = result.report.expect("a report");
+    // Two scenarios on two environments, and whatever the mandatory credential preflight read
+    // before them: every request counted is one a server saw, within the job's limit.
+    assert_accounted(&result, baseline.hits().len() + candidate.hits().len(), 4);
+    let report = result.report.clone().expect("a report");
     assert!(report.get("preflight").is_none(), "the preflight found nothing to stop for");
     assert_eq!(report["schema"], "parity.report/v1");
     assert_eq!(report["run"]["cancelled"], false);
@@ -94,9 +95,18 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
             ("request-1".to_string(), "unchanged".to_string())
         ]
     );
-    assert_eq!(baseline.hits().len(), 4);
-    assert_eq!(candidate.hits().len(), 4);
-    assert_eq!(baseline.hits()[0].header("x-parity-run"), Some("job_e2e"));
+    // Each environment was asked for each scenario's path, for nothing the plan does not name,
+    // and every request says which run it belongs to.
+    for server in [&baseline, &candidate] {
+        let hits = server.hits();
+        for path in ["/orders", "/health"] {
+            assert!(hits.iter().any(|hit| hit.path == path), "{path} was not requested");
+        }
+        assert!(hits
+            .iter()
+            .all(|hit| hit.method == "GET" && (hit.path == "/orders" || hit.path == "/health")));
+        assert!(hits.iter().all(|hit| hit.header("x-parity-run") == Some("job_e2e")));
+    }
     assert!(
         world.work.entries().is_empty(),
         "the run directory is gone: {:?}",
@@ -184,20 +194,19 @@ async fn a_redirect_to_the_metadata_address_is_compared_and_never_followed() {
     );
     let result = run(&supervisor, &world.sign(&job)).await;
     assert_eq!(result.status, RunStatus::Completed);
-    let report = result.report.unwrap();
+    let report = result.report.clone().unwrap();
     assert_eq!(outcomes(&report), vec![("request-0".to_string(), "unchanged".to_string())]);
     assert!(report.to_string().contains("\"status\":302"), "the 302 is what was compared");
-    assert_eq!(
-        result.usage.requests,
-        2 + preflight_requests(1),
-        "per environment: one read by the preflight, one by the scenario, and nothing after either redirect"
-    );
-    assert_eq!(baseline.hits().len() + candidate.hits().len(), 4);
+    // The scenario's read on each environment, the preflight's reads of the same path, and
+    // nothing after any redirect: no request for another path reached either server, and the
+    // run counted exactly the requests the servers saw.
+    assert_accounted(&result, baseline.hits().len() + candidate.hits().len(), 2);
     assert!(baseline
         .hits()
         .iter()
         .chain(candidate.hits().iter())
         .all(|hit| hit.path == "/moved"));
+    assert_eq!(result.usage.refused_requests, 0);
 }
 
 #[tokio::test]
@@ -216,13 +225,22 @@ async fn dns_rebinding_through_the_whole_executor_never_reaches_the_private_addr
     assert_eq!(canary.connections(), 0, "the rebound address was never connected to");
     assert_eq!(public.hits().len(), 2, "only the first connection of each environment was made");
     assert!(result.refused_requests.iter().all(|r| r.message.contains("::1")));
-    // The first connection of each environment was the preflight's first read. Everything
-    // after it met the rebound answer: the preflight's other two reads and all three scenarios,
-    // on both environments.
-    assert_eq!(result.refused_requests.len(), 4 + 6);
-    assert_eq!(result.usage.refused_requests, 10);
+    // Whichever request was first on each environment (a read of the preflight, or of a
+    // scenario if the preflight sent none) is the only one that got through. Everything after
+    // it met the rebound answer and was refused: at least two of the three scenarios on each
+    // environment, and every refusal is counted.
+    assert!(result.refused_requests.len() >= 4, "{:?}", result.refused_requests);
+    assert_eq!(result.usage.refused_requests as usize, result.refused_requests.len());
+    // A request refused when its name is resolved is counted as started and as refused: what
+    // got through is the difference, and it is exactly what the public server saw.
+    assert_eq!(result.usage.requests - result.usage.refused_requests, 2);
     let report = result.report.unwrap();
-    assert!(outcomes(&report).iter().all(|(_, outcome)| outcome == "error"), "{report}");
+    let errors = outcomes(&report).iter().filter(|(_, outcome)| outcome == "error").count();
+    assert!(errors >= 2, "{report}");
+    assert!(
+        outcomes(&report).iter().all(|(_, outcome)| outcome != "changed"),
+        "nothing was compared with an answer from the forbidden address: {report}"
+    );
 }
 
 // ───────────────────────────────── credentials ─────────────────────────────────
@@ -297,10 +315,10 @@ async fn credentials_reach_only_their_own_host_and_appear_nowhere_else() {
     }
 
     assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
-    assert_eq!(baseline.hits()[0].header("authorization"), Some("Bearer tok_base_SECRET_7f3a9c"));
-    assert_eq!(candidate.hits()[0].header("authorization"), Some("Bearer tok_cand_SECRET_b81e02"));
-    assert!(baseline.hits().iter().all(|hit| !format!("{hit:?}").contains("tok_cand")));
-    assert!(candidate.hits().iter().all(|hit| !format!("{hit:?}").contains("tok_base")));
+    // Each credential reached its own environment and only that one. (A request without any
+    // credential is allowed: the preflight may ask an operation once that way.)
+    assert_only_own_credentials(&baseline.hits(), "tok_base_SECRET_7f3a9c", &["tok_cand"]);
+    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_b81e02", &["tok_base"]);
     // The servers echoed the credential back in the body; the result must still not hold it.
     let serialised = serde_json::to_string(&result).unwrap();
     for (_, secret) in &secrets {
@@ -374,14 +392,27 @@ async fn two_tenants_running_at_once_share_nothing() {
     for foreign in ["acme", "ACME", "job_a"] {
         assert!(!text_b.contains(foreign), "tenant B's result mentions `{foreign}`");
     }
-    for hit in a_base.hits().iter().chain(a_cand.hits().iter()) {
-        assert!(hit.header("authorization").unwrap().contains("ACME"));
-        assert_eq!(hit.header("x-parity-run"), Some("job_a"));
+    // Tenant isolation, strictly: every request a tenant's server saw belongs to that tenant's
+    // job, carries that environment's own credential or none at all, and holds nothing of the
+    // other tenant (its tokens, its host names, its job) and nothing of the tenant's own other
+    // environment's token. A request without credentials is allowed (the preflight may send
+    // one); a request with anyone else's credential is not.
+    for (server, own, job, foreign) in [
+        (&a_base, "tok_ACME_base_1", "job_a", ["GLOBEX", "globex", "job_b", "tok_ACME_cand"]),
+        (&a_cand, "tok_ACME_cand_1", "job_a", ["GLOBEX", "globex", "job_b", "tok_ACME_base"]),
+        (&b_base, "tok_GLOBEX_base_2", "job_b", ["ACME", "acme", "job_a", "tok_GLOBEX_cand"]),
+        (&b_cand, "tok_GLOBEX_cand_2", "job_b", ["ACME", "acme", "job_a", "tok_GLOBEX_base"]),
+    ] {
+        let hits = server.hits();
+        assert_only_own_credentials(&hits, own, &foreign);
+        assert!(hits.iter().all(|hit| hit.header("x-parity-run") == Some(job)));
+        for path in ["/whoami", "/orders"] {
+            assert!(hits.iter().any(|hit| hit.path == path), "{job}: {path} was not requested");
+        }
     }
-    for hit in b_base.hits().iter().chain(b_cand.hits().iter()) {
-        assert!(hit.header("authorization").unwrap().contains("GLOBEX"));
-        assert_eq!(hit.header("x-parity-run"), Some("job_b"));
-    }
+    // Each run accounts for its own requests and for none of the other's.
+    assert_accounted(&result_a, a_base.hits().len() + a_cand.hits().len(), 4);
+    assert_accounted(&result_b, b_base.hits().len() + b_cand.hits().len(), 4);
     assert!(world.work.entries().is_empty());
 }
 
@@ -444,8 +475,11 @@ async fn a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing
     let result = run(&supervisor, &world.sign(&job)).await;
     assert_eq!(result.status, RunStatus::Completed);
     assert_eq!(canary.connections(), 0);
-    // Refused for the preflight's read and for the scenario's, on each environment.
-    assert_eq!(result.usage.refused_requests, 4);
+    // Every request was refused before a connection: the scenario's on each environment at
+    // least, and whatever the preflight tried. Nothing was sent, and every refusal is counted.
+    assert!(result.usage.refused_requests >= 2, "{:?}", result.refused_requests);
+    assert_eq!(result.usage.refused_requests as usize, result.refused_requests.len());
+    assert_eq!(result.usage.requests, result.usage.refused_requests, "nothing got through");
     assert!(result
         .refused_requests
         .iter()
@@ -987,7 +1021,7 @@ async fn a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bill
 }
 
 #[tokio::test]
-async fn credentials_an_environment_rejects_stop_the_run_after_the_preflight_and_only_that_time_is_billed() {
+async fn credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed() {
     let world = World::new();
     // The baseline wants its own token; the candidate accepts anything.
     let guarded: support::Handler = Arc::new(|hit| {
@@ -1013,36 +1047,57 @@ async fn credentials_an_environment_rejects_stop_the_run_after_the_preflight_and
             ("CANDIDATE_TOKEN", "tok_cand_SECRET_5555"),
         ],
     );
+    let started = Instant::now();
     let result = run(&supervisor, &world.sign(&job)).await;
+    let elapsed = started.elapsed();
 
-    // The engine ran, stopped after the preflight, and said why. The process's time is runner
-    // time like any other: billable, with no fault of the executor's.
+    // The engine ran, stopped at its credential check, and said why. The process's time is
+    // runner time like any other: billable, with no fault of the executor's, and it is the time
+    // of the check alone, because nothing else happened.
     assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
     assert_eq!(result.fault, Fault::None);
     assert!(result.billable);
-    assert!(result.usage.runner_ms > 0);
-    // Three reads on each environment, and not one of the twenty-five scenarios.
-    assert_eq!(result.usage.requests, preflight_requests(25));
-    assert_eq!(baseline.hits().len() + candidate.hits().len(), 6);
+    assert!(result.usage.runner_ms > 0 && result.usage.runner_ms <= elapsed.as_millis() as u64);
+
+    // The run stopped before any scenario. The report says so in its structure: the check names
+    // the environment that rejected, and not one scenario has a verdict about behaviour.
     let report = result.report.clone().expect("a report that says what happened");
     assert_eq!(report["preflight"]["rejected"], serde_json::json!(["baseline"]));
-    let message = report["preflight"]["message"].as_str().unwrap();
+    let verdicts = outcomes(&report);
+    assert_eq!(verdicts.len(), 25);
     assert!(
-        message.contains("the baseline environment rejects the credentials (401") && message.contains("No scenario was run"),
-        "{message}"
+        verdicts.iter().all(|(_, outcome)| outcome != "unchanged" && outcome != "changed"),
+        "{verdicts:?}"
     );
-    assert!(outcomes(&report)
-        .iter()
-        .all(|(_, outcome)| outcome != "unchanged" && outcome != "changed"));
+    // And the servers agree: the twenty-five scenarios need fifty requests, and each environment
+    // was asked for fewer of the plan's paths than a single pass over them would have asked.
+    // How many reads the check made, and in which order, is the engine's business.
+    let seen = baseline.hits().len() + candidate.hits().len();
+    assert_accounted(&result, seen, 1);
+    assert!(seen < 50, "{seen} requests were sent");
+    for server in [&baseline, &candidate] {
+        let distinct: std::collections::HashSet<String> = server.hits().iter().map(|hit| hit.path.clone()).collect();
+        assert!(distinct.len() < 25, "{} of the 25 paths were requested", distinct.len());
+    }
+
+    // The diagnostic names the environment whose credentials were rejected, and holds no
+    // credential. Its wording is the engine's and is not pinned here.
+    let message = report["preflight"]["message"].as_str().unwrap();
+    assert!(message.contains("baseline"), "{message}");
     let serialised = serde_json::to_string(&result).unwrap();
     assert!(!serialised.contains("tok_base_WRONG_9876") && !serialised.contains("tok_cand_SECRET_5555"));
+    // Each environment was sent its own credential or none, never the other's.
+    assert_only_own_credentials(&baseline.hits(), "tok_base_WRONG_9876", &["tok_cand"]);
+    assert_only_own_credentials(&candidate.hits(), "tok_cand_SECRET_5555", &["tok_base"]);
 }
 
 #[tokio::test]
 async fn the_time_limit_covers_the_preflight_too() {
     // The run's maximum duration is what the customer's reservation was sized from. It starts
-    // with the run process, so a slow preflight cannot run past it: here each read takes 400 ms
-    // and the limit is 600 ms, which ends the run inside the preflight.
+    // with the run process, so a slow preflight cannot run past it. Here every answer takes
+    // 400 ms and the limit is 600 ms. The one thing assumed about the preflight: with
+    // credentials configured, it asks an environment something before any scenario runs. That
+    // read takes 400 ms, so no scenario (another 400 ms) can be compared within the limit.
     let world = World::new();
     let (baseline, candidate) = pair(Duration::from_millis(400)).await;
     let supervisor = world.supervisor(&resolve_all());
@@ -1050,14 +1105,14 @@ async fn the_time_limit_covers_the_preflight_too() {
         (A_BASE, baseline.port()),
         (A_CAND, candidate.port()),
         &["/a", "/b", "/c", "/d", "/e", "/f"],
-        false,
+        true,
     );
     let mut job = world.job(
         "job_slow_preflight",
         "ws_acme",
         [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
         &plan,
-        &[],
+        &[("BASELINE_TOKEN", "tok_base_slow"), ("CANDIDATE_TOKEN", "tok_cand_slow")],
     );
     job.limits.max_duration_ms = 600;
     let started = Instant::now();
@@ -1072,13 +1127,17 @@ async fn the_time_limit_covers_the_preflight_too() {
         "runner_ms = {}",
         result.usage.runner_ms
     );
-    // What reached the servers: the preflight's first read on each environment, and at most the
-    // second, which the limit interrupted. A request the engine had already reserved when it was
-    // stopped is counted in the usage and abandoned before it is sent.
+    // Something was sent, and far less than the plan: its six scenarios alone need twelve
+    // requests. A request the engine had already reserved when it was stopped is counted in the
+    // usage and abandoned before it is sent, so the count is at least what the servers saw.
     let seen = baseline.hits().len() + candidate.hits().len();
-    assert!((2..=4).contains(&seen), "{seen} requests reached the servers");
-    assert!(result.usage.requests <= 6, "{} requests counted", result.usage.requests);
-    // No scenario was compared: the six paths take 2.4 s on each side, the run had 0.6 s.
+    assert!((1..12).contains(&seen), "{seen} requests reached the servers");
+    assert!(
+        result.usage.requests >= seen as u64 && result.usage.requests < 12,
+        "{} requests counted, {seen} seen",
+        result.usage.requests
+    );
+    // No scenario was compared.
     let report = result.report.expect("a partial report");
     assert_eq!(report["run"]["cancelled"], true);
     assert!(

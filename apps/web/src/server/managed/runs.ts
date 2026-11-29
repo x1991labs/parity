@@ -43,6 +43,11 @@
  *   - A run the customer's configuration stopped (credentials an environment
  *     rejects, an authorisation that expired mid-run) is billed for the
  *     runner-seconds it actually used and says what to correct.
+ *   - The preflight has three outcomes for each environment: accepted,
+ *     rejected, not established. Only a rejection stops a run. A run whose
+ *     credentials were NOT ESTABLISHED (the check reached only operations
+ *     that answer anyone) runs and is billed like any other, and its record
+ *     says so (`credential_check`): it is never shown as a successful check.
  */
 import { isAlias, isMap, isScalar, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
@@ -106,6 +111,8 @@ export interface ManagedRunRow {
   fault: 'none' | 'job' | 'executor' | null;
   failure_class: 'none' | 'customer' | 'platform' | null;
   failure_reason: string;
+  /** What the engine's credential check established (executor.ts::credentialCheck). Null: nothing was reported. */
+  credential_check: { baseline: 'accepted' | 'rejected' | 'not_established'; candidate: 'accepted' | 'rejected' | 'not_established'; message: string } | null;
   runner_ms: number | null;
   executor_queued_ms: number | null;
   metered_ms: number | null;
@@ -137,6 +144,7 @@ export function runDto(row: ManagedRunRow): ManagedRunDto {
     refusal: row.refusal,
     failure_class: row.failure_class,
     failure_reason: row.failure_reason || null,
+    credential_check: row.credential_check ?? null,
     usage:
       row.runner_ms === null
         ? null

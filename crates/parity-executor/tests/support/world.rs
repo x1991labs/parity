@@ -213,8 +213,10 @@ pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], aut
         }
     }
     // Replays and the reads made to establish identity are switched off. The credential
-    // preflight cannot be: it is mandatory in managed execution, and reads up to three of the
-    // plan's distinct paths on each environment before the scenarios run (`preflight_requests`).
+    // preflight cannot be: it is mandatory in managed execution, and sends some reads of its own
+    // before the scenarios run. How many, in which order, and whether one of them goes without
+    // credentials is the engine's business and changes with it: no test here counts them
+    // (see `assert_accounted` and `assert_only_own_credentials`).
     text.push_str("identity:\n  discover: 0\nexecution:\n  nondeterminism_check: \"off\"\n  concurrency: 1\nsources:\n  - requests:\n");
     for (index, path) in paths.iter().enumerate() {
         text.push_str(&format!("      - {{name: request-{index}, path: {path}}}\n"));
@@ -222,10 +224,48 @@ pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], aut
     text
 }
 
-/// Requests the mandatory credential preflight sends for a plan of `paths` distinct reads:
-/// up to three of them, once to each environment.
-pub fn preflight_requests(paths: usize) -> u64 {
-    2 * paths.min(3) as u64
+/// The request accounting of a run that was neither cancelled nor refused anything, without
+/// assuming how many reads the credential preflight made: every request the run counted is one
+/// a server saw (and the reverse), there are at least the `scenario_requests` its scenarios
+/// need, and the total is within the limit the job was signed with.
+pub fn assert_accounted(result: &RunResult, seen_by_servers: usize, scenario_requests: u64) {
+    let counted = result.usage.requests;
+    assert_eq!(
+        counted, seen_by_servers as u64,
+        "{counted} requests counted, {seen_by_servers} seen by the servers"
+    );
+    assert!(
+        counted >= scenario_requests,
+        "{counted} requests for scenarios that need {scenario_requests}"
+    );
+    let limit = result.limits.as_ref().expect("the limits the run was held to").max_requests;
+    assert!(counted <= limit, "{counted} requests against a limit of {limit}");
+}
+
+/// What matters about credentials, whatever the preflight asks and in whatever order: every
+/// request a server saw carried `own` as its bearer token or no credential at all (the engine
+/// may ask an operation once without credentials, to learn whether it answers anyone); at
+/// least one carried `own`; and nothing in `foreign` (another environment's or another
+/// tenant's token, name or job) appears anywhere in any request: not in a header, not in the
+/// path, not in a body.
+pub fn assert_only_own_credentials(hits: &[crate::support::Hit], own: &str, foreign: &[&str]) {
+    assert!(!hits.is_empty(), "the server saw no request");
+    let expected = format!("Bearer {own}");
+    for hit in hits {
+        let authorization = hit.header("authorization");
+        assert!(
+            authorization.is_none() || authorization == Some(expected.as_str()),
+            "a request carried a credential that is not this environment's: {authorization:?}"
+        );
+        let everything = format!("{hit:?} {}", String::from_utf8_lossy(&hit.body));
+        for other in foreign {
+            assert!(!everything.contains(other), "a request mentions `{other}`: {everything}");
+        }
+    }
+    assert!(
+        hits.iter().any(|hit| hit.header("authorization") == Some(expected.as_str())),
+        "no request carried this environment's own credential"
+    );
 }
 
 pub async fn run(supervisor: &Supervisor, envelope: &Envelope) -> RunResult {
