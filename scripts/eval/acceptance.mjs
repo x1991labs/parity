@@ -58,7 +58,7 @@ import { blockDetail, countBy, drawRecord, driftLines, metCell, notMeasured, not
 import { again, requestRetries } from './rig.mjs';
 import { RIG_STEPS, carryOver, fresh, leftBehind, refusal } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
-import { dependencies, driftOf, resetOf, varyingBetween, watch, whereOf, withResetCommands, withoutReset, writeReset } from './state.mjs';
+import { calibrate, dependencies, driftOf, resetOf, watch, whereOf, withResetCommands, withoutReset, writeReset } from './state.mjs';
 
 const execute = promisify(execFile);
 /** A pattern for `compare --filter` that no scenario's name or id matches: the comparison then carries out the state.reset and nothing else. */
@@ -368,10 +368,13 @@ export async function accept({ round, targets, names, network, substitutions = [
       // Before the first run and after every run the rig reads the application's state
       // itself, without Parity and not through its own proxies: the reads the scenarios of
       // the block made last depend on (`dependencies`), each on its own side, with the
-      // credentials the target gives. Two readings one after the other, before anything is
-      // run, show what varies there by itself; that is left out of what is compared. A
-      // scenario whose outcome differs between two runs is then drift when one of its reads
-      // changed between those runs, and unexplained otherwise (`driftOf`).
+      // credentials the target gives. Three readings one after the other, before anything is
+      // run, show what varies there by itself, which is left out of what is compared, and
+      // whether reading by itself changes something that then stays (`calibrate`): the rig's
+      // readings are requests too. So after them Parity restores the state once more, and
+      // the reading made right after its first reset stands for what the first run starts
+      // from. A scenario whose outcome differs between two runs is then drift when one of
+      // its reads changed between those runs, and unexplained otherwise (`driftOf`).
       //
       // It is read against the block of identical runs made last, which is the block H4
       // counts in the configuration the project is in: there is no other to choose. The
@@ -381,7 +384,7 @@ export async function accept({ round, targets, names, network, substitutions = [
         const restored = latest;
         const upstream = { baseline: upstreamA, candidate: upstreamB };
         const depends = dependencies(restored.first, DRIFT_READS);
-        const observation = { reads: { baseline: depends.reads.baseline.length, candidate: depends.reads.candidate.length }, paths_not_read: depends.not_read, requests: 0, failed: 0, credentials: typeof target.authHeaders === 'function', varying_by_themselves: 0 };
+        const observation = { reads: { baseline: depends.reads.baseline.length, candidate: depends.reads.candidate.length }, paths_not_read: depends.not_read, requests: 0, failed: 0, credentials: typeof target.authHeaders === 'function', varying_by_themselves: 0, changed_by_reading: [] };
         // One read, asked once and never waited for longer than Parity waits for an answer.
         // An answer that says "not now" (429, 502, 503, 504), or none in ten seconds, is no
         // observation: it says nothing of the state, and is counted. An answer of more than
@@ -411,25 +414,38 @@ export async function accept({ round, targets, names, network, substitutions = [
         const changes = [];
         let first = null;
         try {
-          if (reset) {
-            // Parity's own reset, and no scenario: the experiment starts from the restored
-            // state. Its report is asked for in a file of its own: a comparison that selected
-            // nothing does not write over the report of the run before it.
+          // Parity's own reset, and no scenario. Its report is asked for in a file of its
+          // own: a comparison that selected nothing does not write over the report of the
+          // run before it. Returns what went wrong, or nothing when the reset was carried out.
+          const restoreAlone = async () => {
             const apart = path.join(dir, '.parity', 'state-reset-alone.json');
             rmSync(apart, { force: true });
             await cli(['compare', '--quiet', '--filter', NO_SCENARIO, '--output', apart]);
             let alone = null;
             try { alone = JSON.parse(readFileSync(apart, 'utf8')); } catch {}
             const carriedOut = alone && ['prepared', 'equivalent'].includes(alone.state?.status) && (alone.summary?.total ?? alone.scenarios?.length ?? 0) === 0;
-            started = carriedOut ? 'the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else' : `what the comparison before it left: a comparison of no scenario did not carry out the state.reset (${alone ? `state ${alone.state?.status ?? 'not stated'}, ${alone.summary?.total ?? '?'} scenarios` : 'no report'})`;
-            putBack = withoutReset(dir, reset);
-          }
-          // What varies by itself at each read: two readings with nothing between them but a second.
+            return carriedOut ? null : alone ? `state ${alone.state?.status ?? 'not stated'}, ${alone.summary?.total ?? '?'} scenarios` : 'no report';
+          };
+          const notRestored = reset ? await restoreAlone() : null;
+          // Three readings with nothing between them but a second: what varies by itself at
+          // each read, and what a reading by itself changes.
           const early = await readAll();
           await sleep(1100);
-          const before = await readAll();
-          const volatile = varyingBetween(early, before);
+          const middle = await readAll();
+          await sleep(1100);
+          const third = await readAll();
+          const { varying: volatile, changed_by_reading: byReading } = calibrate(early, middle, third);
           observation.varying_by_themselves = [...volatile.values()].filter((set) => set.size > 0).length;
+          observation.changed_by_reading = [...byReading].map(([at, where]) => ({ read: at, places: where.slice(0, 4) })).slice(0, 40);
+          let before = third;
+          if (reset) {
+            // The readings were requests too: the state is restored once more, and the
+            // reading made right after the first reset stands for what the first run starts from.
+            const again = notRestored ?? (await restoreAlone());
+            started = again === null ? 'the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else' : `what the comparison before it left: a comparison of no scenario did not carry out the state.reset (${again})`;
+            if (again === null) before = early;
+            putBack = withoutReset(dir, reset);
+          }
           const changedSince = watch(before, volatile);
           for (let i = 0; i < REPEATS; i++) {
             const out = await compare();
@@ -446,6 +462,8 @@ export async function accept({ round, targets, names, network, substitutions = [
         } finally {
           putBack?.();
         }
+        // At how many reads the rig saw the state change during each run.
+        observation.reads_changed_by_run = changes.map((changed) => changed.size);
         return driftOf({ runs, first, places, restored: restored.runs, reset: Boolean(reset), started, depends: depends.by_scenario, changes, observation });
       };
 

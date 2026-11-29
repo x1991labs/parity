@@ -24,7 +24,7 @@ import { rng } from '../../../scripts/eval/harness.mjs';
 import { blockOf } from '../../../scripts/eval/observing.mjs';
 import { besideTheRound, besideTheRoundLines, driftLines, metCell, notMeasured, notMeasuredLines, ownerItems, ownerLines, stateItems } from '../../../scripts/eval/reporting.mjs';
 import { criteriaOf } from '../../../scripts/eval/scoring.mjs';
-import { DRIFT, UNEXPLAINED, canonical, dependencies, driftOf, inOrder, resetOf, stateChange, unstableIn, varyingBetween, volatileIn, watch, whereOf, withResetCommands, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
+import { DRIFT, UNEXPLAINED, calibrate, canonical, dependencies, driftOf, inOrder, resetOf, stateChange, unstableIn, volatileIn, watch, whereOf, withResetCommands, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const saved = JSON.parse(readFileSync(path.join(ROOT, 'tests/acceptance/round-1/results-303d750.json'), 'utf8'));
@@ -259,10 +259,11 @@ test('the state is what is there, not the order it is listed in, and not what va
 
 test('the state is followed from the start of one run to the start of the next, never against an earlier one', () => {
   const reading = (notes, served, queue) => new Map([['baseline /notes', { status: 200, body: { items: notes, served } }], ['candidate /notes', { status: 200, body: { items: notes, served: served + 1 } }], ['baseline /queue', { status: 200, body: queue }]]);
-  // Two readings with nothing between them: the count of requests served moves by itself, on both sides.
-  const [early, before] = [reading([], 10, { length: 0 }), reading([], 12, { length: 0 })];
-  const volatile = varyingBetween(early, before);
+  // Three readings with nothing between them: the count of requests served moves by itself, on both sides.
+  const [early, middle, before] = [reading([], 10, { length: 0 }), reading([], 12, { length: 0 }), reading([], 14, { length: 0 })];
+  const { varying: volatile, changed_by_reading: byReading } = calibrate(early, middle, before);
   assert.deepEqual([...volatile].map(([key, places]) => [key, [...places]]), [['baseline /notes', ['$.served']], ['candidate /notes', ['$.served']], ['baseline /queue', []]]);
+  assert.deepEqual([...byReading], [], 'nothing was changed by the reading itself');
   const changedSince = watch(before, volatile);
   const seen = (map) => [...map].map(([key, places]) => `${key} ${places.join(',')}`);
   // During the first run a note appeared on both sides, and the queue grew.
@@ -277,7 +278,30 @@ test('the state is followed from the start of one run to the start of the next, 
   assert.deepEqual(seen(changedSince(lost)), []);
   assert.deepEqual(seen(changedSince(reading([{ id: 'note-1' }], 130, { length: 5 }))), []);
   // Without what varies by itself left out, every reading would look like a change.
-  assert.deepEqual(seen(watch(before)(reading([], 13, { length: 0 }))), ['baseline /notes $.served', 'candidate /notes $.served']);
+  assert.deepEqual(seen(watch(before)(reading([], 15, { length: 0 }))), ['baseline /notes $.served', 'candidate /notes $.served']);
+});
+
+test('what a reading by itself changes is told from what varies by itself, and stays part of the state', () => {
+  // An application that marks a message as read when it is fetched: the list says so from the
+  // second reading on. Its clock is never the same twice. Its figure of memory moved once, by chance.
+  const reading = (read, now, memory) => new Map([
+    ['baseline /messages', { status: 200, body: { unread: read ? 0 : 2, messages: [{ ID: 'a', Read: read }, { ID: 'b', Read: read }] } }],
+    ['baseline /info', { status: 200, body: { now, memory } }],
+    ['baseline /tags', { status: 200, body: ['billing', 'support'] }],
+  ]);
+  const [first, second, third] = [reading(false, '10:00:00', 41), reading(true, '10:00:02', 41), reading(true, '10:00:04', 43)];
+  const { varying, changed_by_reading: byReading } = calibrate(first, second, third);
+  assert.deepEqual([...varying].map(([key, places]) => [key, [...places]]), [['baseline /messages', []], ['baseline /info', ['$.now']], ['baseline /tags', []]]);
+  // The reading changed the messages, once; that is not left out of the state.
+  assert.deepEqual([...byReading], [['baseline /messages', ['$.messages[*].Read', '$.unread']]]);
+  // So a reset that marks them unread again is seen to have done it, and a run that reads them is seen to have changed them.
+  const changedSince = watch(third, varying);
+  assert.deepEqual([...changedSince(reading(false, '10:01:00', 43))], [['baseline /messages', ['$.messages[*].Read', '$.unread']]]);
+  assert.deepEqual([...changedSince(reading(true, '10:02:00', 43))], [['baseline /messages', ['$.messages[*].Read', '$.unread']]]);
+  // A place that moved only between the second and the third reading is neither: it is not left out, and shows as a change if it moves again.
+  assert.deepEqual([...changedSince(reading(true, '10:03:00', 47))], [['baseline /info', ['$.memory']]]);
+  // Readings that could not be made calibrate nothing.
+  assert.deepEqual([...calibrate(new Map([['x', { failed: 'no answer' }]]), new Map([['x', { status: 200, body: 1 }]]), new Map([['x', { status: 200, body: 2 }]])).varying.get('x')], []);
 });
 
 // ── The experiment, read ──

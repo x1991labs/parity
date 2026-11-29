@@ -16,7 +16,7 @@
 //   - says which reads of the application a scenario depends on, as far as a report shows it
 //     (`dependencies`), and what the rig saw of the application's state at those reads when it
 //     read them itself, without Parity, before and after each run of the experiment
-//     (`stateOf`, `volatileIn`);
+//     (`calibrate`, `stateChange`, `watch`);
 //   - reads the runs of that experiment (`driftOf`): which scenarios gave another outcome from
 //     run to run with nothing restored; which of those DRIFTED, the rig having seen the state
 //     change between those very runs at something the scenario depends on; and which are
@@ -297,17 +297,37 @@ export function stateChange(before, after, volatile = new Set()) {
 }
 
 /**
- * What varies by itself at each read: `early` and `later` are two readings of everything
- * (Maps from a read to what `read` gave), made one after the other with nothing between
- * them. A Map from each read to the places that were not the same.
+ * What three readings of everything, made one after the other with nothing between them,
+ * show of each read (the readings are Maps from a read to what `read` gave):
+ *
+ *   - `varying`: the places that were not the same from the first to the second AND from the
+ *     second to the third. They vary by themselves (a clock, a count of requests, a list
+ *     every request adds to) and are left out of what is taken for the state.
+ *   - `changed_by_reading`: the places that were not the same from the first to the second
+ *     and then stayed as they were. Nothing happened in between but the reading itself: on
+ *     this application reading changes something, once, and it stays changed (a message
+ *     marked as read). These are part of the state and are NOT left out; a reader of the
+ *     results has to know that the rig's own readings do this too.
+ *
+ * A place that moved once in three readings by chance (a figure of memory in use) is taken
+ * for the second kind: it then shows as a change of state, which errs on the side of saying
+ * more, not less.
  */
-export function varyingBetween(early, later) {
-  return new Map([...later.keys()].map((key) => [key, volatileIn(early.get(key), later.get(key))]));
+export function calibrate(first, second, third) {
+  const varying = new Map();
+  const once = new Map();
+  for (const key of third.keys()) {
+    const [early, late] = [volatileIn(first.get(key), second.get(key)), volatileIn(second.get(key), third.get(key))];
+    varying.set(key, new Set([...early].filter((place) => late.has(place))));
+    const stayed = [...early].filter((place) => !late.has(place));
+    if (stayed.length > 0) once.set(key, stayed);
+  }
+  return { varying, changed_by_reading: once };
 }
 
 /**
  * Follows the state from one reading to the next. `first` is the reading made before the
- * first run and `volatile` what varies by itself (`varyingBetween`). The function returned
+ * first run and `volatile` what varies by itself (`calibrate`). The function returned
  * is given the reading made after each run, in order, and says what changed since the
  * reading before it: a Map from each read that changed to the places where. It is the state
  * at the start of a run against the state at the start of the next, never against an
