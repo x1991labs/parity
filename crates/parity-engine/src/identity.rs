@@ -507,6 +507,10 @@ impl Site<'_> {
     }
 }
 
+/// What a place is one of, for asking whether anything shows that it holds identifiers of the
+/// kind its name says. See [`IdentityMap::class`].
+pub type PlaceClass = (Option<usize>, String);
+
 /// What ties a place to the kind of resource its values name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Tie {
@@ -742,7 +746,7 @@ pub struct IdentityMap {
     /// Places tied to a kind by a word that the run shows to hold identifiers of that kind: in
     /// some answer the two environments wrote there the two different identifiers of one
     /// stated or key-made pair. See [`IdentityMap::class`].
-    corroborated: HashSet<(Option<usize>, String)>,
+    corroborated: HashSet<PlaceClass>,
     /// The addresses of the lists declared for each kind of resource.
     keyed_at: HashMap<usize, HashSet<String>>,
     /// Addresses that end in the word of a kind declared for another address, whose own list
@@ -1059,7 +1063,7 @@ impl IdentityMap {
     /// resource wherever that kind is answered (`user_id` of a board, in the list of boards
     /// and in one board), or, where the holder is of no known kind, the same place in the
     /// answers to requests for the same thing.
-    fn class(&self, site: &Site, place: &Place) -> (Option<usize>, String) {
+    fn class(&self, site: &Site, place: &Place) -> PlaceClass {
         if !site.own {
             if let (Some(holder), Some(member)) = (place.holder, place.member) {
                 return (Some(holder), member.to_string());
@@ -1443,7 +1447,9 @@ impl IdentityMap {
     ///   identifiers of a pair), and the request did not itself carry the value: `Different`.
     /// * The request carried the value as written, where nothing says what it names (`carried`):
     ///   the candidate was asked about what *it* holds under that identifier, and answered.
-    ///   The two requests were not equivalent, which is not a change: `Unsettled`.
+    ///   The two requests were not equivalent, which is not a change: `Unsettled`. Unless the
+    ///   answer itself shows the two identifiers of a pair in the same place (`shown_here`):
+    ///   an answer in each environment's own identifiers is not repeating the request.
     /// * The place is tied to the kind by its name alone: nothing shows that the value is an
     ///   identifier of that kind at all. Neither equal nor a change: `Unsettled`.
     /// * The pair rests on a key alone: the same value on both sides contradicts it and
@@ -1451,7 +1457,7 @@ impl IdentityMap {
     ///
     /// `Unknown` everywhere else: outside a place for an identifier or one named for a kind of
     /// resource, and wherever nothing is established about the value.
-    pub fn same_value_at(&self, site: &Site, value: &Value, carried: &[String]) -> Judgement {
+    pub fn same_value_at(&self, site: &Site, value: &Value, carried: &[String], shown_here: &HashSet<PlaceClass>) -> Judgement {
         if self.suspect.is_empty() {
             return Judgement::Unknown;
         }
@@ -1511,8 +1517,10 @@ impl IdentityMap {
             mapping.label,
             show(other)
         );
-        // The request itself carried the value, as the scenario wrote it.
-        let echoed = written(value).is_some_and(|text| carried.contains(&text));
+        // The request itself carried the value, as the scenario wrote it. Not where this very
+        // answer shows the two identifiers of a pair in the same place: there each
+        // environment answered in its own identifiers, and did not repeat the request.
+        let echoed = written(value).is_some_and(|text| carried.contains(&text)) && !shown_here.contains(&self.class(site, &place));
         let not_equivalent = || {
             Judgement::Unsettled(format!(
                 "{said}. The request itself carries {} as it was written, in a place where nothing says which kind of resource it names, so each environment was asked about what it holds under that identifier and the two requests were not about the same resource. That is neither a match nor a change. Name the resource where it can be told (the address of its own list, or a parameter named for it), or give each environment its own value in a variable",
@@ -1889,6 +1897,166 @@ impl IdentityMap {
             .map(str::to_string)
     }
 
+    /// Whether two different values are the two identifiers of one stated or key-made pair,
+    /// `key` being where the baseline's is looked up.
+    fn is_a_pair(&self, key: &Key, baseline: &Value, candidate: &Value) -> bool {
+        baseline != candidate
+            && self
+                .forward
+                .get(key)
+                .filter(|index| **index != SHARED)
+                .map(|index| &self.mappings[*index])
+                .is_some_and(|mapping| {
+                    matches!(mapping.evidence, Evidence::Explicit | Evidence::NaturalKey) && mapping.candidate == *candidate
+                })
+    }
+
+    /// The places of the two answers to `request` where the environments hold the two
+    /// different identifiers of one pair. An answer that shows a pair in a place uses each
+    /// environment's own identifiers there, whatever the request carried.
+    pub fn shown_in(&self, request: &str, baseline: &Value, candidate: &Value) -> HashSet<PlaceClass> {
+        let mut shown = HashSet::new();
+        let wrapper = envelope(baseline, &self.fields);
+        let mut visit = |site: &Site, place: &Place, key: &Key, b: &Value, c: &Value| {
+            if self.is_a_pair(key, b, c) {
+                shown.insert(self.class(site, place));
+            }
+        };
+        self.walk_together(
+            pathname(request),
+            wrapper.as_deref(),
+            &mut Vec::new(),
+            false,
+            false,
+            baseline,
+            candidate,
+            0,
+            &mut visit,
+        );
+        shown
+    }
+
+    /// Walks the two answers to the request at `address` together, the same resource against
+    /// itself, and calls `visit` for every pair of scalars in a place for an identifier, with
+    /// where the baseline's is looked up. Not for the identifier of a row that was found by
+    /// that identifier: a row found by a number or a short value shows nothing about it (in a
+    /// table numbered from 1 there is a row for every such number); a value of a form that
+    /// cannot recur by accident is not found by accident either, and is visited.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_together(
+        &self,
+        address: &str,
+        wrapper: Option<&str>,
+        path: &mut Vec<PathElem>,
+        own: bool,
+        through_pair: bool,
+        baseline: &Value,
+        candidate: &Value,
+        depth: usize,
+        visit: &mut dyn FnMut(&Site, &Place, &Key, &Value, &Value),
+    ) {
+        if depth > 12 {
+            return;
+        }
+        match (baseline, candidate) {
+            (Value::Object(b), Value::Object(c)) => {
+                let own_member = id_member(b, &self.fields).ok().flatten().map(str::to_string);
+                for (key, bv) in b {
+                    let Some(cv) = c.get(key) else { continue };
+                    let own = own_member.as_deref() == Some(key);
+                    path.push(PathElem::Key(key.clone()));
+                    self.walk_together(address, wrapper, path, own, own && through_pair, bv, cv, depth + 1, visit);
+                    path.pop();
+                }
+            }
+            (Value::Array(b), Value::Array(c)) => {
+                let field = b
+                    .iter()
+                    .chain(c)
+                    .find_map(Value::as_object)
+                    .and_then(|first| id_member(first, &self.fields).ok().flatten())
+                    .map(str::to_string);
+                match field {
+                    // Resources: each with the one it is established to be, or that has its identifier.
+                    Some(field) => {
+                        let kind = self.items_kind(&Site {
+                            request: Some(address),
+                            envelope: wrapper,
+                            path,
+                            own: false,
+                        });
+                        // Where only a word says what the list holds, and the two lists hold
+                        // the same identifiers as written.
+                        path.push(PathElem::Index(0));
+                        path.push(PathElem::Key(field.clone()));
+                        let by_name = self.by_name_alone(&Site {
+                            request: Some(address),
+                            envelope: wrapper,
+                            path,
+                            own: true,
+                        });
+                        path.pop();
+                        path.pop();
+                        let listed = |items: &[Value]| {
+                            let mut ids: Vec<Option<String>> = items.iter().map(|item| item.get(&field).and_then(typed)).collect();
+                            ids.sort();
+                            ids
+                        };
+                        // (Such a list can be read as written or through the pairs, and
+                        // nothing is learned from elements whose partners are not known.)
+                        let two_readings = by_name
+                            && listed(b) == listed(c)
+                            && b.iter().any(|item| {
+                                item.get(&field)
+                                    .is_some_and(|own| self.counterpart_in(kind, own).is_some_and(|theirs| theirs != own))
+                            });
+                        if two_readings {
+                            return;
+                        }
+                        for (at, item) in b.iter().enumerate() {
+                            let Some(own_id) = item.get(&field).filter(|v| scalar(v)) else {
+                                continue;
+                            };
+                            let wanted = self.counterpart_in(kind, own_id).unwrap_or(own_id);
+                            if let Some(other) = c.iter().find(|other| other.get(&field) == Some(wanted)) {
+                                path.push(PathElem::Index(at));
+                                self.walk_together(address, wrapper, path, false, true, item, other, depth + 1, visit);
+                                path.pop();
+                            }
+                        }
+                    }
+                    // Anything else by position, when the two lists are as long as each other.
+                    None if b.len() == c.len() => {
+                        for (at, (bv, cv)) in b.iter().zip(c).enumerate() {
+                            path.push(PathElem::Index(at));
+                            self.walk_together(address, wrapper, path, false, false, bv, cv, depth + 1, visit);
+                            path.pop();
+                        }
+                    }
+                    None => {}
+                }
+            }
+            (b, c) if scalar(b) && scalar(c) => {
+                let site = Site {
+                    request: Some(address),
+                    envelope: wrapper,
+                    path,
+                    own,
+                };
+                let place = self.place(&site);
+                if b.is_number() && !place.identifier {
+                    return;
+                }
+                let Some(key) = scoped(place.kind, b) else { return };
+                if own && through_pair && key.0 != ANYWHERE {
+                    return;
+                }
+                visit(&site, &place, &key, b, c);
+            }
+            _ => {}
+        }
+    }
+
     pub fn report(&self) -> IdentityReport {
         let mut mappings: Vec<Mapping> = self
             .mappings
@@ -2051,7 +2219,7 @@ struct Seen {
     /// referred to, which says nothing against the pair.
     another: bool,
     /// What the place is one of. See [`IdentityMap::class`].
-    class: (Option<usize>, String),
+    class: PlaceClass,
     /// A person declared that the member refers to the kind.
     declared: bool,
     /// The request carried the baseline's value as it was written, where nothing says what it
@@ -3411,25 +3579,12 @@ impl<'a> Builder<'a> {
         let mut seen = Vec::new();
         let mut shown = HashSet::new();
         for (source, baseline, candidate) in &answers {
-            let wrapper = envelope(baseline, &self.config.fields);
             let carried = self
                 .asked
                 .get(source)
                 .map(|asked| self.map.carried(pathname(source), asked))
                 .unwrap_or_default();
-            self.scan(
-                source,
-                wrapper.as_deref(),
-                &mut Vec::new(),
-                false,
-                false,
-                baseline,
-                candidate,
-                0,
-                &carried,
-                &mut seen,
-                &mut shown,
-            );
+            self.scan(source, baseline, candidate, &carried, &mut seen, &mut shown);
         }
         self.seen = seen;
         self.answers = answers;
@@ -3911,186 +4066,68 @@ impl<'a> Builder<'a> {
     /// `shown` collects the places where the two environments hold the two different
     /// identifiers of one stated or key-made pair: such a place holds identifiers of that
     /// kind, whatever else is found there.
-    #[allow(clippy::too_many_arguments)]
     fn scan(
         &self,
         source: &str,
-        wrapper: Option<&str>,
-        path: &mut Vec<PathElem>,
-        own: bool,
-        through_pair: bool,
         baseline: &Value,
         candidate: &Value,
-        depth: usize,
         carried: &[String],
         out: &mut Vec<Seen>,
-        shown: &mut HashSet<(Option<usize>, String)>,
+        shown: &mut HashSet<PlaceClass>,
     ) {
-        if depth > 12 {
-            return;
-        }
         let address = pathname(source);
-        match (baseline, candidate) {
-            (Value::Object(b), Value::Object(c)) => {
-                let own_member = id_member(b, &self.config.fields).ok().flatten().map(str::to_string);
-                for (key, bv) in b {
-                    let Some(cv) = c.get(key) else { continue };
-                    let own = own_member.as_deref() == Some(key);
-                    path.push(PathElem::Key(key.clone()));
-                    self.scan(
-                        source,
-                        wrapper,
-                        path,
-                        own,
-                        own && through_pair,
-                        bv,
-                        cv,
-                        depth + 1,
-                        carried,
-                        out,
-                        shown,
-                    );
-                    path.pop();
-                }
+        let wrapper = envelope(baseline, &self.config.fields);
+        let mut visit = |site: &Site, place: &Place, key: &Key, b: &Value, c: &Value| {
+            let class = self.map.class(site, place);
+            // The two different identifiers of one pair, here as well.
+            if self.map.is_a_pair(key, b, c) {
+                shown.insert(class.clone());
             }
-            (Value::Array(b), Value::Array(c)) => {
-                let field = b
-                    .iter()
-                    .chain(c)
-                    .find_map(Value::as_object)
-                    .and_then(|first| id_member(first, &self.config.fields).ok().flatten())
-                    .map(str::to_string);
-                match field {
-                    // Resources: each with the one it is established to be, or that has its identifier.
-                    Some(field) => {
-                        let kind = self.map.items_kind(&Site {
-                            request: Some(address),
-                            envelope: wrapper,
-                            path,
-                            own: false,
-                        });
-                        // Where only a word says what the list holds, and the two lists hold
-                        // the same identifiers as written.
-                        path.push(PathElem::Index(0));
-                        path.push(PathElem::Key(field.clone()));
-                        let by_name = self.map.by_name_alone(&Site {
-                            request: Some(address),
-                            envelope: wrapper,
-                            path,
-                            own: true,
-                        });
-                        path.pop();
-                        path.pop();
-                        let listed = |items: &[Value]| {
-                            let mut ids: Vec<Option<String>> = items.iter().map(|item| item.get(&field).and_then(typed)).collect();
-                            ids.sort();
-                            ids
-                        };
-                        // (Such a list can be read as written or through the pairs, and
-                        // nothing is learned from elements whose partners are not known.)
-                        let two_readings = by_name
-                            && listed(b) == listed(c)
-                            && b.iter().any(|item| {
-                                item.get(&field)
-                                    .is_some_and(|own| self.map.counterpart_in(kind, own).is_some_and(|theirs| theirs != own))
-                            });
-                        if two_readings {
-                            return;
-                        }
-                        for (at, item) in b.iter().enumerate() {
-                            let Some(own_id) = item.get(&field).filter(|v| scalar(v)) else {
-                                continue;
-                            };
-                            let counterpart = self.map.counterpart_in(kind, own_id);
-                            let wanted = counterpart.unwrap_or(own_id);
-                            if let Some(other) = c.iter().find(|other| other.get(&field) == Some(wanted)) {
-                                path.push(PathElem::Index(at));
-                                // A row found by its identifier says nothing about that identifier.
-                                self.scan(source, wrapper, path, false, true, item, other, depth + 1, carried, out, shown);
-                                path.pop();
-                            }
-                        }
-                    }
-                    // Anything else by position, when the two lists are as long as each other.
-                    None if b.len() == c.len() => {
-                        for (at, (bv, cv)) in b.iter().zip(c).enumerate() {
-                            path.push(PathElem::Index(at));
-                            self.scan(source, wrapper, path, false, false, bv, cv, depth + 1, carried, out, shown);
-                            path.pop();
-                        }
-                    }
-                    None => {}
-                }
+            let Some(&at) = self.claims.get(key) else { return };
+            let joined = &self.joined[at];
+            // The resource's own identifier in the answer to its own list, or to an
+            // address under it: the pair itself, or what the reads of single items are for.
+            let under_origin = address == joined.origin
+                || address
+                    .strip_prefix(joined.origin.trim_end_matches('/'))
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if site.own && under_origin {
+                return;
             }
-            (b, c) if scalar(b) && scalar(c) => {
-                let site = Site {
-                    request: Some(address),
-                    envelope: wrapper,
-                    path,
-                    own,
-                };
-                let place = self.map.place(&site);
-                if b.is_number() && !place.identifier {
-                    return;
-                }
-                let Some(key) = scoped(place.kind, b) else { return };
-                // A row found by a number or a short value shows nothing about it: in a table
-                // numbered from 1 there is a row for every such number. A value of a form
-                // that cannot recur by accident is not found by accident either.
-                if own && through_pair && key.0 != ANYWHERE {
-                    return;
-                }
-                let class = self.map.class(&site, &place);
-                // The two different identifiers of one pair, here as well.
-                if b != c {
-                    if let Some(mapping) = self
-                        .map
-                        .forward
-                        .get(&key)
-                        .filter(|index| **index != SHARED)
-                        .map(|index| &self.map.mappings[*index])
-                    {
-                        if matches!(mapping.evidence, Evidence::Explicit | Evidence::NaturalKey) && mapping.candidate == *c {
-                            shown.insert(class.clone());
-                        }
-                    }
-                }
-                let Some(&at) = self.claims.get(&key) else { return };
-                let joined = &self.joined[at];
-                // The resource's own identifier in the answer to its own list, or to an
-                // address under it: the pair itself, or what the reads of single items are for.
-                let under_origin = address == joined.origin
-                    || address
-                        .strip_prefix(joined.origin.trim_end_matches('/'))
-                        .is_some_and(|rest| rest.starts_with('/'));
-                if own && under_origin {
-                    return;
-                }
-                let theirs = match joined.mapping {
-                    Some(index) => &self.map.mappings[index].candidate,
-                    None => b,
-                };
-                // (For a resource both list under one identifier, that identifier here as well
-                // is `AsWritten`: it says something only where the place is known to hold
-                // identifiers of this kind.)
-                let said = match (joined.mapping.is_some(), c == theirs, c == b) {
-                    (true, true, _) => Said::Theirs,
-                    (_, _, true) => Said::AsWritten,
-                    _ => Said::Other,
-                };
-                out.push(Seen {
-                    joined: at,
-                    said,
-                    address: address.to_string(),
-                    source: source.to_string(),
-                    another: scoped(place.kind, c).is_some_and(|k| self.map.backward.contains_key(&k)),
-                    declared: place.tie == Tie::Declared || key.0 == ANYWHERE,
-                    class,
-                    carried: written(b).is_some_and(|text| carried.contains(&text)),
-                });
-            }
-            _ => {}
-        }
+            let theirs = match joined.mapping {
+                Some(index) => &self.map.mappings[index].candidate,
+                None => b,
+            };
+            // (For a resource both list under one identifier, that identifier here as well
+            // is `AsWritten`: it says something only where the place is known to hold
+            // identifiers of this kind.)
+            let said = match (joined.mapping.is_some(), c == theirs, c == b) {
+                (true, true, _) => Said::Theirs,
+                (_, _, true) => Said::AsWritten,
+                _ => Said::Other,
+            };
+            out.push(Seen {
+                joined: at,
+                said,
+                address: address.to_string(),
+                source: source.to_string(),
+                another: scoped(place.kind, c).is_some_and(|k| self.map.backward.contains_key(&k)),
+                declared: place.tie == Tie::Declared || key.0 == ANYWHERE,
+                class,
+                carried: written(b).is_some_and(|text| carried.contains(&text)),
+            });
+        };
+        self.map.walk_together(
+            address,
+            wrapper.as_deref(),
+            &mut Vec::new(),
+            false,
+            false,
+            baseline,
+            candidate,
+            0,
+            &mut visit,
+        );
     }
 
     #[allow(clippy::type_complexity)]
@@ -5188,6 +5225,7 @@ mod tests {
                 },
                 &value,
                 carried,
+                &HashSet::new(),
             )
         };
         let held = |map: &IdentityMap, path: &str, own: bool, value: Value| held_with(map, path, own, value, &[]);
@@ -5221,6 +5259,21 @@ mod tests {
             panic!("the request asked for it");
         };
         assert!(why.contains("were not about the same resource"), "{why}");
+        // Not where the answer itself shows the two identifiers of a pair in that member: an
+        // answer in each environment's own identifiers is not repeating the request.
+        let shown = map.shown_in("/boards", &boards([1, 2]), &boards([1, 3]));
+        let path = at("$[0].user_id");
+        let site = Site {
+            request: Some("/boards"),
+            envelope: None,
+            path: &path,
+            own: false,
+        };
+        assert!(matches!(
+            map.same_value_at(&site, &json!(1), &["1".to_string()], &shown),
+            Judgement::Different(_)
+        ));
+        assert!(map.shown_in("/boards", &boards([1, 1]), &boards([1, 1])).is_empty());
         // Not where the place names no user: a size, the board's own number, a count of users.
         assert_eq!(held(&map, "$[0].size", false, json!(1)), Judgement::Unknown);
         assert_eq!(held(&map, "$[0].id", true, json!(1)), Judgement::Unknown);
@@ -5281,7 +5334,10 @@ mod tests {
             path: &listed,
             own: true,
         };
-        assert!(matches!(map.same_value_at(&site, &json!(1), &[]), Judgement::Different(_)));
+        assert!(matches!(
+            map.same_value_at(&site, &json!(1), &[], &HashSet::new()),
+            Judgement::Different(_)
+        ));
         assert!(matches!(
             judged(&map, "/boards", "$[0].user_id", false, json!(1), json!(2)),
             Judgement::Different(_)
@@ -5299,7 +5355,7 @@ mod tests {
             ],
         );
         assert!(map.conflicts.is_empty(), "{:?}", map.conflicts);
-        assert_eq!(map.same_value_at(&site, &json!(1), &[]), Judgement::Unknown);
+        assert_eq!(map.same_value_at(&site, &json!(1), &[], &HashSet::new()), Judgement::Unknown);
         assert!(matches!(
             judged(&map, "/boards", "$[0].user_id", false, json!(1), json!(3)),
             Judgement::Different(_)
@@ -5595,8 +5651,8 @@ mod tests {
         };
         assert!(map.by_name_alone(&site("/admin/users")));
         assert!(!map.by_name_alone(&site("/users")));
-        let Judgement::Unsettled(why) = map.same_value_at(&site("/admin/users"), &json!(1), &[]) else {
-            panic!("{:?}", map.same_value_at(&site("/admin/users"), &json!(1), &[]));
+        let Judgement::Unsettled(why) = map.same_value_at(&site("/admin/users"), &json!(1), &[], &HashSet::new()) else {
+            panic!("{:?}", map.same_value_at(&site("/admin/users"), &json!(1), &[], &HashSet::new()));
         };
         assert!(why.contains("Declare the list at that address"), "{why}");
         // Its own list holds the same identifiers in both, so its items are asked for as written.
@@ -5713,7 +5769,8 @@ mod tests {
                                     own: true
                                 },
                                 &twice,
-                                &[]
+                                &[],
+                                &HashSet::new()
                             ),
                             Judgement::Different(_)
                         ),

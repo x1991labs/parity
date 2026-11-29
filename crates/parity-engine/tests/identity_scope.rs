@@ -2991,6 +2991,48 @@ async fn an_answer_that_holds_what_the_request_carried_is_not_a_change_of_the_ca
     }
 }
 
+// F08
+/// That a request carries a number does not excuse an answer that names the wrong resource by
+/// it. A page of tasks is asked for as `page=1`; the tasks name their users, each environment
+/// by its own numbers, and the candidate's first task names the number the baseline has for
+/// that user. The answer itself shows `user_id` to hold each environment's own identifiers,
+/// so it is not repeating the request: a change where it stands, as without the parameter.
+#[tokio::test]
+async fn a_number_the_request_happens_to_carry_does_not_excuse_a_wrong_reference() {
+    fn api(slip: bool) -> Api {
+        Api::new(move |call| {
+            let b = call.side == Side::Baseline;
+            let number = |n: u64| if b { n } else { n + 1 };
+            let users: Vec<Value> = (1..=3u64)
+                .map(|n| json!({"id": number(n), "email": format!("user{n}@example.test")}))
+                .collect();
+            let segments: Vec<&str> = call.path.split('/').filter(|s| !s.is_empty()).collect();
+            match segments.as_slice() {
+                ["users"] => ok(Value::Array(users)),
+                ["users", id] => users.iter().find(|u| is_id(&u["id"], id)).map_or_else(missing, |u| ok(u.clone())),
+                ["tasks"] => ok(Value::Array(
+                    (1..=3u64)
+                        .map(
+                            |n| json!({"id": n, "title": format!("task {n}"), "user_id": if slip && !b && n == 1 { 1 } else { number(n) }}),
+                        )
+                        .collect(),
+                )),
+                _ => missing(),
+            }
+        })
+    }
+    let written = "requests:\n  - { name: users, path: /users }\n  - { name: user 1, path: /users/1 }\n  - { name: tasks, path: /tasks }\n  - { name: first page, path: /tasks, query: { page: 1 } }\n";
+    let config = config(USERS_KEY, false);
+    let clean = compare(&api(false), &config, &requests(written)).await;
+    assert_eq!(clean.report.summary.changed, 0, "{}", clean.summary());
+    assert_eq!(clean.report.summary.inconclusive, 0, "{}", clean.summary());
+    let run = compare(&api(true), &config, &requests(written)).await;
+    for name in ["tasks", "first page"] {
+        assert_eq!(run.outcome(name), "changed", "{name}\n{}", run.summary());
+        assert_eq!(run.changes(name), ["$[0].user_id"], "{name}\n{}", run.summary());
+    }
+}
+
 /// Accounts of the customers, keyed by their name: 1 and 2 in the baseline, 2 and 3 in the
 /// candidate. Orders refer to them by an object under `account`. Ledgers are another table,
 /// at an address that ends in the same word, numbered 1 and 2 in both environments, and

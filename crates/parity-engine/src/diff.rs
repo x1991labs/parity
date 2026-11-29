@@ -518,7 +518,7 @@ fn compare_bodies(
     match (baseline, candidate) {
         (Empty, Empty) => {}
         (Json(b), Json(c)) if rules.body == BodyMode::Semantic => {
-            let _standing = Standing::enter(rules, b);
+            let _standing = Standing::enter(rules, b, c);
             let mut walker = Walker {
                 rules,
                 corr,
@@ -601,27 +601,39 @@ fn compare_bodies(
     }
 }
 
-/// See [`STANDING`]: the wrapper, the identifier member of each object being walked, and the
+/// See [`STANDING`]: the wrapper, the identifier member of each object being walked, the
 /// lists being walked whose elements have the same identifiers in both answers whichever way
-/// they are read (how deep the list is, and the member that identifies its elements).
-type Position = (Option<String>, Vec<Option<String>>, Vec<(usize, String)>);
+/// they are read (how deep the list is, and the member that identifies its elements), and the
+/// places where the two answers hold the two identifiers of a pair.
+type Position = (
+    Option<String>,
+    Vec<Option<String>>,
+    Vec<(usize, String)>,
+    std::collections::HashSet<crate::identity::PlaceClass>,
+);
 
 thread_local! {
     /// Where the comparison in progress on this thread stands, as far as identity needs to
     /// know: the member that wraps the answer's resources, and, for each object being walked,
     /// the member that holds its own identifier. Kept here like [`TALLY`]: a comparison is one
     /// synchronous call.
-    static STANDING: std::cell::RefCell<Position> = const { std::cell::RefCell::new((None, Vec::new(), Vec::new())) };
+    static STANDING: std::cell::RefCell<Position> = std::cell::RefCell::new((None, Vec::new(), Vec::new(), std::collections::HashSet::new()));
 }
 
 /// Sets [`STANDING`] for one answer, and puts back what was there when the comparison ends.
 struct Standing(Option<Position>);
 
 impl Standing {
-    fn enter(rules: &CompiledComparison, baseline: &Value) -> Standing {
+    fn enter(rules: &CompiledComparison, baseline: &Value, candidate: &Value) -> Standing {
         let Some(identity) = &rules.identity else { return Standing(None) };
         let wrapper = crate::identity::envelope(baseline, identity.fields());
-        Standing(Some(STANDING.with(|cell| cell.replace((wrapper, Vec::new(), Vec::new())))))
+        // Asked only where it can matter: the request carried something an answer might
+        // repeat, and the comparison is the one between the two environments.
+        let shown = match rules.request.as_deref() {
+            Some(request) if tallying() && !rules.carried.is_empty() => identity.shown_in(request, baseline, candidate),
+            _ => std::collections::HashSet::new(),
+        };
+        Standing(Some(STANDING.with(|cell| cell.replace((wrapper, Vec::new(), Vec::new(), shown)))))
     }
 }
 
@@ -688,7 +700,7 @@ fn identity_judgement(rules: &CompiledComparison, path: &[PathElem], baseline: &
 /// Compares two JSON documents (used directly by tests and by the nondeterminism check).
 pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
     let mut out = Vec::new();
-    let _standing = Standing::enter(rules, baseline);
+    let _standing = Standing::enter(rules, baseline, candidate);
     let mut walker = Walker {
         rules,
         corr,
@@ -1019,7 +1031,7 @@ impl Walker<'_> {
         let Some(identity) = self.rules.identity.as_ref() else {
             return false;
         };
-        match at_site(self.rules, path, |site| identity.same_value_at(site, value, &self.rules.carried)) {
+        match self.held_alike(identity, path, value, None) {
             Judgement::Different(why) => {
                 let message = format!("`{}` refers to a different resource: {why}.", render(path));
                 self.push(DifferenceKind::ValueChanged, path, Some(value), Some(value), message);
@@ -1039,6 +1051,29 @@ impl Walker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// What the map says of one value both answers hold at `path`. `own` says whether it is
+    /// the identifier of the object that holds it, where the walk has not said so yet.
+    fn held_alike(&self, identity: &crate::identity::IdentityMap, path: &[PathElem], value: &Value, own: Option<bool>) -> Judgement {
+        STANDING.with(|cell| {
+            let standing = cell.borrow();
+            let own = own.unwrap_or(match (path.last(), standing.1.last()) {
+                (Some(PathElem::Key(key)), Some(Some(member))) => key == member,
+                _ => false,
+            });
+            identity.same_value_at(
+                &Site {
+                    request: self.rules.request.as_deref(),
+                    envelope: standing.0.as_deref(),
+                    path,
+                    own,
+                },
+                value,
+                &self.rules.carried,
+                &standing.3,
+            )
+        })
     }
 
     /// Why the identifier of the element at `index` of the list at `path` is a change by
@@ -1143,18 +1178,7 @@ impl Walker<'_> {
                     path.pop();
                     return None;
                 }
-                let judged = STANDING.with(|cell| {
-                    identity.same_value_at(
-                        &Site {
-                            request: self.rules.request.as_deref(),
-                            envelope: cell.borrow().0.as_deref(),
-                            path,
-                            own: true,
-                        },
-                        x,
-                        &self.rules.carried,
-                    )
-                });
+                let judged = self.held_alike(identity, path, x, Some(true));
                 path.pop();
                 matches!(judged, Judgement::Unsettled(_)).then_some(Judgement::Unresolved)
             }

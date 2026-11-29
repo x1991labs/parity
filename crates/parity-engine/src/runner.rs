@@ -3007,6 +3007,8 @@ async fn execute_step<T: Transport>(
     // "not found", and calling that a change would be blaming the candidate for the identifier.
     if let Some((identifier, why, unreachable)) = built_b.unresolved.clone().or_else(|| built_c.unresolved.clone()) {
         let (outcome, code, kind) = unread_outcome(unreachable.as_deref());
+        // (The reason may quote the other environment's identifier for the same resource.)
+        let why = ctx.redactor.text(&why);
         let message = format!(
             "Step `{}` names a resource by the identifier `{}`, {why} so the request was not sent to either environment. {}",
             step.name,
