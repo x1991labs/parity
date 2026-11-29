@@ -1714,6 +1714,37 @@ async fn identity_the_user_stated_comes_before_a_lone_create() {
     );
 }
 
+/// F71 — what a lone create yields to is a pair established for that very identifier, not
+/// whatever else is known about a number. Both environments list the same two things, 3 and
+/// 4; a lone request then creates an event, numbered 3 in the baseline and 4 in the
+/// candidate. That 3 is also a thing both environments hold says nothing about the event:
+/// it is still the identifier a request created, unconfirmed, and not a change.
+#[tokio::test]
+async fn a_lone_create_is_not_judged_by_another_resources_number() {
+    let app = App::new(SAME.first(3), SAME.first(3));
+    for side in [Side::Baseline, Side::Candidate] {
+        for name in ["first", "second"] {
+            app.answer(side, "POST", "/things", Some(&json!({"name": name})));
+        }
+    }
+    // The candidate has issued one event already: its next is 4 where the baseline's is 3.
+    app.answer(Side::Candidate, "POST", "/events", Some(&json!({"kind": "earlier"})));
+    let scenarios: Vec<Scenario> = generated(DESCRIPTION)
+        .into_iter()
+        .filter(|s| s.name == "GET /things · valid request" || s.name == "POST /events · valid request")
+        .collect();
+    assert_eq!(scenarios.len(), 2);
+    let report = execute(&scenarios, &app).await;
+    assert_eq!(outcome(named(&report, "GET /things · valid request")), "unchanged");
+    let valid = named(&report, "POST /events · valid request");
+    assert_eq!(valid["steps"][0]["baseline"]["response"]["body"]["id"], 3, "{}", valid["steps"][0]);
+    assert_eq!(valid["steps"][0]["candidate"]["response"]["body"]["id"], 4);
+    assert_eq!(outcome(valid), "inconclusive:identity_unresolved", "{}", summary(&[valid]));
+    assert_eq!(differences(valid), ["request value_changed $.id (unsettled)"]);
+    let reason = valid["reason"].as_str().unwrap();
+    assert!(reason.contains("created") && reason.contains("confirm"), "{reason}");
+}
+
 /// F71 — the reading of a lone `201 Created` is that each environment issued an identifier of
 /// its own. An environment that answers with the identifier its request was addressed with
 /// issued nothing: an action on a thing the scenario created, answered 201 by both, where the

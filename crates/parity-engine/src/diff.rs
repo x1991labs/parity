@@ -264,10 +264,9 @@ pub struct Uses {
 /// * where the creating answer holds it;
 /// * in the creating answer, and in the answer to a later request built from it (directly, or
 ///   from a resource that was itself created from it):
-///   * when the request is addressed to the created resource (`GET /orders/{{order_id}}`), at
-///     the answer's own identifier: the same member of the answer, or of the resource inside
-///     an envelope (`{"data": {"id": …}}`), and never of something nested in a resource that
-///     has an identifier of its own (`maker.id`, `parts[0].id`);
+///   * when the request is addressed to the created resource (`GET /orders/{{order_id}}`),
+///     where the creating answer held it: the answer's own identifier, and never the same
+///     member of something inside the answer (`maker.id`, `parts[0].id`, `data.id`);
 ///   * at a member the scenario sent it in (`customer_id` in a request body), and at a member
 ///     named for the kind of resource (`customer_id`, `customerId`, `customer`,
 ///     `customer.id`; `todoListId` for what `/todo-lists` holds);
@@ -435,39 +434,12 @@ impl Created {
         step == self.step || self.in_use
     }
 
-    /// Whether `path` is where the answer to a request for this resource holds the resource's
-    /// own identifier: where the creating answer held it, or the same member of the resource
-    /// inside an envelope. An envelope is reached member by member, never through a list, and
-    /// holds no such member itself: below an object that has one, the same member belongs to
-    /// something else.
-    fn own_at(&self, path: &[PathElem], root: (&Value, &Value)) -> bool {
-        if path == self.pointer.as_slice() {
-            return true;
-        }
-        let (Some(PathElem::Key(own)), Some((PathElem::Key(member), above))) = (self.pointer.last(), path.split_last()) else {
-            return false;
-        };
-        if member != own {
-            return false;
-        }
-        let (mut baseline, mut candidate) = root;
-        for elem in above {
-            let PathElem::Key(key) = elem else { return false };
-            if baseline.get(own.as_str()).is_some() || candidate.get(own.as_str()).is_some() {
-                return false;
-            }
-            match (baseline.get(key.as_str()), candidate.get(key.as_str())) {
-                (Some(b), Some(c)) => (baseline, candidate) = (b, c),
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    /// Whether `path` of an answer of step `step`, in the two documents `root`, is a place
-    /// known to hold this resource's identifier.
-    fn known_at(&self, step: usize, path: &[PathElem], root: (&Value, &Value)) -> bool {
-        if step == self.step && path == self.pointer.as_slice() {
+    /// Whether `path` of an answer of step `step` is a place known to hold this resource's
+    /// identifier.
+    fn known_at(&self, step: usize, path: &[PathElem]) -> bool {
+        // The creating answer, and the answer to a request for the created resource: where
+        // the creating answer held it.
+        if (step == self.step || self.target) && path == self.pointer.as_slice() {
             return true;
         }
         if !self.reached(step) {
@@ -479,9 +451,6 @@ impl Created {
         });
         let Some(member) = keys.next() else { return false };
         let parent = keys.next();
-        if self.target && self.own_at(path, root) {
-            return true;
-        }
         if self.names.iter().any(|name| name == member) {
             return true;
         }
@@ -644,14 +613,14 @@ impl Correlation {
         self.strings.is_empty() && self.others.is_empty() && self.created.is_empty()
     }
 
-    /// The created identifier that `baseline` and `candidate` are, when `path` (of the answers
-    /// `root`) is a place known to hold it, or when the two are of a form that names one
-    /// thing wherever it stands.
-    fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, root: (&Value, &Value)) -> Option<Held> {
+    /// The created identifier that `baseline` and `candidate` are, when `path` is a place
+    /// known to hold it, or when the two are of a form that names one thing wherever it
+    /// stands.
+    fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Held> {
         self.created
             .iter()
             .filter(|pair| !pair.name.is_empty() && pair.baseline == *baseline && pair.candidate == *candidate)
-            .find(|pair| pair.known_at(self.step, path, root) || (pair.reached(self.step) && unmistakable(baseline, candidate)))
+            .find(|pair| pair.known_at(self.step, path) || (pair.reached(self.step) && unmistakable(baseline, candidate)))
             .map(Created::held)
     }
 
@@ -1092,7 +1061,6 @@ fn compare_bodies(
             let mut walker = Walker {
                 rules,
                 corr,
-                root: (b, c),
                 probe: false,
                 separate: 0,
                 unsettled: 0,
@@ -1200,7 +1168,6 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
     let mut walker = Walker {
         rules,
         corr,
-        root: (baseline, candidate),
         probe: false,
         separate: 0,
         unsettled: 0,
@@ -1215,9 +1182,6 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
 struct Walker<'a> {
     rules: &'a CompiledComparison,
     corr: &'a Correlation,
-    /// The two documents being compared, whole: where a value stands in its answer is part
-    /// of what it is.
-    root: (&'a Value, &'a Value),
     /// Probe mode stops at the first difference (used for equality tests).
     probe: bool,
     /// How many enclosing objects are one resource under a different identifier on each side.
@@ -1252,7 +1216,6 @@ impl Walker<'_> {
         let mut probe = Walker {
             rules: self.rules,
             corr: self.corr,
-            root: self.root,
             probe: true,
             separate: self.separate,
             unsettled: self.unsettled,
@@ -1341,7 +1304,7 @@ impl Walker<'_> {
                     }
                 } else if let Some(held) = self
                     .corr
-                    .created_at(path, b, c, self.root)
+                    .created_at(path, b, c)
                     .or_else(|| self.corr.created_in_address(x, y, self.rules))
                 {
                     self.held(held, path, b, c);
@@ -1384,13 +1347,14 @@ impl Walker<'_> {
                                 tally(|t| t.identity += 1);
                             }
                         }
+                        // Nothing is established about this very identifier. Only now is
+                        // it asked whether the difference is about one this scenario
+                        // created; what else is known about the two values comes after.
+                        _ if !self.paired(b) && self.open(path, b, c) => {}
                         Judgement::Different(why) => {
                             let message = format!("`{}` refers to a different resource: {why}.", render(path));
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                         }
-                        // Nothing explains the difference. Only now is it asked whether
-                        // it is about an identifier this scenario created.
-                        _ if self.open(path, b, c) => {}
                         Judgement::Unresolved => self.unresolved(path, b, c),
                         Judgement::Unknown => {
                             let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
@@ -1451,7 +1415,7 @@ impl Walker<'_> {
             }
             return;
         }
-        if let Some(held) = self.corr.created_at(path, b, c, self.root) {
+        if let Some(held) = self.corr.created_at(path, b, c) {
             self.held(held, path, b, c);
             return;
         }
@@ -1481,23 +1445,22 @@ impl Walker<'_> {
                     }
                     return;
                 }
+                // Nothing is established about this very identifier. Only now is it asked
+                // whether the difference is about one this scenario created; what else is
+                // known about the two numbers comes after.
+                _ if identity.counterpart(b).is_none() && self.open(path, b, c) => return,
                 Judgement::Different(why) => {
                     let message = format!("`{}` refers to a different resource: {why}.", render(path));
                     self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                     return;
                 }
                 Judgement::Unresolved => {
-                    if !self.open(path, b, c) {
-                        self.unresolved(path, b, c);
-                    }
+                    self.unresolved(path, b, c);
                     return;
                 }
                 Judgement::Unknown => {}
             }
-        }
-        // Nothing explains the difference. Only now is it asked whether it is about an
-        // identifier this scenario created.
-        if self.open(path, b, c) {
+        } else if self.open(path, b, c) {
             return;
         }
         let mut message = if representable {
@@ -1566,10 +1529,20 @@ impl Walker<'_> {
         }
     }
 
-    /// Whether a difference that nothing else explains is about an identifier this scenario
-    /// created, reporting it as unsettled when it is: what a lone request created, which
-    /// nothing can confirm; or the two created identifiers at a member nothing ties to the
-    /// created resource.
+    /// Whether a pair is established for this very identifier of the baseline: stated,
+    /// declared by a key, or otherwise recorded in the identity map. (That the same value is
+    /// in use in both environments is not that.)
+    fn paired(&self, baseline: &Value) -> bool {
+        self.rules
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.counterpart(baseline).is_some())
+    }
+
+    /// Whether a difference that no established pair explains is about an identifier this
+    /// scenario created, reporting it as unsettled when it is: what a lone request created,
+    /// which nothing can confirm; or the two created identifiers at a member nothing ties to
+    /// the created resource.
     fn open(&mut self, path: &[PathElem], b: &Value, c: &Value) -> bool {
         let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
         let named = path
@@ -1660,11 +1633,13 @@ impl Walker<'_> {
                 // differs inside it is compared as it is, and is not left as unsettled as the
                 // identifier may be.
                 path.push(PathElem::Key(field.to_string()));
-                let created = self.corr.created_at(path, x, y, self.root).is_some() || self.corr.contradicted_at(path, x, y).is_some();
-                // So is what a lone request created, unless something states what the two
-                // identifiers are.
+                let created = self.corr.created_at(path, x, y).is_some() || self.corr.contradicted_at(path, x, y).is_some();
+                // So is what a lone request created, unless a pair is established for the
+                // identifier.
                 let judgement = (!created).then(|| identity.judge(x, y, true, false));
-                let lone = matches!(judgement, Some(Judgement::Unresolved | Judgement::Unknown))
+                let lone = !created
+                    && judgement != Some(Judgement::Same)
+                    && identity.counterpart(x).is_none()
                     && matches!(self.corr.open_at(path, x, y, true, self.rules), Some(Open::Unconfirmed(_)));
                 path.pop();
                 if lone {
@@ -1748,7 +1723,6 @@ impl Walker<'_> {
                 let mut probe = Walker {
                     rules: self.rules,
                     corr: self.corr,
-                    root: self.root,
                     probe: true,
                     separate: self.separate,
                     unsettled: self.unsettled,
@@ -2718,7 +2692,11 @@ mod tests {
         }
         let same = |b: Value, c: Value| same_under(&corr, b, c);
         assert!(same(json!({"id": 17}), json!({"id": 23})));
-        assert!(same(json!({"data": {"id": 17}}), json!({"data": {"id": 23}})));
+        // The same member of something inside the answer is not the answer's own identifier:
+        // nothing says whose it is, so it is neither equal nor a change.
+        let d = compare_json(&json!({"data": {"id": 17}}), &json!({"data": {"id": 23}}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.data.id")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
         assert!(same(
             json!({"links": {"self": "/orders/17"}}),
             json!({"links": {"self": "/orders/23"}})
@@ -2903,9 +2881,9 @@ mod tests {
         assert_eq!(corr.met()[0].step, 3, "where it was met, not where it was confirmed");
     }
 
-    /// F01: the created resource's own identifier is the answer's own, also inside an
-    /// envelope. The same two numbers under the identifier member of something nested in the
-    /// resource are another resource's identifier: not settled by the pair, and not called a
+    /// F01: the created resource's own identifier is the answer's own. The same two numbers
+    /// under the identifier member of something inside the answer are another resource's
+    /// identifier, for all the comparison knows: not settled by the pair, and not called a
     /// change either, since nothing says whether they refer to what was created.
     #[test]
     fn a_created_identifier_is_not_the_identifier_of_something_inside_the_answer() {
@@ -2932,10 +2910,7 @@ mod tests {
         corr.confirm();
         let same = |b: Value, c: Value| compare_json(&b, &c, &r, &corr).is_empty();
         assert!(same(json!({"id": 3, "name": "a"}), json!({"id": 4, "name": "a"})));
-        assert!(same(
-            json!({"data": {"id": 3}, "meta": {"page": 1}}),
-            json!({"data": {"id": 4}, "meta": {"page": 1}})
-        ));
+        // Inside a member named for the kind of resource, it is that resource's.
         assert!(same(json!({"thing": {"id": 3}}), json!({"thing": {"id": 4}})));
         for (b, c, path) in [
             (
@@ -2949,9 +2924,14 @@ mod tests {
                 "$.parts[0].id",
             ),
             (
-                json!({"data": {"id": 3, "maker": {"id": 3}}}),
-                json!({"data": {"id": 4, "maker": {"id": 4}}}),
-                "$.data.maker.id",
+                json!({"name": "a", "maker": {"id": 3}}),
+                json!({"name": "a", "maker": {"id": 4}}),
+                "$.maker.id",
+            ),
+            (
+                json!({"data": {"id": 3}, "meta": {"page": 1}}),
+                json!({"data": {"id": 4}, "meta": {"page": 1}}),
+                "$.data.id",
             ),
             // A list is not the resource that was asked for.
             (json!({"items": [{"id": 3}]}), json!({"items": [{"id": 4}]}), "$.items[0].id"),
