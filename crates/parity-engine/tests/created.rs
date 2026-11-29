@@ -1718,6 +1718,20 @@ async fn two_answers_that_agree_where_each_was_to_give_its_own_identifier_are_a_
         "{:?}",
         differences(valid)
     );
+    // And where the order is read back by a later request, which sent no customer: both
+    // environments say `customer_id: 5`, and the order was created for 5 in the baseline only.
+    let scenarios: Vec<Scenario> = generated(ORDERS)
+        .into_iter()
+        .filter(|s| s.name == "GET /orders/{id} · valid request")
+        .collect();
+    let app = App::new(SAME.customers(4), SAME.customers(5).bug(Bug::OrderOfAnotherCustomer));
+    for side in [Side::Baseline, Side::Candidate] {
+        app.answer(side, "POST", "/customers", Some(&json!({"name": "earlier"})));
+    }
+    let report = execute(&scenarios, &app).await;
+    let read = named(&report, "GET /orders/{id} · valid request");
+    assert_eq!(outcome(read), "changed", "{}", summary(&[read]));
+    assert_eq!(differences(read), ["request value_changed $.customer_id"]);
 }
 
 /// F71 — identity the user stated is decision D1's third class, and an automatic reading of a

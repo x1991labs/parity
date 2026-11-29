@@ -291,11 +291,12 @@ pub struct Uses {
 /// It is also what each environment is held to. A request addressed to the created resource
 /// that one environment answers under the identifier it was asked for, and the other under a
 /// different one, is a change in the one that contradicts itself, whatever else is known about
-/// the two environments' identifiers; and so is an answer that holds, under a member the
-/// scenario sent the identifier in, what one environment was sent and not what the other was.
-/// (For that the identifier is kept even when both environments issued the same one.) Two
-/// answers that hold the same value there, where the two environments issued different
-/// identifiers, do not agree: one of them is not answering with its own.
+/// the two environments' identifiers; and so is an answer that holds, at any other place
+/// known to hold the identifier (a member the scenario sent it in, a member named for the
+/// kind), what one environment issued and not what the other did. (For that the identifier
+/// is kept even when both environments issued the same one.) Two answers that hold the same
+/// value there, where the two environments issued different identifiers, do not agree: one of
+/// them is not answering with its own.
 ///
 /// One with no variable is the reading of a lone `201 Created`: each environment issued an
 /// identifier that no later request can confirm. It settles nothing, and says only that the
@@ -361,8 +362,8 @@ pub struct Met {
 struct Contradiction {
     /// It is the candidate that answers with another.
     by_candidate: bool,
-    /// The request was addressed to the resource (as opposed to: the answer holds the
-    /// identifier under a member the scenario sent it in).
+    /// The request was addressed to the resource and this is its own identifier (as opposed
+    /// to: a member that refers to the resource).
     asked: bool,
 }
 
@@ -643,23 +644,17 @@ impl Correlation {
             .map(Created::held)
     }
 
-    /// Whether one environment contradicts itself about a resource this scenario created: one
-    /// answer has the identifier that environment issued and the other has a different one,
-    /// either where the request was addressed to that resource and the answer holds its
-    /// identifier, or under a member the scenario sent the identifier in. The two values may
-    /// well be equal: an environment that answers with the other's identifier is not answering
-    /// with its own.
+    /// Whether one environment contradicts itself about a resource this scenario created: at
+    /// a place known to hold that resource's identifier, one answer has the identifier that
+    /// environment issued and the other has a different one. The two values may well be
+    /// equal: an environment that answers with the other's identifier is not answering with
+    /// its own.
     fn contradicted_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Contradiction> {
-        let member = path.iter().rev().find_map(|elem| match elem {
-            PathElem::Key(key) => Some(key),
-            PathElem::Index(_) => None,
-        });
         self.created.iter().find_map(|pair| {
-            let asked = pair.target && path == pair.pointer.as_slice();
-            let sent = pair.in_use && member.is_some_and(|member| pair.names.contains(member));
-            if !asked && !sent {
+            if pair.name.is_empty() || !pair.known_at(self.step, path) {
                 return None;
             }
+            let asked = pair.target && path == pair.pointer.as_slice();
             let by_candidate = match (pair.baseline == *baseline, pair.candidate == *candidate) {
                 (true, false) if pairable(&pair.candidate, candidate) => true,
                 (false, true) if pairable(&pair.baseline, baseline) => false,
@@ -1632,7 +1627,7 @@ impl Walker<'_> {
             )
         } else {
             format!(
-                "`{}`: the {other} answers with the identifier of the resource this scenario created there, which the scenario sent under this member; the {who} answers with another ({}).",
+                "`{}` refers to the resource this scenario created: the {other} answers with the identifier it issued for that resource, and the {who} answers with another ({}).",
                 render(path),
                 preview(got)
             )
@@ -2892,8 +2887,9 @@ mod tests {
 
     /// F01: two answers that hold the same value where each environment was to answer with
     /// its own identifier do not agree. The scenario created 17 in the baseline and 23 in the
-    /// candidate: a candidate that answers 17 for the resource it was asked for, or under the
-    /// member it was sent 23 in, is answering with another identifier than its own.
+    /// candidate: a candidate that answers 17 for the resource it was asked for, under the
+    /// member it was sent 23 in, or under a member named for the kind of resource, is
+    /// answering with another identifier than its own.
     #[test]
     fn equal_answers_where_each_environment_has_its_own_identifier_are_a_change() {
         let r = rules(Comparison::default());
@@ -2928,8 +2924,20 @@ mod tests {
             let d = compare_json(&json!({"parent": b}), &json!({"parent": c}), &r, &corr);
             assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.parent")], "{b} {c}");
             assert_eq!(d[0].unsettled, None);
-            assert!(d[0].message.contains("the scenario sent under this member"), "{}", d[0].message);
+            assert!(
+                d[0].message.contains("refers to the resource this scenario created"),
+                "{}",
+                d[0].message
+            );
         }
+        // And under a member named for the kind of resource.
+        for (member, b, c) in [("order_id", 17, 17), ("orderId", 23, 23), ("order_id", 17, 5)] {
+            let d = compare_json(&json!({member: b}), &json!({member: c}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, format!("$.{member}").as_str())]);
+            assert_eq!(d[0].unsettled, None);
+        }
+        let d = compare_json(&json!({"order": {"id": 17}}), &json!({"order": {"id": 17}}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.order.id")]);
         // Both answer with some third identifier: the same in both, and no difference.
         assert!(compare_json(&json!({"id": 5, "parent": 5}), &json!({"id": 5, "parent": 5}), &r, &corr).is_empty());
         // Nowhere else: the same number under another member is the same number.
