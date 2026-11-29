@@ -111,7 +111,7 @@ pub struct Outcome {
 }
 
 /// Headers that carry credentials. Never written to a scenario file.
-fn is_credential(name: &str) -> bool {
+pub(crate) fn is_credential(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     matches!(n.as_str(), "authorization" | "proxy-authorization" | "cookie" | "set-cookie")
         || n.contains("api-key")
@@ -120,6 +120,13 @@ fn is_credential(name: &str) -> bool {
         || n.contains("csrf")
         || n.ends_with("-token")
         || n.ends_with("-secret")
+}
+
+/// Whether a request carried a credential somewhere other than a header: in the userinfo of
+/// its address (`https://user:secret@host`), or in a query parameter named like a secret.
+fn carried_in_the_address(raw_url: &str, query: &[(String, String)]) -> bool {
+    url::Url::parse(raw_url).is_ok_and(|parsed| !parsed.username().is_empty() || parsed.password().is_some())
+        || query.iter().any(|(name, _)| crate::redact::is_default_sensitive_field(name))
 }
 
 /// Headers a client adds on its own; they say nothing about the request's meaning.
@@ -274,8 +281,8 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
                 name: format!("{method} {path}"),
                 method: method.to_string(),
                 path,
+                credentialed: headers.iter().any(|(name, _)| is_credential(name)) || carried_in_the_address(url, &query),
                 query,
-                credentialed: headers.iter().any(|(name, _)| is_credential(name)),
                 headers: keep_headers(headers, &mut dropped),
                 body,
                 body_text,
@@ -556,8 +563,8 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             name: format!("{method} {path}"),
             method,
             path,
+            credentialed: carried || headers.iter().any(|(name, _)| is_credential(name)) || carried_in_the_address(&with_scheme, &query),
             query,
-            credentialed: carried || headers.iter().any(|(name, _)| is_credential(name)),
             headers: keep_headers(headers, &mut dropped),
             body,
             body_text,
@@ -986,7 +993,7 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
                         .collect();
                     out.insert("responses".into(), Value::Object(converted));
                 }
-                "consumes" | "produces" | "schemes" | "security" => {}
+                "consumes" | "produces" | "schemes" => {}
                 _ => {
                     out.insert(key.clone(), value.clone());
                 }
@@ -1040,12 +1047,19 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
             Value::Object(responses.iter().map(|(k, v)| (k.clone(), convert_response(v))).collect()),
         );
     }
-    Ok(json!({
+    let mut converted = json!({
         "openapi": "3.0.3",
         "info": root.get("info").cloned().unwrap_or(json!({ "title": "API", "version": "1" })),
         "paths": paths,
         "components": components,
-    }))
+    });
+    // Which operations need credentials is written the same way in both versions, at the
+    // root and on an operation, and is kept: it says which operations to ask first when the
+    // credentials are checked. (The schemes themselves are not converted; nothing reads them.)
+    if let Some(security) = root.get("security") {
+        converted["security"] = security.clone();
+    }
+    Ok(converted)
 }
 
 #[cfg(test)]

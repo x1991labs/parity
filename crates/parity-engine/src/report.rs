@@ -675,13 +675,83 @@ pub struct Preflight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialOutcome {
-    /// The environment does not recognise the caller. The run stops.
+    /// The environment refuses the credentials where it refuses a caller that has none. The
+    /// run stops.
     Rejected,
-    /// An operation that needs credentials was answered: they work.
+    /// The same request is answered with the credentials and refused without them, by this
+    /// environment: they work.
     Accepted,
-    /// Neither. Only operations that answer anyone were reached, or nothing is known about
-    /// which operations need credentials. This is not a successful check.
+    /// Neither. What was asked, and why it decided nothing, is in the reason. This is not a
+    /// successful check.
     NotEstablished,
+}
+
+/// Why the check ended as it did for one environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialReason {
+    /// Accepted: an operation it refuses without the credentials, it answers with them.
+    AnsweredWithRefusedWithout,
+    /// Rejected: refused on two or more operations, and nothing it was asked accepted them.
+    RefusedTwice,
+    /// Rejected: refused on an operation the other environment answers to its own credentials
+    /// and refuses without them.
+    RefusedWhereTheOtherAccepts,
+    /// Rejected: refused on the only operation in the run that refuses a caller without
+    /// credentials.
+    RefusedOnTheOnlyOperation,
+    /// Rejected: no credentials are configured for it, and it refuses what was asked.
+    NoneConfiguredAndRefused,
+    /// Not established: no credentials are configured for it. Nothing to check.
+    NoneConfigured,
+    /// Not established: no scenario is a read that can be asked on its own.
+    NoOperationToAsk,
+    /// Not established: everything that was asked answers a caller without credentials.
+    OnlyOpenOperations,
+    /// Not established: it was answered the same with and without the credentials, in a way
+    /// that is not a plain refusal (a redirect, a page, an error document, "not found").
+    NoDifference,
+    /// Not established: it was refused, and that alone decides nothing (one refusal with
+    /// more to ask and no request left, or operations that also refuse credentials another
+    /// environment has had accepted).
+    RefusedNotDecisive,
+    /// Not established: the credentials changed the answer (401 without, 403 or 404 with),
+    /// and nothing was answered.
+    RecognisedNotAnswered,
+    /// Not established: answered with the credentials, with no request left to ask it the
+    /// same without them.
+    Unconfirmed,
+    /// Not established: it answers without credentials what the other environment refuses.
+    AnswersAnyone,
+    /// Not established: it did not answer (a server error, too many requests, no response).
+    NoAnswer,
+}
+
+/// What one answer was, as the check reads it. A status alone does not say: a `200` may be
+/// the operation's answer, a sign-in page or an error document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerKind {
+    /// A 2xx with a body that is not a page and not an error document.
+    Answered,
+    /// 401.
+    Unauthorized,
+    /// 403.
+    Forbidden,
+    /// 3xx. Redirects are not followed.
+    Redirect,
+    /// A 2xx whose body is a web page.
+    Page,
+    /// A 2xx with no body.
+    Empty,
+    /// A 2xx whose body is an error document.
+    ErrorDocument,
+    /// 404 or 410.
+    NotFound,
+    /// Another 4xx.
+    ClientError,
+    /// A server error, 429, or no response at all: evidence of nothing.
+    NoAnswer,
 }
 
 /// The credential check of a run, whatever it found.
@@ -689,13 +759,21 @@ pub enum CredentialOutcome {
 pub struct CredentialCheck {
     pub baseline: CredentialOutcome,
     pub candidate: CredentialOutcome,
-    /// In words: what was asked, what answered, and what that does and does not show.
+    /// Why, for each environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_reason: Option<CredentialReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_reason: Option<CredentialReason>,
+    /// In words: what was asked, what that showed and did not show, and what can be done.
     pub message: String,
     pub probes: Vec<PreflightProbe>,
     /// Requests the check sent (never more than six).
     pub requests: usize,
 }
 
+/// One operation as the check asked it: with the configured credentials, or with everything
+/// that identifies the caller taken off. An environment that was not asked has no status and
+/// no answer here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreflightProbe {
     pub request: String,
@@ -710,6 +788,12 @@ pub struct PreflightProbe {
     pub baseline: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate: Option<u16>,
+    /// What each answer was. Present for an environment that was asked, also when it gave
+    /// no response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_answer: Option<AnswerKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_answer: Option<AnswerKind>,
 }
 
 impl Report {

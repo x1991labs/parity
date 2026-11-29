@@ -1703,15 +1703,9 @@ pub fn generate(
                     candidates,
                     response: success_schema(&spec, operation),
                     unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
-                    secured: {
-                        let asks = |v: Option<&Value>| {
-                            v.and_then(Value::as_array)
-                                .map(|list| list.iter().any(|entry| entry.as_object().is_some_and(|o| !o.is_empty())))
-                        };
-                        asks(operation.get("security"))
-                            .or_else(|| asks(root.get("security")))
-                            .unwrap_or(false)
-                    },
+                    secured: requires_credentials(operation.get("security"))
+                        .or_else(|| requires_credentials(root.get("security")))
+                        .unwrap_or(false),
                 },
             ));
         }
@@ -1769,6 +1763,23 @@ pub fn generate(
         }
     }
     Ok(scenarios)
+}
+
+/// What a `security` member says: `Some(true)` when credentials are required, `Some(false)`
+/// when the member is there and they are not, `None` when it is absent or not a list (the
+/// operation then takes the document's).
+///
+/// The list holds alternatives, and any one of them satisfies it. An empty list asks for
+/// nothing. So does a list with an empty alternative (`{}`) among the others: the operation
+/// may be called with credentials, and answers without them.
+fn requires_credentials(security: Option<&Value>) -> Option<bool> {
+    let alternatives = security.and_then(Value::as_array)?;
+    Some(
+        !alternatives.is_empty()
+            && alternatives
+                .iter()
+                .all(|entry| entry.as_object().is_some_and(|schemes| !schemes.is_empty())),
+    )
 }
 
 /// Applies `max_per_operation` and returns candidates in priority order:

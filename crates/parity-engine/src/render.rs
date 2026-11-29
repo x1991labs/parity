@@ -285,6 +285,43 @@ pub fn state_line(report: &Report) -> Option<String> {
     })
 }
 
+/// One line on what the check made before the run established about the credentials of each
+/// environment. `None` when no check was made or no credentials are configured: there is
+/// nothing to say then. "Not established" is never worded as a success.
+pub fn credentials_line(report: &Report) -> Option<String> {
+    use crate::report::{CredentialOutcome, CredentialReason};
+    let check = report.credentials.as_ref()?;
+    let word = |outcome: CredentialOutcome, reason: Option<CredentialReason>| match (outcome, reason) {
+        (CredentialOutcome::Accepted, _) => "accepted",
+        (CredentialOutcome::Rejected, Some(CredentialReason::NoneConfiguredAndRefused)) => "none configured, and it asks for them",
+        (CredentialOutcome::Rejected, _) => "rejected",
+        (CredentialOutcome::NotEstablished, Some(CredentialReason::NoneConfigured)) => "none configured",
+        (CredentialOutcome::NotEstablished, Some(CredentialReason::NoOperationToAsk)) => "not checked",
+        (CredentialOutcome::NotEstablished, _) => "not established",
+    };
+    let (baseline, candidate) = (
+        word(check.baseline, check.baseline_reason),
+        word(check.candidate, check.candidate_reason),
+    );
+    if baseline == "none configured" && candidate == "none configured" {
+        return None;
+    }
+    let requests = match check.requests {
+        0 => "no request sent".to_string(),
+        1 => "1 request before the run".to_string(),
+        n => format!("{n} requests before the run"),
+    };
+    Some(if baseline == candidate {
+        match baseline {
+            "accepted" => format!("accepted by both environments ({requests})"),
+            "rejected" => format!("rejected by both environments ({requests})"),
+            other => format!("{other}, for either environment ({requests})"),
+        }
+    } else {
+        format!("baseline: {baseline}; candidate: {candidate} ({requests})")
+    })
+}
+
 /// The statuses an unexpected-error match agreed on, e.g. `404 / 404`.
 pub fn matched_statuses(scenario: &ScenarioResult) -> String {
     scenario
@@ -400,6 +437,9 @@ pub fn markdown(report: &Report) -> String {
     }
     if let Some(state) = state_line(report) {
         out.push_str(&format!("**Starting state** {}\n\n", md_escape(&state)));
+    }
+    if let Some(credentials) = credentials_line(report) {
+        out.push_str(&format!("**Credentials** {}\n\n", md_escape(&credentials)));
     }
     let env = |info: &crate::report::EnvironmentInfo| match &info.revision {
         Some(rev) => format!("{} at {}", md_code(&info.url), md_code(&short_revision(rev))),
