@@ -27,6 +27,17 @@
  *     queued is recorded and never billed.
  *   - Never more than the reservation: a run that outlives its estimated
  *     maximum is our failure to stop it, and the excess is recorded unbilled.
+ *   - Never above the hard limit. Admission keeps holds within credits + what
+ *     is left of the limit, but the pool a hold counted on can shrink before
+ *     the run ends (a credit is voided, another run uses it up, the limit is
+ *     lower). So the limit is enforced again where the bill is written: a
+ *     settlement bills at most what the limit in force at that moment leaves
+ *     in its month, in whole units; the rest of the run is measured, recorded
+ *     and not billed, and the settlement says so. A correction that adds a
+ *     charge is bound in the same way. The cost of the difference is ours.
+ *   - The limit cannot be lowered beneath what runs in progress have reserved
+ *     against it. Otherwise lowering it mid-run would be a way not to pay for
+ *     a run that was admitted in good faith.
  *   - Nothing for a run that failed for a reason attributable to us; the
  *     settlement says why.
  *   - Promotional credits first (the one that expires soonest first, then the
@@ -534,11 +545,13 @@ const closingOf = (reservationId: string): Promise<LedgerEntry | undefined> =>
 export async function settleUsage(input: SettleInput): Promise<SettleResult> {
   const now = input.now ?? Date.now();
   return tx(async () => {
-    await lockAccount(input.orgId, input.product, now);
+    const account = await lockAccount(input.orgId, input.product, now);
     const reservation = await loadReservation(input.orgId, input.product, input.reservationId);
     const closed = await closingOf(reservation.id);
     if (closed) return { duplicate: true, entry: closed, credits: [] };
 
+    const period = periodOf(now);
+    const rate = reservation.rate_micro_usd;
     const maxUnits = Number(reservation.metadata.max_units ?? 0);
     const started = input.startedAt;
     const ended = input.endedAt ?? now;
@@ -548,6 +561,7 @@ export async function settleUsage(input: SettleInput): Promise<SettleResult> {
 
     let units = Math.min(measured, maxUnits);
     let reason = '';
+    let usable: CreditBalance[] = [];
     const metadata: Record<string, unknown> = { outcome: input.outcome, execution_ms: executionMs, queue_ms: queueMs, started_at: started, ended_at: started === null ? null : ended };
     if (started === null) {
       units = 0;
@@ -564,6 +578,25 @@ export async function settleUsage(input: SettleInput): Promise<SettleResult> {
         reason = `Billed for the reserved maximum of ${maxUnits} s; the run executed for ${measured} s and the excess is not billed.`;
         metadata.unbilled_units = measured - maxUnits;
       }
+      if (units > 0 && rate > 0) {
+        // Credits first, in consumption order; only what was usable when the run was reserved.
+        usable = (await creditBalances(input.orgId, input.product)).filter((credit) => usableAt(credit, reservation.created_at));
+        const creditTotal = usable.reduce((sum, credit) => sum + credit.remaining_micro_usd, 0);
+        // The hard limit, where the bill is written. Read after the account lock, like a
+        // reservation: two settlements for one account never see the same room.
+        const { limit } = effectiveLimit(account, await policyFor(input.product).limits(input.orgId));
+        const spentBefore = await spentInPeriod(input.orgId, input.product, period);
+        // Whole units only, rounded down: a part of a unit the limit cannot pay for is not billed.
+        const payable = Math.floor((creditTotal + Math.max(0, limit - spentBefore)) / rate);
+        if (units > payable) {
+          const cover = creditTotal > 0 ? `Credits and the monthly spending limit of ${formatMicroUsd(limit)} leave` : `The monthly spending limit of ${formatMicroUsd(limit)} leaves`;
+          reason = `${reason ? `${reason} ` : ''}${cover} room for ${payable} s of this run; the other ${units - payable} s are not billed.`;
+          metadata.limit_unbilled_units = units - payable;
+          metadata.limit_micro_usd = limit;
+          metadata.spent_before_micro_usd = spentBefore;
+          units = payable;
+        }
+      }
       if (input.outcome === 'failed') {
         metadata.failure_reason = (input.failure?.reason ?? 'unspecified').slice(0, 300);
         reason = `${reason ? `${reason} ` : ''}The run failed on the customer's side (${String(metadata.failure_reason)}); the execution time used is billed.`;
@@ -571,21 +604,15 @@ export async function settleUsage(input: SettleInput): Promise<SettleResult> {
     }
 
     if (!reason) reason = `Billed for ${units} s of execution${queueMs ? `; ${Math.round(queueMs / 1000)} s queued is not billed` : ''}.`;
-    const amount = costMicroUsd(units, reservation.rate_micro_usd);
-    // Credits first, in consumption order; only what was usable when the run was reserved.
+    const amount = costMicroUsd(units, rate);
     const applied: { creditId: string; microUsd: number }[] = [];
     let unpaid = amount;
-    if (unpaid > 0) {
-      for (const credit of await creditBalances(input.orgId, input.product)) {
-        if (unpaid === 0) break;
-        if (!usableAt(credit, reservation.created_at)) continue;
-        const part = Math.min(unpaid, credit.remaining_micro_usd);
-        applied.push({ creditId: credit.id, microUsd: part });
-        unpaid -= part;
-      }
+    for (const credit of usable) {
+      if (unpaid === 0) break;
+      const part = Math.min(unpaid, credit.remaining_micro_usd);
+      applied.push({ creditId: credit.id, microUsd: part });
+      unpaid -= part;
     }
-    const creditTotal = amount - unpaid;
-    const period = periodOf(now);
     const entry = await append({
       id: newLedgerId('ule'),
       org_id: input.orgId,
@@ -598,9 +625,9 @@ export async function settleUsage(input: SettleInput): Promise<SettleResult> {
       subject_id: reservation.subject_id,
       units,
       measured_units: measured,
-      rate_micro_usd: reservation.rate_micro_usd,
+      rate_micro_usd: rate,
       amount_micro_usd: amount,
-      credit_micro_usd: creditTotal,
+      credit_micro_usd: amount - unpaid,
       billable_micro_usd: unpaid,
       reason,
       metadata: { ...metadata, released_micro_usd: reservation.held_micro_usd - amount },
@@ -730,12 +757,21 @@ export async function adjustUsage(input: { orgId: string; product: string; corre
   if (!Number.isSafeInteger(input.billableDeltaMicroUsd) || input.billableDeltaMicroUsd === 0) throw new Error('a correction must be a non-zero integer amount');
   if (!input.reason.trim()) throw new Error('a correction needs a reason');
   return tx(async () => {
-    await lockAccount(input.orgId, input.product, now);
+    const account = await lockAccount(input.orgId, input.product, now);
     const target = await maybeOne<LedgerEntry>(`SELECT * FROM x1991.usage_ledger WHERE id = $1 AND org_id = $2 AND product = $3 AND kind = 'settlement'`, [input.correctsId, input.orgId, input.product]);
     if (!target) throw notFound('No such settlement');
     const earlier = await sumOf(`SELECT COALESCE(SUM(billable_micro_usd), 0)::bigint AS n FROM x1991.usage_ledger WHERE corrects_id = $1 AND kind = 'adjustment'`, [target.id]);
     // A refund can give back at most what the customer was billed for that run.
     if (target.billable_micro_usd + earlier + input.billableDeltaMicroUsd < 0) throw new Error('a correction cannot refund more than was billed');
+    if (input.billableDeltaMicroUsd > 0) {
+      // A charge added afterwards is bound by the two rules that bound the settlement it corrects:
+      // never more than was reserved for the run, and never above the limit of the month it lands in.
+      const held = await sumOf(`SELECT COALESCE(SUM(held_micro_usd), 0)::bigint AS n FROM x1991.usage_ledger WHERE id = $1 AND kind = 'reservation'`, [target.reservation_id ?? '']);
+      if (target.amount_micro_usd + earlier + input.billableDeltaMicroUsd > held) throw new Error('a correction cannot bill a run beyond its reservation');
+      const { limit } = effectiveLimit(account, await policyFor(input.product).limits(input.orgId));
+      const spent = await spentInPeriod(input.orgId, input.product, periodOf(now));
+      if (spent + input.billableDeltaMicroUsd > limit) throw new Error('a correction cannot take the month above the spending limit');
+    }
     return append({
       id: newLedgerId('ule'),
       org_id: input.orgId,
@@ -961,6 +997,28 @@ export async function setSpendingLimit(auth: AuthContext, orgRef: string, body: 
   await tx(async () => {
     const account = await lockAccount(org.id, PARITY_PRODUCT, now);
     if (account.hard_limit_micro_usd === input.limit_micro_usd) return;
+    const bounds = { defaultLimitMicroUsd: limits.default_spend_limit_micro_usd, maxLimitMicroUsd: limits.max_spend_limit_micro_usd };
+    const before = effectiveLimit(account, bounds).limit;
+    const after = effectiveLimit({ ...account, hard_limit_micro_usd: input.limit_micro_usd }, bounds).limit;
+    if (after < before) {
+      // Runs in progress were admitted against the limit as it was. A settlement never bills above
+      // the limit in force when it is written, so a limit lowered beneath them would make them free.
+      const held = await heldOpen(org.id, PARITY_PRODUCT);
+      const spent = await spentInPeriod(org.id, PARITY_PRODUCT, periodOf(now));
+      const credits = creditsAvailable(await creditBalances(org.id, PARITY_PRODUCT), now);
+      // What only the limit covers of the open holds.
+      const uncovered = held - credits;
+      if (uncovered > Math.max(0, after - spent)) {
+        const lowest = spent + uncovered;
+        throw new HttpError(
+          409,
+          'limit_below_reserved',
+          `Runs in progress have reserved up to ${formatMicroUsd(held)} against the current limit, so the limit cannot go below ${formatMicroUsd(lowest)} until they finish ` +
+            `(${formatMicroUsd(spent)} spent this month, ${formatMicroUsd(credits)} in credits). Nothing was changed. A limit of ${formatMicroUsd(lowest)} already stops new runs.`,
+          { spent_micro_usd: spent, held_micro_usd: held, credits_micro_usd: credits, lowest_limit_micro_usd: lowest },
+        );
+      }
+    }
     // Configuration, not history: the ledger entry below and the audit log keep every earlier value.
     await exec('UPDATE x1991.usage_accounts SET hard_limit_micro_usd = $3, updated_by = $4, updated_at = $5 WHERE org_id = $1 AND product = $2', [org.id, PARITY_PRODUCT, input.limit_micro_usd, auth.user.id, now]);
     const change = { before_micro_usd: account.hard_limit_micro_usd, after_micro_usd: input.limit_micro_usd };
