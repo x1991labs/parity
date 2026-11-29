@@ -11,7 +11,7 @@
 //! Every subcommand takes `--out DIR` (default `results`) and writes JSON there.
 
 use indexmap::IndexMap;
-use parity_explore::bench::{hostile::Hostile, nest::Nest, perenv::PerEnv, score, standin, Api, Score, Seen};
+use parity_explore::bench::{collide::Collide, hostile::Hostile, nest::Nest, perenv::PerEnv, score, standin, Api, Score, Seen};
 use parity_explore::candidates::Rungs;
 use parity_explore::harness::{self, Run};
 use parity_explore::ledger::{self, Class, Controls, Counts, Ledger, Provenance};
@@ -131,10 +131,8 @@ fn print_counts(title: &str, counts: &IndexMap<String, Counts>, probe: bool) {
         println!("{}", line("raw count: both statuses below 400", counts, |c| c.raw_success));
         println!("{}", line("— of those, a type constant stood in the path", counts, |c| c.raw_success_with_constant));
     }
-    println!("{}", line("**verified in both, evidence-backed inputs**", counts, |c| c.verified));
-    if probe {
-        println!("{}", line("verified in both on a name-only binding (apart)", counts, |c| c.verified_name_only));
-    }
+    println!("{}", line("**verified in both, every binding declared or corroborated**", counts, |c| c.verified));
+    println!("{}", line("verified in both on a binding nothing corroborates (apart)", counts, |c| c.verified_uncorroborated));
     println!("{}", line("verified in the baseline only", counts, |c| c.baseline_only));
     if !probe {
         println!("{}", line("verified in the candidate only", counts, |c| c.candidate_only));
@@ -157,6 +155,7 @@ fn synthetic(seed: u64) -> Vec<(String, Arc<dyn AnyApi>)> {
         ("nest".to_string(), Arc::new(Holder(Arc::new(Nest::new(seed)))) as Arc<dyn AnyApi>),
         ("perenv".to_string(), Arc::new(Holder(Arc::new(PerEnv::new(seed))))),
         ("hostile".to_string(), Arc::new(Holder(Arc::new(Hostile::new())))),
+        ("collide".to_string(), Arc::new(Holder(Arc::new(Collide::new(seed))))),
     ]
 }
 
@@ -172,7 +171,7 @@ impl<A: Api> AnyApi for Holder<A> {
     fn after(&self, rungs: Rungs, limits: Limits) -> (Run, Score) {
         let truth = self.0.truth();
         let run = harness::run_in_process(self.0.clone(), rungs, limits);
-        let score = score(&truth, &run.ledger, Some(&run.exploration));
+        let score = score(&truth, &run.ledger);
         (run, score)
     }
 
@@ -187,7 +186,7 @@ impl<A: Api> AnyApi for Holder<A> {
             served.stop();
             let _ = std::fs::remove_dir_all(&dir);
             let (ledger, wall, controls) = result?;
-            let score = score(&self.0.truth(), &ledger, None);
+            let score = score(&self.0.truth(), &ledger);
             let mut log = log_counts(&seen);
             log["control_requests_by_the_rig"] = json!({ "baseline": controls[0], "candidate": controls[1] });
             Ok((ledger, score, wall.as_millis(), log))
@@ -509,6 +508,7 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
             sum.raw_success += c.raw_success;
             sum.raw_success_with_constant += c.raw_success_with_constant;
             sum.verified += c.verified;
+            sum.verified_uncorroborated += c.verified_uncorroborated;
             sum.baseline_only += c.baseline_only;
             sum.candidate_only += c.candidate_only;
             sum.guessed_input += c.guessed_input;
@@ -633,7 +633,7 @@ fn nominate(args: &Args, out: &Path) -> Result<(), String> {
                             Some(body) => {
                                 let usable: Vec<String> = collections(body)
                                     .iter()
-                                    .filter_map(|c| members(&this.name, &c.items, c.keyed, Rungs::ALL).first().map(|m| format!("{} items at `{}`, member `{m}`", c.items.len(), c.pointer)))
+                                    .filter_map(|c| members(&this.name, &c.items, c.keyed, Rungs::ALL).first().map(|(_, m)| format!("{} items at `{}`, member `{m}`", c.items.len(), c.pointer)))
                                     .collect();
                                 if usable.is_empty() {
                                     format!("`{}`: status {}, kept, no collection with a usable member", this.name, response.status)
@@ -678,18 +678,18 @@ fn summary(out: &Path) -> Result<(), String> {
         .filter(|name| name != "suite" && name != "standin")
         .collect();
     names.sort();
-    println!("| Target | Path parameters | Reads | Before: raw count | Before: verified in both | After: verified in both | After: name-only (apart) | After: baseline only |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("| Target | Path parameters | Reads | Before: raw count | Before: verified in both | Before: uncorroborated (apart) | After: verified in both | After: uncorroborated (apart) | After: baseline only |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for name in &names {
         let (Some(before), Some(after)) = (read(&out.join(format!("{name}.before.json"))), read(&out.join(format!("{name}.after.json")))) else {
-            println!("| {name} | | | no pair of ledgers | | | | |");
+            println!("| {name} | | | no pair of ledgers | | | | | |");
             continue;
         };
         let (b, a) = (before.counts(true), after.counts(true));
         for bucket in ["0", "1", "2+", "all"] {
             println!(
-                "| {name} | {bucket} | {} | {} | {} | {} | {} | {} |",
-                a[bucket].total, b[bucket].raw_success, b[bucket].verified, a[bucket].verified, a[bucket].verified_name_only, a[bucket].baseline_only
+                "| {name} | {bucket} | {} | {} | {} | {} | {} | {} | {} |",
+                a[bucket].total, b[bucket].raw_success, b[bucket].verified, b[bucket].verified_uncorroborated, a[bucket].verified, a[bucket].verified_uncorroborated, a[bucket].baseline_only
             );
         }
     }

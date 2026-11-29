@@ -20,11 +20,14 @@ use serde_json::Value;
 /// How much stands behind a binding. No scores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum Tier {
-    /// Structural or declared.
+    /// Declared by the description; or read from a list the address itself names, and
+    /// corroborated by the item's own answer.
     A,
-    /// Nominated by name, and the item answer carries the bound value.
+    /// Read from a list named by its name, and corroborated by the item's own answer.
     B,
-    /// Nominated by name only. Listed for review and counted apart.
+    /// Not corroborated: the item's answer does not carry the bound value, or agrees with the
+    /// listed item on nothing that tells it from the rest of its list. Listed for review and
+    /// counted apart, whatever named the list.
     C,
 }
 
@@ -207,39 +210,53 @@ pub fn candidates(model: &ApiModel, operation: &Operation, slot: usize, rungs: R
     out
 }
 
-/// Which members of a producer's items may fill the slot, in order: the member of the same
-/// name; the member the parameter's name ends with; the identifier member; then members whose
-/// values are present on every item and pairwise distinct. A keyed map offers its keys only.
-/// Rung (a) stops after the identifier member; choosing on evidence is rung (b).
-pub fn members(slot_name: &str, items: &[RawItem], keyed: bool, rungs: Rungs) -> Vec<String> {
+/// How a member of a listed item is tied to a parameter, strongest first.
+pub const SAME_NAME: u8 = 0;
+/// The parameter's name ends with the member's: `projectKey` and `key`.
+pub const NAME_ENDING: u8 = 1;
+/// The member is the identifier: `id` or `uuid`. A keyed map's keys rank here.
+pub const IDENTIFIER: u8 = 2;
+/// The member's values are present on every item and pairwise distinct.
+pub const DISTINCT: u8 = 3;
+
+/// Which members of a producer's items may fill the slot, each with the class of its tie to
+/// the parameter, strongest class first: the member of the same name; the member the
+/// parameter's name ends with; the identifier member; then members whose values are present
+/// on every item and pairwise distinct. A keyed map offers its keys only. Rung (a) stops after
+/// the identifier member; choosing on evidence is rung (b).
+///
+/// The class, not the position in this list, is what ranks a member against the members of
+/// another collection in the same answer: a member named exactly like the parameter in a later
+/// array comes before a weaker match in an earlier one.
+pub fn members(slot_name: &str, items: &[RawItem], keyed: bool, rungs: Rungs) -> Vec<(u8, String)> {
     if keyed {
-        return if rungs.c { vec![KEY.to_string()] } else { Vec::new() };
+        return if rungs.c { vec![(IDENTIFIER, KEY.to_string())] } else { Vec::new() };
     }
     let Some(first) = items.first() else { return Vec::new() };
     let wanted = flat(slot_name);
-    let mut out: Vec<String> = Vec::new();
-    let push = |name: &String, out: &mut Vec<String>| {
-        if !out.contains(name) {
-            out.push(name.clone());
+    let mut out: Vec<(u8, String)> = Vec::new();
+    let push = |class: u8, name: &String, out: &mut Vec<(u8, String)>| {
+        if !out.iter().any(|(_, known)| known == name) {
+            out.push((class, name.clone()));
         }
     };
     let names: Vec<&String> = first.members.keys().collect();
     for name in &names {
         if flat(name) == wanted {
-            push(name, &mut out);
+            push(SAME_NAME, name, &mut out);
         }
     }
     if rungs.b {
         for name in &names {
             let own = flat(name);
             if own.len() >= 2 && wanted.len() > own.len() && wanted.ends_with(&own) {
-                push(name, &mut out);
+                push(NAME_ENDING, name, &mut out);
             }
         }
     }
     for name in &names {
         if matches!(flat(name).as_str(), "id" | "uuid") {
-            push(name, &mut out);
+            push(IDENTIFIER, name, &mut out);
         }
     }
     if rungs.b {
@@ -251,7 +268,7 @@ pub fn members(slot_name: &str, items: &[RawItem], keyed: bool, rungs: Rungs) ->
                 _ => false,
             });
             if distinct {
-                push(name, &mut out);
+                push(DISTINCT, name, &mut out);
             }
         }
     }
@@ -339,21 +356,36 @@ mod tests {
             .collect()
     }
 
+    fn named(found: Vec<(u8, String)>) -> Vec<String> {
+        found.into_iter().map(|(_, name)| name).collect()
+    }
+
     #[test]
     fn the_member_is_the_same_name_then_the_suffix_then_the_identifier_then_distinct_values() {
         let rows = items(&[json!({ "name": "a", "key": "K1", "id": 1, "kind": "x" }), json!({ "name": "b", "key": "K2", "id": 2, "kind": "x" })]);
-        assert_eq!(members("projectKey", &rows, false, Rungs::ALL), vec!["key", "id", "name"]);
-        assert_eq!(members("projectKey", &rows, false, Rungs::parse("a")), vec!["id"]);
-        assert_eq!(members("ID", &rows, false, Rungs::ALL)[0], "id");
+        assert_eq!(named(members("projectKey", &rows, false, Rungs::ALL)), vec!["key", "id", "name"]);
+        assert_eq!(named(members("projectKey", &rows, false, Rungs::parse("a"))), vec!["id"]);
+        assert_eq!(members("ID", &rows, false, Rungs::ALL)[0], (SAME_NAME, "id".to_string()));
         let no_identifier = items(&[json!({ "seq": 5, "ref": 9, "kind": "x" }), json!({ "seq": 6, "ref": 8, "kind": "x" })]);
-        assert_eq!(members("gadgetId", &no_identifier, false, Rungs::ALL), vec!["seq", "ref"]);
+        assert_eq!(named(members("gadgetId", &no_identifier, false, Rungs::ALL)), vec!["seq", "ref"]);
         assert!(members("gadgetId", &no_identifier, false, Rungs::parse("a")).is_empty());
+    }
+
+    #[test]
+    fn a_member_carries_the_class_of_its_tie_to_the_parameter_not_its_place_in_the_list() {
+        // With no member of the same name the first one offered is still only a name ending
+        // or an identifier: a later collection's exactly named member must be able to beat it.
+        let labels = items(&[json!({ "id": 1, "name": "bug" }), json!({ "id": 2, "name": "idea" })]);
+        assert_eq!(members("postId", &labels, false, Rungs::ALL), vec![(NAME_ENDING, "id".to_string()), (DISTINCT, "name".to_string())]);
+        let posts = items(&[json!({ "postId": 2, "text": "second" }), json!({ "postId": 1, "text": "first" })]);
+        assert_eq!(members("postId", &posts, false, Rungs::ALL)[0], (SAME_NAME, "postId".to_string()));
+        assert!(members("postId", &posts, false, Rungs::ALL)[0].0 < members("postId", &labels, false, Rungs::ALL)[0].0);
     }
 
     #[test]
     fn a_keyed_map_offers_its_keys_on_rung_c() {
         let rows = items(&[json!({ "$key": "alpha", "value": 1 })]);
-        assert_eq!(members("name", &rows, true, Rungs::ALL), vec![KEY]);
+        assert_eq!(named(members("name", &rows, true, Rungs::ALL)), vec![KEY]);
         assert!(members("name", &rows, true, Rungs::parse("ab")).is_empty());
     }
 }

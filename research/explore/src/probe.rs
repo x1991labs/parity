@@ -10,8 +10,9 @@
 //! A probe answer is never a compared answer, and nothing here produces a verdict.
 
 use crate::candidates::{candidates, members, Candidate, Nomination, Rungs, Tier, ENUM_TRIES, MEMBERS};
+use crate::corroborate::{corroborate, Corroboration};
 use crate::model::{ApiModel, Operation, Promise, Segment};
-use crate::pool::{admit, admit_segment, Pool, RawItem, Val, KEY};
+use crate::pool::{admit, admit_segment, Pool, RawItem, Val};
 use crate::reach::{answered_parts, header, Reach};
 use parity_engine::transport::{PreparedRequest, Side, Transport};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -443,7 +444,9 @@ pub struct SlotRecipe {
     pub slot: String,
     pub source: RecipeSource,
     pub tier: Tier,
-    /// The item answer carried the bound value at the member it was read from.
+    /// The answer of the item at this slot's own address carried the bound value at the
+    /// member it was read from and agreed with its listed item on a member that singles the
+    /// item out. A slot inherited from a shorter address keeps what that address showed.
     pub corroborated: bool,
 }
 
@@ -468,24 +471,14 @@ pub struct Exploration {
     pub partial: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Corroboration {
-    /// The answer carries the bound value at the member it was read from, and does not
-    /// disagree with the listed item everywhere else.
-    Carried,
-    /// The answer has that member with another value, or agrees with the listed item on
-    /// nothing: it is another resource.
-    Contradicted,
-    /// The answer does not have the member.
-    Silent,
-}
-
 struct Bound<S> {
     text: String,
     claim: Source,
     recipe: SlotRecipe,
-    /// The listed item the value was read from, for corroboration.
+    /// The listed item the value was read from, and the collection it stands in, for
+    /// corroboration.
     item: Option<RawItem>,
+    listed: Arc<Vec<RawItem>>,
     ordinal: usize,
     side: PhantomData<S>,
 }
@@ -497,6 +490,7 @@ impl<S> Clone for Bound<S> {
             claim: self.claim.clone(),
             recipe: self.recipe.clone(),
             item: self.item.clone(),
+            listed: self.listed.clone(),
             ordinal: self.ordinal,
             side: PhantomData,
         }
@@ -504,7 +498,13 @@ impl<S> Clone for Bound<S> {
 }
 
 enum Found<S> {
+    /// The operation answered, and its last binding is corroborated or needs no corroboration.
     Accepted(Vec<Bound<S>>),
+    /// The operation answered and the item's answer does not speak for its last binding. Kept
+    /// only if nothing else is corroborated.
+    Uncorroborated(Vec<Bound<S>>),
+    /// The operation answered and the answer says it is another item: the binding is refused.
+    Contradicted,
     /// Values existed and the operation did not answer as promised with them.
     Rejected,
     /// A producer was asked and holds nothing now: an empty list.
@@ -526,38 +526,9 @@ enum Choice {
         producer: String,
         nominated: Nomination,
         fixed: Option<(String, String)>,
-        tier: Option<Tier>,
+        /// The tier and the corroboration a shorter address already established for this slot.
+        inherited: Option<(Tier, bool)>,
     },
-}
-
-fn corroborate(answer: Option<&Value>, item: &RawItem, member: &str, text: &str) -> Corroboration {
-    if member == KEY {
-        return Corroboration::Silent;
-    }
-    let Some(answer) = answer else { return Corroboration::Silent };
-    let mut objects: Vec<&serde_json::Map<String, Value>> = Vec::new();
-    if let Value::Object(top) = answer {
-        objects.push(top);
-        objects.extend(top.values().filter_map(Value::as_object));
-    }
-    for object in objects {
-        let Some(found) = object.get(member) else { continue };
-        if admit(found).ok().as_deref() != Some(text) {
-            return Corroboration::Contradicted;
-        }
-        let shared: Vec<(&String, &Value)> = item
-            .members
-            .iter()
-            .filter(|(name, _)| name.as_str() != member && object.get(name.as_str()).is_some_and(|v| !v.is_object() && !v.is_array()))
-            .collect();
-        let agree = shared.iter().filter(|(name, value)| object.get(name.as_str()) == Some(*value)).count();
-        return if !shared.is_empty() && agree == 0 {
-            Corroboration::Contradicted
-        } else {
-            Corroboration::Carried
-        };
-    }
-    Corroboration::Silent
 }
 
 fn query_of(operation: &Operation) -> Vec<(String, String)> {
@@ -650,19 +621,21 @@ impl<'a, T: Transport> Explorer<'a, T> {
         Ok(seq)
     }
 
-    /// Which collection and member of answer `seq` may fill a slot called `slot_name`: the
-    /// best-ranked member of each collection first, at most three in all.
+    /// Which collection and member of answer `seq` may fill a slot called `slot_name`, at most
+    /// three in all. Members are ranked across the whole answer by how they are tied to the
+    /// parameter: a member named exactly like it in a later collection comes before a weaker
+    /// match in an earlier one.
     fn member_choices<S: SideTag>(&mut self, seq: usize, slot_name: &str) -> Vec<(String, String)> {
         let rungs = self.rungs;
         let pool = S::pool(&mut self.pools);
-        let mut ranked: Vec<(usize, usize, String, String)> = Vec::new();
+        let mut ranked: Vec<(u8, usize, usize, String, String)> = Vec::new();
         for (order, collection) in pool.collections(seq).iter().enumerate() {
-            for (rank, member) in members(slot_name, &collection.items, collection.keyed, rungs).into_iter().enumerate() {
-                ranked.push((rank, order, collection.pointer.clone(), member));
+            for (place, (class, member)) in members(slot_name, &collection.items, collection.keyed, rungs).into_iter().enumerate() {
+                ranked.push((class, order, place, collection.pointer.clone(), member));
             }
         }
         ranked.sort();
-        ranked.into_iter().take(MEMBERS).map(|(_, _, pointer, member)| (pointer, member)).collect()
+        ranked.into_iter().take(MEMBERS).map(|(_, _, _, pointer, member)| (pointer, member)).collect()
     }
 
     fn choices(&self, operation: &Operation, slot: usize, plan: &Plan) -> Vec<Choice> {
@@ -680,7 +653,7 @@ impl<'a, T: Transport> Explorer<'a, T> {
                 producer: producer.clone(),
                 nominated: *nominated,
                 fixed: Some((pointer.clone(), member.clone())),
-                tier: Some(recipe.tier),
+                inherited: Some((recipe.tier, recipe.corroborated)),
             },
         };
         match plan {
@@ -696,7 +669,7 @@ impl<'a, T: Transport> Explorer<'a, T> {
                             producer: operation,
                             nominated,
                             fixed: None,
-                            tier: None,
+                            inherited: None,
                         },
                     })
                     .collect(),
@@ -707,6 +680,10 @@ impl<'a, T: Transport> Explorer<'a, T> {
     /// Binds slot `slot` and everything after it, parent first, and sends the operation once
     /// every slot has a value. A nested address is one tuple: the child list is asked with the
     /// parent already chosen.
+    ///
+    /// A binding the item's answer corroborates is taken at once. One the answer does not
+    /// speak for is kept aside while the remaining members and producers are tried, and is
+    /// used only if none of them is corroborated. One the answer contradicts is refused.
     fn bind<'s, S: SideTag>(&'s mut self, operation: &'a Operation, slot: usize, bound: Vec<Bound<S>>, plan: &'s Plan) -> Step<'s, Found<S>>
     where
         'a: 's,
@@ -722,6 +699,7 @@ impl<'a, T: Transport> Explorer<'a, T> {
             let name = operation.slots[slot].name.clone();
             let last = slot + 1 == operation.slots.len();
             let mut any = false;
+            let mut aside: Option<Vec<Bound<S>>> = None;
             for choice in choices {
                 match choice {
                     Choice::Values { values, limit } => {
@@ -747,11 +725,17 @@ impl<'a, T: Transport> Explorer<'a, T> {
                                     corroborated: false,
                                 },
                                 item: None,
+                                listed: Arc::new(Vec::new()),
                                 ordinal: 0,
                                 side: PhantomData,
                             });
-                            if let Found::Accepted(done) = self.bind(operation, slot + 1, next, plan).await {
-                                return Found::Accepted(done);
+                            match self.bind(operation, slot + 1, next, plan).await {
+                                Found::Accepted(done) => return Found::Accepted(done),
+                                Found::Uncorroborated(done) => {
+                                    aside.get_or_insert(done);
+                                    break;
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -759,7 +743,7 @@ impl<'a, T: Transport> Explorer<'a, T> {
                         producer,
                         nominated,
                         fixed,
-                        tier,
+                        inherited,
                     } => {
                         let Some(producer_operation) = model.operation(&producer) else { continue };
                         if producer_operation.slots.len() > bound.len() {
@@ -783,15 +767,20 @@ impl<'a, T: Transport> Explorer<'a, T> {
                             }
                             held = true;
                             any = true;
-                            let items: Vec<RawItem> = S::pool(&mut self.pools)
-                                .collections(seq)
-                                .iter()
-                                .find(|c| c.pointer == pointer)
-                                .map(|c| c.items.clone())
-                                .unwrap_or_default();
+                            let items: Arc<Vec<RawItem>> = Arc::new(
+                                S::pool(&mut self.pools)
+                                    .collections(seq)
+                                    .iter()
+                                    .find(|c| c.pointer == pointer)
+                                    .map(|c| c.items.clone())
+                                    .unwrap_or_default(),
+                            );
                             let limit = if last { 1 } else { self.guard.limits().parents };
                             for (ordinal, value) in values.into_iter().take(limit).enumerate() {
                                 let mut next = bound.clone();
+                                // A binding is uncorroborated until the answer of the item at
+                                // its own address says otherwise: see `attempt`.
+                                let (tier, corroborated) = inherited.unwrap_or((Tier::C, false));
                                 next.push(Bound {
                                     text: value.text.clone(),
                                     claim: Source::Answer {
@@ -807,16 +796,25 @@ impl<'a, T: Transport> Explorer<'a, T> {
                                             pointer: pointer.clone(),
                                             member: member.clone(),
                                         },
-                                        // Settled when the operation answers: see `attempt`.
-                                        tier: tier.unwrap_or(if nominated.structural() { Tier::A } else { Tier::C }),
-                                        corroborated: false,
+                                        tier,
+                                        corroborated,
                                     },
                                     item: items.get(value.index).cloned(),
+                                    listed: items.clone(),
                                     ordinal,
                                     side: PhantomData,
                                 });
                                 match self.bind(operation, slot + 1, next, plan).await {
                                     Found::Accepted(done) => return Found::Accepted(done),
+                                    // The answer does not speak for the binding. Another value
+                                    // of the same member would be answered the same way.
+                                    Found::Uncorroborated(done) => {
+                                        aside.get_or_insert(done);
+                                        break;
+                                    }
+                                    // The answer names another item: this member is not what
+                                    // addresses the item, or this list holds other resources.
+                                    Found::Contradicted => break,
                                     // Nothing exists under this parent now: the next parent.
                                     Found::NoValue => continue,
                                     // Something existed below and the operation did not answer
@@ -841,7 +839,9 @@ impl<'a, T: Transport> Explorer<'a, T> {
                     }
                 }
             }
-            if any {
+            if let Some(done) = aside {
+                Found::Uncorroborated(done)
+            } else if any {
                 Found::Rejected
             } else if starving {
                 Found::NoValue
@@ -854,7 +854,8 @@ impl<'a, T: Transport> Explorer<'a, T> {
         })
     }
 
-    /// Sends the operation's own request and decides whether the answer stands.
+    /// Sends the operation's own request and decides whether the answer stands, and what it
+    /// says of the binding that reached it.
     async fn attempt<S: SideTag>(&mut self, operation: &'a Operation, mut bound: Vec<Bound<S>>) -> Found<S> {
         if self.attempts >= ATTEMPTS {
             return Found::Rejected;
@@ -869,28 +870,31 @@ impl<'a, T: Transport> Explorer<'a, T> {
         }
         let answer = exchange.json();
         // Only the item the address ends in is described by the answer. A parent's identifier,
-        // or the item of a sub-resource read, is not something the answer can speak for.
+        // or the item of a sub-resource read, is not something the answer can speak for: such
+        // a slot keeps what the read of its own address showed.
         let ends_in_slot = matches!(operation.segments.last(), Some(Segment::Slot { .. }));
-        let last = bound.len().saturating_sub(1);
-        for (position, value) in bound.iter_mut().enumerate() {
-            if !ends_in_slot || position != last {
-                continue;
-            }
-            let (RecipeSource::Pick { member, nominated, .. }, Some(item)) = (&value.recipe.source, &value.item) else {
-                continue;
-            };
-            match corroborate(answer.as_ref(), item, member, &value.text) {
-                Corroboration::Contradicted => return Found::Rejected,
-                Corroboration::Carried => {
-                    value.recipe.corroborated = true;
-                    if !nominated.structural() {
-                        value.recipe.tier = Tier::B;
+        let mut spoken_for = true;
+        if let Some(value) = bound.last_mut().filter(|_| ends_in_slot) {
+            if let (RecipeSource::Pick { member, nominated, .. }, Some(item)) = (&value.recipe.source, &value.item) {
+                match corroborate(answer.as_ref(), item, &value.listed, member, &value.text, nominated.structural()) {
+                    Corroboration::Contradicted(_) => return Found::Contradicted,
+                    Corroboration::Carried => {
+                        value.recipe.corroborated = true;
+                        value.recipe.tier = if nominated.structural() { Tier::A } else { Tier::B };
+                    }
+                    Corroboration::Uncorroborated(_) => {
+                        value.recipe.corroborated = false;
+                        value.recipe.tier = Tier::C;
+                        spoken_for = false;
                     }
                 }
-                Corroboration::Silent => {}
             }
         }
-        Found::Accepted(bound)
+        if spoken_for {
+            Found::Accepted(bound)
+        } else {
+            Found::Uncorroborated(bound)
+        }
     }
 
     fn note(&mut self, operation: &Operation, side: Side, reason: &str, detail: String) {
@@ -951,8 +955,8 @@ impl<'a, T: Transport> Explorer<'a, T> {
         self.starved = None;
         let found = self.bind::<OfBaseline>(operation, 0, Vec::new(), &Plan::Search).await;
         let bound = match found {
-            Found::Accepted(bound) => bound,
-            Found::Rejected | Found::NoValue | Found::NoSource => {
+            Found::Accepted(bound) | Found::Uncorroborated(bound) => bound,
+            Found::Contradicted | Found::Rejected | Found::NoValue | Found::NoSource => {
                 // With an attempt made, the ledger reads the reason from the answer.
                 if self.attempts == 0 || self.guard.partial().is_some() {
                     self.note_unbound(operation, Side::Baseline);
@@ -975,11 +979,11 @@ impl<'a, T: Transport> Explorer<'a, T> {
         self.unsourced = None;
         self.starved = None;
         match self.bind::<OfCandidate>(operation, 0, Vec::new(), &Plan::Replay(recipes)).await {
-            Found::Accepted(theirs) => {
+            Found::Accepted(theirs) | Found::Uncorroborated(theirs) => {
                 selections[1] = theirs.iter().map(|value| value.ordinal).collect();
                 self.answered.insert((operation.id.clone(), 1), Self::claims(operation, &theirs));
             }
-            Found::Rejected | Found::NoValue | Found::NoSource => {
+            Found::Contradicted | Found::Rejected | Found::NoValue | Found::NoSource => {
                 if self.attempts == 0 || self.guard.partial().is_some() {
                     self.note_unbound(operation, Side::Candidate);
                 }

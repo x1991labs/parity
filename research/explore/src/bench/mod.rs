@@ -8,15 +8,14 @@
 //! [`Api::description`] and a guarded transport. It is never given the API object, so it
 //! cannot read the truth it is scored against.
 
+pub mod collide;
 pub mod hostile;
 pub mod nest;
 pub mod perenv;
 pub mod scripted;
 pub mod standin;
 
-use crate::candidates::Tier;
 use crate::ledger::{Class, Ledger};
-use crate::probe::{Exploration, RecipeSource};
 use parity_engine::report::TransportErrorKind;
 use parity_engine::transport::{PreparedRequest, RawResponse, Side, Transport, TransportError};
 use serde::Serialize;
@@ -90,8 +89,9 @@ pub struct Truth {
     /// Both installations hold what it takes to get an answer with substance.
     pub reachable: bool,
     pub note: &'static str,
-    /// For each path parameter: the bindings that are right. `declared`, or
-    /// `GET /list#member`.
+    /// For each path parameter: the bindings that are right. `declared`, `GET /list#member`,
+    /// or `GET /list#/pointer:member` where the answer holds more than one collection. A
+    /// parameter with no right binding makes every binding of it a wrong one.
     pub slots: Vec<(&'static str, Vec<&'static str>)>,
 }
 
@@ -274,11 +274,15 @@ pub struct Score {
     /// By number of path parameters: reads verified in both environments over reads the truth
     /// says are reachable.
     pub recall: BTreeMap<usize, (usize, usize)>,
-    /// Operations verified although the truth says they cannot be reached. Must be empty.
+    /// Operations verified in tiers A and B although the truth says they cannot be reached.
+    /// Must be empty.
     pub fabricated: Vec<String>,
-    /// By tier: slot bindings that are right over slot bindings accepted.
+    /// Operations the truth says cannot be reached that were answered on a binding nothing
+    /// corroborates. Counted apart, as every such binding is.
+    pub uncorroborated_unreachable: Vec<String>,
+    /// By tier: slot bindings that are right over slot bindings the ledger let stand.
     pub precision: BTreeMap<String, (usize, usize)>,
-    /// Accepted bindings the truth says are wrong, with their tier.
+    /// Standing bindings the truth says are wrong, with their tier.
     pub wrong: Vec<String>,
     /// Reachable operations that were not verified in both, with the ledger's class.
     pub missed: Vec<String>,
@@ -305,50 +309,53 @@ impl Score {
             entry.1 += of;
         }
         self.fabricated.extend(other.fabricated.iter().cloned());
+        self.uncorroborated_unreachable.extend(other.uncorroborated_unreachable.iter().cloned());
         self.wrong.extend(other.wrong.iter().cloned());
         self.missed.extend(other.missed.iter().cloned());
     }
 }
 
-/// Scores a ledger and the recipes behind it against the truth.
-pub fn score(truth: &[Truth], ledger: &Ledger, exploration: Option<&Exploration>) -> Score {
+/// Scores a ledger against the truth. The bindings and their tiers are the ledger's own
+/// reading of the transcript, not what the explorer wrote down.
+pub fn score(truth: &[Truth], ledger: &Ledger) -> Score {
     let mut out = Score::default();
     for fact in truth {
         let depth = fact.operation.matches('{').count();
-        let verified = ledger.row(fact.operation).is_some_and(|row| row.class == Class::Verified);
+        let row = ledger.row(fact.operation);
+        let verified = row.is_some_and(|row| row.class == Class::Verified);
+        let apart = row.is_some_and(|row| row.tier.as_deref() == Some("C"));
         if fact.reachable {
             let entry = out.recall.entry(depth).or_default();
             entry.1 += 1;
             if verified {
                 entry.0 += 1;
             } else {
-                let class = ledger
-                    .row(fact.operation)
-                    .map(|row| format!("{:?} {:?} {}", row.class, row.reason, row.detail))
-                    .unwrap_or_default();
+                let class = row.map(|row| format!("{:?} {:?} {}", row.class, row.reason, row.detail)).unwrap_or_default();
                 out.missed.push(format!("{}: {class}", fact.operation));
             }
+        } else if verified && apart {
+            out.uncorroborated_unreachable.push(fact.operation.to_string());
         } else if verified {
             out.fabricated.push(fact.operation.to_string());
         }
-        let Some(recipe) = exploration.and_then(|e| e.recipes.get(fact.operation)) else { continue };
-        for slot in recipe {
-            let bound = match &slot.source {
-                RecipeSource::Declared { .. } => "declared".to_string(),
-                RecipeSource::Pick { producer, member, .. } => format!("{producer}#{member}"),
+        // A binding stands where the baseline's request does.
+        let Some(row) = row.filter(|row| row.baseline.verified) else { continue };
+        for binding in &row.bindings {
+            // `GET /list#/pointer:member`, also accepted as `GET /list#member`.
+            let short = match binding.source.split_once('#') {
+                Some((producer, located)) => format!("{producer}#{}", located.rsplit(':').next().unwrap_or_default()),
+                None => binding.source.clone(),
             };
-            let right = fact.slots.iter().any(|(name, right)| *name == slot.slot && right.contains(&bound.as_str()));
-            let tier = match slot.tier {
-                Tier::A => "A",
-                Tier::B => "B",
-                Tier::C => "C",
-            };
-            let entry = out.precision.entry(tier.to_string()).or_default();
+            let right = fact
+                .slots
+                .iter()
+                .any(|(name, right)| *name == binding.slot && (right.contains(&binding.source.as_str()) || right.contains(&short.as_str())));
+            let entry = out.precision.entry(binding.tier.clone()).or_default();
             entry.1 += 1;
             if right {
                 entry.0 += 1;
             } else {
-                out.wrong.push(format!("{tier} {} {{{}}} <- {bound}", fact.operation, slot.slot));
+                out.wrong.push(format!("{} {} {{{}}} <- {}", binding.tier, fact.operation, binding.slot, binding.source));
             }
         }
     }

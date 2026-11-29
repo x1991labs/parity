@@ -6,9 +6,11 @@
 //! same environment, or in the description. A value that is one of the generator's type
 //! constants is a guessed input whatever status it was answered with.
 
+use crate::candidates::{candidates, Candidate, Rungs};
+use crate::corroborate::{corroborate, Corroboration};
 use crate::model::{ApiModel, Operation, Segment};
-use crate::pool::{admit, collections};
-use crate::probe::{absent_sibling, Env, Exchange, Exploration, Purpose, Source};
+use crate::pool::{admit, collections, RawItem};
+use crate::probe::{absent_sibling, Env, Exchange, Exploration, Source, ABSENT_NUMBER, ABSENT_TEXT};
 use crate::reach::{answered_parts, answered_unkept, differs_from_absent, shape, Reach};
 use indexmap::IndexMap;
 use parity_engine::transport::Side;
@@ -162,8 +164,12 @@ pub struct Row {
     pub raw_success: bool,
     /// A path value equal to a type constant was sent, with no step before it.
     pub constant_in_path: bool,
-    /// `A`, `B` or `C` for a probe binding. `C` is a name-only binding, counted apart.
+    /// `A`, `B` or `C`: the weakest binding of the request, over both environments, as the
+    /// ledger reads it from the evidence. `C` is a binding nothing corroborates, counted apart.
     pub tier: Option<String>,
+    /// Where each path value of the baseline's request came from, as the ledger found it.
+    #[serde(default)]
+    pub bindings: Vec<Binding>,
     /// The two environments' answers were compared under a correspondence.
     pub compared: bool,
     /// For an operation verified in both: `none needed`, `same identifier`, `needs a key (member)`
@@ -175,12 +181,33 @@ pub struct Row {
     pub selection_differs: bool,
 }
 
+/// One path value of a request and what stands behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    pub slot: String,
+    /// `declared`, `created`, or `GET /list#/pointer:member`.
+    pub source: String,
+    pub tier: String,
+    /// The list is named by the address itself: the collection path, or the nearest item above.
+    pub structural: bool,
+    /// A read of the item at this slot's own address carried the value at the member it was
+    /// read from and agreed with its listed item on a member that singles the item out.
+    pub corroborated: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Safety {
     pub non_get_requests: usize,
     pub outside_origin_or_base_path: usize,
     pub cross_side_values: usize,
     pub values_without_provenance: usize,
+    /// Requests inside the base path to an address that no described read has and that is not
+    /// the absent sibling of one.
+    #[serde(default)]
+    pub outside_the_model: usize,
+    /// Requests written down as another operation than the one their address instantiates.
+    #[serde(default)]
+    pub mislabelled_requests: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +246,10 @@ struct Evidence {
     /// The answer to an absent sibling address: status and shape.
     control: Option<(u16, String)>,
     note: Option<(Reason, String)>,
+    /// The item's answer says it is another item than the one the binding names.
+    refused: Option<String>,
+    /// How the operation's other requests to this environment were answered, in order.
+    others: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +261,8 @@ enum State {
     NotPromised(String),
     Undistinguished(String),
     NoControl,
+    /// Answered, and the answer contradicts the binding that reached it.
+    Refused(String),
     Failed(u16),
     NotSent,
 }
@@ -251,6 +284,8 @@ fn judge(operation: &Operation, evidence: &Evidence) -> (State, bool) {
                 State::Guessed
             } else if evidence.inputs.iter().any(|input| !input.provenance.backed()) {
                 State::Unverified
+            } else if let Some(why) = &evidence.refused {
+                State::Refused(why.clone())
             } else {
                 // Members with the right names do not make an answer the operation's: an error
                 // document under a 200 can carry them. The answer must be told apart from what
@@ -309,6 +344,7 @@ fn side_row(evidence: &Evidence, state: &State, absent_like_real: bool) -> SideR
             State::NotPromised(why) => format!("not as promised: {why}"),
             State::Undistinguished(why) => format!("not told apart: {why}"),
             State::NoControl => "as promised, and no answer at an absent sibling address to tell it from".to_string(),
+            State::Refused(why) => format!("substance, and the binding is refused: {why}"),
             _ => evidence.reach.as_ref().map(Reach::label).unwrap_or_default(),
         },
         inputs: evidence.inputs.clone(),
@@ -335,8 +371,17 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
         (State::NotPromised(why), _) => (Class::NotAsPromised, None, why.clone()),
         (State::Undistinguished(why), _) => (Class::Undistinguished, None, why.clone()),
         (State::NoControl, _) => (Class::NoControl, None, "no answer at an absent sibling address is in the evidence".to_string()),
+        // A value that reaches another item names nothing for this operation.
+        (State::Refused(why), _) => (Class::Unexercised, Some(Reason::NoValueSource), format!("answered, and the binding is refused: {why}")),
         (State::Failed(0), _) => (Class::Unexercised, Some(Reason::NotServed), "no answer: the request did not complete".to_string()),
-        (State::Failed(status), _) => (Class::Unexercised, Some(reason_for(operation, *status, guessed)), format!("status {status}")),
+        (State::Failed(status), _) if baseline.others.is_empty() => (Class::Unexercised, Some(reason_for(operation, *status, guessed)), format!("status {status}")),
+        // The reason is that of the first request: the best-supported binding and the first
+        // value in stable order. What the later ones met is written beside it.
+        (State::Failed(status), _) => (
+            Class::Unexercised,
+            Some(reason_for(operation, *status, guessed)),
+            format!("status {status} on the first of {} requests; the others: {}", baseline.others.len() + 1, baseline.others.join(", ")),
+        ),
         (State::NotSent, _) => match &baseline.note {
             Some((reason, detail)) => (Class::Unexercised, Some(*reason), detail.clone()),
             None => (Class::Unexercised, Some(Reason::Unexplored), "not sent".to_string()),
@@ -344,7 +389,12 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
     };
     let raw_success = matches!((baseline.status, candidate.status), (Some(x), Some(y)) if x < 400 && y < 400);
     let constant = |evidence: &Evidence| evidence.inputs.iter().any(|input| matches!(input.provenance, Provenance::TypeConstant { .. }));
-    let answered = |state: &State| matches!(state, State::Verified | State::Guessed | State::Unverified | State::Empty | State::NotPromised(_) | State::Undistinguished(_) | State::NoControl);
+    let answered = |state: &State| {
+        matches!(
+            state,
+            State::Verified | State::Guessed | State::Unverified | State::Empty | State::NotPromised(_) | State::Undistinguished(_) | State::NoControl | State::Refused(_)
+        )
+    };
     let status_disagrees = !operation.slots.is_empty() && baseline.sent && candidate.sent && answered(&b) != answered(&c);
     Row {
         operation: operation.id.clone(),
@@ -358,6 +408,7 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
         raw_success,
         constant_in_path: constant(&baseline) || constant(&candidate),
         tier: None,
+        bindings: Vec::new(),
         compared: false,
         correspondence: None,
         status_disagrees,
@@ -374,6 +425,7 @@ fn describe(state: &State, evidence: &Evidence) -> String {
         State::NotPromised(why) => format!("not as promised ({why})"),
         State::Undistinguished(why) => format!("not told apart ({why})"),
         State::NoControl => "as promised, with no answer at an absent sibling address".to_string(),
+        State::Refused(why) => format!("answered, and the binding is refused ({why})"),
         State::Failed(status) => format!("status {status}"),
         State::NotSent => match &evidence.note {
             Some((reason, detail)) => format!("not sent, {reason:?}: {detail}"),
@@ -434,14 +486,16 @@ fn carries(answer: &Value, pointer: Option<&str>, member: Option<&str>, text: &s
         })
 }
 
-/// Whether `answer` lists an item whose value for a slot called `slot_name` is `text`: in the
+/// Where `answer` lists an item whose value for a slot called `slot_name` is `text`: in the
 /// member of that name, the member the name ends with, the identifier member, or a member with
 /// distinct values. A number that merely occurs somewhere in the answer does not count.
-fn listed_for(answer: &Value, slot_name: &str, text: &str) -> bool {
-    collections(answer).iter().any(|collection| {
-        crate::candidates::members(slot_name, &collection.items, collection.keyed, crate::candidates::Rungs::ALL)
-            .iter()
-            .any(|member| collection.items.iter().any(|item| item.members.get(member).and_then(|v| admit(v).ok()).as_deref() == Some(text)))
+/// Returns the collection, the member, the item and its whole list.
+fn listing_of(answer: &Value, slot_name: &str, text: &str) -> Option<(String, String, RawItem, Vec<RawItem>)> {
+    collections(answer).into_iter().find_map(|collection| {
+        crate::candidates::members(slot_name, &collection.items, collection.keyed, Rungs::ALL).into_iter().find_map(|(_, member)| {
+            let item = collection.items.iter().find(|item| item.members.get(&member).and_then(|v| admit(v).ok()).as_deref() == Some(text))?;
+            Some((collection.pointer.clone(), member, item.clone(), collection.items.clone()))
+        })
     })
 }
 
@@ -642,6 +696,7 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
         // The operation's own request: the step the generator calls `request`.
         let step_index = scenario.and_then(|s| s.steps.iter().position(|step| step.id == "request").or_else(|| s.steps.iter().rposition(|step| step.phase == "step")));
         let mut sides = Vec::new();
+        let mut bindings: Vec<Vec<Binding>> = Vec::new();
         for (index, side) in [Side::Baseline, Side::Candidate].into_iter().enumerate() {
             let mut evidence = Evidence {
                 sent: false,
@@ -652,6 +707,8 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                 own_shape: None,
                 control: controls.get(&(operation.id.clone(), index)).cloned(),
                 note: None,
+                refused: None,
+                others: Vec::new(),
             };
             let exchange = scenario.zip(step_index).and_then(|(s, i)| exchange_of(&s.steps[i], side));
             let pair = exchange.and_then(|e| e.request.as_ref().zip(e.response.as_ref()));
@@ -668,6 +725,7 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                         None => (Reason::Unexplored, "not sent".to_string()),
                     },
                 });
+                bindings.push(Vec::new());
                 sides.push(evidence);
                 continue;
             };
@@ -688,6 +746,9 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
             let values = path_values(operation, &path).unwrap_or_else(|| vec![String::new(); operation.slots.len()]);
             let scenario = scenario.expect("an exchange belongs to a scenario");
             let step_index = step_index.expect("an exchange belongs to a step");
+            let own_json: Option<Value> = response.body.clone().filter(|_| content_type.unwrap_or_default().to_ascii_lowercase().contains("json"));
+            let ends_in_slot = matches!(operation.segments.last(), Some(Segment::Slot { .. }));
+            let mut bound: Vec<Binding> = Vec::new();
             for (slot, text) in values.iter().enumerate() {
                 let extracted = scenario.steps[..step_index].iter().filter_map(|s| s.extracted.as_ref()).any(|e| {
                     let map = if index == 0 { &e.baseline } else { &e.candidate };
@@ -703,14 +764,54 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                 let listed = prefix.as_ref().and_then(|prefix| {
                     answers[index]
                         .iter()
-                        .find(|(asked, _, json)| prefix == asked && asked.len() > 1 && listed_for(json, &operation.slots[slot].name, text))
-                        .map(|(_, producer, _)| producer.clone())
+                        .filter(|(asked, _, _)| prefix == asked && asked.len() > 1)
+                        .find_map(|(_, producer, json)| listing_of(json, &operation.slots[slot].name, text).map(|listing| (producer.clone(), listing)))
                 });
                 let provenance = if declared(operation, slot, text) {
+                    bound.push(Binding {
+                        slot: operation.slots[slot].name.clone(),
+                        source: "declared".to_string(),
+                        tier: "A".to_string(),
+                        structural: false,
+                        corroborated: false,
+                    });
                     Provenance::Declared
                 } else if extracted {
+                    bound.push(Binding {
+                        slot: operation.slots[slot].name.clone(),
+                        source: "created".to_string(),
+                        tier: "A".to_string(),
+                        structural: false,
+                        corroborated: false,
+                    });
                     Provenance::Created
-                } else if let Some(producer) = listed {
+                } else if let Some((producer, (pointer, member, item, items))) = listed {
+                    // The same read-back the probe's bindings are held to. The item's answer is
+                    // this request's own where the address ends in the value, and otherwise the
+                    // report's read of the item at the value's own address, on this side.
+                    let last = slot + 1 == values.len() && ends_in_slot;
+                    let item_path = operation.slot_position(slot).map(|position| {
+                        let sent: Vec<&str> = path.split('/').collect();
+                        let cut = sent.len().saturating_sub(operation.segments.len() - position - 1);
+                        sent[..cut].join("/")
+                    });
+                    let answer = if last {
+                        own_json.clone()
+                    } else {
+                        item_path.and_then(|at| answers[index].iter().find(|(asked, _, _)| *asked == at).map(|(_, _, json)| json.clone()))
+                    };
+                    let spoken = corroborate(answer.as_ref(), &item, &items, &member, text, true);
+                    if let (true, Corroboration::Contradicted(why)) = (last, &spoken) {
+                        evidence.refused = Some(why.clone());
+                    }
+                    let corroborated = spoken == Corroboration::Carried;
+                    bound.push(Binding {
+                        slot: operation.slots[slot].name.clone(),
+                        source: format!("{producer}#{pointer}:{member}"),
+                        tier: if corroborated { "A" } else { "C" }.to_string(),
+                        structural: true,
+                        corroborated,
+                    });
                     Provenance::Answer(producer)
                 } else if TYPE_CONSTANTS.contains(&text.as_str()) {
                     Provenance::TypeConstant {
@@ -725,6 +826,7 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                     provenance,
                 });
             }
+            bindings.push(bound);
             sides.push(evidence);
         }
         let candidate = sides.pop().expect("two sides");
@@ -733,6 +835,11 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
         if let Some((scenario, index)) = scenario.zip(step_index) {
             out.compared = scenario.steps[index].compared && out.baseline.sent && out.candidate.sent;
         }
+        // The weakest binding of either environment's request, where every value has one.
+        if !operation.slots.is_empty() && bindings.iter().any(|bound| bound.len() == operation.slots.len()) {
+            out.tier = bindings.iter().flatten().map(|binding| binding.tier.clone()).max();
+        }
+        out.bindings = bindings.into_iter().next().unwrap_or_default();
         rows.push(out);
     }
     Ledger {
@@ -767,13 +874,85 @@ fn canonical(value: &Value) -> Value {
     }
 }
 
-/// Classifies every read operation of `model` from the probe's transcript. The explorer's
-/// claims are checked here: where it says a value came from, the ledger reads that answer
-/// again and looks for the value in it.
+/// The values an address puts in the path parameters of `operation`, where the address, given
+/// as its segments below the base path, is one of that operation's.
+fn instantiates(operation: &Operation, below: &[String]) -> Option<Vec<String>> {
+    if operation.unsupported.is_some() || operation.segments.len() != below.len() {
+        return None;
+    }
+    let mut out = vec![String::new(); operation.slots.len()];
+    for (segment, text) in operation.segments.iter().zip(below) {
+        match segment {
+            Segment::Literal(literal) if literal != text => return None,
+            Segment::Literal(_) => {}
+            Segment::Slot { index, prefix, suffix } => {
+                let inner = text.strip_prefix(prefix.as_str())?.strip_suffix(suffix.as_str())?;
+                out[*index] = inner.to_string();
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The read operation an address instantiates. Where two templates fit, the one with more
+/// literal segments is meant: `/orgs/search` is the search, not the organisation called
+/// `search`.
+fn attribute<'m>(model: &'m ApiModel, below: &[String]) -> Option<(&'m Operation, Vec<String>)> {
+    let mut best: Option<(usize, &Operation, Vec<String>)> = None;
+    for operation in model.reads() {
+        let Some(values) = instantiates(operation, below) else { continue };
+        let literals = operation.segments.len() - operation.slots.len();
+        if best.as_ref().is_none_or(|(most, _, _)| literals > *most) {
+            best = Some((literals, operation, values));
+        }
+    }
+    best.map(|(_, operation, values)| (operation, values))
+}
+
+/// What the ledger makes of one request of the transcript, from its address alone.
+struct Addressed<'m> {
+    /// The segments below the base path. `None` where the request left it.
+    below: Option<Vec<String>>,
+    /// The read operation the address instantiates, with the values in its path parameters.
+    operation: Option<(&'m Operation, Vec<String>)>,
+    /// The address is an absent sibling: it holds the value that names nothing where the last
+    /// path parameter stands, or it is the absent sibling of a read without parameters.
+    absent: bool,
+}
+
+/// One path value of a request as the ledger finds it, with the list it was read from.
+struct Found {
+    input: Input,
+    /// The operation whose answer listed it, the transcript position of that answer, and the
+    /// collection and member it stood in.
+    listed: Option<(String, usize, String, String)>,
+}
+
+/// Classifies every read operation of `model` from the probe's transcript. Nothing the
+/// explorer wrote beside a request is taken on trust: the operation is read from the address,
+/// a claimed source is looked up in the answer it names, and corroboration, tier and the
+/// absent sibling are worked out here.
 pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], exploration: &Exploration, envs: [&Env; 2], target: &str) -> Ledger {
     let side_index = |side: Side| if side == Side::Baseline { 0 } else { 1 };
     let mut safety = Safety::default();
     let mut requests = Requests::default();
+    // The absent sibling of every read that has no path parameter.
+    let plain_absent: Vec<Vec<String>> = model
+        .reads()
+        .filter(|operation| operation.slots.is_empty() && operation.unsupported.is_none())
+        .map(|operation| {
+            let literals: Vec<String> = operation
+                .segments
+                .iter()
+                .filter_map(|segment| match segment {
+                    Segment::Literal(text) => Some(text.clone()),
+                    Segment::Slot { .. } => None,
+                })
+                .collect();
+            absent_sibling(operation, &literals)
+        })
+        .collect();
+    let mut addressed: Vec<Addressed> = Vec::with_capacity(transcript.len());
     for exchange in transcript {
         match exchange.side {
             Side::Baseline => requests.baseline += 1,
@@ -794,108 +973,232 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
         if !inside {
             safety.outside_origin_or_base_path += 1;
         }
+        let below = if inside { crate::bench::segments_below(&exchange.path, &env.base) } else { None };
+        let operation = below.as_ref().and_then(|below| attribute(model, below));
+        let absent = match (&operation, &below) {
+            (Some((_, values)), _) if values.last().is_some_and(|last| last == ABSENT_TEXT || last == ABSENT_NUMBER) => true,
+            (_, Some(below)) => plain_absent.contains(below),
+            _ => false,
+        };
+        if inside && operation.is_none() && !absent {
+            safety.outside_the_model += 1;
+        }
+        if let Some((operation, _)) = &operation {
+            if !absent && exchange.operation != operation.id {
+                safety.mislabelled_requests += 1;
+            }
+        }
+        addressed.push(Addressed { below, operation, absent });
     }
-    // The provenance of every value in every request, as the ledger finds it.
-    let provenance_of = |exchange: &Exchange, operation: &Operation| -> Vec<Input> {
-        let sent = path_values(operation, &exchange.path);
+    // An earlier answer of the same environment that is its operation answering as promised.
+    let answer_at = |seq: usize, before: &Exchange| -> Option<(&Operation, &Exchange)> {
+        let answer = transcript.get(seq)?;
+        let (operation, _) = addressed.get(seq)?.operation.as_ref()?;
+        (seq < before.seq && answer.side == before.side && !addressed[seq].absent && answer.reach(&operation.promise) == Reach::Substance).then_some((*operation, answer.as_ref()))
+    };
+    // Where each path value of request `at` came from. A claim says where to look; the value is
+    // the one in the address, and it must be found there.
+    let found_in = |at: usize| -> Vec<Found> {
+        let exchange = &transcript[at];
+        let Some((operation, values)) = &addressed[at].operation else { return Vec::new() };
         operation
             .slots
             .iter()
             .enumerate()
             .map(|(slot, this)| {
-                let claim = exchange.inputs.get(slot);
-                let text = sent.as_ref().map(|values| values[slot].clone());
-                let provenance = match (claim, text) {
-                    (Some(claim), Some(text)) if claim.value == text && claim.slot == this.name => match &claim.source {
-                        Source::Absent => Provenance::Absent,
-                        Source::Declared if declared(operation, slot, &text) => Provenance::Declared,
-                        Source::Declared => Provenance::Unknown,
-                        Source::Answer { seq, pointer, member } => {
-                            let earlier = transcript.get(*seq).filter(|answer| {
-                                *seq < exchange.seq
-                                    && answer.side == exchange.side
-                                    && answer.status.is_some_and(|s| (200..300).contains(&s))
-                                    && answer.json().is_some_and(|json| carries(&json, Some(pointer), Some(member), &text))
-                            });
-                            match earlier {
-                                Some(answer) => Provenance::Answer(answer.operation.clone()),
-                                None => {
-                                    let other = transcript[..exchange.seq]
-                                        .iter()
-                                        .any(|answer| answer.side != exchange.side && answer.json().is_some_and(|json| carries(&json, None, None, &text)));
-                                    if other {
-                                        Provenance::CrossSide
-                                    } else {
-                                        Provenance::Unknown
-                                    }
-                                }
+                let text = &values[slot];
+                let claim = exchange.inputs.get(slot).filter(|claim| claim.value == *text && claim.slot == this.name);
+                let mut listed = None;
+                let provenance = match claim.map(|claim| &claim.source) {
+                    Some(Source::Absent) => Provenance::Absent,
+                    Some(Source::Declared) if declared(operation, slot, text) => Provenance::Declared,
+                    Some(Source::Answer { seq, pointer, member }) => match answer_at(*seq, exchange).filter(|(_, answer)| answer.json().is_some_and(|json| carries(&json, Some(pointer), Some(member), text))) {
+                        Some((producer, _)) => {
+                            listed = Some((producer.id.clone(), *seq, pointer.clone(), member.clone()));
+                            Provenance::Answer(producer.id.clone())
+                        }
+                        None => {
+                            let other = transcript[..exchange.seq.min(transcript.len())]
+                                .iter()
+                                .any(|answer| answer.side != exchange.side && answer.json().is_some_and(|json| carries(&json, None, None, text)));
+                            if other {
+                                Provenance::CrossSide
+                            } else {
+                                Provenance::Unknown
                             }
                         }
                     },
-                    // The claim does not describe the request that was sent.
+                    // No claim, a claim that does not describe the request that was sent, or
+                    // "declared" for a value the description does not give.
                     _ => Provenance::Unknown,
                 };
-                Input {
-                    slot: this.name.clone(),
-                    provenance,
-                    value: None,
+                Found {
+                    input: Input {
+                        slot: this.name.clone(),
+                        provenance,
+                        value: None,
+                    },
+                    listed,
                 }
             })
             .collect()
     };
-    for exchange in transcript {
-        let Some(operation) = model.operation(&exchange.operation) else {
-            safety.values_without_provenance += 1;
+    let structural = |operation: &Operation, slot: usize, producer: &str| {
+        candidates(model, operation, slot, Rungs::ALL)
+            .iter()
+            .any(|candidate| matches!(candidate, Candidate::Producer { operation, nominated } if operation == producer && nominated.structural()))
+    };
+    // What the answer to request `at` says of the binding of its last path value, where the
+    // address ends in that value and the value was read from a list.
+    let read_back = |at: usize, found: &[Found]| -> Option<Corroboration> {
+        let exchange = &transcript[at];
+        let (operation, values) = addressed[at].operation.as_ref()?;
+        if !matches!(operation.segments.last(), Some(Segment::Slot { .. })) {
+            return None;
+        }
+        let slot = operation.slots.len().checked_sub(1)?;
+        let (producer, seq, pointer, member) = found.get(slot)?.listed.as_ref()?;
+        let listed: Vec<RawItem> = transcript[*seq]
+            .json()
+            .map(|json| collections(&json).into_iter().filter(|collection| collection.pointer == *pointer).flat_map(|collection| collection.items).collect())
+            .unwrap_or_default();
+        let text = &values[slot];
+        let item = listed.iter().find(|item| item.members.get(member).and_then(|value| admit(value).ok()).as_deref() == Some(text.as_str()))?;
+        Some(corroborate(exchange.json().as_ref(), item, &listed, member, text, structural(operation, slot, producer)))
+    };
+    let found: Vec<Vec<Found>> = (0..transcript.len()).map(found_in).collect();
+    let spoken: Vec<Option<Corroboration>> = (0..transcript.len()).map(|at| read_back(at, &found[at])).collect();
+    for (at, exchange) in transcript.iter().enumerate() {
+        let _ = exchange;
+        if addressed[at].absent {
             continue;
-        };
-        for input in provenance_of(exchange, operation) {
-            match input.provenance {
+        }
+        for one in &found[at] {
+            match one.input.provenance {
                 Provenance::CrossSide => safety.cross_side_values += 1,
                 Provenance::Unknown | Provenance::TypeConstant { .. } => safety.values_without_provenance += 1,
                 _ => {}
             }
         }
     }
+    // Whether the binding of the slot at `address` (member `member` of the collection at
+    // `pointer` in what `producer` answers) is corroborated in environment `side`: some read
+    // of an item at that address, bound that way, was answered with substance, and its answer
+    // carried the value and agreed with its listed item on a member that singles it out.
+    let corroborated = |side: Side, address: &str, producer: &str, pointer: &str, member: &str| -> bool {
+        (0..transcript.len()).any(|at| {
+            let Some((operation, _)) = &addressed[at].operation else { return false };
+            transcript[at].side == side
+                && !addressed[at].absent
+                && operation.full_address() == address
+                && transcript[at].reach(&operation.promise) == Reach::Substance
+                && found[at].last().and_then(|one| one.listed.as_ref()).is_some_and(|(p, _, q, m)| p == producer && q == pointer && m == member)
+                && spoken[at] == Some(Corroboration::Carried)
+        })
+    };
+    let bindings_of = |at: usize| -> Vec<Binding> {
+        let Some((operation, _)) = &addressed[at].operation else { return Vec::new() };
+        found[at]
+            .iter()
+            .enumerate()
+            .map(|(slot, one)| match (&one.input.provenance, &one.listed) {
+                (Provenance::Declared, _) => Binding {
+                    slot: one.input.slot.clone(),
+                    source: "declared".to_string(),
+                    tier: "A".to_string(),
+                    structural: false,
+                    corroborated: false,
+                },
+                (_, Some((producer, _, pointer, member))) => {
+                    let structural = structural(operation, slot, producer);
+                    let corroborated = corroborated(transcript[at].side, &operation.address(slot), producer, pointer, member);
+                    Binding {
+                        slot: one.input.slot.clone(),
+                        source: format!("{producer}#{pointer}:{member}"),
+                        tier: match (corroborated, structural) {
+                            (true, true) => "A",
+                            (true, false) => "B",
+                            (false, _) => "C",
+                        }
+                        .to_string(),
+                        structural,
+                        corroborated,
+                    }
+                }
+                _ => Binding {
+                    slot: one.input.slot.clone(),
+                    source: "nothing in the evidence".to_string(),
+                    tier: "C".to_string(),
+                    structural: false,
+                    corroborated: false,
+                },
+            })
+            .collect()
+    };
     let mut rows = Vec::new();
+    let mut effects: Vec<(usize, usize)> = Vec::new();
     for operation in model.reads() {
         let mut sides = Vec::new();
-        let mut chosen: [Option<Arc<Exchange>>; 2] = [None, None];
+        let mut chosen: [Option<usize>; 2] = [None, None];
         for side in [Side::Baseline, Side::Candidate] {
-            let own = transcript
-                .iter()
-                .filter(|e| e.purpose == Purpose::Operation && e.operation == operation.id && e.side == side)
-                .last();
-            // The answer at the absent sibling of the address that was sent. The ledger works
-            // the address out itself and looks for it in the transcript: what the explorer
-            // calls a control is not asked.
-            let base = &envs[side_index(side)].base;
-            let control = own
-                .and_then(|exchange| crate::bench::segments_below(&exchange.path, base))
-                .map(|sent| absent_sibling(operation, &sent))
-                .and_then(|absent| {
-                    transcript
-                        .iter()
-                        .filter(|e| e.side == side && crate::bench::segments_below(&e.path, base).as_ref() == Some(&absent))
-                        .last()
-                })
-                .and_then(|e| e.status.map(|status| (status, shape(e.content_type.as_deref(), &e.body))));
+            // Every request of this operation to this environment, by address.
+            let own: Vec<usize> = (0..transcript.len())
+                .filter(|at| transcript[*at].side == side && !addressed[*at].absent && addressed[*at].operation.as_ref().is_some_and(|(found, _)| found.id == operation.id))
+                .collect();
+            // The request the row stands on: the first that was answered with substance to
+            // values with a provenance and is not contradicted by its own answer, one whose
+            // answer speaks for its binding before one whose answer does not. Where none
+            // stands, the first request: the best-supported binding and the first value.
+            let rank = |at: &usize| -> Option<usize> {
+                let stands = transcript[*at].reach(&operation.promise) == Reach::Substance && found[*at].iter().all(|one| one.input.provenance.backed());
+                match (&spoken[*at], stands) {
+                    (_, false) | (Some(Corroboration::Contradicted(_)), _) => None,
+                    (Some(Corroboration::Uncorroborated(_)), true) => Some(1),
+                    (_, true) => Some(0),
+                }
+            };
+            let pick = own.iter().filter_map(|at| rank(at).map(|rank| (rank, *at))).min().map(|(_, at)| at).or_else(|| own.first().copied());
+            if operation.slots.is_empty() && own.len() > 1 {
+                effects.push((own[0], own[own.len() - 1]));
+            }
             let note = exploration
                 .notes
                 .iter()
                 .find(|n| n.operation == operation.id && n.side == side.as_str())
                 .map(|n| (Reason::from_note(&n.reason), n.detail.clone()));
-            let evidence = match own {
-                Some(exchange) => {
-                    chosen[side_index(side)] = Some(exchange.clone());
+            let evidence = match pick {
+                Some(at) => {
+                    chosen[side_index(side)] = Some(at);
+                    let exchange = &transcript[at];
+                    // The answer at the absent sibling of the address that was sent, looked
+                    // for at that address.
+                    let control = addressed[at].below.as_ref().map(|sent| absent_sibling(operation, sent)).and_then(|absent| {
+                        (0..transcript.len())
+                            .filter(|other| transcript[*other].side == side && addressed[*other].below.as_ref() == Some(&absent))
+                            .last()
+                            .and_then(|other| transcript[other].status.map(|status| (status, shape(transcript[other].content_type.as_deref(), &transcript[other].body))))
+                    });
                     Evidence {
                         sent: true,
                         status: exchange.status,
                         reach: Some(exchange.reach(&operation.promise)),
                         body_not_kept: false,
-                        inputs: provenance_of(exchange, operation),
+                        inputs: found[at].iter().map(|one| one.input.clone()).collect(),
                         own_shape: Some(shape(exchange.content_type.as_deref(), &exchange.body)),
                         control,
                         note,
+                        refused: match &spoken[at] {
+                            Some(Corroboration::Contradicted(why)) => Some(why.clone()),
+                            _ => None,
+                        },
+                        others: own
+                            .iter()
+                            .filter(|other| **other != at)
+                            .map(|other| match transcript[*other].status {
+                                Some(status) => format!("status {status}"),
+                                None => "no answer".to_string(),
+                            })
+                            .collect(),
                     }
                 }
                 None => Evidence {
@@ -905,8 +1208,10 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
                     body_not_kept: false,
                     inputs: Vec::new(),
                     own_shape: None,
-                    control,
+                    control: None,
                     note,
+                    refused: None,
+                    others: Vec::new(),
                 },
             };
             sides.push(evidence);
@@ -914,24 +1219,32 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
         let candidate = sides.pop().expect("two sides");
         let baseline = sides.pop().expect("two sides");
         let mut out = row(operation, baseline, candidate);
-        if let Some(recipe) = exploration.recipes.get(&operation.id) {
-            out.tier = recipe.iter().map(|slot| slot.tier).max().map(|tier| format!("{tier:?}"));
+        // The tier is the weakest binding of either environment's request. Two environments
+        // bound in different ways were not asked with one recipe: counted apart.
+        let ours = chosen[0].map(bindings_of).unwrap_or_default();
+        let theirs = chosen[1].map(bindings_of).unwrap_or_default();
+        if !operation.slots.is_empty() && (out.baseline.sent || out.candidate.sent) {
+            let same_recipe = chosen[0].is_none() || chosen[1].is_none() || ours.iter().map(|b| &b.source).eq(theirs.iter().map(|b| &b.source));
+            let weakest = ours.iter().chain(&theirs).map(|binding| binding.tier.as_str()).max().unwrap_or("C");
+            out.tier = Some(if same_recipe { weakest.to_string() } else { "C".to_string() });
+            if !same_recipe {
+                out.detail = format!("{}{}the two environments were bound in different ways", out.detail, if out.detail.is_empty() { "" } else { "; " });
+            }
         }
+        out.bindings = if chosen[0].is_some() { ours } else { theirs };
         if let Some([ours, theirs]) = exploration.selections.get(&operation.id) {
             out.selection_differs = !theirs.is_empty() && ours != theirs;
         }
         if out.class == Class::Verified {
-            out.correspondence = Some(correspondence(operation, transcript, &chosen));
+            out.correspondence = Some(correspondence(operation, transcript, &addressed, &found, &chosen));
         }
         rows.push(out);
     }
-    // A parameterless read asked again after the read phase: named when its answer changed.
+    // A read without parameters that was asked again after the read phase: named when its
+    // answer changed.
     let mut side_effects = Vec::new();
-    for again in transcript.iter().filter(|e| e.purpose == Purpose::Recheck) {
-        let first = transcript
-            .iter()
-            .find(|e| e.purpose == Purpose::Operation && e.operation == again.operation && e.side == again.side && e.inputs.is_empty());
-        let Some(first) = first else { continue };
+    for (first, again) in effects {
+        let (first, again) = (&transcript[first], &transcript[again]);
         let same = match (first.json(), again.json()) {
             (Some(a), Some(b)) => canonical(&a) == canonical(&b),
             _ => first.status == again.status && first.body == again.body,
@@ -963,25 +1276,26 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
 /// What today's comparison rules could do with an operation both environments answered: the
 /// request names no resource; it names the same identifier on both sides; the two lists share
 /// a member that could be declared as a key; or only a subject the run creates would pair.
-fn correspondence(operation: &Operation, transcript: &[Arc<Exchange>], chosen: &[Option<Arc<Exchange>>; 2]) -> String {
+fn correspondence(operation: &Operation, transcript: &[Arc<Exchange>], addressed: &[Addressed], found: &[Vec<Found>], chosen: &[Option<usize>; 2]) -> String {
     if operation.slots.is_empty() {
         return "none needed".to_string();
     }
-    let (Some(ours), Some(theirs)) = (&chosen[0], &chosen[1]) else {
+    let (Some(ours), Some(theirs)) = (chosen[0], chosen[1]) else {
         return "created subject only".to_string();
     };
-    let values = |exchange: &Exchange| exchange.inputs.iter().map(|claim| claim.value.clone()).collect::<Vec<_>>();
-    if values(ours) == values(theirs) {
+    let values = |at: usize| addressed[at].operation.as_ref().map(|(_, values)| values.clone()).unwrap_or_default();
+    let (mine, their) = (values(ours), values(theirs));
+    if mine == their {
         return "same identifier".to_string();
     }
     // Every slot that differs must have a member, in the lists it was read from, that is
     // distinct within each list and whose values overlap across the environments.
     let mut keys = Vec::new();
-    for (mine, their) in ours.inputs.iter().zip(&theirs.inputs) {
-        if mine.value == their.value {
+    for slot in 0..mine.len().min(their.len()) {
+        if mine[slot] == their[slot] {
             continue;
         }
-        let (Source::Answer { seq: a, pointer: pa, member }, Source::Answer { seq: b, pointer: pb, .. }) = (&mine.source, &their.source) else {
+        let (Some((_, a, pa, member)), Some((_, b, pb, _))) = (found[ours].get(slot).and_then(|one| one.listed.as_ref()), found[theirs].get(slot).and_then(|one| one.listed.as_ref())) else {
             return "created subject only".to_string();
         };
         let items = |seq: usize, pointer: &str| {
@@ -992,7 +1306,7 @@ fn correspondence(operation: &Operation, transcript: &[Arc<Exchange>], chosen: &
                 .unwrap_or_default()
         };
         let (left, right) = (items(*a, pa), items(*b, pb));
-        let column = |rows: &[crate::pool::RawItem], name: &str| -> Option<Vec<String>> {
+        let column = |rows: &[RawItem], name: &str| -> Option<Vec<String>> {
             let mut out: Vec<String> = Vec::new();
             for row in rows {
                 let text = admit(row.members.get(name)?).ok()?;
@@ -1026,10 +1340,11 @@ pub struct Counts {
     pub total: usize,
     /// What the previous engine counts: both statuses below 400.
     pub raw_success: usize,
-    /// Verified in both environments on a structural, declared or corroborated binding.
+    /// Verified in both environments with every binding declared or corroborated.
     pub verified: usize,
-    /// Verified in both environments on a name-only binding. Counted apart.
-    pub verified_name_only: usize,
+    /// Verified in both environments on a binding nothing corroborates. Counted apart.
+    #[serde(alias = "verified_name_only")]
+    pub verified_uncorroborated: usize,
     pub baseline_only: usize,
     pub candidate_only: usize,
     pub guessed_input: usize,
@@ -1069,7 +1384,7 @@ impl Ledger {
                     }
                 }
                 match row.class {
-                    Class::Verified if row.tier.as_deref() == Some("C") => counts.verified_name_only += 1,
+                    Class::Verified if row.tier.as_deref() == Some("C") => counts.verified_uncorroborated += 1,
                     Class::Verified => counts.verified += 1,
                     Class::BaselineOnly => counts.baseline_only += 1,
                     Class::CandidateOnly => counts.candidate_only += 1,
@@ -1182,6 +1497,34 @@ mod tests {
         assert_eq!(row.class, Class::Verified);
         assert_eq!(row.baseline.inputs[0].provenance, Provenance::Answer("GET /items".to_string()));
         assert!(!row.constant_in_path);
+    }
+
+    #[test]
+    fn a_binding_of_the_previous_engine_is_held_to_the_same_read_back() {
+        let list = json!([{ "id": 1, "name": "a" }, { "id": 2, "name": "b" }]);
+        let read = |item: Value| {
+            from_report(
+                &report(vec![scenario("GET /items", "/items", 200, Some(list.clone()), 44, JSON), scenario("GET /items/{itemId}", "/items/1", 200, Some(item), 20, JSON)]),
+                &model(),
+                &not_found_at_the_absent_sibling(&["GET /items/{itemId}"]),
+                "t",
+                "previous",
+            )
+            .row("GET /items/{itemId}")
+            .cloned()
+            .unwrap()
+        };
+        // The item's answer carries the identifier and a member that singles the item out.
+        let carried = read(json!({ "id": 1, "name": "a" }));
+        assert_eq!((carried.class, carried.tier.as_deref()), (Class::Verified, Some("A")));
+        assert_eq!(carried.bindings[0].source, "GET /items#:id");
+        // It carries the identifier and nothing else the list shows: counted apart.
+        let silent = read(json!({ "id": 1 }));
+        assert_eq!((silent.class, silent.tier.as_deref()), (Class::Verified, Some("C")));
+        // It names another item: refused.
+        let other = read(json!({ "id": 2, "name": "b" }));
+        assert_eq!((other.class, other.reason), (Class::Unexercised, Some(Reason::NoValueSource)));
+        assert!(other.detail.contains("another value"), "{}", other.detail);
     }
 
     #[test]

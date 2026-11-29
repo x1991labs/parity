@@ -5,6 +5,7 @@
 
 pub mod bench;
 pub mod candidates;
+pub mod corroborate;
 pub mod harness;
 pub mod ledger;
 pub mod model;

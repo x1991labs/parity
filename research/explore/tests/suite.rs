@@ -9,7 +9,7 @@ use parity_explore::probe::Limits;
 fn scored<A: Api>(api: A) -> (Run, Score) {
     let truth = api.truth();
     let run = run_in_process(api, Rungs::ALL, Limits::default());
-    let score = score(&truth, &run.ledger, Some(&run.exploration));
+    let score = score(&truth, &run.ledger);
     (run, score)
 }
 
@@ -37,7 +37,7 @@ fn every_operation_is_in_exactly_one_class_and_the_classes_sum_to_the_reads_desc
         let counts = run.ledger.counts(true);
         let all = &counts["all"];
         let sum = all.verified
-            + all.verified_name_only
+            + all.verified_uncorroborated
             + all.baseline_only
             + all.candidate_only
             + all.guessed_input
