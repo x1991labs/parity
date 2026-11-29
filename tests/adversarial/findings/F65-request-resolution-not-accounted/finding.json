@@ -1,0 +1,35 @@
+{
+ "id": "F65",
+ "title": "Request resolution is not accounted: a scenario that matched only through a rewritten request is `observed`, and `applied` is inflated by every request build",
+ "severity": "medium",
+ "criterion": "ENGINE_QUALITY section 1",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Two query-rewritten scenarios are classed `observed`; a pair shows `applied 19` for four scenarios.",
+ "mechanism": "`resolve` increments the use count on every build, for both sides (identity.rs:689-691, confirmed); the class comes from step tallies (runner.rs:1416-1430).",
+ "rig_exposure": "No criterion.",
+ "fix_direction": "Class as verified when a request was resolved through a pair; count only compared values.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "../F37-resolved-request-raw-values/09-report-surfaces-for-a-rewritten-request.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F64 and F37. The class of the two rewritten scenarios (`observed`) is printed and decides nothing: this finding has no script of its own.",
+   "origin": "h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
+  },
+  {
+   "path": "../F05-identity-pairs-by-bare-value/01-cross-kind-rewrite.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F05. The `applied` count is printed and decides nothing: this finding has no script of its own.",
+   "origin": "h3-identity/01-cross-kind-rewrite.mjs"
+  },
+  {
+   "path": "rewritten-request-is-observed.mjs",
+   "note": "Not one of the review's scripts: the review left this finding without one. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. It asserts the class of a scenario that matched only through a rewritten request. The `applied` count is printed and decides nothing: what the right number is depends on the fix.",
+   "origin": "written for this record after h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
+  }
+ ]
+}

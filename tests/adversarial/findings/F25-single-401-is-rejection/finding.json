@@ -1,0 +1,28 @@
+{
+ "id": "F25",
+ "title": "A single 401 among the probes is a rejection: working credentials are stopped on imported requests, and a candidate regression on one operation is reported as rejected credentials",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "H6 second half; outcome classes",
+ "area": "preflight",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds for working credentials on imported requests; its candidate-regression half holds only in one position and is not a changed-versus-error confusion.\n\nWhat is true at the current engine sources (crates as of 781b38c; HEAD is actually 71fb304, a records-only commit):\n\n1. Rule. Where no OpenAPI description says which operations need credentials and credentials are configured, an environment is judged rejected as soon as one credentialed probe answers 401 and nothing is \"shown\" accepted. \"Shown\" means the single anonymous control, on the same request, answered exactly 401 or 403 (runner.rs:565-583, control at :516-531).\n\n2. Working credentials stopped. Reproduced through the real importers, each with exit 2 and 6 of 6 scenarios skipped as preflight_rejected:\n   - curl import, only protected commands carry the token, anonymous callers get 404 or 302, and one of the first operations asked answers 401 to the working token. The probes themselves held the acceptance evidence (200 with credentials, 404/302 without) and the engine did not count it.\n   - HAR import where every entry carried the token, or an unmarked requests file, with a public operation at the shortest address and a 401 operation next. The control is spent on the public operation.\n   - With the check switched off, the same projects give 5 unchanged and 1 inconclusive:auth_rejected, exit 0.\n\n3. Boundaries. It does not fire when the refusing operation answers 403, when it is not among the at most three operations asked (marked first, then shortest address), or when anonymous callers get 401/403 on the controlled operation.\n\n4. Candidate regression, narrower than claimed. The run is stopped with \"the candidate environment rejects the credentials\" only when the regressed operation is the first one asked. The same regression on the second operation asked, or on an unprobed one, is not stopped.\n\n5. Not an outcome-class confusion as the engine stands. With the check off, or in the other positions, that scenario is inconclusive:credentials_rejected with exit 0, never changed (runner.rs:2454-2477). docs/comparison-rules.md:302 says a one-sided 401 is reported as a status change, which the code does not do.\n\n6. \"Accepted them on another probe\" is not something the probes show. The candidate's 200 was on an uncontrolled operation; a genuinely wrong candidate token with a public second operation gives identical probe answers.\n\n7. Same ambiguity in the HAR/unmarked shape. Working and genuinely wrong credentials produce identical answers to the six requests sent, so that shape cannot be fixed in the judging rule alone; the choice of requests has to change.\n\nNot by design. ROUND2_PLAN R5 approves \"a 401 from most probes\" and accepts the risk only for \"an API where most operations need a second kind of credential\". docs/configuration.md:221 says rejected means 401 \"to the operations known to need credentials\" and that acceptance is \"shown to by the same request being refused without them\". The owner texts forbid false authentication failures on mixed APIs.",
+ "mechanism": "runner.rs:567-583 (confirmed): 'shown' needs the one control (:522-530) to return 401/403 (:571); otherwise any one 401 is Rejected.",
+ "rig_exposure": "H6 second half on an imported-requests application if a probed operation answers 401 to the working credential and anonymous callers get something other than 401/403. The rig's faults never produce 401/403.",
+ "fix_direction": "Seek acceptance evidence before rejecting: control first, a second protected operation, any refused control followed by 2xx with credentials is acceptance (F07).",
+ "lenses": [
+  "h6-preflight"
+ ],
+ "scripts": [
+  {
+   "path": "04-working-credentials-stopped-imports.mjs",
+   "origin": "h6-preflight/04-working-credentials-stopped-imports.mjs"
+  },
+  {
+   "path": "06-candidate-regression-on-one-operation-reported-as-rejected-credentials.mjs",
+   "origin": "h6-preflight/06-candidate-regression-on-one-operation-reported-as-rejected-credentials.mjs"
+  }
+ ]
+}

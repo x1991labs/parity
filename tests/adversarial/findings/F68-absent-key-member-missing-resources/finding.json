@@ -1,0 +1,27 @@
+{
+ "id": "F68",
+ "title": "A declared key member absent on one side is reported as missing resources",
+ "severity": "medium",
+ "criterion": "Owner item 3",
+ "area": "identity",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "When no candidate resource has the key member, every baseline resource is counted baseline-only, the item read's 404 is a change, and `problems`/`ambiguous` are empty.",
+ "mechanism": "The declared-key passes and the one-side pass (identity.rs:1121-1238) do not check that the member exists on a side.",
+ "rig_exposure": "Unlikely.",
+ "fix_direction": "Report a key member missing on every resource of one side as a problem.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "../F67-conflict-blocks-by-bare-value/13-conflict-collateral.mjs",
+   "origin": "h3-identity/13-conflict-collateral.mjs"
+  },
+  {
+   "path": "key-member-absent-on-one-side.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding.",
+   "origin": "written for this record from part c of h3-identity/13-conflict-collateral.mjs"
+  }
+ ]
+}

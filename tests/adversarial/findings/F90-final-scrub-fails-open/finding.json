@@ -1,0 +1,22 @@
+{
+ "id": "F90",
+ "title": "The final scrub fails open",
+ "severity": "low",
+ "criterion": "H5 (defence in depth)",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "With a credential equal to an enum word (`secret`), deserialisation after scrubbing fails and the unscrubbed report is returned: another registered secret appears 4 times in report.json, once on the terminal and once in the summary.",
+ "mechanism": "runner.rs:402-411: `from_value(value).unwrap_or(report)`; `scrub` rewrites enum tags.",
+ "rig_exposure": "No.",
+ "fix_direction": "Scrub the typed report in place; on failure, error out.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "08-final-scrub-falls-back-to-unscrubbed-report.mjs",
+   "origin": "h5-secrets/08-final-scrub-falls-back-to-unscrubbed-report.mjs"
+  }
+ ]
+}

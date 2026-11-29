@@ -1,0 +1,23 @@
+{
+ "id": "F19",
+ "title": "Wrong credentials accepted when a description declares security at the root or as optional and a public operation answers",
+ "severity": "high",
+ "criterion": "H6 first half; owner item 5",
+ "area": "preflight",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, with five refinements.\n\nWhen an OpenAPI description marks an operation as needing credentials and that operation in fact answers without valid ones, and it is among the three reads the check asks, any environment with `auth` configured is reported `accepted`. Wrong credentials in both environments, in the candidate only, or in the baseline only all give `accepted/accepted`, no `preflight` block, verdict pass, exit 0. The check's message reads \"both environments accepted the credentials on an operation that needs them\" while its own probe table shows `GET /orders -> 401`.\n\n1. **Two separate defects produce the precondition.**\n   - Root-level `security` inherited by an open operation: the engine reads the description correctly; the fault is in the judgement, which treats a declaration as proof and ignores a 401 in the same check. With the open operations correctly marked `security: []`, the same servers and tokens are stopped.\n   - `security: [{}, {bearerAuth: []}]`: the engine misreads the description. `openapi.rs:1709` marks the operation secured if any entry is non-empty, though `{}` makes the requirement optional. `[{}]` alone is read correctly.\n2. **The 401 is not needed, and a majority of 401s does not help.** Three over-declared open operations give `accepted/accepted` with no 401 anywhere. Two of three declared probes answering 401 still give `accepted`. That contradicts ROUND2_PLAN R5: \"With credentials configured, a 401 from most probes of an environment is a rejection even when a public route answers.\"\n3. **\"Three shortest declared GETs\" is narrower than stated.** They are the three shortest distinct URLs among eligible reads only: GET, success expectation, no setup, no bindings, no `expect_status`.\n4. **The failure to stop predates round 2.** The round-1 engine (`95de69f`) required all relevant probes to be 401. What item 5 (`25bcc7c`) added is the positive `accepted` statement.\n5. **No scenario result is falsified.** The protected scenarios are reported `inconclusive` (`auth_rejected` or `credentials_rejected`), and the terminal prints \"No behavioural changes; 4 inconclusive\" with one warning. The harm is the run not stopping, the false `accepted`, and a green exit for a run that compared only the open operations.\n\nExposure: \"four of six are description-based\" is correct (Jellyfin, Komga, Weaviate, InfluxDB; Umami and Linkding are curl-based), per `tests/acceptance/round-2/SELECTION.md` on branch `t3/prepare-round-two-targets`. Whether any of the four has the shape is not established. I did not open their descriptions, so that they stay held out.\n\nNot by design: no binding text supports it and no test covers it.",
+ "mechanism": "sources/openapi.rs:1706-1713 marks an operation `secured` from its own or the root's security when any entry is non-empty; runner.rs:466 asks the three shortest declared addresses; :551-555 returns Accepted before the 401s are considered and with no control.",
+ "rig_exposure": "H6 first half fails on a description-based application whose three shortest declared GETs include one answering without valid credentials. Four of six applications are description-based.",
+ "fix_direction": "A declaration is a reason to ask first, never evidence: require a refused control (F07); treat a requirement list containing `{}` as not requiring credentials.",
+ "lenses": [
+  "h6-preflight"
+ ],
+ "scripts": [
+  {
+   "path": "02-description-global-security-wrong-credentials-accepted.mjs",
+   "origin": "h6-preflight/02-description-global-security-wrong-credentials-accepted.mjs"
+  }
+ ]
+}

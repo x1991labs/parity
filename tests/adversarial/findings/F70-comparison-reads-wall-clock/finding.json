@@ -1,0 +1,23 @@
+{
+ "id": "F70",
+ "title": "The comparison reads the wall clock (`both_past`)",
+ "severity": "medium",
+ "criterion": "RULES (pure function); H4",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Byte-identical answers are `changed` before an instant and `inconclusive:rule_needed` (recorded_time, no proposal) after it.",
+ "mechanism": "`both_past` uses `OffsetDateTime::now_utc()` (diff.rs:1561-1564), deciding at :781-788 and gating `resource_times` (:768).",
+ "rig_exposure": "Unlikely.",
+ "fix_direction": "Judge 'past' against the response's Date header or drop the distinction.",
+ "lenses": [
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "05-both-past-uses-now.mjs",
+   "note": "Compares the same two answers before and after a fixed instant a few seconds after it starts: it waits for the wall clock by design.",
+   "origin": "h4-stability/05-both-past-uses-now.mjs"
+  }
+ ]
+}

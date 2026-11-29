@@ -1,0 +1,27 @@
+{
+ "id": "F53",
+ "title": "The check's notion of an environment's credentials is `auth` only",
+ "severity": "medium",
+ "criterion": "H6; owner item 5",
+ "area": "preflight",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Credentials in the URL, `headers` or `query` count as none configured: wrong credentials are not stopped and the message says 'no credentials are configured' (3 of 3). The control recorded `with_credentials: false` still carries the cookie and query key, and sends `Authorization: Basic` from URL userinfo that no other request sends (0 of 8); a fully protected API is then `not_established`.",
+ "mechanism": "runner.rs:469 and :320 `configured = env.auth.is_some()`; :475-480 strips `auth` only; `build_request` adds `env.query` (:1920), `env.headers` (:1955-1957) and userinfo Basic in the `None` arm (:1965-1970).",
+ "rig_exposure": "Not observed: every target configures `auth:`.",
+ "fix_direction": "Define the credentials once (auth, userinfo, credential-named headers and query); the control strips all, or is not sent.",
+ "lenses": [
+  "h6-preflight",
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "07-credentials-outside-auth-are-invisible-to-the-check.mjs",
+   "origin": "h6-preflight/07-credentials-outside-auth-are-invisible-to-the-check.mjs"
+  },
+  {
+   "path": "05-control-probe-carries-credentials.mjs",
+   "origin": "h5-secrets/05-control-probe-carries-credentials.mjs"
+  }
+ ]
+}

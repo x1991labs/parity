@@ -1,0 +1,27 @@
+{
+ "id": "F67",
+ "title": "A detected conflict blocks by bare value and by side",
+ "severity": "medium",
+ "criterion": "Owner items 3 and 4",
+ "area": "identity",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Detection is sound, but an uncontradicted resource whose counterpart is blocked is counted 'only in the baseline' and its 404 is a change, and `/pages/1` is withheld because thing 1 is in conflict.",
+ "mechanism": "`conflict()` blocks both values (identity.rs:965-970); a later pair needing the blocked value is refused silently (:882-884); the one-side pass counts it (:1223-1238); `resolve` matches the blocked value by bare value (:677-679).",
+ "rig_exposure": "Unlikely.",
+ "fix_direction": "A resource whose counterpart exists but is blocked is unresolved; scope blocked lookups to the resource.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "13-conflict-collateral.mjs",
+   "origin": "h3-identity/13-conflict-collateral.mjs"
+  },
+  {
+   "path": "conflict-reaches-what-nothing-contradicts.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding.",
+   "origin": "written for this record from parts a and b of h3-identity/13-conflict-collateral.mjs"
+  }
+ ]
+}

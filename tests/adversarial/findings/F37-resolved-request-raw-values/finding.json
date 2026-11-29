@@ -1,0 +1,33 @@
+{
+ "id": "F37",
+ "title": "`request.resolved` is built from raw values and survives every upload level",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "H5 (default-level upload); docs/identity.md:120; owner item 4",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "When a request is rewritten for the candidate through an established pair, `candidate.request.resolved` holds a free-text line \"`<baseline id>` → `<candidate id>` (<full pair label>)\". `disclose()` does not touch `written` or `resolved`, so `parity upload` at the default `differences` level and at `outline` sends that line unchanged. I reproduced this.\n\nWhat `resolved` uniquely adds to the upload:\n- **The natural-key value.** `users[email=ada.lovelace@corp.example]` appears once in the uploaded body, only in `resolved[0]`, while `identity.mappings` in the same copy reads `users[…]` / `[REDACTED]`.\n- **Query values the URL redactor withholds by parameter name.** With `?api_key=…` rewritten, `url` shows `api_key=%5BREDACTED%5D` and `resolved` prints both values in clear, at every upload level.\n\nThree limits the claim omits:\n1. **The final scrub does reach `resolved`.** A key the run knows as a secret (`${ENV}` in parity.yaml, `auth:`) or one with a recognised shape (`sk_live_…`) comes out as \"`[REDACTED]` → `[REDACTED]` (keys[name=ci])\" locally and in every upload. \"Including both API keys\" holds only for a key that is literal in the scenario, unshaped, and itself a paired identifier.\n2. **The paired identifiers are not carried by `resolved` alone.** For a path rewrite they are also in `baseline.request.url`, `candidate.request.url`, `written`, `scenario.source.operation` and `credentials.probes[].request` / `credentials.message`. docs/security.md documents redacted URLs as sent.\n3. **`redaction.fields: [email]` suppresses the natural-key value.** The label, and therefore `resolved`, reads `users[email=[REDACTED]]`.\n\nIt is a breach of the documented upload contract (docs/identity.md:120), not an H5 miss as H5 is defined: the value that always leaks is a natural-key value such as an email, not a planted credential. Not by design. Acceptance round 2 as scripted cannot observe it under any criterion.",
+ "mechanism": "runner.rs:1862 formats raw strings with the pair label (identity.rs:1200); `disclose()` (upload.rs:22-58, :75-90) never touches `RequestRecord.written`/`.resolved` (report.rs:102-109), added in 7e6d6e9.",
+ "rig_exposure": "No: the rig never uploads; the upload half of H5 is unmeasured.",
+ "fix_direction": "Make `disclose()` an exhaustive allow-list over the report type; keep `resolved` as structured data rendered through the redactor. Test: no key value or paired identifier in the upload at `differences` and `outline`.",
+ "lenses": [
+  "h5-secrets",
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "01-upload-carries-natural-key-via-resolved.mjs",
+   "origin": "h5-secrets/01-upload-carries-natural-key-via-resolved.mjs"
+  },
+  {
+   "path": "09-report-surfaces-for-a-rewritten-request.mjs",
+   "origin": "h3-identity/09-report-surfaces-for-a-rewritten-request.mjs"
+  },
+  {
+   "path": "../F05-identity-pairs-by-bare-value/11-resolved-prints-and-rewrites-a-query-credential.mjs",
+   "origin": "h5-secrets/11-resolved-prints-and-rewrites-a-query-credential.mjs"
+  }
+ ]
+}

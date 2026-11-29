@@ -1,0 +1,22 @@
+{
+ "id": "F66",
+ "title": "The baseline's identifier still reaches the candidate through a scenario variable, a longer segment, a header or a body",
+ "severity": "medium",
+ "criterion": "Owner item 4; S1",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`/boards/{{board}}`, `/boards/<id>.json` and an `x-board` header are sent as written (404, `changed`) with and without the key; with the key, a write addressed to the candidate's board carries the baseline's `board_id` in its body.",
+ "mechanism": "`resolve_identifiers` skips anything containing `{{` (runner.rs:1856), compares whole segments (:1881), never sees headers or bodies (:1949-2006).",
+ "rig_exposure": "Only if scenarios carry identifiers in those positions: S1/S2.",
+ "fix_direction": "Decide after rendering with provenance; make the scenario inconclusive where the engine will not rewrite.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "10-identifier-outside-a-whole-literal-segment.mjs",
+   "origin": "h3-identity/10-identifier-outside-a-whole-literal-segment.mjs"
+  }
+ ]
+}

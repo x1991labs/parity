@@ -1,0 +1,23 @@
+{
+ "id": "F34",
+ "title": "A per-environment variable with different values rewrites every unrelated literal equal to the baseline's value",
+ "severity": "high",
+ "criterion": "Owner item 4; S1",
+ "area": "requests",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed as claimed, with qualifications.\n\nWith no `identity` block, no rule and no declared key, `variables: {org: 1}` on the baseline and `{org: 2}` on the candidate creates one pair (`1 -> 2`, evidence `variable`). Every request then has that pair applied by bare value: any whole path segment and any string-typed `query:` value equal to the baseline's value is replaced for the candidate.\n\n- **The claimed case.** The candidate's server received `/products/2`, `/catalogue?page=2` and `/v/2/status` (404). Three scenarios were reported changed between identical environments, exit 1. The templated `/orgs/{{org}}` was already rendered per environment and was unchanged.\n- **Scope of the rewrite.** The same happens when the variable is a string (`\"1\"`/`\"2\"`) and for word values (`region: eu`/`us` turned `/regions/eu/prices` into `/regions/us/prices` and `q=eu` into `q=us`). Not rewritten: an unquoted numeric query value (`page: 1`), a query written inline in the path (`/catalogue?page=1`), headers and bodies. `parity import` writes every query value as a string, so imported requests are exposed.\n- **Writes are rewritten too.** `DELETE /products/1` and `PUT /products/1` reached the candidate as `DELETE /products/2` and `PUT /products/2`, and both scenarios were reported unchanged.\n- **It can conceal, not only raise false changes.** With the candidate's page 1 broken and its page 2 answering what page 1 should, the scenario asking for page 1 was reported unchanged (exit 0). The same fault with equal variables was reported changed. This needs the rewritten request's answer to coincide with the baseline's.\n- **The rewrite is disclosed.** The report carries `written` and `resolved` (\"`1` -> `2` (variable org)\") on the candidate request.\n- **Controls.** `identity.variables: false`, equal values, or a secret-named variable (`api_token`) each stop it.\n\nCorrections to the claim:\n- `resolve` itself is at `identity.rs:670-696`; `runner.rs:1879-1898` is where `resolve_identifiers` applies it.\n- Acceptance round 2 as scripted would not observe this under any criterion, because no target sets `environments.*.variables`.\n- HEAD is `71fb304`, not `781b38c`. The commit between them touches only records, and no engine source file is newer than the binary.",
+ "mechanism": "`Builder::variables` (identity.rs:829-847, on by default) records differing non-sensitive variables as pairs; `resolve` applies them by bare value (runner.rs:1879-1898). The templated use is already rendered per environment.",
+ "rig_exposure": "Only if a target gives the two environments different variable values: S1 and S2.",
+ "fix_direction": "Exclude `Evidence::Variable` from `resolve()`. Test: all four unchanged.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "08-variable-pair-rewrites-unrelated-literals.mjs",
+   "origin": "h3-identity/08-variable-pair-rewrites-unrelated-literals.mjs"
+  }
+ ]
+}

@@ -1,0 +1,28 @@
+{
+ "id": "F27",
+ "title": "Probe selection by mark then address length spends the budget on operations that answer anyone",
+ "severity": "high",
+ "criterion": "H6 first half; owner item 5 (uncertainty)",
+ "area": "preflight",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Both halves hold as claimed; the corrections are precision and impact.\n\nFirst half (wrong credentials not stopped). Where nothing in the run says which reads need credentials (`knows == false` with credentials configured: a description that declares no security, hand-written requests with no mark, or a recording in which every request is marked), `check_credentials` sorts the eligible GETs by mark, then by the length of the built baseline URL, then alphabetically. It asks the first with credentials; if that answers, it asks it again without credentials, then asks the second. That is six requests. When the first two in that order answer anyone, both environments end `not_established`, there is no `preflight` in the report, all scenarios run, and the run exits 0 with verdict `pass`. This happens for wrong credentials in both environments, the candidate only, or the baseline only.\n\n- File order plays no part: listing the protected operations first changes nothing.\n- The same application is stopped in six requests when its public addresses are the longest, when only one public address sorts first, or when only the protected requests are marked.\n- The reviewer's matrix figure (9 of 15 stopped per affected source, 401 style, bearer) is correct. The six misses per source are the two public-short shapes times three credential states. I verified that tally from `matrix.json` rather than regenerating it.\n\nWhat the missed run does not do: it reports no acceptance, leaks no credential, and each refused scenario is `inconclusive` with `auth_rejected` or `credentials_rejected` and a line telling the user to check `auth`. The harm is a green exit (\"No behavioural changes; 4 inconclusive\", 32 requests instead of 6), not a fabricated success.\n\nSecond half (working credentials, bundled example). `examples/shop-api` as shipped ends with \"whether the credentials work was not established: GET /health, GET /products answered…\". In the same run `POST /admin/reset` and `GET /admin/stats` answered 200/200 with the token, and `GET /admin/stats` answers 401 without it. Three causes combine:\n- the source's `exclude` removes the only operation the description declares secured;\n- the hand-written request for it declares `expect: { status: 200 }`, and any request with a declared status is ineligible as a probe (`runner.rs:441`);\n- the check never looks at the state steps.\n\nThis is wider than the example: any such API whose shortest read is public gets the warning on every working-credential run, because the single control is spent on the public operation.\n\nCitation fixes:\n- The import line is `crates/parity-engine/src/sources/import.rs:278` (HAR path). It marks a request that carried a credential header, which in a browser recording is every request. The cURL path (`:560`) marks precisely.\n- The budget is two operations plus one control only when the first probe answers; it is up to three operations when none does.\n\nNot by design. The three-outcome result and the \"say it is uncertain\" fallback are authorised (round 2 authorization §5; round 1 decisions, \"If credential validity cannot be established within the six-request limit, communicate the uncertainty\"). No binding text authorises choosing probes by address length. H6 demands a stop in 100% of rejected-credential runs, and round 1 decisions ask to tell protected from public \"wherever evidence permits\". Here it permits: a protected read is in the run and one unauthenticated request would identify it.",
+ "mechanism": "runner.rs:455-466 orders by mark then address length; :513-532 budget of two operations and one control; `parity import` marks every recorded request (import.rs:278); the example's `exclude` removes its secured operation; run evidence is unused; :318-324 warns every run.",
+ "rig_exposure": "H6 first half on a description-based application declaring no security whose two shortest GETs answer anyone. The hand-written call lists are unaffected (15 of 15).",
+ "fix_direction": "Find a protected operation with single-environment controls before spending credentialed requests (F07); requests marked or declaring a 2xx expectation first; use excluded-but-declared operations.",
+ "lenses": [
+  "h6-preflight",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "01-recording-wrong-credentials-not-stopped.mjs",
+   "origin": "h6-preflight/01-recording-wrong-credentials-not-stopped.mjs"
+  },
+  {
+   "path": "12-credentials-warning-on-the-example.mjs",
+   "origin": "cli-usability/12-credentials-warning-on-the-example.mjs"
+  }
+ ]
+}

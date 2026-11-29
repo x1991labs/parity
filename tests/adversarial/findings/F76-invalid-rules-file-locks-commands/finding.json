@@ -1,0 +1,27 @@
+{
+ "id": "F76",
+ "title": "A rules file that fails validation cannot be repaired by any `parity rules` command",
+ "severity": "medium",
+ "criterion": "Usability; owner: remove rules through the CLI",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "With a switched-off kind (`secret`, accepted before 6aab12c) or a whole-answer rule in parity.rules.yaml, `validate`, `rules`, `rules show`, `rules reject` and `rules remove` all exit 3, including the `rules remove <id>` the hint names.",
+ "mechanism": "Every action starts with `Config::load` (crates/parity-cli/src/rules.rs:63-83), which validates the rules file (config.rs:1108-1129).",
+ "rig_exposure": "No.",
+ "fix_direction": "Let the rules subcommands read the file without the applicability check.",
+ "lenses": [
+  "cli-usability",
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "13-switched-off-rule-locks-every-command.mjs",
+   "origin": "cli-usability/13-switched-off-rule-locks-every-command.mjs"
+  },
+  {
+   "path": "../F47-rule-check-tests-spelling/13-loader-checks-spelling-only.mjs",
+   "origin": "h1-rules/13-loader-checks-spelling-only.mjs"
+  }
+ ]
+}

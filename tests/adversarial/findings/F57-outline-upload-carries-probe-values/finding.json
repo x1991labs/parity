@@ -1,0 +1,22 @@
+{
+ "id": "F57",
+ "title": "An `outline` upload carries the values `state.verify` probes returned",
+ "severity": "medium",
+ "criterion": "H5-adjacent; docs/security.md",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "At `outline` ('without any returned value') `state.differences` uploads both probe values and the message quoting them. Predates round 2.",
+ "mechanism": "`disclose()` reduces scenario differences (upload.rs:94-107) and never looks at `report.state` (report.rs:406-416).",
+ "rig_exposure": "No.",
+ "fix_direction": "One `Difference` reducer for scenario and state differences under an exhaustive allow-list.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "10-outline-upload-carries-state-probe-values.mjs",
+   "origin": "h5-secrets/10-outline-upload-carries-state-probe-values.mjs"
+  }
+ ]
+}

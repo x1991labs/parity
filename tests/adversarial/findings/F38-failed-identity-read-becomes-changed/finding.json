@@ -1,0 +1,25 @@
+{
+ "id": "F38",
+ "title": "One failed identity read silently turns identity-dependent scenarios from inconclusive into `changed`",
+ "severity": "high",
+ "criterion": "H4; RULES (three outcomes distinct); item 4",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, and wider than claimed. In the default configuration, one failed identity (discovery) read of a list is dropped without a retry, a warning or an `identity.problems` entry, and scenarios that depend on it change outcome. The read can fail by 502, 503, 504, 429, 500, a connection reset or a timeout, on either side.\n\n- **The claimed case (one list, own identifiers per environment, hand-written requests):** the undisturbed run gives exit 4 with both scenarios `inconclusive:identity_unresolved` and environments `independent`. The disturbed run gives exit 1, `changed | changed`, 0 errors, environments `shared` with the basis \"no resource was found under a different identifier in each environment (0 identical in both)\". This happened in 10 of 10 disturbed runs.\n- **\"Both scenarios changed\" holds only when the failed read was the only evidence.** With a second list observed, the decision stays `independent`, and only the request that names an identifier of the unread list becomes `changed` (200/404).\n- **Stating `identity.environments: independent` does not prevent it.** The list stays inconclusive, but the item request is still sent as written and reported `changed`, exit 1.\n- **A declared key does not prevent it either.** If only the declared read fails, a problem is recorded and the scenarios are inconclusive. If the plain read of the same list fails too, the problem is recorded but the decision still falls to `shared` and both scenarios are `changed`.\n- **OpenAPI item reads are affected even when identifiers are shared.** Item reads go out with made-up identifiers and turn from `unchanged (matched: success)` into `unchanged (matched: unexpected_error / unsettled_error)`, exit 0. The rig's H4 rule does not see this, because the outcome string is `unchanged` both times.\n- **`execution.retries` does not help.** It retries only connect and DNS failures.\n- **Only the identity read matters.** The same 503 on the preflight read has no effect, and on the scenario's own read it is correctly `error:gateway_error`.\n\nI could not find the note that this \"also flips F06's outcome\" in `r4-r6-requests`; the item-read flip above is what I observed myself.",
+ "mechanism": "`fetch_pair` returns None on any error or non-2xx (runner.rs:973-991); no retry or warning (:954-967); `problems` only for declared lists (:916-919); the decision falls to shared (identity.rs:1400-1425) and `resolve` returns AsWritten.",
+ "rig_exposure": "Only if a discovery read fails transiently in some of the 20 runs (the proxy answers 502 on upstream errors; up to 60 list reads at concurrency 8): H4, S1, S2.",
+ "fix_direction": "Retry once; then record under identity.problems and as a warning, do not fall back to shared; dependent scenarios inconclusive.",
+ "lenses": [
+  "h4-stability",
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "11-discovery-read-fails-once.mjs",
+   "note": "30 comparisons, every third with one failed read planted; the verdict does not rest on chance.",
+   "origin": "h4-stability/11-discovery-read-fails-once.mjs"
+  }
+ ]
+}

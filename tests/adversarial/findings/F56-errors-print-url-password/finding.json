@@ -1,0 +1,22 @@
+{
+ "id": "F56",
+ "title": "Configuration errors and `parity init` print the environment URL with its password",
+ "severity": "medium",
+ "criterion": "H5 (terminal); docs/configuration.md",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`validate`, `compare`, `compare --ci` and `--dry-run` print an unparsable URL including the `${ENV}` password; `init` prints a URL password three times.",
+ "mechanism": "config.rs:1289-1300 formats the raw URL (ui.rs:111-113); init.rs:305-308, :368; sources/discover.rs:282.",
+ "rig_exposure": "No.",
+ "fix_direction": "One display function that strips userinfo textually, used everywhere.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "06-config-error-prints-url-password.mjs",
+   "origin": "h5-secrets/06-config-error-prints-url-password.mjs"
+  }
+ ]
+}

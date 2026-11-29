@@ -1,0 +1,22 @@
+{
+ "id": "F95",
+ "title": "Every command that reads parity.yaml needs the API credential variable",
+ "severity": "low",
+ "criterion": "Usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "With `${API_TOKEN}` unset, `validate`, all `rules` actions, `compare --dry-run` and `propose` exit 3 (8 of 9 offline commands); `parity report` works.",
+ "mechanism": "config.rs:1098 expands `${NAME}` eagerly; crates/parity-cli/src/rules.rs:63-72 and main.rs:334-344 call it.",
+ "rig_exposure": "No.",
+ "fix_direction": "Tolerant expansion for auth values outside `compare`; `validate` warns.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "14-offline-commands-need-the-api-credential.mjs",
+   "origin": "cli-usability/14-offline-commands-need-the-api-credential.mjs"
+  }
+ ]
+}

@@ -1,0 +1,27 @@
+{
+ "id": "F88",
+ "title": "The 'not established' sentence says operations 'answered' when they answered 403, 500 or 503 or not at all, and names no remedy",
+ "severity": "low",
+ "criterion": "Owner item 5; usability",
+ "area": "preflight",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "One fixed sentence is printed for every not-established case, false for 403/403, 500/500, 503/503 and an unanswered candidate. Separately, 200 with credentials against 302 or 404 without is not read as acceptance (see F25).",
+ "mechanism": "runner.rs:629-634 builds it from the list asked; :571 accepts only 401/403 as a control refusal.",
+ "rig_exposure": "No.",
+ "fix_direction": "Carry a reason code and word each; name `credentials: true`.",
+ "lenses": [
+  "h6-preflight",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "12-message-says-answered-when-nothing-answered.mjs",
+   "origin": "h6-preflight/12-message-says-answered-when-nothing-answered.mjs"
+  },
+  {
+   "path": "../F27-probes-spent-on-public-operations/12-credentials-warning-on-the-example.mjs",
+   "origin": "cli-usability/12-credentials-warning-on-the-example.mjs"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "id": "F89",
+ "title": "Baseline and candidate at the same address pass; the notice is a stderr line not in the report",
+ "severity": "low",
+ "criterion": "Usability; RULES",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Exit 0, verdict pass, `policy.warnings: []`; the Markdown summary does not mention it.",
+ "mechanism": "crates/parity-cli/src/main.rs:581-583 prints and continues.",
+ "rig_exposure": "No.",
+ "fix_direction": "Record it in the report; not a pass for read-only runs.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "12-same-address-is-a-pass.mjs",
+   "origin": "h2-fabricated/12-same-address-is-a-pass.mjs"
+  }
+ ]
+}

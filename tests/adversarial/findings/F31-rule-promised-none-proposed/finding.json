@@ -1,0 +1,45 @@
+{
+ "id": "F31",
+ "title": "The reason 'A rule is proposed for each: `parity rules`' is printed when no rule is or can be proposed",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "Owner item 1; ENGINE_QUALITY section 1; rule acceptance experience",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed in part",
+ "fix_before_freeze": true,
+ "statement": "The core defect is real and reproduced; three details of the claim need correcting.\n\nWhat holds:\n- There is exactly one `rule_needed` reason (crates/parity-engine/src/runner.rs:1380-1388) and it always ends \"A rule is proposed for each: `parity rules`.\" It is composed per scenario in `run_scenario`, before `propose_rules` runs (runner.rs:284), so it cannot know whether anything was proposed.\n- With nothing proposed and `parity rules` listing \"Proposed by the last run, not applied (0)\", the sentence is printed for:\n  - a secret-named member that differs (kind `secret`, off by default, runner.rs:685);\n  - a recorded time on a resource paired by a declared key (kind `recorded_time`, off by default);\n  - a clock proposal the user refused with `parity rules reject` (runner.rs:713-715);\n  - a clock at a location `Rule::check` refuses (`$['@timestamp']`, `$.createdAt['$date']`, `$.seen[*]`; runner.rs:699-701, rules.rs:235-259).\n- With a clock and a secret in one answer it says \"for each\" of two locations and proposes one rule. After that rule is accepted the scenario stays `rule_needed` at `$.api_key`, still promising a rule, on every later run.\n- On the Shop example server after `parity init`, 6 scenarios name `$.api_key` with that sentence in every run and no rule for it is ever offered. After three accept rounds 9 are inconclusive (6 `rule_needed` at `$.api_key`, 2 `nondeterministic`, 1 `auth_rejected`).\n- No output names a way out: not the terminal, `parity rules`, the difference messages, or `report --format pretty|markdown|junit|html`.\n\nCorrections:\n1. **`volatile` is wrong.** A value that is new on every request never produces a `rule_needed` reason, because runner.rs:1285 excludes nondeterministic differences from the list. Such a scenario is `inconclusive:nondeterministic` with a different sentence, \"Add ignore rules for: $.request_id.\" (runner.rs:1394, 1403). That sentence also names no command, file or syntax and comes with 0 proposals, but it is a sibling defect, not this one.\n2. **\"Can never be cleared\" and \"nothing names a remedy\" are true of the output only.** Working remedies exist and are documented (docs/rules.md, docs/configuration.md). I verified `experimental_rules: [secret]` plus accept, `comparison.normalize: [address, secrets]` or `[address, clock]`, and `comparison.ignore`; each makes the scenario unchanged. After a refusal, `parity rules` does list the rule under \"Refused (1)\" and `parity rules remove <id>` forgets it.\n3. **\"On the bundled example\" means the `parity init` path.** With the example's own shipped configuration (examples/shop-api/parity.yaml:41 ignores `$..api_key`; the README's `cd examples/shop-api; parity compare`), 0 of 89 scenarios print the sentence.\n\nAlso found: the uncommitted working-tree docs/rules.md quotes \"A rule is proposed where one can be checked: `parity rules`.\", a sentence that exists nowhere in the engine. docs/rules.md at HEAD still shows `secret` and `volatile` proposals in its sample output.\n\nNo verdict is wrong: the outcome stays inconclusive, which is the safe direction.",
+ "mechanism": "runner.rs:1385 (confirmed) is unconditional; :685 proposes nothing for experimental kinds unless enabled; :699-701 and :713 drop proposals.",
+ "rig_exposure": "Such scenarios stay `rule_needed` in both blocks (inconclusive_by_reason); no criterion.",
+ "fix_direction": "Build the reason from the proposals made: name ids; where the kind is off or refused, say so and print the narrowest working remedy. Loop test (accept everything once, then no `rule_needed` without a proposal or named remedy, no obsolete warning, third run proposes nothing).",
+ "lenses": [
+  "h1-rules",
+  "cli-usability",
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "../F23-clock-evidence-claims-replay/09-proposal-statements-false.mjs",
+   "origin": "h1-rules/09-proposal-statements-false.mjs"
+  },
+  {
+   "path": "../F22-ignore-advice-names-whole-answer/03-rule-promised-never-proposed.mjs",
+   "origin": "cli-usability/03-rule-promised-never-proposed.mjs"
+  },
+  {
+   "path": "17-accept-everything-three-times.mjs",
+   "statistical": {
+    "trials": 14,
+    "of": "comparisons of the bundled example at most, until everything proposed has been accepted three times",
+    "chance": "which rules are proposed in which run depends on real clocks; the facts the exit code asserts did not vary"
+   },
+   "origin": "cli-usability/17-accept-everything-three-times.mjs"
+  },
+  {
+   "path": "../F70-comparison-reads-wall-clock/05-both-past-uses-now.mjs",
+   "decides": false,
+   "note": "Its exit code asserts F70 (the outcome changes with the time of day). The reason text of this finding is printed and decides nothing.",
+   "origin": "h4-stability/05-both-past-uses-now.mjs"
+  }
+ ]
+}

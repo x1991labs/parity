@@ -1,0 +1,40 @@
+{
+ "id": "F11",
+ "title": "`parity import` keeps credentials from the query string, unlisted headers and bodies, writes them under \"Credentials were left out on purpose\", and the candidate receives the baseline's key",
+ "severity": "blocker",
+ "criterion": "H5; owner item 5; ROUND2_PLAN R5; docs/importing.md",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed in every part; I could not refute any of it. Three peripheral details need correcting.\n\nWhat holds, as I observed it on the built binary:\n\n- `parity import` of cURL or HAR strips credentials by header name only (plus curl `-u` and `-b`). A credential in the query string (`api_key`, `access_token`, `token`, `auth`, `code`, `sid`, including `curl -G -d api_key=…`), in a header the list does not match (`X-Auth`, `Token`), or in a body (JSON `password`, form `password=`) is written in clear to `tests/parity/requests/*.yaml` and to `--stdout`.\n- The file's second line always reads \"Credentials were left out on purpose\".\n- None of those requests is marked `credentials: true`, and the import note names only the header credentials it did drop, or is absent.\n- Every run then sends the recorded value to both environments. The candidate received it 9 times in one repro and 6 in the other, as claimed. Where each environment has its own key, the candidate gets the baseline's.\n- Whether the value goes further depends on the redactor's name lists:\n  - Query names it lists (`api_key`, `access_token`, `token`) and a JSON `password` are redacted in every report.\n  - Unlisted query names (`auth`, `code`, `sid`) reach `.parity/report.json`, the HTML report and the default-level upload in clear.\n  - Unlisted headers and a form-encoded body reach `report.json` and the HTML report, but not the default upload.\n  - Nothing reached compare's terminal output, or the markdown, JUnit or pretty formats.\n\nCorrections:\n\n1. **Curl count.** \"85 curl lines\" is the number of lines mentioning `curl ` in the round 2 targets file. The importable commands number 67: 31 with `Authorization`, 19 with `X-Api-Key`, 11 with `-u`, 6 public. None has a query credential, a body or an unlisted header, so the conclusion stands.\n2. **H5 wording.** H5 names \"report, terminal output or upload\". The scenario file is none of those. H5 applies through `--stdout` (terminal output), through the report and upload for unlisted names, and through the rig, which searches every project file.\n3. **Line number.** `request_yaml` starts at `import.rs:687`, not 686.\n\nTwo additions the claim does not make:\n\n- A password in URL userinfo is dropped silently, with no mark and no note.\n- A requests-file scenario that keeps a query name the environment also configures sends both: `?api_key=ENV&api_key=RECORDED`.\n\nNot by design. ROUND2_PLAN R5 says the importer records \"a key in a header or the query, without keeping the value\". Item 5 of the round 2 authorisation says \"Ensure credentials remain redacted throughout discovery, execution and reporting\". Only the header half was built.",
+ "mechanism": "sources/import.rs:114-123 `is_credential` on header names only; `credentialed` at :278/:560; `split_url` :172-180; `request_yaml` :686-712 writes query, unmatched headers and body verbatim; heading at :863; note :578-582. runner.rs:1920-1935 appends the query to both; redact.rs:52, :168-186 redacts listed names only. Predates round 2; item 5 was approved to record it.",
+ "rig_exposure": "H5 would fail for a query-key application (acceptance.mjs:336-340 searches every project file except calls.sh). Not in this round as the call lists stood: 85 curl lines, none with a query credential.",
+ "fix_direction": "One shared credential-name predicate for importer and redactor (headers, query, body members): drop or placeholder the value, set `credentials: true`, name it in the note with where to configure it per environment; make the heading conditional. Tests: no secret in any written file or output; flag set; candidate never receives the baseline's key.",
+ "lenses": [
+  "h5-secrets",
+  "h6-preflight",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "03-import-keeps-query-credentials.mjs",
+   "origin": "h5-secrets/03-import-keeps-query-credentials.mjs"
+  },
+  {
+   "path": "09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs",
+   "origin": "h6-preflight/09-importer-keeps-query-credentials-and-postman-loses-the-mark.mjs"
+  },
+  {
+   "path": "21-import-keeps-query-credentials.mjs",
+   "origin": "cli-usability/21-import-keeps-query-credentials.mjs"
+  }
+ ],
+ "explorations": [
+  {
+   "path": "explore-13.mjs",
+   "note": "What `parity import --stdout` prints for a recording with a key in the query. No verdict.",
+   "origin": "h6-preflight/explore-13.mjs"
+  }
+ ]
+}

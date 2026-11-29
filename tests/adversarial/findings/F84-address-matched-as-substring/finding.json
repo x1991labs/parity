@@ -1,0 +1,22 @@
+{
+ "id": "F84",
+ "title": "Address equivalence matches host and port as bare text with no boundary",
+ "severity": "low",
+ "criterion": "D1; not round 2",
+ "area": "other",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`db-127.0.0.1:53718` vs `...53719` and `10.127.0.0.1:537187` vs `...537197` are `unchanged (verified; address 1)`. One-word host names not run.",
+ "mechanism": "`same_but_for_address` (config.rs:663-668) checks no boundary, unlike `points_at_baseline` (:640-651).",
+ "rig_exposure": "No.",
+ "fix_direction": "Require a boundary on both sides.",
+ "lenses": [
+  "h1-default"
+ ],
+ "scripts": [
+  {
+   "path": "08-address-as-substring.mjs",
+   "origin": "h1-default/08-address-as-substring.mjs"
+  }
+ ]
+}

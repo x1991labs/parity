@@ -1,0 +1,22 @@
+{
+ "id": "F52",
+ "title": "A reordered list whose elements carry times a moment apart is `changed` with no proposal",
+ "severity": "medium",
+ "criterion": "S1 and S2",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Identical data in a different order with per-copy times is `changed` (6 differences), nothing proposed; `unordered` and `clock` are each recognised only when the other is already in force.",
+ "mechanism": "Reordering is recognised by probe equality (diff.rs:1225-1249, :1327-1342) and a probe counts an unsettled difference as a difference (:947-953); same under `unordered` (:1363-1399).",
+ "rig_exposure": "S1 and S2 where an application has that shape; faults there are masked.",
+ "fix_direction": "Treat elements differing only in unsettled ways as matching, then propose both.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "11-reordered-list-with-clock-no-proposal.mjs",
+   "origin": "h1-rules/11-reordered-list-with-clock-no-proposal.mjs"
+  }
+ ]
+}

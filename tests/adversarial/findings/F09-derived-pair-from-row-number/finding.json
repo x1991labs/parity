@@ -1,0 +1,28 @@
+{
+ "id": "F09",
+ "title": "Derived pairing takes an equal row number as 'the same resource' and pairs two different resources' identifiers",
+ "severity": "blocker",
+ "criterion": "H3 (default configuration); owner item 3",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "In the default configuration (no rule in force, no key declared), when two discovery reads show a row whose primary identifier has the same value on both sides, the engine treats the two rows as one resource and pairs any identifier-named string member that differs between them (`uuid`, `*_id`, `*Id`) as evidence `derived`, applied. If the equal identifier names different rows, the pair is wrong.\n\nReproduced on the HEAD binary:\n- **Rows renumbered, rows carry other content (script 05):** milk's uuid is paired with eggs' uuid. Every scenario is `changed` on name and stock, and the uuid difference is no longer listed. `GET /products/by-uuid/<baseline milk>` is sent to the candidate as the uuid of eggs.\n- **Rows carry nothing but identifiers (script 03, my case G):** the wrong pairs are made and every scenario is `unchanged`, exit 0.\n- **Sequences one apart (my case F), ids 1,2,3 against 2,3,4:** same wrong pairs and redirect, with no reordering needed.\n- **Wrong reference on a third route (my case D2):** the wrong pair makes it `unchanged (verified)`, while a correct reference (D1) is reported `changed`.\n\nCorrections to the claim as written:\n1. **\"No proposal\" is true only for script 03.** In the script 05 shape a `natural_key` proposal on `name` is made, and its own evidence (\"same value for 2 whose identifiers differ\") contradicts the derived pairs. No conflict is raised.\n2. **\"The list and the item read count as two sources\" holds only for requests written with concrete addresses** (requests files, imports). An OpenAPI-generated item read is bound to its list and skipped by discovery (runner.rs:932-938), so list plus generated item read is one source and no pair is made (case I). With a description it takes two parameterless reads showing the same rows (case J).\n3. **It is not limited to numbers.** Equal string primary identifiers (`p-1`) anchor the same wrong pairs through the shared branch (case E).\n4. **Script 03 is not purely \"same rows renumbered\".** Row 1 is `admin` on both sides with a different user, so it is equally a consistently wrong reference.\n5. **The anchor is deliberate, not accidental.** The `Evidence::Derived` doc comment (identity.rs:259-261) lists \"the same primary identifier on both sides\", and the unit test at identity.rs:2017-2040 asserts a derived pair on numeric ids 1 and 2 with no key. It contradicts identity.rs:1099-1100 and :378-380, as claimed.\n\nWhether any round 2 application has this shape is not established.",
+ "mechanism": "identity.rs:1305-1308 (confirmed): for an unmapped primary identifier `wanted = own.clone()`, bare numbers included, although identity.rs:1099-1100 and :378-380 say an equal number is not evidence. The list and the item read count as two sources (runner.rs:956).",
+ "rig_exposure": "H3, default block and with rules: `judge_identity` (acceptance.mjs:253-263) counts derived mappings whose baseline value the truth knows. Needs numeric primary identifiers numbered differently per copy plus a string `uuid`/`*_id` member shown by two reads. Not established for a round 2 application.",
+ "fix_direction": "Anchor only on established correspondence (declared or accepted key, stated mapping, creation in the scenario); one row seen through its list and its item read is one observation. Test: swapped row numbers produce no mapping and no unchanged verdict.",
+ "lenses": [
+  "h1-default",
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "03-derived-wrong-pairing-on-equal-numbers.mjs",
+   "origin": "h1-default/03-derived-wrong-pairing-on-equal-numbers.mjs"
+  },
+  {
+   "path": "05-derived-pair-from-equal-row-numbers.mjs",
+   "origin": "h3-identity/05-derived-pair-from-equal-row-numbers.mjs"
+  }
+ ]
+}

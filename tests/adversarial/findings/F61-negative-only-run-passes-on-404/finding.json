@@ -1,0 +1,22 @@
+{
+ "id": "F61",
+ "title": "A run of only negative or 'validity not settled' scenarios passes on 404 from both sides",
+ "severity": "medium",
+ "criterion": "RULES; report.rs:578",
+ "area": "fabricated-success",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "With no valid scenario selected, two servers answering an nginx 404 to everything give verdict pass, exit 0 (3 selections); the default selection exits 4.",
+ "mechanism": "`classify_match` accepts any 4xx as the expected client error (runner.rs:1487) or unsettled (:1489-1490); the guard needs `unexpected_error > 0` (report.rs:579; render.rs:81).",
+ "rig_exposure": "No.",
+ "fix_direction": "Apply the guard whenever `matched.success == 0` and no declared status matched; do not count 404/405 as the expected error unless the valid request was answered.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "06-only-negative-scenarios-pass-on-404.mjs",
+   "origin": "h2-fabricated/06-only-negative-scenarios-pass-on-404.mjs"
+  }
+ ]
+}

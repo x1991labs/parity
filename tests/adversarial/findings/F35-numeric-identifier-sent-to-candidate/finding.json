@@ -1,0 +1,24 @@
+{
+ "id": "F35",
+ "title": "A numeric baseline identifier is still sent to the candidate and its 404 is a change (M3 fixed for strings only)",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "Owner item 4; ROUND2_PLAN R4; S1",
+ "area": "requests",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": false,
+ "statement": "The claim holds as stated, with a lower severity and no expected exposure in round 2.\n\nWhen the items of a list carry their identifier as a JSON number and the two environments' numbers are disjoint (101,102,103 against 201,202,203), nothing is treated as generated per environment:\n- The list read is `changed`, with a `value_changed` on every `id`.\n- A hand-written `GET /boards/101` is sent to the candidate as written, and its 404 is reported as `changed` (`status_changed` plus `body_changed`).\n- The environments are judged `shared`.\n- A `natural_key` on `name` is proposed, but it is attached to 0 scenarios and no difference carries a proposal.\n\nThe trigger is the JSON type alone. The same digits as JSON strings (\"101\") give `identity_unresolved` and the request is not sent. The R4 regression test's own fixture, with its identifiers unquoted, flips from `identity_unresolved` to `changed`.\n\nThree points beyond the claim:\n- **User-stated independence does not help.** With `identity.environments: independent` and no key, the list becomes `identity_unresolved` but the item read is still sent and still `changed`.\n- **The engine is inconsistent with itself.** The same item read generated from an OpenAPI description is withheld as `identity_unresolved`; written by hand it is sent and blamed on the candidate.\n- **With the proposed key accepted, the numeric case works.** The candidate is asked for `/boards/201`, the report shows written and resolved, and the item read is `unchanged`.\n\nTwo corrections to the claim's framing:\n- **\"Still sent to the candidate\"** is true of the comparison step only. In both the string and the numeric case the candidate receives the baseline's identifier during the discovery reads.\n- **Exposure.** Round 2 as selected has no application whose numeric identifiers differ between copies. The usual way installations number rows differently (both count from 1, in another order or with overlap) is not this defect, and the proposed fix does not address it.\n\nIt is a false change (S1, and S3 through masking), never a concealment.",
+ "mechanism": "Generated sets take strings only (identity.rs:1252, :1257); independence is judged on shaped strings (:1390-1399); `resolve` falls through to AsWritten (:695).",
+ "rig_exposure": "S1 where an application numbers rows differently and scenarios name items by number; after acceptance F17 and F05 become reachable.",
+ "fix_direction": "Apply the rule to numbers on structural evidence: the request names an item of a list read in full on both sides and the candidate's list lacks it.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "04-numeric-identifier-still-sent-to-candidate.mjs",
+   "origin": "h3-identity/04-numeric-identifier-still-sent-to-candidate.mjs"
+  }
+ ]
+}

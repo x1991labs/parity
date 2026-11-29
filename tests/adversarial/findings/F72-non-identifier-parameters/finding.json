@@ -1,0 +1,26 @@
+{
+ "id": "F72",
+ "title": "Parameters that are not identifiers are not left alone, and nothing says which parameter needs an `enum` or `example`",
+ "severity": "medium",
+ "criterion": "ROUND2_PLAN R6; usability",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A same-named member outside the enum replaces the enum value (`/reports/pdf` -> 400); a statistics read with a valid enum or example value is withheld as `identity_unresolved` or `prerequisite_missing`; for a parameter with no enum or example, 0 of 7 outputs mention `enum` or `example`.",
+ "mechanism": "`collection_of` (openapi.rs:958-982) binds every one-parameter read under a list and demotes the description's value to a fallback (:803-814); identity.rs:451-456 prefers the member; runner.rs:1158-1186 withholds regardless.",
+ "rig_exposure": "S4 and onboarding only.",
+ "fix_direction": "Bind only parameters the description leaves without a value; add the promised sentence.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "06-non-identifier-parameters-not-left-alone.mjs",
+   "origin": "r4-r6-requests/06-non-identifier-parameters-not-left-alone.mjs"
+  },
+  {
+   "path": "../F41-nonempty-list-reported-empty/03-nonempty-list-reported-as-empty.mjs",
+   "origin": "r4-r6-requests/03-nonempty-list-reported-as-empty.mjs"
+  }
+ ]
+}

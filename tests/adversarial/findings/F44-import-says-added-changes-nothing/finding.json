@@ -1,0 +1,22 @@
+{
+ "id": "F44",
+ "title": "`parity import` prints that it added the source to parity.yaml and changes nothing",
+ "severity": "high",
+ "criterion": "S5; usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "For `openapi.yaml`, `collection.postman.json`, `requests.yaml` and any workflow file, `import` exits 0 with the `~ parity.yaml - <source>` line, parity.yaml is byte-identical, and the next compare ends 'Nothing was compared', exit 4 (4 of 4).",
+ "mechanism": "crates/parity-cli/src/import.rs:71 treats the source as present when the line is a substring of parity.yaml; `init` writes every source kind as a commented template line (init.rs:107, :114, :133, :134). Predates round 2.",
+ "rig_exposure": "No: targets write the line themselves and import only calls.sh.",
+ "fix_direction": "Decide 'already present' by parsing the YAML. Test per source kind: `init` then `import`, source listed and scenarios selected.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "01-import-says-added-but-did-not.mjs",
+   "origin": "cli-usability/01-import-says-added-but-did-not.mjs"
+  }
+ ]
+}

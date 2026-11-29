@@ -1,0 +1,22 @@
+{
+ "id": "F43",
+ "title": "A path parameter is filled with an identifier of something else, and another collection clears the 'unpaired' mark",
+ "severity": "high",
+ "criterion": "Owner item 6",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`/users/99` (envelope id), `/users/55` (neighbouring team), `/users/3` (a role), `/reviews/501` for `{productId}`, and `/users/admin` for users with per-environment identifiers are sent to both environments; both answer 404 and the scenario is `unchanged` (unexpected_error).",
+ "mechanism": "identity.rs:1429-1458 takes the first collected place holding an identifier, list or object (`collect` pushes an object before descending, :1647-1673); :1451-1457 any other collection with a common identifier removes `unpaired`; :448-461 gives any identifier-named parameter the item's own id.",
+ "rig_exposure": "No hard criterion; S4 loses the operation; if the wrong identifier exists, an unrelated item is counted as success.",
+ "fix_direction": "Draw items only from the located list; never let another collection clear `unpaired`; give the identifier only to `id` or the collection's own noun.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "05-parameter-filled-from-unrelated-identifier.mjs",
+   "origin": "r4-r6-requests/05-parameter-filled-from-unrelated-identifier.mjs"
+  }
+ ]
+}
