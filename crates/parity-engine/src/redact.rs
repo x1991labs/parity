@@ -71,9 +71,14 @@ const SENSITIVE_QUERY_WHOLE: &[&str] = &["auth", "sid", "jwt", "sessionid", "ses
 /// A configured secret shorter than this is not searched for: replacing it wherever it
 /// appears would shred unrelated text.
 const SECRET_FLOOR: usize = 6;
+/// A value the run observed is not searched for elsewhere when it is shorter than this.
+const LEARNED_FLOOR: usize = 8;
 /// A learned value longer than this is not searched for elsewhere: nothing that long is quoted
 /// by accident, and each one is held in memory for the whole run.
 const LEARNED_CEILING: usize = 16 * 1024;
+/// A value from a place the configuration redacts that is below the floor is still withheld
+/// from what is written about a pair of resources, as a whole word, up to this length.
+const DECLARED_CEILING: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct Redactor {
@@ -84,45 +89,108 @@ pub struct Redactor {
     known: Arc<Matcher>,
     recognise: bool,
     /// What the run learned to be sensitive. Shared by every copy of this redactor, added to
-    /// while the run goes on, and applied once, by [`Redactor::seal`].
+    /// while the run goes on, and applied once, by [`Redactor::seal`]. Nothing that decides
+    /// what is sent or how an answer is judged ever reads it: which answer arrived first
+    /// would then decide a result.
     learned: Arc<RwLock<HashSet<String>>>,
     /// The member names the configuration lists under `redaction.fields`, normalised.
     configured: Vec<String>,
     /// Values found at a place the configuration itself redacts (`redaction.paths`,
-    /// `redaction.fields`) that are too short or too plain to be searched for everywhere.
-    /// They are searched for, as whole words, in the one place that quotes body content on
-    /// purpose: what is written about a pair of resources.
+    /// `redaction.fields`) that are below the floor of [`distinctive`]: short, plain, or a
+    /// number. They are searched for, as whole words, in the one place that quotes body
+    /// content on purpose: what is written about a pair of resources.
     declared: Arc<RwLock<HashSet<String>>>,
+    /// Member names the answers of this run use that could be mistaken for a learned value
+    /// (they pass [`distinctive`]). A value that an environment uses as the name of a member
+    /// is a name: it is not searched for.
+    names: Arc<RwLock<HashSet<String>>>,
+    /// For each request that lists resources: the members of the listed items that sit at a
+    /// redacted place in either environment's answer. Written once, while identity is
+    /// established and before any scenario runs; see [`Redactor::observe_listing`].
+    listed: Arc<RwLock<HashMap<String, HashSet<String>>>>,
 }
 
-/// Whether a value an environment returned at a redacted location, or a request carried under
-/// a credential's name, is searched for in everything else the run writes.
+/// Whether a value the run observed at a redacted place, or under a credential's name, is
+/// searched for in everything else the run writes.
 ///
-/// It is when it could not be there by accident: a string of at least eight bytes that mixes
-/// two kinds of character (lower case, upper case, digits, anything else), or one of at least
-/// sixteen bytes whatever it is made of. `1`, `true`, `secret`, `password`, `unchanged`,
-/// `12345678` are not: blanking every occurrence of those would damage the report and hide
-/// nothing. A value below this floor is still withheld where it was observed, by its name or
-/// path, and wherever the engine itself carries it on (a variable it was extracted into, a
-/// parameter it would fill): by where it came from, not by what it looks like.
+/// It is when it could not be there by accident, and that is judged by what the value is
+/// made of, not by its length alone. All of these must hold:
+///
+/// * it is at least eight bytes long;
+/// * it holds no white space: a sentence (`This field is required.`) or a person's name is
+///   prose, and prose under a member called `password` is a validation message;
+/// * it is not a date or a time (`2026-02-01T00:00:00Z`);
+/// * it mixes letters with digits (`sess_a1B2c3D4e5`, `hunter2-hunter2`, a hash, a UUID), or
+///   it is an e-mail address, or it holds at least twelve digits (a card or account number).
+///
+/// Words are not: `updated_at`, `display_name`, `production`, `changeme`, `Europe/Berlin`,
+/// `application/json` are the vocabulary of an API and of a report, and blanking every
+/// occurrence of one would damage the report (its messages name members) and hide nothing.
+/// Nor are `1`, `true`, `12345678`.
+///
+/// A value below this floor is not left alone. It is withheld where it was observed, by the
+/// name or the path of the place. It is withheld wherever the engine itself carries it on, by
+/// where it came from: a variable it was extracted into is withheld wherever the variable is
+/// used, and a member of a listed item at a redacted place never fills an address. And when the
+/// place is one the configuration redacts, it is withheld as a whole word from what is written
+/// about a pair of resources. What it is not is searched for in every string of a report.
 pub fn distinctive(value: &str) -> bool {
-    let length = value.len();
-    if !(8..=LEARNED_CEILING).contains(&length) {
+    if !(LEARNED_FLOOR..=LEARNED_CEILING).contains(&value.len()) {
         return false;
     }
-    if length >= 16 {
+    if value.chars().any(|c| c.is_whitespace() || c.is_control()) || written_as_a_time(value) {
+        return false;
+    }
+    let letters = value.chars().any(char::is_alphabetic);
+    let digits = value.bytes().filter(u8::is_ascii_digit).count();
+    (letters && digits > 0) || digits >= 12 || is_an_email_address(value)
+}
+
+/// `2026-02-01`, `2026-02-01T00:00:00Z`, `23:59:59Z`, and what [`crate::diff::moment`] reads.
+fn written_as_a_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let digits = |range: std::ops::Range<usize>| bytes.get(range).is_some_and(|part| part.iter().all(u8::is_ascii_digit));
+    let date = digits(0..4) && bytes.get(4) == Some(&b'-') && digits(5..7) && bytes.get(7) == Some(&b'-') && digits(8..10);
+    if date && matches!(bytes.get(10), None | Some(b'T') | Some(b't') | Some(b'Z') | Some(b'+')) {
         return true;
     }
-    let (mut lower, mut upper, mut digit, mut other) = (false, false, false, false);
-    for c in value.chars() {
-        match c {
-            c if c.is_lowercase() => lower = true,
-            c if c.is_uppercase() => upper = true,
-            c if c.is_ascii_digit() => digit = true,
-            _ => other = true,
+    let clock = digits(0..2) && bytes.get(2) == Some(&b':') && digits(3..5) && matches!(bytes.get(5), None | Some(b':'));
+    clock || crate::diff::moment(&Value::String(value.to_string()), None).is_some()
+}
+
+/// One `@`, something before it, and a dotted name after it.
+fn is_an_email_address(value: &str) -> bool {
+    match value.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.split('.').count() >= 2
+                && domain
+                    .split('.')
+                    .all(|label| !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-'))
         }
+        None => false,
     }
-    [lower, upper, digit, other].iter().filter(|kind| **kind).count() >= 2
+}
+
+/// What of a value is judged by [`distinctive`]. An address is not a secret, and learning one
+/// whole would blank every address under it; the tokens in it are: each segment of its path,
+/// each value of its query, its fragment and its password. Anything else is judged whole.
+fn parts(value: &str) -> Vec<String> {
+    let address = value
+        .contains("://")
+        .then(|| url::Url::parse(value).ok())
+        .flatten()
+        .filter(url::Url::has_host);
+    let Some(address) = address else {
+        return vec![value.to_string()];
+    };
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    let mut out: Vec<String> = address.path_segments().into_iter().flatten().map(decode).collect();
+    out.extend(address.query_pairs().map(|(_, value)| value.into_owned()));
+    out.extend(address.fragment().map(decode));
+    out.extend(address.password().map(decode));
+    out
 }
 
 /// The forms one secret is written in besides its own: with a space as `+` (a query), escaped
@@ -252,6 +320,28 @@ impl Matcher {
         found
     }
 
+    /// `text` with every entry that `with` has another text for replaced by it, as written
+    /// (no decoding). `None` when nothing was replaced.
+    fn rewrite<'t>(&self, text: &str, with: impl Fn(&str) -> Option<&'t str>) -> Option<String> {
+        if self.is_empty() || text.len() < 4 {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        let mut changed = false;
+        for (start, end) in self.ranges(text.as_bytes()) {
+            let Some(found) = text.get(start..end) else { continue };
+            if let Some(replacement) = with(found) {
+                out.push_str(&text[from..start]);
+                out.push_str(replacement);
+                from = end;
+                changed = true;
+            }
+        }
+        out.push_str(&text[from..]);
+        changed.then_some(out)
+    }
+
     /// `text` with every entry replaced, however it is percent-encoded. `None` when it holds none.
     fn replace(&self, text: &str) -> Option<String> {
         if self.is_empty() || text.len() < 4 {
@@ -341,6 +431,8 @@ impl Redactor {
             learned: Arc::default(),
             configured: config.fields.iter().map(|f| normalise(f)).collect(),
             declared: Arc::default(),
+            names: Arc::default(),
+            listed: Arc::default(),
         })
     }
 
@@ -367,7 +459,17 @@ impl Redactor {
             }
             for (name, value) in &env.headers {
                 if probe.is_sensitive_header(name) || credential_header(name) {
-                    secrets.extend(header_secrets(name, value));
+                    // The header as configured is the credential. Of a cookie header, each
+                    // cookie that is shaped like one: `theme=default` beside the session is not.
+                    secrets.push(value.trim().to_string());
+                    let cookies = matches!(name.to_ascii_lowercase().as_str(), "cookie" | "set-cookie");
+                    secrets.extend(header_values(name, value).into_iter().filter(|part| !cookies || distinctive(part)));
+                }
+            }
+            // A variable the configuration declares under a secret's name is a credential.
+            for (name, value) in &env.variables {
+                if let (true, Value::String(text)) = (probe.is_sensitive_field(name), value) {
+                    secrets.push(text.clone());
                 }
             }
             for (name, value) in &env.query {
@@ -650,16 +752,20 @@ impl Redactor {
     // ───────────────────────────── what the run learns ─────────────────────────────
 
     /// Records a value the run found at a place that marks it as sensitive. It is removed
-    /// from everything the run writes, wherever it turns up, if it is [`distinctive`].
+    /// from everything the run writes, wherever it turns up, if it is [`distinctive`]. Of an
+    /// address, the parts are judged one by one ([`parts`]).
     pub fn learn(&self, value: &str) {
-        if distinctive(value) {
-            self.remember(value);
+        for part in parts(value) {
+            if distinctive(&part) {
+                self.remember(&part);
+            }
         }
     }
 
-    /// Records a credential: a value read from the process environment, or carried under a
-    /// header that is a credential by its name. Held to the floor of configured secrets (six
-    /// bytes), not to that of values an environment merely returned.
+    /// Records a credential the user handed to the run: a value read from the process
+    /// environment, a literal a workflow or a request file writes in a header that is a
+    /// credential by its name. Held to the floor of configured secrets (six bytes) whatever it
+    /// is made of, not to that of values an environment merely returned.
     pub fn learn_secret(&self, value: &str) {
         if (SECRET_FLOOR..=LEARNED_CEILING).contains(&value.len()) {
             self.remember(value);
@@ -667,34 +773,39 @@ impl Redactor {
     }
 
     fn remember(&self, value: &str) {
-        let known = self.learned.read().map(|set| set.contains(value)).unwrap_or(false);
-        if !known {
-            if let Ok(mut set) = self.learned.write() {
-                set.insert(value.to_string());
-            }
-        }
+        note(&self.learned, value);
     }
 
-    /// Whether [`Redactor::seal`] will remove this exact value: it is a configured secret or
-    /// one the run has learned.
-    pub fn is_secret(&self, value: &str) -> bool {
-        self.learned.read().map(|set| set.contains(value)).unwrap_or(false) || self.known.replace(value).as_deref() == Some(REDACTED)
+    /// Whether a value is a credential the configuration itself gave the run. What is
+    /// configured is known before anything is sent, so this may decide what is sent; what the
+    /// run learns from answers may not, and nothing here reads it.
+    pub fn is_configured_secret(&self, value: &str) -> bool {
+        self.known.replace(value).as_deref() == Some(REDACTED)
     }
 
-    /// Learns every string an answer, or a request, holds at a redacted place of its JSON body.
+    /// Learns what an answer, or a request, holds at a redacted place of its JSON body.
+    ///
+    /// Under a path the configuration lists, or a member it names, that is everything at and
+    /// below the place: the configuration said so. Under a member named as a secret by the
+    /// built-in list it is the member's own value (a string, or the strings of a list). When
+    /// that value is an object, the object is withheld where it is, and which of its members
+    /// is the secret is not known: a member inside is learned when its own name says so. An
+    /// identifier that an answer repeats inside `token: { … }` is therefore not searched for
+    /// in every address of the report.
     pub fn learn_body(&self, body: &Value) {
-        let mut values = Vec::new();
-        self.collect_body(body, &mut values);
-        for (value, declared) in values {
-            if distinctive(value) {
-                self.remember(value);
-            } else if declared && !value.is_empty() && value.len() <= 64 {
-                let known = self.declared.read().map(|set| set.contains(value)).unwrap_or(false);
-                if !known {
-                    if let Ok(mut set) = self.declared.write() {
-                        set.insert(value.to_string());
+        let mut leaves = Vec::new();
+        self.collect_body(body, &mut leaves);
+        for leaf in leaves {
+            match leaf {
+                Leaf::Text(value, declared) => {
+                    self.learn(value);
+                    if declared && !value.is_empty() && value.len() <= DECLARED_CEILING && !distinctive(value) {
+                        note(&self.declared, value);
                     }
                 }
+                // A number is never searched for in a whole report.
+                Leaf::Number(value) => note(&self.declared, &value),
+                Leaf::Name(name) => note(&self.names, name),
             }
         }
     }
@@ -705,32 +816,53 @@ impl Redactor {
             || matches!(path.last(), Some(PathElem::Key(k)) if { let n = normalise(k); self.configured.iter().any(|f| n.ends_with(f.as_str())) })
     }
 
-    /// Every string a JSON body holds at a redacted place, and whether the configuration is
-    /// what redacts that place.
-    fn collect_body<'v>(&self, body: &'v Value, out: &mut Vec<(&'v str, bool)>) {
-        fn every_string<'v>(value: &'v Value, declared: bool, out: &mut Vec<(&'v str, bool)>) {
+    /// What a JSON body holds at its redacted places, and the member names it uses that could
+    /// be taken for a learned value.
+    fn collect_body<'v>(&self, body: &'v Value, out: &mut Vec<Leaf<'v>>) {
+        fn name<'v>(key: &'v str, out: &mut Vec<Leaf<'v>>) {
+            if distinctive(key) {
+                out.push(Leaf::Name(key));
+            }
+        }
+        /// Everything below a place the configuration redacts.
+        fn every_leaf<'v>(value: &'v Value, out: &mut Vec<Leaf<'v>>) {
             match value {
-                Value::String(text) => out.push((text, declared)),
-                Value::Array(items) => items.iter().for_each(|item| every_string(item, declared, out)),
-                Value::Object(map) => map.values().for_each(|item| every_string(item, declared, out)),
+                Value::String(text) => out.push(Leaf::Text(text, true)),
+                Value::Number(number) => out.push(Leaf::Number(number.to_string())),
+                Value::Array(items) => items.iter().for_each(|item| every_leaf(item, out)),
+                Value::Object(map) => {
+                    for (key, item) in map {
+                        name(key, out);
+                        every_leaf(item, out);
+                    }
+                }
                 _ => {}
             }
         }
-        fn walk<'v>(redactor: &Redactor, value: &'v Value, path: &mut Vec<PathElem>, out: &mut Vec<(&'v str, bool)>) {
-            if !path.is_empty() && redactor.is_sensitive_leaf(path) {
-                every_string(value, redactor.is_declared_leaf(path), out);
+        fn walk<'v>(redactor: &Redactor, value: &'v Value, path: &mut Vec<PathElem>, out: &mut Vec<Leaf<'v>>) {
+            if !path.is_empty() && redactor.is_declared_leaf(path) {
+                every_leaf(value, out);
                 return;
             }
+            // Named as a secret by the built-in list: the member's own value.
+            let named = matches!(path.last(), Some(PathElem::Key(k)) if redactor.is_sensitive_field(k));
             match value {
+                Value::String(text) if named => out.push(Leaf::Text(text, false)),
                 Value::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
-                        path.push(PathElem::Index(index));
-                        walk(redactor, item, path, out);
-                        path.pop();
+                        match item {
+                            Value::String(text) if named => out.push(Leaf::Text(text, false)),
+                            _ => {
+                                path.push(PathElem::Index(index));
+                                walk(redactor, item, path, out);
+                                path.pop();
+                            }
+                        }
                     }
                 }
                 Value::Object(map) => {
                     for (key, item) in map {
+                        name(key, out);
                         path.push(PathElem::Key(key.clone()));
                         walk(redactor, item, path, out);
                         path.pop();
@@ -742,12 +874,14 @@ impl Redactor {
         walk(self, body, &mut Vec::new(), out);
     }
 
-    /// Learns what the headers of a request or an answer carry under a redacted name.
+    /// Learns what the headers of a request or an answer carry under a redacted name: the
+    /// value, what follows a scheme word, and of a cookie header the cookies' values (never
+    /// `Path`, `Domain`, `Max-Age` or another attribute). Each is held to [`distinctive`].
     pub fn learn_headers(&self, headers: &[(String, String)]) {
         for (name, value) in headers {
             if self.is_sensitive_header(name) {
-                for secret in header_secrets(name, value) {
-                    self.learn_secret(&secret);
+                for secret in header_values(name, value) {
+                    self.learn(&secret);
                 }
             }
         }
@@ -776,9 +910,13 @@ impl Redactor {
         }
     }
 
-    /// Learns what a request holds under a credential's name as its scenario wrote it, before
+    /// Learns what a request holds under a credential's name as a person wrote it, before
     /// anything is sent: a dry run sends nothing and still writes what it would send. What is
     /// a template is not a value, and is learned when it is rendered.
+    ///
+    /// For a workflow, a request file or a collection only. What a request generated from an
+    /// API description holds is made up from the description (an example, a default, one
+    /// value of an enumeration): data, and the vocabulary of the API, not a credential.
     pub fn learn_written(&self, request: &crate::scenario::RequestSpec) {
         let literal = |text: &str| !text.contains("{{");
         if let Some((_, query)) = request.path.split_once('?') {
@@ -797,17 +935,29 @@ impl Redactor {
         }
         for (name, value) in &request.headers {
             if self.is_sensitive_header(name) && literal(value) {
-                for secret in header_secrets(name, value) {
-                    self.learn_secret(&secret);
+                // The person who wrote the request put this in a header that is a credential
+                // by its name: it is one, whatever it is made of. A cookie's own value is held
+                // to the floor: `theme=default` travels in the same header.
+                let cookies = matches!(name.to_ascii_lowercase().as_str(), "cookie" | "set-cookie");
+                for secret in header_values(name, value) {
+                    if cookies {
+                        self.learn(&secret);
+                    } else {
+                        self.learn_secret(&secret);
+                    }
                 }
             }
         }
         match &request.body {
             crate::scenario::Body::Json(body) => {
-                let mut values = Vec::new();
-                self.collect_body(body, &mut values);
-                for (value, _) in values.iter().filter(|(value, _)| literal(value)) {
-                    self.learn(value);
+                let mut leaves = Vec::new();
+                self.collect_body(body, &mut leaves);
+                for leaf in leaves {
+                    if let Leaf::Text(value, _) = leaf {
+                        if literal(value) {
+                            self.learn(value);
+                        }
+                    }
                 }
             }
             crate::scenario::Body::Text(text) if literal(text) => self.learn_form(text),
@@ -824,103 +974,286 @@ impl Redactor {
         }
     }
 
+    // ───────────────────────────── a listed item and the address it would fill ─────────────────────────────
+
+    /// Notes, for a request that lists resources, which members of the listed items sit at a
+    /// redacted place (a path the configuration lists, a member named as a secret) in either
+    /// environment's answer. Called while identity is established, before any scenario runs:
+    /// what it records is a fact about the configuration and that one answer, the same on
+    /// every run and whatever other scenarios do.
+    pub fn observe_listing(&self, source: &str, answers: [&Value; 2]) {
+        fn walk(redactor: &Redactor, value: &Value, path: &mut Vec<PathElem>, out: &mut HashSet<String>) {
+            match value {
+                Value::Array(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        path.push(PathElem::Index(index));
+                        walk(redactor, item, path, out);
+                        path.pop();
+                    }
+                }
+                Value::Object(map) => {
+                    for (key, item) in map {
+                        path.push(PathElem::Key(key.clone()));
+                        if redactor.withholds(path) {
+                            out.insert(key.clone());
+                        } else {
+                            walk(redactor, item, path, out);
+                        }
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut members = HashSet::new();
+        for answer in answers {
+            walk(self, answer, &mut Vec::new(), &mut members);
+        }
+        if let Ok(mut listed) = self.listed.write() {
+            listed.entry(source.to_string()).or_default().extend(members);
+        }
+    }
+
+    /// Whether `member` of the items `source` lists is at a redacted place: by its name, or
+    /// by where it was found in the answer ([`Redactor::observe_listing`]). The value of such
+    /// a member is never what Parity fills an address with, whatever the value is: a number,
+    /// a short code and a long token are refused alike, because the place is what was redacted.
+    pub fn withholds_member_of(&self, source: &str, member: &str) -> bool {
+        self.is_sensitive_field(member)
+            || self
+                .listed
+                .read()
+                .map(|listed| listed.get(source).is_some_and(|members| members.contains(member)))
+                // What cannot be read is not shown to be safe.
+                .unwrap_or(true)
+    }
+
     // ───────────────────────────── the boundary ─────────────────────────────
 
     /// The last thing that happens to a report, and the only thing between it and everything
     /// that is written from it: the file, the terminal, HTML, Markdown, JUnit, the rules file,
-    /// an upload.
-    ///
-    /// Every string of the report is passed through the full scrub (the configured secrets and
-    /// everything the run learned, in every spelling, and credentials by shape), whatever code
-    /// built it. What decides a meaning is left alone by construction, not by a list of
-    /// exceptions: an outcome, a kind, a reason code is not a string to this pass, and the
-    /// identifiers the engine computes (of a run, a difference, a rule) are named in
-    /// [`crate::seal::OPAQUE`]. A field added to the report tomorrow is scrubbed without anyone
-    /// remembering to.
+    /// an upload. See [`Boundary`].
     ///
     /// It fails closed. If the scrubbed report cannot be read back as a report, the answer is
     /// an error and never the report as it was.
     pub fn seal<T: serde::Serialize + serde::de::DeserializeOwned>(&self, document: &T) -> Result<T, SealError> {
-        let learned: Vec<String> = {
-            let set = self
-                .learned
-                .read()
-                .map_err(|_| SealError("the values learned during the run could not be read".to_string()))?;
+        self.boundary(std::iter::empty::<&str>())?.seal(document)
+    }
+
+    /// The boundary as it stands now: every configured secret and everything the run has
+    /// learned. `labels` are the names the run gave to pairs of resources
+    /// (`users[email=ada@example.com]`): text the engine wrote that quotes body content, and
+    /// that other text quotes in turn.
+    pub fn boundary<'l>(&self, labels: impl IntoIterator<Item = &'l str>) -> Result<Boundary<'_>, SealError> {
+        let unreadable = |_| SealError("the values learned during the run could not be read".to_string());
+        let learned = {
+            let set = self.learned.read().map_err(unreadable)?;
+            let names = self.names.read().map_err(unreadable)?;
             let mut forms = Vec::new();
-            for value in set.iter() {
+            // A value that an answer uses as the name of a member is a name.
+            for value in set.iter().filter(|value| !names.contains(*value)) {
                 spellings(value, SECRET_FLOOR, &mut forms);
             }
-            forms
+            Matcher::new(forms.iter().map(String::as_str))
         };
-        let learned = Matcher::new(learned.iter().map(String::as_str));
-        let scrub = |text: &str| -> Option<String> {
-            let mut out: Option<String> = self.known.replace(text);
-            if let Some(next) = learned.replace(out.as_deref().unwrap_or(text)) {
-                out = Some(next);
-            }
-            if self.recognise {
-                if let Some(next) = recognised(out.as_deref().unwrap_or(text)) {
-                    out = Some(next);
-                }
-            }
-            // A replacement must not leave, or make, anything that is still a secret.
-            if let Some(done) = &out {
-                if self.known.replace(done).is_some() || learned.replace(done).is_some() {
-                    return Some(REDACTED.to_string());
-                }
-            }
-            out
-        };
-        // What is written about a pair of resources quotes body content on purpose (`users[name=Ada]`).
-        // There, and only there, a value from a place the configuration redacts is withheld as
-        // a whole word whatever its length.
-        let (words, phrases): (HashSet<String>, Vec<String>) = {
-            let set = self
-                .declared
-                .read()
-                .map_err(|_| SealError("the values learned during the run could not be read".to_string()))?;
+        let (words, phrases) = {
+            let set = self.declared.read().map_err(unreadable)?;
             // A word is what an identifier is made of: `usr_b_0001` is one word, not three.
             let mut phrases: Vec<String> = set.iter().filter(|v| !v.chars().all(in_a_word)).cloned().collect();
             phrases.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
             (set.iter().filter(|v| v.chars().all(in_a_word)).cloned().collect(), phrases)
         };
-        let quoted = |text: &str| -> Option<String> {
-            if words.is_empty() && phrases.is_empty() {
-                return None;
+        let mut boundary = Boundary {
+            redactor: self,
+            learned,
+            words,
+            phrases,
+            labels: Matcher::default(),
+            relabelled: HashMap::new(),
+        };
+        // A label that quotes a withheld value is written without it wherever it is quoted.
+        let mut relabelled = HashMap::new();
+        for label in labels {
+            if label.len() < 4 || relabelled.contains_key(label) {
+                continue;
             }
-            let mut out = String::with_capacity(text.len());
-            let mut changed = false;
-            let mut rest = text;
-            while !rest.is_empty() {
-                let word = rest.find(|c: char| !in_a_word(c)).unwrap_or(rest.len());
-                if word > 0 {
-                    if words.contains(&rest[..word]) {
-                        out.push_str(REDACTED);
-                        changed = true;
-                    } else {
-                        out.push_str(&rest[..word]);
-                    }
-                    rest = &rest[word..];
+            let scrubbed = boundary.text(label).unwrap_or_else(|| label.to_string());
+            let shown = boundary.quoted(&scrubbed).unwrap_or(scrubbed);
+            if shown != label {
+                relabelled.insert(label.to_string(), shown);
+            }
+        }
+        boundary.labels = Matcher::new(relabelled.keys().map(String::as_str));
+        boundary.relabelled = relabelled;
+        Ok(boundary)
+    }
+}
+
+/// What stands between a finished report and everything written from it.
+///
+/// Every string of the report is passed through a scrub, whatever code built it, and which
+/// scrub depends on what the string is ([`crate::seal`] tells them apart by the type of the
+/// report, not by a list of exceptions):
+///
+/// * **Text** (a body, an address, a header, a message, a reason, a name a scenario was
+///   given): the configured secrets in every spelling, everything the run learned, and
+///   credentials by shape.
+/// * **What is written about a pair of resources** (its label, what it was made on, the pair
+///   a request was resolved through): the same, and besides every value found at a place the
+///   configuration redacts, as a whole word, whatever its length or type.
+/// * **What names a place or a thing** (a JSON path, the name of a member, an operation, the
+///   identifier of a scenario, a rule): the configured secrets and credentials by shape only.
+///   A value learned while the run went on is never applied to these: a rule whose path was
+///   rewritten is a rule that cannot be loaded, and a difference whose path was rewritten is a
+///   difference nobody can find. Of a learned value that an answer uses as a member's name,
+///   the name therefore stays.
+/// * **What decides a meaning** (an outcome, a kind, a reason code) is not a string to this
+///   pass at all, and the identifiers the engine computes are named in [`crate::seal::OPAQUE`].
+///
+/// An address keeps its scheme, host and port whatever was learned, so that it is still an
+/// address. A field added to the report tomorrow is text, and is scrubbed without anyone
+/// remembering to.
+pub struct Boundary<'r> {
+    redactor: &'r Redactor,
+    learned: Matcher,
+    words: HashSet<String>,
+    phrases: Vec<String>,
+    labels: Matcher,
+    relabelled: HashMap<String, String>,
+}
+
+impl Boundary<'_> {
+    /// `text` with what the run learned removed. In an address, only after the host: a value
+    /// learned somewhere must not turn a recorded address into something that is not one.
+    fn without_learned(&self, text: &str) -> Option<String> {
+        if self.learned.is_empty() {
+            return None;
+        }
+        match after_host(text) {
+            Some(at) => self.learned.replace(&text[at..]).map(|rest| format!("{}{rest}", &text[..at])),
+            None => self.learned.replace(text),
+        }
+    }
+
+    /// The scrub of text. `None`: nothing to remove.
+    pub(crate) fn text(&self, text: &str) -> Option<String> {
+        let known = &self.redactor.known;
+        let mut out: Option<String> = known.replace(text);
+        if let Some(next) = self.without_learned(out.as_deref().unwrap_or(text)) {
+            out = Some(next);
+        }
+        if !self.labels.is_empty() {
+            let relabelled = self.labels.rewrite(out.as_deref().unwrap_or(text), |label| {
+                self.relabelled.get(label).map(String::as_str)
+            });
+            if let Some(next) = relabelled {
+                out = Some(next);
+            }
+        }
+        if self.redactor.recognise {
+            if let Some(next) = recognised(out.as_deref().unwrap_or(text)) {
+                out = Some(next);
+            }
+        }
+        // A replacement must not leave, or make, anything that is still a secret.
+        if let Some(done) = &out {
+            if known.replace(done).is_some() {
+                return Some(REDACTED.to_string());
+            }
+            if self.without_learned(done).is_some() {
+                return Some(match after_host(done) {
+                    Some(at) => format!("{}{REDACTED}", &done[..at]),
+                    None => REDACTED.to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The scrub of what names a place or a thing: configured secrets and credential shapes.
+    pub(crate) fn name(&self, text: &str) -> Option<String> {
+        let known = &self.redactor.known;
+        let mut out: Option<String> = known.replace(text);
+        if self.redactor.recognise {
+            if let Some(next) = recognised(out.as_deref().unwrap_or(text)) {
+                out = Some(next);
+            }
+        }
+        if out.as_deref().is_some_and(|done| known.replace(done).is_some()) {
+            return Some(REDACTED.to_string());
+        }
+        out
+    }
+
+    /// The further scrub of what is written about a pair of resources: every value from a
+    /// place the configuration redacts, as a whole word.
+    pub(crate) fn quoted(&self, text: &str) -> Option<String> {
+        if self.words.is_empty() && self.phrases.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut changed = false;
+        let mut rest = text;
+        while !rest.is_empty() {
+            let word = rest.find(|c: char| !in_a_word(c)).unwrap_or(rest.len());
+            if word > 0 {
+                if self.words.contains(&rest[..word]) {
+                    out.push_str(REDACTED);
+                    changed = true;
                 } else {
-                    let width = rest.chars().next().map_or(1, char::len_utf8);
-                    out.push_str(&rest[..width]);
-                    rest = &rest[width..];
+                    out.push_str(&rest[..word]);
                 }
+                rest = &rest[word..];
+            } else {
+                let width = rest.chars().next().map_or(1, char::len_utf8);
+                out.push_str(&rest[..width]);
+                rest = &rest[width..];
             }
-            for phrase in &phrases {
-                if out.contains(phrase.as_str()) {
-                    let next = without_value(&out, phrase);
-                    changed |= next != out;
-                    out = next;
-                }
+        }
+        for phrase in &self.phrases {
+            if out.contains(phrase.as_str()) {
+                let next = without_value(&out, phrase);
+                changed |= next != out;
+                out = next;
             }
-            changed.then_some(out)
+        }
+        changed.then_some(out)
+    }
+
+    /// Whether writing `text` would change it: it holds something this boundary removes. A
+    /// rule is offered only when its operation and its path can be written as they are.
+    pub fn alters(&self, text: &str) -> bool {
+        self.text(text).is_some()
+    }
+
+    /// The report with everything removed that must not leave. An error, and never the report
+    /// as it was, when what was scrubbed can no longer be read back.
+    pub fn seal<T: serde::Serialize + serde::de::DeserializeOwned>(&self, document: &T) -> Result<T, SealError> {
+        let (text, name, quoted) = (
+            |text: &str| self.text(text),
+            |text: &str| self.name(text),
+            |text: &str| self.quoted(text),
+        );
+        let passes = crate::seal::Passes {
+            text: &text,
+            name: &name,
+            quoted: &quoted,
         };
         let value = document
-            .serialize(crate::seal::Sealer::new(&scrub).quoting(&quoted))
+            .serialize(crate::seal::Sealer::new(&passes))
             .map_err(|e| SealError(e.to_string()))?;
         serde_json::from_value(value).map_err(|e| SealError(e.to_string()))
     }
+}
+
+/// Where the host of an address ends, the slash that begins its path included. `None` when the
+/// text is not an address.
+fn after_host(text: &str) -> Option<usize> {
+    let scheme = ["http://", "https://"].iter().find(|scheme| text.starts_with(**scheme))?;
+    let authority = text[scheme.len()..]
+        .find(['/', '?', '#'])
+        .map_or(text.len(), |at| scheme.len() + at);
+    Some(authority + usize::from(text[authority..].starts_with('/')))
 }
 
 /// What a word is made of, where words are told apart in what is written about a pair.
@@ -936,24 +1269,64 @@ pub struct SealError(pub String);
 /// How every message about a report that could not be sealed begins.
 pub const SEAL_FAILED: &str = "the report could not be checked for secrets, so nothing was written";
 
-/// The values a header named as a credential carries: the whole value, what follows a scheme
-/// word (`Bearer abc`, `Token abc`), and for a cookie each cookie's value.
-fn header_secrets(name: &str, value: &str) -> Vec<String> {
-    let mut out = vec![value.trim().to_string()];
-    let lower = name.to_ascii_lowercase();
-    if lower == "cookie" || lower == "set-cookie" {
-        // `Set-Cookie` values are joined with `, ` when a response sets several.
-        for cookie in value.split([';', ',']) {
-            if let Some((_, text)) = cookie.split_once('=') {
-                out.push(text.trim().trim_matches('"').to_string());
-            }
-        }
-    } else if let Some((scheme, rest)) = value.trim().split_once(' ') {
-        if scheme.chars().all(|c| c.is_ascii_alphabetic()) {
-            out.push(rest.trim().to_string());
+/// What a JSON body holds that the run takes note of.
+enum Leaf<'v> {
+    /// A string at a redacted place, and whether the configuration is what redacts the place.
+    Text(&'v str, bool),
+    /// A number at a place the configuration redacts, as it is written.
+    Number(String),
+    /// A member name that could be taken for a learned value.
+    Name(&'v str),
+}
+
+fn note(set: &RwLock<HashSet<String>>, value: &str) {
+    let known = set.read().map(|set| set.contains(value)).unwrap_or(false);
+    if !known {
+        if let Ok(mut set) = set.write() {
+            set.insert(value.to_string());
         }
     }
-    out
+}
+
+/// The values a header named as a credential carries: the whole value and what follows a
+/// scheme word (`Bearer abc`, `Token abc`). For a cookie header, the cookies' values and
+/// nothing else: a `Set-Cookie` says one cookie and then attributes of it (`Path=/api/v1`,
+/// `Domain=localhost`, `Max-Age=2592000`, `SameSite=Strict`), which are not secrets and are
+/// parts of every address the run records.
+fn header_values(name: &str, value: &str) -> Vec<String> {
+    let cookie = |pair: &str| pair.split_once('=').map(|(_, text)| text.trim().trim_matches('"').to_string());
+    match name.to_ascii_lowercase().as_str() {
+        "cookie" => value.split(';').filter_map(cookie).collect(),
+        "set-cookie" => {
+            let mut out = Vec::new();
+            for (index, piece) in value.split(';').enumerate() {
+                if index == 0 {
+                    out.extend(cookie(piece));
+                } else {
+                    // Several cookies written on one line: after a comma, `name=value` begins
+                    // the next one. (`Expires=Wed, 21 Oct 2026 …` has no name after its comma.)
+                    for next in piece.split(", ").skip(1) {
+                        let named = next
+                            .split_once('=')
+                            .is_some_and(|(name, _)| !name.is_empty() && !name.contains(char::is_whitespace));
+                        if named {
+                            out.extend(cookie(next));
+                        }
+                    }
+                }
+            }
+            out
+        }
+        _ => {
+            let mut out = vec![value.trim().to_string()];
+            if let Some((scheme, rest)) = value.trim().split_once(' ') {
+                if scheme.chars().all(|c| c.is_ascii_alphabetic()) {
+                    out.push(rest.trim().to_string());
+                }
+            }
+            out
+        }
+    }
 }
 
 /// An address for a message or a header line, without the credentials it may carry. Unlike
@@ -1442,8 +1815,14 @@ mod tests {
         );
     }
 
+    /// Whether the last pass removes `value` from a text it stands alone in.
+    fn removed(r: &Redactor, value: &str) -> bool {
+        r.seal(&json!(format!("a {value} b"))).unwrap() == json!(format!("a {REDACTED} b"))
+    }
+
     /// The floor below which a learned value is not searched for elsewhere, and the one for
-    /// configured secrets.
+    /// configured secrets. What is below it is the vocabulary of an API and of a report:
+    /// words, names of members, sentences, dates, short numbers.
     #[test]
     fn only_a_distinctive_value_is_searched_for_elsewhere() {
         for value in [
@@ -1460,6 +1839,32 @@ mod tests {
             "production",
             "",
             "a@b.c",
+            // The names of members, and the values an enumeration is made of.
+            "updated_at",
+            "created_at",
+            "display_name",
+            "displayName",
+            "sort_order",
+            "Europe/Berlin",
+            "application/json",
+            "read:users",
+            "SameSite=Strict",
+            // Prose, whatever its length: what a validation answer says under `password`.
+            "This field is required.",
+            "Ada Lovelace-Byron",
+            "must be at least 8 characters, with 1 digit",
+            "correct horse battery staple 42",
+            "correcthorsebattery",
+            // Dates and times.
+            "2026-02-01",
+            "2026-02-01T00:00:00Z",
+            "2026-02-01T00:00:00.123+02:00",
+            "2026-02-01 10:30:00",
+            "23:59:59Z",
+            // Parts of an address.
+            "localhost",
+            "/api/v1",
+            "2592000",
         ] {
             assert!(!distinctive(value), "{value}");
         }
@@ -1467,31 +1872,38 @@ mod tests {
             "hunter2-hunter2",
             "Password1",
             "ada@x.io",
+            "ada.lovelace@corp.example",
             "RESETTOKb-7a7a8b8b9c9c0d0d",
+            "sess_a1B2c3D4e5",
             "4111111111111111",
-            "correcthorsebattery",
+            "4111-1111-1111-1111",
             "550e8400-e29b-41d4-a716-446655440000",
+            "9f86d081884c7d659a2f9eacf0b3d2c1",
         ] {
             assert!(distinctive(value), "{value}");
         }
         let r = Redactor::new(&Redaction::default(), &[]).unwrap();
-        for value in ["1", "password", "unchanged", "hunter2-hunter2", "ada@x.io"] {
+        for value in ["1", "password", "unchanged", "updated_at", "hunter2-hunter2", "ada@x.io"] {
             r.learn(value);
         }
         // Nothing learned is applied where a value is recorded: only by the last pass.
         assert_eq!(r.text("hunter2-hunter2"), "hunter2-hunter2");
         let sealed: Value = r
-            .seal(&json!({"a": "1 password unchanged", "b": "it was hunter2-hunter2", "c": ["mail ada@x.io", 1, true]}))
+            .seal(&json!({"a": "1 password unchanged updated_at", "b": "it was hunter2-hunter2", "c": ["mail ada@x.io", 1, true]}))
             .unwrap();
         assert_eq!(
             sealed,
-            json!({"a": "1 password unchanged", "b": "it was [REDACTED]", "c": ["mail [REDACTED]", 1, true]})
+            json!({"a": "1 password unchanged updated_at", "b": "it was [REDACTED]", "c": ["mail [REDACTED]", 1, true]})
         );
-        assert!(r.is_secret("hunter2-hunter2") && !r.is_secret("password") && !r.is_secret("hunter2"));
-        // A credential is held to the lower floor.
+        assert!(removed(&r, "hunter2-hunter2") && !removed(&r, "password") && !removed(&r, "hunter2"));
+        // A credential the user handed over is held to the lower floor, whatever it is made of.
         r.learn_secret("abc123");
         r.learn_secret("abc12");
-        assert_eq!(r.seal(&json!("abc123 abc12")).unwrap(), json!("[REDACTED] abc12"));
+        r.learn_secret("changeme");
+        assert_eq!(
+            r.seal(&json!("abc123 abc12 changeme")).unwrap(),
+            json!("[REDACTED] abc12 [REDACTED]")
+        );
         // What one copy of a redactor learns, every copy knows.
         let copy = r.clone();
         copy.learn("learned-by-the-copy-1");
@@ -1499,8 +1911,8 @@ mod tests {
     }
 
     /// What an answer holds at a redacted place is learned: under a name, under a configured
-    /// path (and everything below it), in a redacted header, in a cookie. Numbers, booleans and
-    /// what sits elsewhere are not.
+    /// path (and everything below it), in a redacted header, in a cookie. Numbers, booleans,
+    /// what sits elsewhere, and what merely sits inside an object under a secret's name are not.
     #[test]
     fn what_an_answer_holds_at_a_redacted_place_is_learned() {
         let r = redactor();
@@ -1511,21 +1923,214 @@ mod tests {
                 ("X-Trace".into(), "TRACE-3c4d5e6f7a".into()),
             ],
             br#"{"customer": {"email": "ada.lovelace@corp.example", "name": "Ada Lovelace-Byron", "api_key": "KEY-4d5e6f7a8b", "pin": 12345678},
-                "items": [{"access_token": {"value": "NESTED-5e6f7a8b9c", "kind": "bearer-kind-x"}, "note": "NOTE-6f7a8b9c0d"}], "IBAN": "DE00-1234-5678-9012"}"#,
+                "items": [{"access_token": {"value": "NESTED-5e6f7a8b9c", "session_id": "sess_a1B2c3D4e5", "refresh_token": "INNER-7a8b9c0d1e"}, "note": "NOTE-6f7a8b9c0d"}],
+                "api_tokens": {"token": ["LISTED-8b9c0d1e2f"]}, "IBAN": "DE00-1234-5678-9012"}"#,
         );
         for learned in [
             "COOKIE-1a2b3c4d5e",
             "HEADER-2b3c4d5e6f",
             "ada.lovelace@corp.example",
             "KEY-4d5e6f7a8b",
-            "NESTED-5e6f7a8b9c",
-            "bearer-kind-x",
+            "INNER-7a8b9c0d1e",
+            "LISTED-8b9c0d1e2f",
             "DE00-1234-5678-9012",
         ] {
-            assert!(r.is_secret(learned), "{learned}");
+            assert!(removed(&r, learned), "{learned}");
         }
-        for not in ["TRACE-3c4d5e6f7a", "Ada Lovelace-Byron", "NOTE-6f7a8b9c0d", "12345678"] {
-            assert!(!r.is_secret(not), "{not}");
+        for not in [
+            "TRACE-3c4d5e6f7a",
+            "Ada Lovelace-Byron",
+            "NOTE-6f7a8b9c0d",
+            "12345678",
+            // Inside an object that a secret's name covers, under names of their own: withheld
+            // where they are, and not searched for elsewhere. An identifier repeated there
+            // would otherwise be blanked in every address of the report.
+            "NESTED-5e6f7a8b9c",
+            "sess_a1B2c3D4e5",
+        ] {
+            assert!(!removed(&r, not), "{not}");
+        }
+        // Where they are, all of it is withheld as before.
+        let recorded = r.body(&json!({"items": [{"access_token": {"value": "NESTED-5e6f7a8b9c"}}]}));
+        assert_eq!(recorded, json!({"items": [{"access_token": REDACTED}]}));
+    }
+
+    /// A cookie header says cookies and, when an environment sets one, attributes of it. The
+    /// attributes are not secrets: they are the base path, the host name and the lifetime,
+    /// which is to say parts of every address the run records. And a cookie that is a word
+    /// (`theme=default`) is not searched for either.
+    #[test]
+    fn the_attributes_of_a_cookie_are_not_secrets() {
+        assert_eq!(
+            header_values(
+                "Set-Cookie",
+                "sid=SESSION-1a2b3c4d5e; Path=/api/v1; Domain=localhost; Max-Age=2592000; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; SameSite=Strict"
+            ),
+            vec!["SESSION-1a2b3c4d5e"]
+        );
+        // Several cookies on one line.
+        assert_eq!(
+            header_values(
+                "set-cookie",
+                "sid=SESSION-1a2b3c4d5e; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT, csrf=\"CSRF-2b3c4d5e6f\"; Path=/api"
+            ),
+            vec!["SESSION-1a2b3c4d5e", "CSRF-2b3c4d5e6f"]
+        );
+        assert_eq!(
+            header_values("Cookie", "session=SESSION-1a2b3c4d5e; theme=default; tz=Europe/Berlin"),
+            vec!["SESSION-1a2b3c4d5e", "default", "Europe/Berlin"]
+        );
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        r.learn_response(
+            &[(
+                "Set-Cookie".into(),
+                "sid=SESSION-1a2b3c4d5e; Path=/api/v1; Domain=localhost; Max-Age=2592000; HttpOnly; SameSite=Strict".into(),
+            )],
+            b"",
+        );
+        r.learn_headers(&[("Cookie".into(), "session=SESSION-9z8y7x6w5v; theme=default".into())]);
+        let address = "http://localhost:58085/api/v1/items/2592000?theme=default&mode=Strict";
+        assert_eq!(r.seal(&json!(address)).unwrap(), json!(address));
+        assert!(removed(&r, "SESSION-1a2b3c4d5e") && removed(&r, "SESSION-9z8y7x6w5v"));
+
+        // The same for a cookie the configuration sends: the header is a credential, and so
+        // is the cookie in it that is shaped like one; the word beside it is not.
+        let mut config: crate::config::Config = crate::config::Config::parse(
+            "version: 1\nenvironments:\n  baseline: { url: \"http://localhost:1/api/v1\", headers: { Cookie: \"session=SESSION-1a2b3c4d5e; theme=default\" } }\n  candidate: { url: \"http://localhost:2/api/v1\" }\n",
+            std::path::Path::new("parity.yaml"),
+            std::path::PathBuf::from("."),
+            &|_| None,
+        )
+        .unwrap();
+        config.execution.preflight = false;
+        let r = Redactor::for_config(&config).unwrap();
+        assert_eq!(
+            r.text("the default theme, as session=SESSION-1a2b3c4d5e; theme=default and SESSION-1a2b3c4d5e"),
+            "the default theme, as [REDACTED] and [REDACTED]"
+        );
+    }
+
+    /// An address stays an address. Whatever was learned, the scheme, the host and the port
+    /// of a recorded address are left alone, and what is removed from its path leaves the
+    /// slash the path begins with.
+    #[test]
+    fn an_address_keeps_its_host_whatever_was_learned() {
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        for value in [
+            "api-v2.internal.example",
+            "127.0.0.1:58085",
+            "/api/v1/items/9",
+            "items-2026-archive",
+            "KEY-4d5e6f7a8b",
+        ] {
+            r.remember(value);
+        }
+        for (written, expected) in [
+            (
+                "http://api-v2.internal.example/items-2026-archive/1",
+                "http://api-v2.internal.example/[REDACTED]/1",
+            ),
+            ("http://127.0.0.1:58085/api/v1/items/9", "http://127.0.0.1:58085/api/v1/items/9"),
+            (
+                "http://127.0.0.1:58085/base/api/v1/items/9?k=KEY-4d5e6f7a8b",
+                "http://127.0.0.1:58085/base[REDACTED]?k=[REDACTED]",
+            ),
+            ("https://h.test", "https://h.test"),
+            ("https://h.test?next=KEY-4d5e6f7a8b", "https://h.test?next=[REDACTED]"),
+            // Not an address: text that mentions one.
+            ("asked api-v2.internal.example for it", "asked [REDACTED] for it"),
+        ] {
+            let sealed: Value = r.seal(&json!(written)).unwrap();
+            assert_eq!(sealed, json!(expected), "{written}");
+            if written.starts_with("http") {
+                let parsed = url::Url::parse(sealed.as_str().unwrap()).unwrap();
+                assert_eq!(parsed.host_str(), url::Url::parse(written).unwrap().host_str(), "{written}");
+            }
+        }
+    }
+
+    /// An address is not a secret; the tokens in it are. A link at a redacted place is learned
+    /// part by part, so the environment's own address is never blanked because a redacted
+    /// member held a link.
+    #[test]
+    fn of_an_address_at_a_redacted_place_the_parts_are_learned() {
+        let r = Redactor::new(
+            &Redaction {
+                paths: vec!["$.links".into()],
+                ..Redaction::default()
+            },
+            &[],
+        )
+        .unwrap();
+        r.learn_body(&json!({"links": {
+            "self": "http://127.0.0.1:58085/api/v1/items/1",
+            "reset": "https://app.example.test/reset/RESETTOKb-7a7a8b8b9c9c0d0d?code=CODE-1a2b3c4d5e&from=mail"
+        }}));
+        assert!(removed(&r, "RESETTOKb-7a7a8b8b9c9c0d0d") && removed(&r, "CODE-1a2b3c4d5e"));
+        let address = "http://127.0.0.1:58085/api/v1/items/1";
+        assert_eq!(r.seal(&json!(address)).unwrap(), json!(address));
+        assert_eq!(
+            r.seal(&json!("see https://app.example.test/reset/x for it")).unwrap(),
+            json!("see https://app.example.test/reset/x for it")
+        );
+    }
+
+    /// A value that an answer uses as the name of a member is a name, and is not searched for:
+    /// the messages of a report name members.
+    #[test]
+    fn a_value_that_is_the_name_of_a_member_is_not_searched_for() {
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        r.learn_query(&[("key".into(), "address_line_1".into()), ("token".into(), "TOKEN-2b3c4d5e6f".into())]);
+        r.learn_response(&[], br#"{"address_line_1": "1 Main Street", "city": "Springfield"}"#);
+        let sealed: Value = r
+            .seal(&json!({"message": "`$.address_line_1` changed, with TOKEN-2b3c4d5e6f"}))
+            .unwrap();
+        assert_eq!(sealed, json!({"message": "`$.address_line_1` changed, with [REDACTED]"}));
+    }
+
+    /// F12, F40: where a member of a listed item sits decides whether it may fill an address,
+    /// whatever its value is: a number and a short code like a long token.
+    #[test]
+    fn a_member_of_a_listed_item_is_judged_by_its_place() {
+        let r = Redactor::new(
+            &Redaction {
+                paths: vec!["$[*].code".into(), "$.data[1].pin".into(), "$.owner".into()],
+                fields: vec!["iban".into()],
+                ..Redaction::default()
+            },
+            &[],
+        )
+        .unwrap();
+        r.observe_listing(
+            "GET /things",
+            [
+                &json!([{"id": 1, "code": 48213377, "name": "a", "IBAN": "x", "api_key": "k"}]),
+                &json!([{"id": 2, "code": "X7", "name": "b"}]),
+            ],
+        );
+        r.observe_listing(
+            "GET /wrapped",
+            [
+                &json!({"data": [{"id": 1, "pin": 1}, {"id": 2, "pin": 2}], "owner": {"id": 9, "slug": "s"}}),
+                &json!({"data": []}),
+            ],
+        );
+        for (source, member, withheld) in [
+            ("GET /things", "code", true),
+            ("GET /things", "IBAN", true),
+            ("GET /things", "api_key", true),
+            ("GET /things", "id", false),
+            ("GET /things", "name", false),
+            // Redacted at one position of the list on one side: withheld.
+            ("GET /wrapped", "pin", true),
+            ("GET /wrapped", "id", false),
+            // Another request's listing says nothing about this one.
+            ("GET /wrapped", "code", false),
+            ("GET /other", "code", false),
+            // By its name, wherever it is.
+            ("GET /other", "password", true),
+        ] {
+            assert_eq!(r.withholds_member_of(source, member), withheld, "{source} {member}");
         }
     }
 

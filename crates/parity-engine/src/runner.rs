@@ -150,9 +150,9 @@ pub async fn run<T: Transport>(
     // One redactor for the whole run: what it learns to be sensitive while the environments
     // are prepared and identity is established is removed from the report like the rest.
     let redactor = Redactor::for_config(config)?;
-    // What a scenario itself writes under a credential's name is a secret whether or not the
-    // request is ever sent (a dry run writes what it would have sent).
-    for scenario in scenarios {
+    // What a person wrote under a credential's name is a secret whether or not the request is
+    // ever sent (a dry run writes what it would have sent).
+    for scenario in scenarios.iter().filter(|scenario| written_by_a_person(scenario)) {
         for (_, step) in phases(scenario) {
             redactor.learn_written(&step.request);
         }
@@ -297,7 +297,36 @@ pub async fn run<T: Transport>(
 
     let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
-    let (suggestions, applied_rules) = propose_rules(config, &mut scenarios, identity.as_deref());
+    let (mut suggestions, applied_rules) = propose_rules(config, &mut scenarios, identity.as_deref());
+    // The boundary everything written goes through, as it stands now that nothing more will
+    // be learned. It knows the names given to pairs of resources, all of them and not only
+    // the ones a report lists.
+    let boundary = ctx
+        .redactor
+        .boundary(identity.as_deref().into_iter().flat_map(|map| map.labels()))
+        .map_err(|e| crate::config::ConfigError::new(e.to_string()))?;
+    // A rule is matched on its operation and its path exactly as they are written. One that
+    // holds something the boundary removes can be neither written as it is nor written
+    // without it, so it is not proposed, and the difference it would settle stays as reported.
+    let unwritable: Vec<String> = suggestions
+        .iter()
+        .filter(|s| {
+            [&s.rule.operation, &s.rule.path]
+                .into_iter()
+                .chain(&s.rule.key)
+                .chain(&s.rule.resource)
+                .any(|text| boundary.alters(text))
+        })
+        .map(|s| s.rule.id.clone())
+        .collect();
+    if !unwritable.is_empty() {
+        suggestions.retain(|s| !unwritable.contains(&s.rule.id));
+        for difference in scenarios.iter_mut().flat_map(|s| &mut s.steps).flat_map(|s| &mut s.differences) {
+            if difference.proposal.as_ref().is_some_and(|id| unwritable.contains(id)) {
+                difference.proposal = None;
+            }
+        }
+    }
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
@@ -402,9 +431,7 @@ pub async fn run<T: Transport>(
     };
     // The boundary. Whatever built a string of the report, no secret the run knows or learned
     // is in what is returned; and if that cannot be established, nothing is returned.
-    ctx.redactor
-        .seal(&report)
-        .map_err(|e| crate::config::ConfigError::new(e.to_string()))
+    boundary.seal(&report).map_err(|e| crate::config::ConfigError::new(e.to_string()))
 }
 
 /// An environment URL for display: credentials stripped, no trailing slash the user did not write.
@@ -916,6 +943,7 @@ async fn discover_identity<T: Transport>(
         builder.note_request();
         match fetch_pair(ctx, &holder, &step_for(request, index)).await {
             Some((b, c)) => {
+                ctx.redactor.observe_listing(&rule.request, [&b, &c]);
                 if let Err(problem) = builder.observe_rule(rule, &b, &c) {
                     builder.problem(problem);
                 }
@@ -969,6 +997,9 @@ async fn discover_identity<T: Transport>(
         for (source, answer) in answers {
             builder.note_request();
             if let Some((b, c)) = answer {
+                // Which members of the listed items sit at a redacted place: decided here,
+                // once, from this answer, before any scenario runs.
+                ctx.redactor.observe_listing(&source, [&b, &c]);
                 builder.observe(&source, &b, &c);
             }
         }
@@ -1165,19 +1196,17 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     // one would only be answered "not found" by both.
     if let Some(identity) = &ctx.config.comparison.identity {
         for binding in &scenario.bindings {
-            if let Some((b, c)) = identity.0.existing_for(&binding.collection, &binding.param) {
-                if withheld_binding(ctx, binding, &b) || withheld_binding(ctx, binding, &c) {
-                    return skeleton(
-                        scenario,
-                        Outcome::Inconclusive,
-                        ReasonCode::PrerequisiteMissing,
-                        format!(
-                            "Not sent: the only value `{}` offers for `{{{}}}` is one that is redacted (by its name, or under `redaction` in the configuration), and a redacted value is never put in an address. This operation is not covered.",
-                            binding.collection, binding.param
-                        ),
-                        Vec::new(),
-                    );
-                }
+            if identity.0.existing_for(&binding.collection, &binding.param).is_some() && withheld_binding(ctx, binding) {
+                return skeleton(
+                    scenario,
+                    Outcome::Inconclusive,
+                    ReasonCode::PrerequisiteMissing,
+                    format!(
+                        "Not sent: the only value `{}` offers for `{{{}}}` is one that is redacted (by its name, or under `redaction` in the configuration), and a redacted value is never put in an address. This operation is not covered.",
+                        binding.collection, binding.param
+                    ),
+                    Vec::new(),
+                );
             }
         }
     }
@@ -1837,9 +1866,9 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             .identity
             .as_ref()
             .and_then(|identity| identity.0.existing_for(&binding.collection, &binding.param))
-            .map(|(b, c)| if baseline_side { b } else { c })
-            // A secret is never what an address is filled with.
-            .filter(|value| !withheld_binding(ctx, binding, value));
+            // A value from a redacted place is never what an address is filled with.
+            .filter(|_| !withheld_binding(ctx, binding))
+            .map(|(b, c)| if baseline_side { b } else { c });
         vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
     }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.
@@ -1965,6 +1994,9 @@ fn build_request<T: Transport>(
     let scope = format!("{}\u{1f}{}", scenario.id, step.id);
     let tctx = template_context(scenario, vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
     let request = &step.request;
+    // What a request carries under a credential's name is learned from what a person wrote,
+    // not from what a description made up (see `written_by_a_person`).
+    let learns = written_by_a_person(scenario);
 
     // Where the scenario names a resource by the baseline's identifier, each environment is
     // asked for its own.
@@ -2058,13 +2090,17 @@ fn build_request<T: Transport>(
             let rendered = tctx.render_json_shown(template)?;
             set("content-type", "application/json".to_string());
             let bytes = serde_json::to_vec(&rendered.sent).unwrap_or_default();
-            ctx.redactor.learn_body(&rendered.sent);
+            if learns {
+                ctx.redactor.learn_body(&rendered.sent);
+            }
             record_body = Some(ctx.redactor.body(&rendered.shown));
             Some(bytes)
         }
         Body::Text(template) => {
             let rendered = tctx.render_text_shown(template, &|s| s.to_string())?;
-            ctx.redactor.learn_form(&rendered.sent);
+            if learns {
+                ctx.redactor.learn_form(&rendered.sent);
+            }
             record_text = Some(ctx.redactor.text(&rendered.shown));
             Some(rendered.sent.into_bytes())
         }
@@ -2094,8 +2130,10 @@ fn build_request<T: Transport>(
     }
     // What this request carries under a credential's name is not written anywhere else either,
     // nor is anything it read from the process environment.
-    ctx.redactor.learn_query(&query);
-    ctx.redactor.learn_headers(&headers);
+    if learns {
+        ctx.redactor.learn_query(&query);
+        ctx.redactor.learn_headers(&headers);
+    }
     for value in tctx.environment_values() {
         ctx.redactor.learn_secret(&value);
     }
@@ -2146,11 +2184,39 @@ fn template_context<'a>(scenario: &Scenario, vars: &'a Vars, run: &'a str, seed:
     }
 }
 
-/// Whether the value an item of a list would give a path parameter is one that is withheld
-/// from everything written: the parameter is named as a secret, or the value was learned at
-/// a redacted place of an answer. Such a value is not put in an address.
-fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::Binding, value: &Value) -> bool {
-    ctx.redactor.is_sensitive_field(&binding.param) || matches!(value, Value::String(text) if ctx.redactor.is_secret(text))
+/// Whether a request was written by a person for Parity (a workflow, a request file) or
+/// comes from a collection a person keeps, as opposed to being generated from an API
+/// description. What a description supplies (an example, a default, a value of an
+/// enumeration) is data and the vocabulary of the API: it is never read as a template, and
+/// it is not learned as a credential because of the name of the parameter it fills.
+fn written_by_a_person(scenario: &Scenario) -> bool {
+    scenario.source.kind != crate::scenario::SourceKind::Openapi
+}
+
+/// Whether the value an item of a list would give a path parameter is one that is never put
+/// in an address. It is decided by place, not by what the value is or by what the run has
+/// seen so far: the parameter is named as a secret, or the member of the listed item that
+/// would fill it sits at a redacted place of the list's own answer (a path the configuration
+/// lists, a member named as a secret), as recorded once while identity was established. A
+/// number, a short code and a long token are refused alike, and the answer is the same on
+/// every run, for both environments, and for every replay of the request. Besides: a value
+/// that is a credential the configuration gave the run, which is known before anything is
+/// sent.
+fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::Binding) -> bool {
+    if ctx.redactor.is_sensitive_field(&binding.param) {
+        return true;
+    }
+    let Some(identity) = &ctx.config.comparison.identity else {
+        return false;
+    };
+    let Some(member) = identity.0.existing_member_for(&binding.collection, &binding.param) else {
+        return false;
+    };
+    ctx.redactor.withholds_member_of(&binding.collection, member)
+        || identity
+            .0
+            .existing_for(&binding.collection, &binding.param)
+            .is_some_and(|(b, c)| [b, c].iter().any(|value| ctx.redactor.is_configured_secret(&scalar_text(value))))
 }
 
 /// Splits `https://user:pass@host` into the bare URL and its credentials.

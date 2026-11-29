@@ -1715,6 +1715,539 @@ fn a_report_from_an_earlier_version_still_loads_and_uploads() {
 
 // ───────────────────────────── cost ─────────────────────────────
 
+// ───────────────────────────── what is learned decides nothing, and damages nothing ─────────────────────────────
+
+fn config_with_replays(extra: &str) -> Config {
+    config_from(
+        &format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\ngeneration: {{ variations: [valid], random_valid: 0 }}\n{extra}"
+        ),
+        &[],
+    )
+}
+
+const SESSIONS: &str = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /sessions:\n    get:\n      responses: { '200': { description: ok } }\n  /sessions/{id}:\n    get:\n      parameters:\n        - { name: id, in: path, required: true, schema: { type: string } }\n      responses: { '200': { description: ok } }\n";
+
+/// F12, the repair: what fills an address is decided by where the value sits in the list,
+/// once, and never by what the run has learned so far. An item's identifier that its own
+/// answer repeats under a member named as a secret is still what the item is asked by, on
+/// the first request and on every replay of it; identical environments are `unchanged`, and
+/// a fault of each of the kinds the evaluation plants is `changed`. Not once
+/// `inconclusive: nondeterministic` because a replay asked for something else.
+#[tokio::test]
+async fn an_identifier_repeated_at_a_redacted_place_is_still_what_the_item_is_asked_by() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        None,
+        ValueString,
+        ValueNumber,
+        Drop,
+        Null,
+        Type,
+        Status,
+    }
+    for fault in [
+        Fault::None,
+        Fault::ValueString,
+        Fault::ValueNumber,
+        Fault::Drop,
+        Fault::Null,
+        Fault::Type,
+        Fault::Status,
+    ] {
+        let api = Api::new(move |side, request| {
+            let sessions = [("sess_a1B2c3D4e5", "laptop", 3), ("sess_f6G7h8I9j0", "phone", 1)];
+            let p = path(request);
+            if p == "/sessions" {
+                return answer(
+                    200,
+                    Value::Array(
+                        sessions
+                            .iter()
+                            .map(|(id, device, seats)| json!({"id": id, "device": device, "seats": seats}))
+                            .collect(),
+                    ),
+                );
+            }
+            let Some((id, device, seats)) = sessions.iter().find(|(id, _, _)| p == format!("/sessions/{id}")) else {
+                return answer(404, json!({"error": "not found"}));
+            };
+            let mut item = json!({"id": id, "device": device, "seats": seats, "access_token": {"session_id": id, "kind": "opaque"}});
+            let fault = if side == Side::Candidate { fault } else { Fault::None };
+            match fault {
+                Fault::ValueString => item["device"] = json!(format!("{device}x")),
+                Fault::ValueNumber => item["seats"] = json!(seats + 1),
+                Fault::Drop => {
+                    item.as_object_mut().unwrap().remove("device");
+                }
+                Fault::Null => item["device"] = Value::Null,
+                Fault::Type => item["seats"] = json!(seats.to_string()),
+                Fault::Status => return answer(500, item),
+                Fault::None => {}
+            }
+            answer(200, item)
+        });
+        let mut config = config_with_replays("");
+        config.execution.concurrency = 8;
+        let report = compare(&config, &described(SESSIONS, &config), &api).await;
+        let item = scenario(&report, "GET /sessions/{");
+        for side in [Side::Baseline, Side::Candidate] {
+            let asked: Vec<String> = api
+                .addresses(side)
+                .into_iter()
+                .filter(|a| a.starts_with("GET /sessions/"))
+                .collect();
+            // The baseline is asked again to see whether its answer is stable.
+            let least = if side == Side::Baseline { 2 } else { 1 };
+            assert!(
+                asked.len() >= least && asked.iter().all(|a| a == "GET /sessions/sess_a1B2c3D4e5"),
+                "{fault:?}: every request for the item, replays included, asks for the same item: {asked:?}"
+            );
+        }
+        let expected = if fault == Fault::None {
+            Outcome::Unchanged
+        } else {
+            Outcome::Changed
+        };
+        assert_eq!(
+            (item.outcome, item.reason_code),
+            (expected, None),
+            "{fault:?}: {:?} {:?}",
+            verdicts(&report),
+            item.reason
+        );
+        assert_eq!(report.policy.exit_code, if fault == Fault::None { 0 } else { 1 }, "{fault:?}");
+        // The address the report records is the one that was asked: what attributes a result
+        // to a request reads it.
+        let url = &item.steps[0].baseline.as_ref().unwrap().request.as_ref().unwrap().url;
+        assert_eq!(url, "http://baseline.test/sessions/sess_a1B2c3D4e5", "{fault:?}");
+    }
+}
+
+/// The same across scenarios, with a member the configuration redacts by path: one answer
+/// holds, inside a redacted subtree, the identifier another operation is addressed by. Which
+/// answer arrives first decides nothing: eight at a time or one at a time, on every run, the
+/// item is read and a fault in it is a change.
+#[tokio::test]
+async fn what_another_scenario_learned_never_decides_what_is_sent() {
+    let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /customers:\n    get:\n      responses: { '200': { description: ok } }\n  /customers/{id}:\n    get:\n      parameters:\n        - { name: id, in: path, required: true, schema: { type: string } }\n      responses: { '200': { description: ok } }\n  /orders:\n    get:\n      responses: { '200': { description: ok } }\n  /orders/{id}:\n    get:\n      parameters:\n        - { name: id, in: path, required: true, schema: { type: string } }\n      responses: { '200': { description: ok } }\n";
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for concurrency in [8, 1, 8, 8, 1, 8] {
+        let api = Api::new(|side, request| match path(request) {
+            "/customers" => answer(
+                200,
+                json!([{"id": "cus_Ab12Cd34", "tier": "gold"}, {"id": "cus_Ef56Gh78", "tier": "free"}]),
+            ),
+            "/orders" => answer(200, json!([{"id": "ord_0001", "total": 5}])),
+            "/customers/cus_Ab12Cd34" => answer(
+                200,
+                json!({"id": "cus_Ab12Cd34", "tier": if side == Side::Candidate { "goldx" } else { "gold" }}),
+            ),
+            "/orders/ord_0001" => answer(
+                200,
+                json!({"id": "ord_0001", "total": 5, "customer": {"id": "cus_Ab12Cd34", "refresh_token": "RT-1a2b3c4d5e6f"}}),
+            ),
+            _ => answer(404, json!({"error": "not found"})),
+        });
+        let mut config = config_with_replays("redaction: { paths: [\"$.customer\"] }\n");
+        config.execution.concurrency = concurrency;
+        let report = compare(&config, &described(document, &config), &api).await;
+        assert!(
+            api.addresses(Side::Candidate).contains(&"GET /customers/cus_Ab12Cd34".to_string()),
+            "concurrency {concurrency}: {:?}",
+            api.addresses(Side::Candidate)
+        );
+        let customer = scenario(&report, "GET /customers/{");
+        assert_eq!(
+            (customer.outcome, customer.reason_code),
+            (Outcome::Changed, None),
+            "concurrency {concurrency}: {:?}",
+            verdicts(&report)
+        );
+        seen.push(verdicts(&report));
+    }
+    for other in &seen[1..] {
+        assert_eq!(&seen[0], other, "the same inputs gave two results");
+    }
+}
+
+/// F12, the repair: a member redacted by path is refused as an address whatever it holds. A
+/// number, a six-character code, a word and a short e-mail are refused like a long token,
+/// through the parameter's own name and through the identifier arm. Nothing is sent with the
+/// value, nothing written holds it at any upload level, and the reason is given.
+#[tokio::test]
+async fn a_member_redacted_by_path_never_fills_an_address_whatever_it_holds() {
+    for (member, parameter, value_b, value_c, extra) in [
+        ("code", "code", json!(48213377), json!(48213378), ""),
+        ("code", "code", json!("X7K2P9"), json!("X7K2P8"), ""),
+        ("slug", "slug", json!("qwhzkbnmtrpl"), json!("qwhzkbnmtrpm"), ""),
+        ("email", "email", json!("a@b.io"), json!("c@d.io"), ""),
+        ("pin", "pin", json!(7), json!(7), ""),
+        // The identifier arm: the configuration names the redacted member as the identifier.
+        (
+            "account",
+            "id",
+            json!(90017733),
+            json!(90017733),
+            "identity: { fields: [account] }\n",
+        ),
+    ] {
+        let case = format!("/things/{{{parameter}}} from `{member}` = {value_b}");
+        let (value_b, value_c) = (value_b.clone(), value_c.clone());
+        let (text_b, text_c) = (
+            value_b.as_str().map(str::to_string).unwrap_or_else(|| value_b.to_string()),
+            value_c.as_str().map(str::to_string).unwrap_or_else(|| value_c.to_string()),
+        );
+        let identifier_arm = !extra.is_empty();
+        let api = Api::new(move |side, request| {
+            let value = if side == Side::Baseline { value_b.clone() } else { value_c.clone() };
+            let mut item = json!({"name": "ci", "label": "one"});
+            if !identifier_arm {
+                item["id"] = json!(1);
+            }
+            item[member] = value;
+            if path(request) == "/things" {
+                answer(200, json!([item]))
+            } else {
+                answer(200, item)
+            }
+        });
+        let config = config(&format!(
+            "generation: {{ variations: [valid], random_valid: 0 }}\nredaction: {{ paths: [\"$[*].{member}\", \"$.{member}\"] }}\n{extra}"
+        ));
+        let report = compare(&config, &described(&list_document("things", parameter), &config), &api).await;
+        for side in [Side::Baseline, Side::Candidate] {
+            let asked = api.addresses(side);
+            assert!(
+                !asked.iter().any(|a| a.starts_with("GET /things/")),
+                "{case}: an item was asked for: {asked:?}"
+            );
+        }
+        let item = scenario(&report, "GET /things/{");
+        assert_eq!(
+            (item.outcome, item.reason_code),
+            (Outcome::Inconclusive, Some(ReasonCode::PrerequisiteMissing)),
+            "{case}: {:?}",
+            verdicts(&report)
+        );
+        assert!(item.reason.as_deref().unwrap().contains("redacted"), "{case}");
+        // A value this short cannot be searched for in a whole report (`7` is everywhere). It
+        // is in no address, and nowhere in what is uploaded.
+        for (name, text) in written(&report) {
+            for value in [&text_b, &text_c] {
+                assert!(!text.contains(&format!("/things/{value}")), "{case}: in an address in {name}");
+                if value.len() >= 6 {
+                    assert!(!text.contains(value.as_str()), "{case}: `{value}` is written in {name}");
+                }
+            }
+        }
+    }
+}
+
+/// F40, the repair: the natural key is a number, listed under `redaction.paths`. It is
+/// written nowhere the identity code writes it: not in the label, the basis, the message of a
+/// wrong reference, the terminal's lines or the Markdown. `redaction.fields` gives the same.
+#[tokio::test]
+async fn a_numeric_key_redacted_by_path_is_not_written_by_the_identity_code() {
+    let api = || {
+        Api::new(|side, request| {
+            let b = side == Side::Baseline;
+            let user = |n: usize| json!({"id": format!("usr_{}_{n:04}", if b { "b" } else { "c" }), "k": if n == 1 { 104_211 } else { 207_733 }, "name": if n == 1 { "Ada" } else { "Bob" }});
+            match path(request) {
+                "/users" => answer(200, json!([user(1), user(2)])),
+                // The candidate names the wrong user as the owner.
+                "/team" => answer(200, json!({"name": "core", "owner": if b { "usr_b_0001" } else { "usr_c_0002" }})),
+                _ => answer(404, json!({"error": "not found"})),
+            }
+        })
+    };
+    let scenarios = workflows(
+        "workflows:\n  - name: users\n    steps:\n      - request: GET /users\n  - name: team\n    steps:\n      - request: GET /team\n",
+    );
+    let identity = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [k] }\n";
+    let mut outcomes = Vec::new();
+    for redaction in ["redaction: { paths: [\"$[*].k\"] }\n", "redaction: { fields: [k] }\n"] {
+        let report = compare(&config(&format!("{redaction}{identity}")), &scenarios, &api()).await;
+        let team = scenario(&report, "team");
+        assert_eq!(team.outcome, Outcome::Changed, "{redaction}: {:?}", verdicts(&report));
+        let message = &team.steps[0].differences.iter().find(|d| d.path == "$.owner").unwrap().message;
+        assert!(message.contains("users[k=[REDACTED]]"), "{redaction}: {message}");
+        for (name, text) in written(&report) {
+            for key in ["104211", "207733"] {
+                assert!(!text.contains(key), "{redaction}: the key {key} is written in {name}");
+            }
+        }
+        outcomes.push(verdicts(&report));
+    }
+    assert_eq!(outcomes[0], outcomes[1], "by path or by name, the same verdicts");
+    // With nothing redacted the key is shown, as before.
+    let report = compare(&config(identity), &scenarios, &api()).await;
+    assert!(serde_json::to_string(&report.identity).unwrap().contains("users[k=104211]"));
+}
+
+/// F40, the repair: a key too short to be searched for throughout a report (`admin`) is
+/// withheld wherever the label of its pair is quoted, the message of a wrong reference
+/// included, and stays where the same word is ordinary content.
+#[tokio::test]
+async fn a_short_redacted_key_is_withheld_wherever_the_label_of_its_pair_is_quoted() {
+    let api = Api::new(|side, request| {
+        let b = side == Side::Baseline;
+        let role = |n: u8, name: &str| json!({"id": format!("role_{}_{n}", if b { "b" } else { "c" }), "name": name});
+        match path(request) {
+            "/roles" => answer(200, json!([role(1, "admin"), role(2, "guest")])),
+            "/policy" => answer(
+                200,
+                json!({"applies_to": if b { "role_b_1" } else { "role_c_2" }, "written_by": "admin", "note": if b { "admin only" } else { "admin and guest" }}),
+            ),
+            _ => answer(404, json!({"error": "not found"})),
+        }
+    });
+    let scenarios = workflows("workflows:\n  - name: roles\n    steps:\n      - request: GET /roles\n  - name: policy\n    steps:\n      - request: GET /policy\n");
+    let report = compare(
+        &config(
+            "redaction: { paths: [\"$[*].name\"] }\nidentity:\n  resources:\n    - { name: roles, request: GET /roles, key: [name] }\n",
+        ),
+        &scenarios,
+        &api,
+    )
+    .await;
+    let policy = scenario(&report, "policy");
+    assert_eq!(policy.outcome, Outcome::Changed, "{:?}", verdicts(&report));
+    let wrong = policy.steps[0].differences.iter().find(|d| d.path == "$.applies_to").unwrap();
+    assert!(
+        wrong.message.contains("roles[name=[REDACTED]]") && !wrong.message.contains("admin") && !wrong.message.contains("guest"),
+        "{}",
+        wrong.message
+    );
+    // The word itself is ordinary content elsewhere, and a difference that holds it says so.
+    let note = policy.steps[0].differences.iter().find(|d| d.path == "$.note").unwrap();
+    assert_eq!(note.baseline, Some(json!("admin only")));
+    assert!(note.message.contains("admin and guest"), "{}", note.message);
+}
+
+/// The floor, the repair: ordinary text at a place named like a secret is withheld there and
+/// blanked nowhere else. A validation answer keyed by field name, a `token` object that holds
+/// a date and a name, and a real change beside each: the report shows the values of the
+/// change, and the paths of the differences are the members' names.
+#[tokio::test]
+async fn ordinary_text_under_a_secret_name_is_not_blanked_elsewhere() {
+    let api = Api::new(|side, request| {
+        let c = side == Side::Candidate;
+        match path(request) {
+            "/profile" => answer(
+                200,
+                json!({
+                    "id": 7,
+                    "display_name": if c { "Ada L." } else { "Ada Lovelace" },
+                    "created_at": "2026-01-05T10:00:00Z",
+                    "updated_at": if c { "2026-02-01T00:00:00Z" } else { "2026-01-05T10:00:00Z" },
+                    "token": {"token_type": "Bearer", "scope": "read:users", "created_at": "2026-01-05T10:00:00Z",
+                              "owner": {"display_name": "Ada Lovelace", "role": "display_name"}},
+                }),
+            ),
+            _ => answer(
+                422,
+                json!({
+                    "password": ["This field is required."],
+                    "username": [if c { "This field may not be blank." } else { "This field is required." }],
+                    "secret": "updated_at",
+                    "api_key": "display_name",
+                }),
+            ),
+        }
+    });
+    let scenarios = workflows("workflows:\n  - name: profile\n    steps:\n      - request: GET /profile\n  - name: check\n    steps:\n      - request: GET /signup/check\n");
+    let report = compare(&config(""), &scenarios, &api).await;
+    let differences: Vec<(String, Option<Value>, Option<Value>, String)> = report
+        .scenarios
+        .iter()
+        .flat_map(|s| &s.steps)
+        .flat_map(|s| &s.differences)
+        .map(|d| (d.path.clone(), d.baseline.clone(), d.candidate.clone(), d.message.clone()))
+        .collect();
+    let find = |path: &str| {
+        differences
+            .iter()
+            .find(|d| d.0 == path)
+            .unwrap_or_else(|| panic!("no difference at {path}: {differences:?}"))
+    };
+    assert_eq!(find("$.display_name").1, Some(json!("Ada Lovelace")));
+    assert_eq!(find("$.updated_at").1, Some(json!("2026-01-05T10:00:00Z")));
+    assert_eq!(find("$.username[0]").1, Some(json!("This field is required.")));
+    for (_, _, _, message) in &differences {
+        assert!(!message.contains(parity_engine::redact::REDACTED), "{message}");
+    }
+    // Where they are, the members named as secrets are withheld as before.
+    let body = scenario(&report, "profile").steps[0]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert_eq!(body["token"], json!("[REDACTED]"));
+    assert_eq!(body["created_at"], json!("2026-01-05T10:00:00Z"));
+}
+
+const THINGS: &str = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /thing:\n    get:\n      responses: { '200': { description: ok } }\n  /settings:\n    get:\n      parameters:\n        - { name: key, in: query, required: true, schema: { type: string, enum: [updated_at] } }\n        - { name: token, in: query, required: true, schema: { type: string, enum: [revision_2] } }\n      responses: { '200': { description: ok } }\n";
+
+/// The last pass, the repair: what names a place is never rewritten by what the run learned.
+/// A description gives a query parameter called `key` the value `updated_at`, which is also
+/// the name of a member that differs elsewhere. The difference is reported at `$.updated_at`,
+/// the rule proposed for it names `$.updated_at`, and that rule can be written to a rules
+/// file and loaded again.
+#[tokio::test]
+async fn a_rule_and_the_path_of_a_difference_are_never_rewritten_by_what_was_learned() {
+    let api = Api::new(|side, request| {
+        let c = side == Side::Candidate;
+        match path(request) {
+            "/thing" => answer(
+                200,
+                json!({"id": 1, "name": "x", "updated_at": if c { "2026-01-05T10:00:07Z" } else { "2026-01-05T10:00:00Z" }, "revision_2": if c { 4 } else { 3 }}),
+            ),
+            _ => answer(200, json!({"ok": true})),
+        }
+    });
+    let config = config_with_replays("");
+    let report = compare(&config, &described(THINGS, &config), &api).await;
+    let thing = scenario(&report, "GET /thing");
+    let paths: Vec<&str> = thing.steps[0].differences.iter().map(|d| d.path.as_str()).collect();
+    assert!(paths.contains(&"$.updated_at") && paths.contains(&"$.revision_2"), "{paths:?}");
+    for difference in &thing.steps[0].differences {
+        assert!(
+            !difference.message.contains(parity_engine::redact::REDACTED),
+            "{}",
+            difference.message
+        );
+    }
+    let suggestion = report
+        .suggestions
+        .iter()
+        .find(|s| s.rule.path == "$.updated_at")
+        .unwrap_or_else(|| panic!("no rule proposed at $.updated_at: {:?}", report.suggestions));
+    // The rule survives the rules file.
+    let dir = std::env::temp_dir().join(format!("parity-secrets-rules-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("parity.rules.yaml");
+    let mut rules = parity_engine::rules::RuleFile::default();
+    rules.rules.push(suggestion.rule.clone());
+    rules.save(&file).unwrap();
+    let loaded = parity_engine::rules::RuleFile::load(&file).unwrap();
+    assert_eq!(loaded.rules[0].path, "$.updated_at");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A rule is offered only if it can be written as it is. The credential in use is a word
+/// that is also the name of the member a rule would be proposed for: the member's name is
+/// withheld like every occurrence of the credential, and no rule is proposed with a path that
+/// is not one. Before, `rules accept` wrote `$.[REDACTED]` and every later run refused to load.
+#[tokio::test]
+async fn a_rule_that_cannot_be_written_as_it_is_is_not_proposed() {
+    let api = Api::new(|side, _| {
+        let c = side == Side::Candidate;
+        answer(
+            200,
+            json!({"id": 1, "modified_on": if c { "2026-01-05T10:00:07Z" } else { "2026-01-05T10:00:00Z" }, "seen_at": if c { "2026-01-05T10:00:09Z" } else { "2026-01-05T10:00:00Z" }}),
+        )
+    });
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", auth: { bearer: modified_on } }\n  candidate: { url: \"http://candidate.test\", auth: { bearer: modified_on } }\n",
+        &[],
+    );
+    let scenarios = workflows("name: thing\nsteps:\n  - request: GET /thing\n");
+    let report = compare(&config, &scenarios, &api).await;
+    assert_nowhere(&report, &["modified_on"]);
+    for suggestion in &report.suggestions {
+        assert!(
+            parity_engine::jsonpath::JsonPath::parse(&suggestion.rule.path).is_ok(),
+            "a rule is proposed with a path that is not one: {:?}",
+            suggestion.rule
+        );
+    }
+    assert!(
+        report.suggestions.iter().any(|s| s.rule.path == "$.seen_at"),
+        "{:?}",
+        report.suggestions
+    );
+    let withheld = report.scenarios[0].steps[0]
+        .differences
+        .iter()
+        .find(|d| d.path.contains("REDACTED"))
+        .expect("the difference at the member named like the credential is still reported");
+    assert_eq!(withheld.proposal, None, "it refers to no rule");
+    let ids: Vec<&String> = report.suggestions.iter().map(|s| &s.rule.id).collect();
+    for difference in &report.scenarios[0].steps[0].differences {
+        assert!(difference.proposal.iter().all(|id| ids.contains(&id)), "{difference:?}");
+    }
+}
+
+/// The last pass, the repair: a cookie's attributes are not secrets. An environment sets a
+/// session cookie with `Path`, `Domain`, `Max-Age` and `SameSite`; the project's base URL has
+/// that path and that host. Every address the report records is still the address that was
+/// asked, the environments' URLs are intact, and the cookie's value is written nowhere.
+#[tokio::test]
+async fn the_attributes_of_a_cookie_leave_every_recorded_address_intact() {
+    const SESSION: &str = "s3ss10n-Kq9Zt4mVx8";
+    let api = Api::new(|side, request| {
+        let mut reply = match path(request) {
+            "/api/v1/items" => answer(200, json!([{"id": 1, "name": "one"}])),
+            "/api/v1/items/1" => answer(
+                200,
+                json!({"id": 1, "name": if side == Side::Candidate { "onex" } else { "one" }, "seen": SESSION}),
+            ),
+            _ => answer(200, json!({"ok": true, "max_age": "2592000", "mode": "Strict"})),
+        };
+        reply.headers.push((
+            "set-cookie".into(),
+            format!("sid={SESSION}; Path=/api/v1; Domain=localhost; Max-Age=2592000; HttpOnly; SameSite=Strict"),
+        ));
+        reply
+    });
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://localhost:58085/api/v1\", headers: { Cookie: \"theme=default; lang=localhost\" } }\n  candidate: { url: \"http://localhost:58086/api/v1\" }\ngeneration: { variations: [valid], random_valid: 0 }\nreport: { include_unchanged_bodies: true }\n",
+        &[],
+    );
+    let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /items:\n    get:\n      responses: { '200': { description: ok } }\n  /items/{id}:\n    get:\n      parameters:\n        - { name: id, in: path, required: true, schema: { type: integer } }\n      responses: { '200': { description: ok } }\n  /default:\n    get:\n      responses: { '200': { description: ok } }\n";
+    let report = compare(&config, &described(document, &config), &api).await;
+    assert_eq!(report.run.baseline.url, "http://localhost:58085/api/v1");
+    assert_eq!(report.run.candidate.url, "http://localhost:58086/api/v1");
+    let mut addresses = 0;
+    for scenario in &report.scenarios {
+        for step in &scenario.steps {
+            for (side, port) in [(&step.baseline, 58085), (&step.candidate, 58086)] {
+                let url = &side.as_ref().unwrap().request.as_ref().unwrap().url;
+                let parsed = url::Url::parse(url).unwrap_or_else(|e| panic!("`{url}` is no longer an address: {e}"));
+                assert_eq!((parsed.host_str(), parsed.port()), (Some("localhost"), Some(port)), "{url}");
+                assert!(parsed.path().starts_with("/api/v1/"), "{url}");
+                assert!(!url.contains("REDACTED"), "{url}");
+                addresses += 1;
+            }
+        }
+    }
+    assert!(addresses >= 6, "{addresses}");
+    assert_eq!(
+        scenario(&report, "GET /items/{").outcome,
+        Outcome::Changed,
+        "{:?}",
+        verdicts(&report)
+    );
+    // The words of the cookie's attributes and of the configured cookie are ordinary content.
+    let body = scenario(&report, "GET /default").steps[0]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap()
+        .body
+        .clone();
+    assert_eq!(body, Some(json!({"ok": true, "max_age": "2592000", "mode": "Strict"})));
+    assert_nowhere(&report, &[SESSION]);
+}
+
 /// F13 note 5: the last pass does not get slower with the number of values learned. Five
 /// thousand tokens against a document of a few megabytes is sealed in about the time one is.
 /// (Measured, not asserted to a deadline: run with `--ignored --nocapture`.)

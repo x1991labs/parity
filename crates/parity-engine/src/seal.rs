@@ -1,17 +1,24 @@
 //! The pass every report goes through before anything is written from it.
 //!
-//! A report is a tree of typed values. Some of its strings are text that an environment, a
-//! scenario or the engine itself wrote: a body, an address, a message, a label. Others are not
-//! text at all: `changed`, `value_changed`, `identity_unresolved` are the names of what was
-//! decided. A scrub that treats both alike can turn an outcome into `[REDACTED]`, and then the
-//! report cannot be read any more.
+//! A report is a tree of typed values, and its strings are not all the same thing:
+//!
+//! * Some are **text** that an environment, a scenario or the engine itself wrote: a body, an
+//!   address, a message, a label. They are scrubbed of everything the run knows or learned.
+//! * Some **name a place**: a JSON path, the name of a member, and everything a rule is made
+//!   of (its operation, its path, its key). The rest of the product refers to them as they
+//!   are written: a rule whose path was rewritten cannot be loaded again, and a difference
+//!   whose path was rewritten cannot be found. They are scrubbed of configured credentials
+//!   and of credential shapes, and never of a value the run merely learned, whatever it is.
+//! * Some are not text at all: `changed`, `value_changed`, `identity_unresolved` are the names
+//!   of what was decided. A scrub that treated them as text could turn an outcome into
+//!   `[REDACTED]`, and then the report could not be read any more.
 //!
 //! So the pass does not walk a JSON document. It serialises the typed report, and the type
-//! says which is which: a string is text and is scrubbed, the name of an enum variant or of a
-//! struct field is not a string and cannot be touched. A string field that nobody has heard of
-//! yet is text, and is scrubbed. The few strings that are identifiers the engine computes
-//! (hashes, a run's own id) are listed in [`OPAQUE`]: a secret cannot be in them, and a chance
-//! match would break what refers to them.
+//! says which is which: the name of an enum variant or of a struct field is not a string and
+//! cannot be touched; the fields that name a place are listed in [`NAMES`] and
+//! [`NAME_FIELDS`]; the few strings that are identifiers the engine computes (hashes, a run's
+//! own id) are listed in [`OPAQUE`]. Everything else is text, and so is a string field that
+//! nobody has heard of yet.
 
 use serde::ser::{self, Serialize};
 use serde_json::{Map, Value};
@@ -37,12 +44,38 @@ pub const OPAQUE: &[(&str, &str)] = &[
     ("Normalized", "approved"),
 ];
 
+/// Structures that say where something is, in the words the rest of the product matches on:
+/// a rule (its operation, its path, its key), a key that is proposed for one, the comparison
+/// settings as the configuration wrote them. Every string in them, and below them, is a name.
+///
+/// What a scenario or a step is called is not listed, and is text: the name of an imported
+/// request is its address, which can hold a credential the same file sends. A rule whose
+/// operation would be changed by the scrub of text is not proposed at all (see the runner),
+/// so a rule never names an operation the report shows differently.
+pub const NAMES: &[&str] = &["Rule", "AppliedRule", "KeyProposal", "Comparison"];
+
+/// Single fields that are names: `(struct, field)`. The member names of every JSON object are
+/// names as well, wherever the object is.
+pub const NAME_FIELDS: &[(&str, &str)] = &[
+    // Where in an answer a difference is, and where a list of resources is.
+    ("Difference", "path"),
+    ("Ambiguity", "path"),
+];
+
 /// The structures that say what a pair of resources was made on, and the one field that says
 /// through which pair a request was resolved. They quote body content on purpose, so a value
 /// from a place the configuration redacts is searched for in them as a whole word, whatever
 /// its length. Nowhere else: a short value would otherwise be blanked all over a report.
 const QUOTING: &[&str] = &["Mapping", "Ambiguity", "Conflict"];
 const QUOTING_FIELDS: &[(&str, &str)] = &[("RequestRecord", "resolved")];
+/// Of those, the fields that hold a value of an answer as it was, of any JSON type: a number
+/// from a place the configuration redacts is withheld there like a string.
+const QUOTED_VALUES: &[(&str, &str)] = &[
+    ("Mapping", "baseline"),
+    ("Mapping", "candidate"),
+    ("Conflict", "value"),
+    ("Conflict", "claims"),
+];
 
 #[derive(Debug)]
 pub struct Error(String);
@@ -61,53 +94,91 @@ impl ser::Error for Error {
     }
 }
 
-/// Serialises a value into JSON with every string that is text passed through `scrub`
-/// (`None`: nothing to remove).
-/// What a text is with its secrets taken out. `None`: it holds none.
+/// What a string is with what must not be written taken out. `None`: there is nothing to take out.
 pub type Scrub<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// The scrub for each kind of string.
+pub struct Passes<'a> {
+    /// For text: everything the run knows or learned.
+    pub text: Scrub<'a>,
+    /// For what names a place or a thing: configured credentials and credential shapes.
+    pub name: Scrub<'a>,
+    /// A further scrub, after `text`, for what is written about a pair of resources.
+    pub quoted: Scrub<'a>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Quoted,
+    Name,
+    Opaque,
+}
+
+/// Serialises a value into JSON with every string passed through the scrub for its kind.
 #[derive(Clone, Copy)]
 pub struct Sealer<'a> {
-    scrub: Scrub<'a>,
-    /// A second scrub, for what is written about a pair of resources.
-    quoted: Option<Scrub<'a>>,
-    opaque: bool,
-    quoting: bool,
+    passes: &'a Passes<'a>,
+    kind: Kind,
+    /// Below a field of [`QUOTED_VALUES`]: numbers are values of an answer too.
+    values: bool,
 }
 
 impl<'a> Sealer<'a> {
-    pub fn new(scrub: Scrub<'a>) -> Self {
+    pub fn new(passes: &'a Passes<'a>) -> Self {
         Sealer {
-            scrub,
-            quoted: None,
-            opaque: false,
-            quoting: false,
+            passes,
+            kind: Kind::Text,
+            values: false,
         }
-    }
-
-    /// Also passes every string of the structures in [`QUOTING`] through `quoted`.
-    pub fn quoting(mut self, quoted: Scrub<'a>) -> Self {
-        self.quoted = Some(quoted);
-        self
     }
 
     fn text(&self, text: &str) -> String {
-        if self.opaque {
-            return text.to_string();
-        }
-        let scrubbed = (self.scrub)(text).unwrap_or_else(|| text.to_string());
-        match self.quoted.filter(|_| self.quoting) {
-            Some(quoted) => quoted(&scrubbed).unwrap_or(scrubbed),
-            None => scrubbed,
+        match self.kind {
+            Kind::Opaque => text.to_string(),
+            Kind::Name => self.name(text),
+            Kind::Text => (self.passes.text)(text).unwrap_or_else(|| text.to_string()),
+            Kind::Quoted => {
+                let scrubbed = (self.passes.text)(text).unwrap_or_else(|| text.to_string());
+                (self.passes.quoted)(&scrubbed).unwrap_or(scrubbed)
+            }
         }
     }
 
+    fn name(&self, text: &str) -> String {
+        match self.kind {
+            Kind::Opaque => text.to_string(),
+            _ => (self.passes.name)(text).unwrap_or_else(|| text.to_string()),
+        }
+    }
+
+    /// A number as it is written, or withheld when it is a value of an answer that is quoted
+    /// about a pair and comes from a place the configuration redacts.
+    fn number(&self, value: Value) -> Value {
+        if self.values && self.kind == Kind::Quoted {
+            let written = value.to_string();
+            if (self.passes.quoted)(&written).is_some_and(|shown| shown != written) {
+                return Value::String(crate::redact::REDACTED.to_string());
+            }
+        }
+        value
+    }
+
     fn within(&self, structure: &'static str, field: &'static str) -> Self {
+        let at = (structure, field);
+        let kind = if self.kind == Kind::Opaque || OPAQUE.contains(&at) {
+            Kind::Opaque
+        } else if self.kind == Kind::Name || NAMES.contains(&structure) || NAME_FIELDS.contains(&at) {
+            Kind::Name
+        } else if self.kind == Kind::Quoted || QUOTING.contains(&structure) || QUOTING_FIELDS.contains(&at) {
+            Kind::Quoted
+        } else {
+            Kind::Text
+        };
         Sealer {
-            scrub: self.scrub,
-            quoted: self.quoted,
-            opaque: self.opaque || OPAQUE.contains(&(structure, field)),
-            quoting: self.quoting || QUOTING.contains(&structure) || QUOTING_FIELDS.contains(&(structure, field)),
+            passes: self.passes,
+            kind,
+            values: self.values || QUOTED_VALUES.contains(&at),
         }
     }
 }
@@ -137,34 +208,34 @@ impl<'a> ser::Serializer for Sealer<'a> {
         Ok(Value::Bool(v))
     }
     fn serialize_i8(self, v: i8) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_i16(self, v: i16) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_i32(self, v: i32) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_i64(self, v: i64) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_u8(self, v: u8) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_u16(self, v: u16) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_u32(self, v: u32) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_u64(self, v: u64) -> Result<Value, Error> {
-        Ok(Value::from(v))
+        Ok(self.number(Value::from(v)))
     }
     fn serialize_f32(self, v: f32) -> Result<Value, Error> {
-        Ok(number(f64::from(v)))
+        Ok(self.number(number(f64::from(v))))
     }
     fn serialize_f64(self, v: f64) -> Result<Value, Error> {
-        Ok(number(v))
+        Ok(self.number(number(v)))
     }
     fn serialize_char(self, v: char) -> Result<Value, Error> {
         Ok(Value::String(v.to_string()))
@@ -322,9 +393,19 @@ impl ser::SerializeMap for Entries<'_> {
     type Ok = Value;
     type Error = Error;
 
-    /// A member name is text like any other: an answer keyed by its own tokens names them.
+    /// A member name is a name: a JSON path refers to it as it is written. It is scrubbed of
+    /// configured credentials and credential shapes, and of nothing the run merely learned.
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Error> {
-        let key = match key.serialize(self.sealer)? {
+        let names = Sealer {
+            kind: if self.sealer.kind == Kind::Opaque {
+                Kind::Opaque
+            } else {
+                Kind::Name
+            },
+            values: false,
+            ..self.sealer
+        };
+        let key = match key.serialize(names)? {
             Value::String(text) => text,
             Value::Number(number) => number.to_string(),
             Value::Bool(flag) => flag.to_string(),
@@ -412,39 +493,61 @@ mod tests {
     struct Difference {
         id: String,
         kind: Kind,
+        path: String,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::diff::present")]
         value: Option<Value>,
         counts: std::collections::BTreeMap<String, usize>,
     }
 
-    /// What is text is scrubbed, member names included; what names a decision is not, although
-    /// it is the same word; an identifier the engine computed is left as it is; `null` stays
-    /// `null` and absent stays absent.
+    fn sealed<T: Serialize>(document: &T, learned: &'static str, configured: &'static str) -> Value {
+        let text = move |text: &str| {
+            (text.contains(learned) || text.contains(configured))
+                .then(|| text.replace(learned, "[REDACTED]").replace(configured, "[REDACTED]"))
+        };
+        let name = move |text: &str| text.contains(configured).then(|| text.replace(configured, "[REDACTED]"));
+        let quoted = |_: &str| None;
+        let passes = Passes {
+            text: &text,
+            name: &name,
+            quoted: &quoted,
+        };
+        document.serialize(Sealer::new(&passes)).unwrap()
+    }
+
+    /// What is text is scrubbed. What names a decision is not, although it is the same word;
+    /// an identifier the engine computed is left as it is; `null` stays `null` and absent
+    /// stays absent.
+    ///
+    /// F13 fix notes, hazard 1: what names a place (a JSON path, the name of a member) is
+    /// never rewritten by a value the run learned, and is still scrubbed of a configured
+    /// credential.
     #[test]
     fn text_is_scrubbed_and_what_is_not_text_is_left_alone() {
-        let scrub = |text: &str| text.contains("secret").then(|| text.replace("secret", "[REDACTED]"));
-        let seal =
-            |document: &Difference| -> Difference { serde_json::from_value(document.serialize(Sealer::new(&scrub)).unwrap()).unwrap() };
-        let sealed = seal(&Difference {
+        let seal = |document: &Difference| -> Difference { serde_json::from_value(sealed(document, "secret", "CONFIGURED")).unwrap() };
+        let result = seal(&Difference {
             id: "d_secret".into(),
             kind: Kind::Secret,
-            message: "the secret is out".into(),
-            value: Some(json!({"secret": ["a secret", 1, null], "other": "secret"})),
+            path: "$.secret.CONFIGURED".into(),
+            message: "the secret at `$.secret` is out, with CONFIGURED".into(),
+            value: Some(json!({"secret": ["a secret", 1, null], "other": "secret", "CONFIGURED": "x"})),
             counts: [("secret".to_string(), 2)].into(),
         });
-        assert_eq!(sealed.id, "d_secret");
-        assert_eq!(sealed.kind, Kind::Secret);
-        assert_eq!(sealed.message, "the [REDACTED] is out");
+        assert_eq!(result.id, "d_secret");
+        assert_eq!(result.kind, Kind::Secret);
+        assert_eq!(result.path, "$.secret.[REDACTED]", "a learned value is not applied to a path");
+        assert_eq!(result.message, "the [REDACTED] at `$.[REDACTED]` is out, with [REDACTED]");
         assert_eq!(
-            sealed.value,
-            Some(json!({"[REDACTED]": ["a [REDACTED]", 1, null], "other": "[REDACTED]"}))
+            result.value,
+            Some(json!({"secret": ["a [REDACTED]", 1, null], "other": "[REDACTED]", "[REDACTED]": "x"})),
+            "a learned value is not applied to the name of a member"
         );
-        assert_eq!(sealed.counts, [("[REDACTED]".to_string(), 2)].into());
+        assert_eq!(result.counts, [("secret".to_string(), 2)].into());
 
         let null = seal(&Difference {
             id: String::new(),
             kind: Kind::Changed,
+            path: String::new(),
             message: String::new(),
             value: Some(Value::Null),
             counts: Default::default(),
@@ -453,6 +556,7 @@ mod tests {
         let absent = seal(&Difference {
             id: String::new(),
             kind: Kind::Changed,
+            path: String::new(),
             message: String::new(),
             value: None,
             counts: Default::default(),
@@ -460,11 +564,95 @@ mod tests {
         assert_eq!(absent.value, None);
     }
 
+    /// A rule is made of names from its first field to its last: nothing learned rewrites its
+    /// operation, its path or its key.
+    #[test]
+    fn a_rule_is_never_rewritten_by_what_the_run_learned() {
+        #[derive(serde::Serialize)]
+        struct Rule {
+            id: String,
+            operation: String,
+            path: String,
+            key: Vec<String>,
+        }
+        #[derive(serde::Serialize)]
+        struct Suggestion {
+            rule: Rule,
+            caution: String,
+        }
+        let result = sealed(
+            &Suggestion {
+                rule: Rule {
+                    id: "r-updated_at".into(),
+                    operation: "GET /things/updated_at".into(),
+                    path: "$.updated_at".into(),
+                    key: vec!["updated_at".into()],
+                },
+                caution: "updated_at is set aside".into(),
+            },
+            "updated_at",
+            "CONFIGURED",
+        );
+        assert_eq!(
+            result,
+            json!({
+                "rule": {"id": "r-updated_at", "operation": "GET /things/updated_at", "path": "$.updated_at", "key": ["updated_at"]},
+                "caution": "[REDACTED] is set aside",
+            })
+        );
+    }
+
+    /// What is written about a pair is scrubbed a second time, and a number that is a value of
+    /// an answer is withheld there like a string; a count beside it is not a value.
+    #[test]
+    fn what_is_written_about_a_pair_withholds_a_declared_value_of_any_type() {
+        #[derive(serde::Serialize)]
+        struct Mapping {
+            label: String,
+            baseline: Value,
+            candidate: Value,
+            source: String,
+            applied: usize,
+        }
+        let text = |_: &str| None;
+        let quoted = |text: &str| text.contains("1042").then(|| text.replace("1042", "[REDACTED]"));
+        let passes = Passes {
+            text: &text,
+            name: &text,
+            quoted: &quoted,
+        };
+        let result = Mapping {
+            label: "users[k=1042]".into(),
+            baseline: json!(1042),
+            candidate: json!([1042, "1042", 7]),
+            source: "GET /users".into(),
+            applied: 1042,
+        }
+        .serialize(Sealer::new(&passes))
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "label": "users[k=[REDACTED]]",
+                "baseline": "[REDACTED]",
+                "candidate": ["[REDACTED]", "[REDACTED]", 7],
+                "source": "GET /users",
+                "applied": 1042,
+            })
+        );
+    }
+
     /// Two member names that become the same name are both kept.
     #[test]
     fn member_names_that_collide_once_scrubbed_are_both_kept() {
         let scrub = |text: &str| text.starts_with("tok").then(|| "[REDACTED]".to_string());
-        let sealed = json!({"tok1": 1, "tok2": 2, "plain": 3}).serialize(Sealer::new(&scrub)).unwrap();
-        assert_eq!(sealed, json!({"[REDACTED]": 1, "[REDACTED] (2)": 2, "plain": 3}));
+        let none = |_: &str| None;
+        let passes = Passes {
+            text: &none,
+            name: &scrub,
+            quoted: &none,
+        };
+        let result = json!({"tok1": 1, "tok2": 2, "plain": 3}).serialize(Sealer::new(&passes)).unwrap();
+        assert_eq!(result, json!({"[REDACTED]": 1, "[REDACTED] (2)": 2, "plain": 3}));
     }
 }

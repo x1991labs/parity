@@ -564,3 +564,112 @@ test('a recorded address cannot climb out of the environment\'s base path', asyn
   assert.equal(outcome('stay'), 'unchanged:');
   assert.match(report.scenarios.find((x) => x.name === 'climb').reason, /`\.\.` segment.*was not sent/);
 });
+
+// ───────────────────────────── withholding decides nothing and damages nothing ─────────────────────────────
+
+/** An ordinary application: a session cookie with attributes, items whose identifier their own
+ *  answer repeats inside a `token` object, a query parameter called `key` whose one value is
+ *  the name of a member, and a time that each installation recorded a few seconds apart. */
+function ordinary(fault) {
+  const sessions = [{ id: 'sess_a1B2c3D4e5', device: 'laptop', seats: 3 }, { id: 'sess_f6G7h8I9j0', device: 'phone', seats: 1 }];
+  return (request) => {
+    const headers = { 'set-cookie': 'sid=SIDSECRET-4f9a1c7e2d8b; Path=/api/v1; Domain=localhost; Max-Age=2592000; HttpOnly; SameSite=Strict' };
+    const p = request.path.replace(/^\/api\/v1/, '');
+    if (p === '/sessions') return { json: sessions, headers };
+    if (p.startsWith('/sessions/')) {
+      const found = sessions.find((s) => s.id === decodeURIComponent(p.slice('/sessions/'.length)));
+      if (!found) return { status: 404, json: { error: 'not found' }, headers };
+      const item = { ...found, token: { session_id: found.id, kind: 'opaque', created_at: '2026-01-05T10:00:00Z' } };
+      return { json: fault ? fault(item) : item, headers };
+    }
+    if (p === '/thing') return { json: { id: 1, name: 'x', updated_at: fault ? '2026-01-05T10:00:07Z' : '2026-01-05T10:00:00Z' }, headers };
+    if (p === '/settings') return { json: { ok: true, sorted_by: request.query.get('key') }, headers };
+    return { status: 404, json: { error: 'not found' }, headers };
+  };
+}
+
+const ORDINARY_API = JSON.stringify({
+  openapi: '3.0.3',
+  info: { title: 'ordinary', version: '1' },
+  paths: {
+    '/sessions': { get: { responses: { 200: { description: 'ok' } } } },
+    '/sessions/{id}': { get: { parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'ok' } } } },
+    '/thing': { get: { responses: { 200: { description: 'ok' } } } },
+    '/settings': { get: { parameters: [{ name: 'key', in: 'query', required: true, schema: { type: 'string', enum: ['updated_at'] } }], responses: { 200: { description: 'ok' } } } },
+  },
+});
+
+// The repair of the last pass and of what fills an address. In the default configuration:
+// identical runs give identical outcomes, a fault on an item is `changed` with exit 1 and
+// never `inconclusive`, every recorded address is still an address, and a rule the run
+// proposes can be accepted and loaded by the next run.
+test('in the default configuration what is withheld changes no outcome, no address and no rule', async () => {
+  const faults = {
+    'a string changed': (x) => ({ ...x, device: `${x.device}x` }),
+    'a number changed': (x) => ({ ...x, seats: x.seats + 1 }),
+    'a member dropped': ({ device, ...rest }) => rest,
+    'a member null': (x) => ({ ...x, device: null }),
+  };
+  const config = (b, c) => `version: 1\nenvironments:\n  baseline: { url: "${b.url.replace('127.0.0.1', 'localhost')}/api/v1" }\n  candidate: { url: "${c.url.replace('127.0.0.1', 'localhost')}/api/v1" }\nsources:\n  - openapi: ./openapi.json\ngeneration: { variations: [valid], random_valid: 0 }\n`;
+  const outcomes = (report) => Object.fromEntries(report.scenarios.map((s) => [s.source.operation, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`]));
+
+  // Identical environments, five times: the same outcomes every time, and the item is read.
+  {
+    const [b, c] = [await listen(ordinary(null)), await listen(ordinary(null))];
+    const dir = project({ 'openapi.json': ORDINARY_API, 'parity.yaml': config(b, c) });
+    const seen = new Set();
+    for (let i = 0; i < 5; i++) {
+      const run = await parity(['compare', '--quiet'], { cwd: dir });
+      const report = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+      seen.add(`${run.code} ${JSON.stringify(outcomes(report))}`);
+      assert.equal(outcomes(report)['GET /sessions/{id}'], 'unchanged', run.out);
+    }
+    assert.equal(seen.size, 1, `identical runs gave different outcomes: ${[...seen].join(' | ')}`);
+    const asked = new Set(b.log.filter((r) => r.path.startsWith('/api/v1/sessions/')).map((r) => r.path));
+    assert.deepEqual([...asked], ['/api/v1/sessions/sess_a1B2c3D4e5'], 'every request for the item, replays included, asks for the same item');
+  }
+
+  for (const [name, fault] of Object.entries(faults)) {
+    const [b, c] = [await listen(ordinary(null)), await listen(ordinary(fault))];
+    const dir = project({ 'openapi.json': ORDINARY_API, 'parity.yaml': config(b, c) });
+    const run = await parity(['compare'], { cwd: dir });
+    const report = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+    assert.equal(outcomes(report)['GET /sessions/{id}'], 'changed', `${name}: ${run.out}`);
+    assert.equal(run.code, 1, `${name}: ${run.out}`);
+
+    // Every address the report records is the address that was asked.
+    assert.equal(new URL(report.run.baseline.url).port, String(b.port));
+    for (const scenario of report.scenarios) {
+      for (const step of scenario.steps) {
+        for (const [side, server] of [[step.baseline, b], [step.candidate, c]]) {
+          const url = new URL(side.request.url);
+          assert.equal(`${url.hostname}:${url.port}`, `localhost:${server.port}`, side.request.url);
+          assert.ok(url.pathname.startsWith('/api/v1/') && !side.request.url.includes('REDACTED') || url.searchParams.has('key'), side.request.url);
+        }
+      }
+    }
+    const item = report.scenarios.find((s) => s.source.operation === 'GET /sessions/{id}');
+    assert.equal(new URL(item.steps[0].baseline.request.url).pathname, '/api/v1/sessions/sess_a1B2c3D4e5');
+
+    // The difference at `$.updated_at` is reported there, and the rule proposed for it is one
+    // the next run can load and apply.
+    const thing = report.scenarios.find((s) => s.source.operation === 'GET /thing');
+    assert.deepEqual(thing.steps[0].differences.map((d) => d.path), ['$.updated_at'], run.out);
+    assert.match(run.out, /\$\.updated_at/);
+    const proposed = report.suggestions.find((s) => s.rule.path === '$.updated_at');
+    assert.ok(proposed, `a rule is proposed at $.updated_at: ${JSON.stringify(report.suggestions.map((s) => s.rule))}`);
+    const accept = await parity(['rules', 'accept', proposed.rule.id], { cwd: dir });
+    assert.equal(accept.code, 0, accept.out);
+    assert.match(readFileSync(path.join(dir, 'parity.rules.yaml'), 'utf8'), /path: \$\.updated_at\n/);
+    const again = await parity(['compare'], { cwd: dir });
+    assert.notEqual(again.code, 3, `the accepted rule cannot be loaded: ${again.out}`);
+    const after = JSON.parse(readFileSync(path.join(dir, '.parity/report.json'), 'utf8'));
+    assert.equal(after.rules.find((r) => r.path === '$.updated_at').applied, 1, again.out);
+    assert.equal(outcomes(after)['GET /sessions/{id}'], 'changed');
+
+    // And the cookie the application set is in nothing that was written or printed.
+    const outputs = { compare: run.out, again: again.out };
+    for (const file of filesUnder(dir)) outputs[file] = readFileSync(path.join(dir, file), 'utf8');
+    assertNowhere({ cookie: 'SIDSECRET-4f9a1c7e2d8b' }, outputs);
+  }
+});
