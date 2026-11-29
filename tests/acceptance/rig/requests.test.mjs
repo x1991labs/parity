@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { test } from 'node:test';
-import { proxy, relayRecord } from '../../../scripts/eval/harness.mjs';
+import { parity, proxy, relayRecord, started } from '../../../scripts/eval/harness.mjs';
 import { ATTEMPTS, again, fetchRetry, must, request, retryAfter, untilUp } from '../../../scripts/eval/rig.mjs';
 
 /** A server that answers with `answer(req, n, res)`, counting the requests it received. */
@@ -627,4 +627,40 @@ test('with a connection of its own, the application is told what it is told on a
       await app.close();
     }
   }
+});
+
+// ───────────────────────────── the engine cannot be started ─────────────────────────────
+
+test('a process the machine cannot start is tried again, and then it is the rig\'s failure: said, not waited on for ever', async () => {
+  // Starting the binary can fail before anything of it runs: a machine out of processes or of
+  // files refuses for a moment (EAGAIN, EMFILE). Nothing of the engine ran, so it is tried
+  // again; what stays refused is reported as the rig's own failure. As the harness was, the
+  // refusal was an event nobody listened for: the program died of it in the middle of an
+  // application, or waited for a process that did not exist.
+  const refused = (code) => Object.assign(new Error(`spawn ${code}`), { code });
+  let calls = 0;
+  const value = await started(async () => {
+    calls += 1;
+    if (calls < 3) throw refused(calls === 1 ? 'EAGAIN' : 'EMFILE');
+    return { code: 0, out: 'ok' };
+  }, { pause: 1 });
+  assert.deepEqual([value, calls], [{ code: 0, out: 'ok' }, 3]);
+  // Refused every time: given up after a bounded number of tries, as the rig's failure.
+  let tries = 0;
+  await assert.rejects(started(async () => { tries += 1; throw refused('EAGAIN'); }, { pause: 1 }), (error) => {
+    assert.equal(error.message, 'the engine could not be started (EAGAIN): the machine refused to start a process, 6 times');
+    assert.equal(error.whose, 'rig');
+    return true;
+  });
+  assert.equal(tries, 6);
+  // Any other refusal will not pass by waiting: at once.
+  let once = 0;
+  await assert.rejects(started(async () => { once += 1; throw refused('ENOENT'); }, { pause: 1 }), /^Error: the engine could not be started \(ENOENT\)$/);
+  assert.equal(once, 1);
+  // And the real thing: a directory that does not exist cannot be the working directory of a process.
+  await assert.rejects(parity(['--version'], '/nonexistent/acceptance-rig-test'), (error) => {
+    assert.match(error.message, /^the engine could not be started \(ENOENT\)$/);
+    assert.equal(error.whose, 'rig');
+    return true;
+  });
 });

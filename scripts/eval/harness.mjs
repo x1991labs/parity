@@ -345,10 +345,34 @@ export function relayRecord(state) {
 
 // ───────────────────────────── running parity ─────────────────────────────
 
+/** Refusals of the machine to start a process that pass by themselves: out of processes, of files, of memory. */
+const REFUSED_FOR_NOW = new Set(['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM']);
+/**
+ * Runs `attempt` (which starts a process) again when the machine refused to start it for a
+ * reason that passes: nothing of the process ran, so nothing is run twice. At most six tries,
+ * waiting twice as long each time. What stays refused, and any other refusal, is the rig's
+ * own failure and is thrown as one (`whose: 'rig'`), so that it is recorded as that and not
+ * as something the engine did.
+ */
+export async function started(attempt, { tries = 6, pause = 500 } = {}) {
+  for (let n = 1; ; n++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const passing = REFUSED_FOR_NOW.has(error?.code);
+      if (passing && n < tries) {
+        await sleep(pause * 2 ** (n - 1));
+        continue;
+      }
+      throw Object.assign(new Error(`the engine could not be started (${error?.code ?? error?.message ?? error})${passing ? `: the machine refused to start a process, ${n} times` : ''}`), { whose: 'rig', cause: error });
+    }
+  }
+}
+
 /** Runs the binary, measuring wall-clock time and the most memory it held at once. */
 export function parity(argv, cwd, env = {}) {
-  return new Promise((resolve) => {
-    const started = performance.now();
+  return started(() => new Promise((resolve, reject) => {
+    const began = performance.now();
     const timed = existsSync('/usr/bin/time');
     const flag = process.platform === 'darwin' ? '-l' : '-v';
     const child = timed
@@ -357,14 +381,16 @@ export function parity(argv, cwd, env = {}) {
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
+    // The process could not be started at all. Without a listener this ends the whole program.
+    child.on('error', reject);
     child.on('close', (code) => {
       // macOS reports bytes; GNU time reports kilobytes.
       const mac = /(\d+)\s+maximum resident set size/.exec(out);
       const gnu = /Maximum resident set size \(kbytes\): (\d+)/.exec(out);
       const bytes = mac ? Number(mac[1]) : gnu ? Number(gnu[1]) * 1024 : null;
-      resolve({ code, out, ms: Math.round(performance.now() - started), peak_mb: bytes === null ? null : Number((bytes / 1048576).toFixed(1)) });
+      resolve({ code, out, ms: Math.round(performance.now() - began), peak_mb: bytes === null ? null : Number((bytes / 1048576).toFixed(1)) });
     });
-  });
+  }));
 }
 export const report = (dir) => {
   try {
