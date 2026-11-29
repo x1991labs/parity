@@ -97,6 +97,14 @@ pub struct RequestRecord {
     pub body: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_text: Option<String>,
+    /// The address as the scenario wrote it, when the request that was sent differs from it:
+    /// the scenario names a resource by the baseline's identifier and the candidate was sent
+    /// its own identifier for the same resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// Each identifier that was resolved, and the established pair it was resolved through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

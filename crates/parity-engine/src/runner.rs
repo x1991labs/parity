@@ -772,7 +772,10 @@ fn propose_rules(
     if let Some(identity) = identity {
         let unresolved: Vec<String> = scenarios
             .iter()
-            .filter(|s| s.steps.iter().flat_map(|x| &x.differences).any(|d| d.unresolved_identity))
+            .filter(|s| {
+                s.reason_code == Some(ReasonCode::IdentityUnresolved)
+                    || s.steps.iter().flat_map(|x| &x.differences).any(|d| d.unresolved_identity)
+            })
             .map(|s| s.id.clone())
             .collect();
         for proposal in &identity.report().proposals {
@@ -1104,6 +1107,8 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
                             Body::Text(t) => Some(ctx.redactor.text(t)),
                             _ => None,
                         },
+                        written: None,
+                        resolved: Vec::new(),
                     }),
                     response: None,
                     error: None,
@@ -1783,6 +1788,76 @@ struct Executed {
 struct Built {
     prepared: PreparedRequest,
     record: RequestRecord,
+    /// An identifier in the request that only the baseline has, with no established counterpart.
+    unresolved: Option<String>,
+}
+
+/// Resolves the identifiers a request names, for one environment.
+///
+/// A request written by hand, or recorded, names a resource by the identifier it has where it
+/// was written: the baseline. Where each environment generated its own identifiers the
+/// candidate knows that resource under another one. Only two places are looked at, a whole
+/// segment of the address and a whole query value, and only as the scenario wrote them:
+/// nothing that came from a variable, no header, no body, no part of a longer string, and
+/// never the host or the credentials. A segment is replaced only by the candidate identifier
+/// of an established pair, and the report shows both.
+#[allow(clippy::type_complexity)]
+fn resolve_identifiers(
+    identity: Option<&crate::identity::IdentityMap>,
+    request: &crate::scenario::RequestSpec,
+    for_candidate: bool,
+) -> (String, Vec<(String, Value)>, Vec<String>, Option<String>) {
+    use crate::identity::Resolution;
+    let Some(identity) = identity else {
+        return (request.path.clone(), request.query.clone(), Vec::new(), None);
+    };
+    let mut resolved = Vec::new();
+    let mut unresolved = None;
+    let mut settle = |written: &str| -> Option<String> {
+        if written.is_empty() || written.contains("{{") {
+            return None;
+        }
+        match identity.resolve(written) {
+            Resolution::Counterpart(counterpart, label) => {
+                if for_candidate {
+                    resolved.push(format!("`{written}` → `{counterpart}` ({label})"));
+                    Some(counterpart)
+                } else {
+                    None
+                }
+            }
+            Resolution::Unresolved => {
+                unresolved.get_or_insert_with(|| written.to_string());
+                None
+            }
+            Resolution::AsWritten => None,
+        }
+    };
+    let (address, tail) = match request.path.split_once('?') {
+        Some((address, tail)) => (address, Some(tail)),
+        None => (request.path.as_str(), None),
+    };
+    let mut path: String = address
+        .split('/')
+        .map(|segment| settle(segment).unwrap_or_else(|| segment.to_string()))
+        .collect::<Vec<_>>()
+        .join("/");
+    if let Some(tail) = tail {
+        path.push('?');
+        path.push_str(tail);
+    }
+    let query = request
+        .query
+        .iter()
+        .map(|(name, value)| match value {
+            Value::String(text) => (
+                name.clone(),
+                settle(text.as_str()).map(Value::String).unwrap_or_else(|| value.clone()),
+            ),
+            other => (name.clone(), other.clone()),
+        })
+        .collect();
+    (path, query, resolved, unresolved)
 }
 
 fn build_request<T: Transport>(
@@ -1796,9 +1871,15 @@ fn build_request<T: Transport>(
     let tctx = TemplateContext::new(vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
     let request = &step.request;
 
-    let path = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+    // Where the scenario names a resource by the baseline's identifier, each environment is
+    // asked for its own.
+    let for_candidate = std::ptr::eq(env, &ctx.config.environments.candidate);
+    let identity = ctx.config.comparison.identity.as_ref().map(|shared| shared.0.as_ref());
+    let (resolved_path, resolved_query, resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+
+    let path = tctx.render_text(&resolved_path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
     let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for (name, value) in &request.query {
+    for (name, value) in &resolved_query {
         // A generated value never replaces a query parameter the environment configures (an API key, for one).
         if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
             continue;
@@ -1885,12 +1966,21 @@ fn build_request<T: Transport>(
         set(name, rendered);
     }
 
+    // The address exactly as the scenario wrote it, when what was sent differs.
+    let written = if resolved.is_empty() {
+        None
+    } else {
+        let as_written = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+        Some(ctx.redactor.url(&format!("{base}{as_written}")))
+    };
     let record = RequestRecord {
         method: request.method.clone(),
         url: ctx.redactor.url(&url),
         headers: ctx.redactor.headers(&headers),
         body: record_body,
         body_text: record_text,
+        written,
+        resolved,
     };
     Ok(Built {
         prepared: PreparedRequest {
@@ -1900,6 +1990,7 @@ fn build_request<T: Transport>(
             body,
         },
         record,
+        unresolved,
     })
 }
 
@@ -2182,6 +2273,37 @@ async fn execute_step<T: Transport>(
             );
         }
     };
+
+    // A request that names a resource by an identifier only the baseline has, with nothing
+    // saying which of the candidate's resources that is: sending it to the candidate would get
+    // "not found", and calling that a change would be blaming the candidate for the identifier.
+    if let Some(identifier) = built_b.unresolved.clone().or_else(|| built_c.unresolved.clone()) {
+        let message = format!(
+            "Step `{}` names a resource by the identifier `{}`, which the baseline generated for itself. Nothing establishes which of the candidate's resources is the same one, so the request was not sent to either. Declare what identifies the resource under `identity.resources` (a key is proposed where one is evident: `parity rules`), or state the pair under `identity.map`.",
+            step.name,
+            ctx.redactor.text(&identifier)
+        );
+        result.baseline = Some(Exchange {
+            request: Some(built_b.record),
+            response: None,
+            error: None,
+        });
+        result.candidate = Some(Exchange {
+            request: Some(built_c.record),
+            response: None,
+            error: None,
+        });
+        result.outcome = if teardown { Outcome::Skipped } else { Outcome::Inconclusive };
+        result.reason = Some(message.clone());
+        return done(
+            result,
+            Some(Abort {
+                outcome: Outcome::Inconclusive,
+                code: ReasonCode::IdentityUnresolved,
+                message,
+            }),
+        );
+    }
 
     // 2. Send both, concurrently.
     let (raw_b, raw_c) = tokio::join!(

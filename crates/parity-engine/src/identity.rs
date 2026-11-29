@@ -396,6 +396,17 @@ pub struct IdentityMap {
 
 const SHARED: usize = usize::MAX;
 
+/// What to send the candidate where a request names a resource by the baseline's identifier.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolution {
+    /// The candidate's identifier for the same resource, and the pair it comes from.
+    Counterpart(String, String),
+    /// The identifier is one the baseline generated for itself, and nothing says which of the
+    /// candidate's resources corresponds to it.
+    Unresolved,
+    AsWritten,
+}
+
 /// What the map says about two values that differ.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Judgement {
@@ -612,6 +623,37 @@ impl IdentityMap {
         } else {
             Judgement::Unknown
         }
+    }
+
+    /// What to do with an identifier that a request, written with the baseline's identifiers,
+    /// names: send the candidate its own (`Counterpart`, with the pair's label), say that it
+    /// cannot be known which resource is meant there (`Unresolved`), or send it as written.
+    pub fn resolve(&self, written: &str) -> Resolution {
+        for key in [format!("s:{written}"), format!("n:{written}")] {
+            // A resource that, by its declared key, the candidate does not have: the request
+            // is sent as written, and the candidate's "not found" is a finding.
+            if self.only_b.contains(&key) {
+                return Resolution::AsWritten;
+            }
+            if self.blocked_b.contains(&key) || self.generated_b.contains(&key) {
+                return Resolution::Unresolved;
+            }
+            if let Some(&index) = self.forward.get(&key) {
+                if index == SHARED {
+                    return Resolution::AsWritten;
+                }
+                let mapping = &self.mappings[index];
+                let counterpart = match &mapping.candidate {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                if let Some(counter) = self.uses.get(index) {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                return Resolution::Counterpart(counterpart, mapping.label.clone());
+            }
+        }
+        Resolution::AsWritten
     }
 
     /// Whether an identifier is known, by a declared key, to exist on its side only.
@@ -1161,12 +1203,14 @@ impl<'a> Builder<'a> {
             if b.is_empty() || c.is_empty() || b.len() != collection.baseline.len() || b.iter().any(|x| c.contains(x)) {
                 continue;
             }
-            self.map
-                .generated_b
-                .extend(b.into_iter().filter(|k| !self.map.forward.contains_key(k)));
-            self.map
-                .generated_c
-                .extend(c.into_iter().filter(|k| !self.map.backward.contains_key(k)));
+            self.map.generated_b.extend(
+                b.into_iter()
+                    .filter(|k| !self.map.forward.contains_key(k) && !self.map.only_b.contains(k)),
+            );
+            self.map.generated_c.extend(
+                c.into_iter()
+                    .filter(|k| !self.map.backward.contains_key(k) && !self.map.only_c.contains(k)),
+            );
         }
         for collection in collections.iter().filter(|c| c.list) {
             let numbers = |items: &[Map<String, Value>]| -> HashSet<String> {

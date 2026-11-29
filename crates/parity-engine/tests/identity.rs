@@ -1204,3 +1204,176 @@ async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
         }
     }
 }
+
+// ───────────────────────────── a request written with one environment's identifier ─────────────────────────────
+
+/// Acceptance round 1 (6 of 66 false changes): requests written by hand name a resource by the
+/// identifier it has where they were written. The candidate generated its own, answered "not
+/// found", and that was reported as a change. Now: nothing is sent while nothing establishes
+/// which resource is meant; with a declared key each environment is asked for its own; and
+/// only the identifier itself is touched.
+struct Boards {
+    log: std::sync::Mutex<Vec<(Side, String, Vec<(String, String)>)>>,
+    /// The candidate has no board called "Launch".
+    missing: bool,
+    /// The candidate's "Launch" board answers with the other board's list.
+    wrong_list: bool,
+}
+
+const BOARD_B: [&str; 2] = ["1918620227105457158", "1918620227382281224"];
+const BOARD_C: [&str; 2] = ["2044731338216568269", "2044731338493392335"];
+
+impl Transport for Boards {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        let rest = request
+            .url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.find('/').map(|at| rest[at..].to_string()))
+            .unwrap_or_default();
+        self.log.lock().unwrap().push((side, rest.clone(), request.headers.clone()));
+        let ids = if side == Side::Baseline { BOARD_B } else { BOARD_C };
+        let names = ["Launch", "Backlog"];
+        let present = |i: usize| !(self.missing && side == Side::Candidate && i == 0);
+        let board = |i: usize| {
+            let list = if self.wrong_list && side == Side::Candidate {
+                names[1 - i]
+            } else {
+                names[i]
+            };
+            json!({"id": ids[i], "name": names[i], "lists": [format!("{list} / todo"), format!("{list} / done")]})
+        };
+        let path = rest.split('?').next().unwrap_or_default();
+        let (status, body) = if path == "/api/boards" {
+            (200, json!({"items": (0..2).filter(|i| present(*i)).map(board).collect::<Vec<_>>()}))
+        } else {
+            match (0..2).find(|i| path == format!("/api/boards/{}", ids[*i]) && present(*i)) {
+                Some(i) => (200, json!({"item": board(i), "asked": rest})),
+                None => (404, json!({"code": "E_NOT_FOUND"})),
+            }
+        };
+        Ok(RawResponse {
+            status,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(&body).unwrap(),
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+const WRITTEN: &str = "requests:\n  - { name: boards, path: /api/boards }\n  - { name: launch, path: /api/boards/1918620227105457158, query: { expand: lists, like: \"1918620227105457158\" }, headers: { X-Trace: \"1918620227105457158\" } }\n";
+const BOARD_KEY: &str =
+    "identity:\n  resources:\n    - { name: boards, request: GET /api/boards, key: [name] }\ncomparison:\n  ignore: [$.asked]\n";
+
+async fn boards(api: &Boards, extra: &str) -> Report {
+    let scenarios = parity_engine::scenario::parse_requests(WRITTEN, Path::new("calls.yaml"), "calls.yaml").unwrap();
+    run(
+        &config(extra),
+        &scenarios,
+        api,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap()
+}
+
+fn fresh(missing: bool, wrong_list: bool) -> Boards {
+    Boards {
+        log: Default::default(),
+        missing,
+        wrong_list,
+    }
+}
+
+#[tokio::test]
+async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidate() {
+    // Nothing declared: not sent, not a change, and a key is proposed.
+    let api = fresh(false, false);
+    let report = boards(&api, "comparison:\n  ignore: [$.asked]\n").await;
+    let launch = report.scenarios.iter().find(|s| s.name == "launch").unwrap();
+    assert_eq!(launch.outcome, Outcome::Inconclusive, "{}", summary(&report));
+    assert_eq!(launch.reason_code, Some(ReasonCode::IdentityUnresolved));
+    assert!(
+        launch.reason.as_deref().unwrap().contains("1918620227105457158"),
+        "the identifier is named"
+    );
+    // The scenario's own request went to neither environment. (The one read made beforehand
+    // to see what exists is all either of them received for that address.)
+    let item_requests = api
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, path, _)| path.starts_with("/api/boards/"))
+        .count();
+    assert!(item_requests <= 2, "{item_requests} requests");
+    assert!(report
+        .suggestions
+        .iter()
+        .any(|s| s.rule.kind == RuleKind::NaturalKey && s.rule.operation == "GET /api/boards" && s.rule.key == ["name"]));
+
+    // With the key declared, each environment is asked for its own board.
+    let api = fresh(false, false);
+    let report = boards(&api, BOARD_KEY).await;
+    let launch = report.scenarios.iter().find(|s| s.name == "launch").unwrap();
+    assert_eq!(launch.outcome, Outcome::Unchanged, "{}", summary(&report));
+    let sent = api.log.lock().unwrap().clone();
+    // The scenario's own request: the last one for that address (an earlier read, made to see
+    // what exists before anything is paired, goes out as written).
+    let item = |side: Side| {
+        sent.iter()
+            .rev()
+            .find(|(s, path, _)| *s == side && path.starts_with("/api/boards/"))
+            .clone()
+    };
+    assert!(item(Side::Baseline).1.starts_with(&format!("/api/boards/{}?", BOARD_B[0])));
+    let (_, candidate, headers) = item(Side::Candidate);
+    // The address and the query value that are exactly the identifier; nothing else.
+    assert_eq!(candidate, format!("/api/boards/{0}?expand=lists&like={0}", BOARD_C[0]));
+    assert!(
+        headers.iter().any(|(k, v)| k == "x-trace" && v == BOARD_B[0]),
+        "a header is not an address: {headers:?}"
+    );
+    // The report shows what was written and what was sent.
+    let request = launch.steps[0].candidate.as_ref().unwrap().request.as_ref().unwrap();
+    assert!(request.url.contains(BOARD_C[0]));
+    assert!(request.written.as_deref().unwrap().contains(BOARD_B[0]), "{:?}", request.written);
+    assert_eq!(request.resolved.len(), 2, "{:?}", request.resolved);
+    assert!(request.resolved[0].contains("boards[name=Launch]"), "{:?}", request.resolved);
+    assert!(launch.steps[0]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap()
+        .written
+        .is_none());
+}
+
+/// The substitution is of one resource for its counterpart. It does not hide what the
+/// candidate then answers, and a resource the candidate does not have is still not found.
+#[tokio::test]
+async fn resolving_an_identifier_does_not_hide_what_the_candidate_answers() {
+    // The candidate's board holds the wrong lists.
+    let report = boards(&fresh(false, true), BOARD_KEY).await;
+    let launch = report.scenarios.iter().find(|s| s.name == "launch").unwrap();
+    assert_eq!(launch.outcome, Outcome::Changed, "{}", summary(&report));
+    assert!(launch.steps[0].differences.iter().any(|d| d.path.starts_with("$.item.lists")));
+
+    // The candidate has no such board at all: by the declared key it is missing, the request
+    // is sent as written, and "not found" is the finding.
+    let api = fresh(true, false);
+    let report = boards(&api, BOARD_KEY).await;
+    let launch = report.scenarios.iter().find(|s| s.name == "launch").unwrap();
+    assert_eq!(launch.outcome, Outcome::Changed, "{}", summary(&report));
+    assert!(launch.steps[0].differences.iter().any(|d| d.kind.as_str() == "status_changed"));
+    assert!(api
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(side, path, _)| *side == Side::Candidate && path.starts_with(&format!("/api/boards/{}", BOARD_B[0]))));
+}
