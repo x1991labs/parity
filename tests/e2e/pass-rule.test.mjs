@@ -16,7 +16,8 @@
 // PARITY_PASS_RULE=full also runs every cell under each setting of each policy, and (with a
 // reference) checks the two programs against each other there. That is some three thousand runs:
 // on a host that is short of local ports, PARITY_PASS_RULE=inconclusive=ignore (any one policy
-// and action) runs the cells under that one setting.
+// and action) runs the cells under that one setting, and PARITY_LOOPBACK=::1 puts the servers on
+// the IPv6 loopback address, whose ports are counted apart from those of 127.0.0.1.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -30,6 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const BIN = process.env.PARITY_BIN || path.join(ROOT, 'target/debug/parity');
 const REFERENCE = process.env.PARITY_REFERENCE_BIN || '';
 const SWEEP = process.env.PARITY_PASS_RULE || '';
+const LOOPBACK = process.env.PARITY_LOOPBACK === '::1' ? '::1' : '127.0.0.1';
 
 // ───────────────────────────── two environments ─────────────────────────────
 
@@ -86,7 +88,7 @@ function serve(answer) {
     });
   });
   servers.push(server);
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
+  return new Promise((resolve) => server.listen(0, LOOPBACK, () => resolve(`http://${LOOPBACK === '::1' ? '[::1]' : LOOPBACK}:${server.address().port}`)));
 }
 after(() => {
   for (const server of servers) {

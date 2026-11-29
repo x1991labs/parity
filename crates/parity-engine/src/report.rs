@@ -744,13 +744,6 @@ impl PolicyResult {
             exit::INCONCLUSIVE,
             &mut exit_code,
         );
-        if summary.matched.status_only > 0 {
-            warnings.push(format!(
-                "{} matched on a status alone: nothing else of the answers was compared (a `HEAD` request, a request answered without content where nothing says it has none, a body the step's `compare` rules leave out, 304), so {} not counted as a successful match",
-                plural(summary.matched.status_only, "scenario", "scenarios"),
-                if summary.matched.status_only == 1 { "it is" } else { "they are" }
-            ));
-        }
         match state {
             Some(s) if s.status == StateStatus::Differs => {
                 violations.push("the two environments did not start from the same state, so nothing was compared".to_string());

@@ -445,6 +445,20 @@ pub async fn run<T: Transport>(
     summary.same_error_to_everything = seen.sides.iter().all(SideSeen::one_and_the_same_error);
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
+    // A match on a status alone that nobody asked for is said: it reads as a match and is not
+    // counted as one. Where the step names that status, the status is what its author set out
+    // to check; the scenario says what that shows, and there is nothing to warn about.
+    let status_only = scenarios
+        .iter()
+        .filter(|scenario| scenario.matched == Some(Matched::StatusOnly) && !scenario.as_declared())
+        .count();
+    if status_only > 0 {
+        policy.warnings.push(format!(
+            "{status_only} {} matched on a status alone: nothing else of the answers was compared (a `HEAD` request, a request answered without content where nothing says it has none, a body the step's `compare` rules leave out, 304), so {} not counted as a successful match",
+            if status_only == 1 { "scenario" } else { "scenarios" },
+            if status_only == 1 { "it is" } else { "they are" }
+        ));
+    }
     if !unwritable.is_empty() {
         let count = unwritable.len();
         policy.warnings.push(format!(

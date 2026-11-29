@@ -1430,6 +1430,16 @@ async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
             && !said.contains("name it on the step"),
         "{said}"
     );
+    // The run warns about the one nobody declared, and only about that one.
+    assert!(
+        report
+            .policy
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("1 scenario matched on a status alone")),
+        "{:?}",
+        report.policy.warnings
+    );
 
     // On its own it is not a pass: nothing but a status was compared in the whole run.
     let report = execute(&config(""), &scenarios[..1], &stand_in()).await;
@@ -1449,10 +1459,15 @@ async fn a_body_left_out_of_the_comparison_is_matched_on_the_status_alone() {
         report.policy.warnings
     );
     // The step that names the status: the run passes on what its author declared, and the
-    // match is still on the status alone.
+    // match is still on the status alone. Nothing warns about a check its author asked for.
     let report = execute(&config(""), &scenarios[1..], &stand_in()).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:status_only");
     assert_eq!((report.policy.exit_code, report.policy.verdict), (exit::PASS, Verdict::Pass));
+    assert!(
+        !report.policy.warnings.iter().any(|w| w.contains("matched on a status alone")),
+        "{:?}",
+        report.policy.warnings
+    );
 
     // The same between two working environments: what was compared is still only the status.
     let working = Servers::both(|_| document(json!({"orders": 12, "customers": 3})));
