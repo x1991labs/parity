@@ -762,6 +762,8 @@ export const TARGETS = [
       JELLYFIN_TOKEN_BASELINE: pick(which, 'baseline', jellyfin.tokens.JELLYFIN_TOKEN_BASELINE, sha(`wrong ${jellyfin.tokens.JELLYFIN_TOKEN_BASELINE}`).slice(0, jellyfin.tokens.JELLYFIN_TOKEN_BASELINE.length)),
       JELLYFIN_TOKEN_CANDIDATE: pick(which, 'candidate', jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE, sha(`wrong ${jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE}`).slice(0, jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE.length)),
     }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'compared with reads only (generation.methods: [GET]); 246 reads of each copy, every GET operation of its description, made three times over with ten refused requests, left nothing behind that stays: only the last-activity time of the account in use had moved, which moves with every request and with the clock, as the sizes of the server\'s log files and its clocks do (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/System/Info/Public', '/System/Ping', '/Branding/Configuration', '/api-docs/openapi.json'],
     get secrets() { return [jellyfin.tokens.JELLYFIN_TOKEN_BASELINE, jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE, JELLYFIN_PASSWORD].filter(Boolean); },
     authHeaders: (env, which) => jellyfinAuth(env[`JELLYFIN_TOKEN_${of(which)}`]),
@@ -803,6 +805,8 @@ export const TARGETS = [
     },
     truth: async (a, b) => pairBy(await komga.named(a), await komga.named(b), 'key'),
     wrongCredentials: () => ({ KOMGA_PASSWORD: 'acc2-komga-pass-0000' }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'compared with reads only (generation.methods: [GET]); 180 reads of each copy, every GET operation of its description, made three times over with ten refused requests, left nothing behind but entries in its record of sign-ins (/api/v2/users/authentication-activity), to which every request adds one, the request that reads it included: no starting state makes two reads of it the same, so there is nothing a reset could hold still (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/v3/api-docs', '/api/v1/claim', '/actuator/health'],
     get secrets() { return [KOMGA_PASSWORD]; },
     authHeaders: (env) => ({ authorization: basic(KOMGA_USER, env.KOMGA_PASSWORD) }),
@@ -932,6 +936,8 @@ export const TARGETS = [
     },
     truth: async (a, b) => pairBy(await influxNamed(a), await influxNamed(b), 'key'),
     wrongCredentials: () => ({ INFLUX_TOKEN: 'acc2-influx-token-ffffffffffff' }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'compared with reads only (generation.methods: [GET]); 126 reads of each copy, every GET operation of its description, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/health', '/api/v2', '/api/v2/setup', '/api/v2/swagger.json'],
     get secrets() { return [INFLUX_TOKEN, INFLUX_PASSWORD]; },
     authHeaders: (env) => ({ authorization: `Token ${env.INFLUX_TOKEN}` }),
@@ -984,6 +990,8 @@ export const TARGETS = [
       UMAMI_TOKEN_BASELINE: pick(which, 'baseline', umami.tokens.UMAMI_TOKEN_BASELINE, umami.spoil(umami.tokens.UMAMI_TOKEN_BASELINE)),
       UMAMI_TOKEN_CANDIDATE: pick(which, 'candidate', umami.tokens.UMAMI_TOKEN_CANDIDATE, umami.spoil(umami.tokens.UMAMI_TOKEN_CANDIDATE)),
     }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'twelve hand-written reads and nothing else; they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/api/heartbeat'],
     get secrets() { return [umami.tokens.UMAMI_TOKEN_BASELINE, umami.tokens.UMAMI_TOKEN_CANDIDATE, UMAMI_PASSWORD, UMAMI_SECRET, PG_PASSWORD].filter(Boolean); },
     authHeaders: (env, which) => ({ authorization: `Bearer ${env[`UMAMI_TOKEN_${of(which)}`]}` }),
@@ -1017,6 +1025,8 @@ export const TARGETS = [
       LINKDING_TOKEN_BASELINE: pick(which, 'baseline', linkding.tokens.LINKDING_TOKEN_BASELINE, sha(`wrong ${linkding.tokens.LINKDING_TOKEN_BASELINE}`).slice(0, 40)),
       LINKDING_TOKEN_CANDIDATE: pick(which, 'candidate', linkding.tokens.LINKDING_TOKEN_CANDIDATE, sha(`wrong ${linkding.tokens.LINKDING_TOKEN_CANDIDATE}`).slice(0, 40)),
     }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'eleven hand-written reads and nothing else; they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/health'],
     get secrets() { return [linkding.tokens.LINKDING_TOKEN_BASELINE, linkding.tokens.LINKDING_TOKEN_CANDIDATE, LINKDING_PASSWORD].filter(Boolean); },
     authHeaders: (env, which) => ({ authorization: `Token ${env[`LINKDING_TOKEN_${of(which)}`]}` }),
@@ -1052,6 +1062,8 @@ export const TARGETS = [
       return pairBy(await list(a), await list(b), 'longUrl', 'shortCode');
     },
     wrongCredentials: () => ({ SHLINK_KEY: 'acc2-shlink-key-000000000000' }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'twelve hand-written reads and nothing else (none of them follows a short address, which would count a visit); they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/rest/health'],
     get secrets() { return [SHLINK_KEY]; },
     authHeaders: (env) => ({ 'x-api-key': env.SHLINK_KEY }),
@@ -1097,6 +1109,8 @@ export const TARGETS = [
         HEALTHCHECKS_KEY_CANDIDATE: pick(which, 'candidate', healthchecks.keys.HEALTHCHECKS_KEY_CANDIDATE, wrong(healthchecks.keys.HEALTHCHECKS_KEY_CANDIDATE)),
       };
     },
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'nine hand-written reads and nothing else (none of them is a ping, which is a GET that changes a check); they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/api/v3/status/'],
     get secrets() { return [healthchecks.keys.HEALTHCHECKS_KEY_BASELINE, healthchecks.keys.HEALTHCHECKS_KEY_CANDIDATE, HEALTHCHECKS_PASSWORD, HEALTHCHECKS_SECRET].filter(Boolean); },
     authHeaders: (env, which) => ({ 'x-api-key': env[`HEALTHCHECKS_KEY_${of(which)}`] }),
@@ -1127,6 +1141,8 @@ export const TARGETS = [
     onboard: async (dir, urls) => importCalls(dir, urls, fliptCalls(flipt.ids.baseline), FLIPT_TOKEN, '{ bearer: "${FLIPT_TOKEN}" }', undefined, 'no description is served; eleven curl commands (with the baseline\'s identifiers) and the token were written by hand'),
     truth: async (a, b) => pairBy(await flipt.named(a), await flipt.named(b), 'key'),
     wrongCredentials: () => ({ FLIPT_TOKEN: 'acc2-flipt-token-000000000000' }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'eleven hand-written reads and nothing else; they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/health', '/auth/v1/method'],
     get secrets() { return [FLIPT_TOKEN]; },
     authHeaders: (env) => ({ authorization: `Bearer ${env.FLIPT_TOKEN}` }),
@@ -1157,6 +1173,8 @@ export const TARGETS = [
     },
     onboard: async (dir, urls) => importCalls(dir, urls, RABBITMQ_CALLS, RABBITMQ_PASSWORD, '{ basic: { username: ada, password: "${RABBITMQ_PASSWORD}" } }', undefined, 'no description is served; twelve curl commands and the account were written by hand'),
     wrongCredentials: () => ({ RABBITMQ_PASSWORD: 'acc2-rabbitmq-pass-0000' }),
+    // ENGINE_QUALITY.md §10: why this application has no state.reset.
+    noStateReset: 'twelve hand-written reads and nothing else; they and the reads of what was seeded, made three times over with ten refused requests, changed nothing that was read back but the rates in /api/overview, which move by themselves (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
     publicRoutes: ['/api/health/checks/is-in-service', '/api/version'],
     get secrets() { return [RABBITMQ_PASSWORD, RABBITMQ_SERVICE_PASSWORD]; },
     authHeaders: (env) => ({ authorization: basic('ada', env.RABBITMQ_PASSWORD) }),

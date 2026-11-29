@@ -324,7 +324,9 @@ const HARD = ['H2', 'H3', 'H4', 'H5', 'H6'];
  *     carried out there, so there is nothing its scenarios could have been counted from.
  *   - H4 on an application: it is compared with writes and has no `state.reset`
  *     configuration, so the state was not restored between its runs (ENGINE_QUALITY.md §10);
- *     or it has one and a report of the block does not say the state was prepared.
+ *     or it has one and a report of the block does not say the state was prepared; or it has
+ *     none, and scenarios its runs count as unstable are ones the state-drift experiment saw
+ *     drift.
  *   - H2 to H6 over the round: nothing to count from at all (no application with a complete
  *     result, no scenario run against a stand-in, no pair the rig knows, no identical run,
  *     no credential to search for, no run with rejected credentials).
@@ -349,6 +351,15 @@ export function notMeasured(results) {
           out.push({ criterion: 'H4', application: a.name, because: `it is compared with writes (${block.mutating_scenarios ?? 'an unrecorded number of'} scenarios that change something, ${label}) and no state.reset is configured: the state was not restored between its identical runs, and an outcome that differs between them may be drift and not instability (ENGINE_QUALITY.md §10)` });
         }
       }
+    }
+    // An application with no state.reset: nothing was restored before the runs H4 counts
+    // either. Where those runs count as unstable a scenario the state-drift experiment saw
+    // drift, what H4 says of that application is not established.
+    for (const a of ok) {
+      if (a.onboarding?.state_reset || !a.state_drift?.drift_scenarios?.length) continue;
+      const counted = new Set([...(a.default?.unstable_scenarios ?? []), ...(a.with_rules?.unstable_scenarios ?? [])].map((s) => s.id));
+      const both = a.state_drift.drift_scenarios.filter((id) => counted.has(id));
+      if (both.length > 0) out.push({ criterion: 'H4', application: a.name, because: `it has no state.reset, and ${both.length} of the scenarios H4 counts for it as unstable are scenarios the state-drift experiment saw drift: the rig saw the state change between runs at what they depend on (${both.slice(0, 3).join(', ')}${both.length > 3 ? ', …' : ''}). What H4 counts there may be drift and not instability (ENGINE_QUALITY.md §10)` });
     }
     if (ok.length === 0) {
       for (const criterion of HARD) out.push({ criterion, application: null, because: 'no application has a complete result: there is nothing it was measured on' });
@@ -452,6 +463,57 @@ export function driftLines(row) {
   } catch (error) {
     return [`- state drift: could not be read: ${String(error?.message ?? error).slice(0, 200)}`];
   }
+}
+
+// ───────────────────────────── a regression check, beside the round it repeats ─────────────────────────────
+
+/** What is set side by side of one application: the same figures of a row, whichever pass wrote it. Null for a row without a complete result. */
+function sideOf(row) {
+  if (!row || row.error || !row.default || !row.with_rules) return null;
+  return {
+    scenarios: row.default.scenarios,
+    changed_in_some_run: row.default.scenarios_changed_in_any_run,
+    unstable: row.default.unstable + row.with_rules.unstable,
+    runs_reporting_a_change_after_rules: `${row.with_rules.runs_reporting_a_change} of ${row.with_rules.runs}`,
+    faults_detected: `${row.default.faults.detected} of ${row.default.faults.injected}`,
+    faults_concealed: row.default.faults.concealed + row.with_rules.faults.concealed + row.with_rules.planted.concealed,
+    reads_reached: row.onboarding.served_description ? `${row.default.read_operations_reached_on_success} of ${row.onboarding.reference_read_operations}` : 'no description',
+    commands: row.onboarding.commands.length,
+    lines_by_hand: row.onboarding.lines_by_hand,
+    of_which_reset: row.onboarding.state_reset?.lines ?? 0,
+    seconds_median: row.default.seconds_median,
+  };
+}
+/**
+ * A regression check on the applications of an earlier round, set beside what that round
+ * recorded of each: `out` is the check's results and `round` the round's, as saved. Nothing
+ * of the round is altered, and the two are not the same measurement: the round met the
+ * applications for the first time, on another revision of the engine and with nothing
+ * restored between its runs. Reporting only.
+ */
+export function besideTheRound(out, round) {
+  return (out.applications ?? []).map((row) => {
+    const earlier = (round?.applications ?? []).find((entry) => entry.name === row.name) ?? null;
+    return {
+      application: row.name,
+      in_the_round: sideOf(earlier),
+      in_the_round_failed: earlier?.error ? String(earlier.error).split('\n')[0].slice(0, 160) : earlier ? null : 'not in the round',
+      in_this_check: sideOf(row),
+      in_this_check_failed: row.error ? String(row.error).split('\n')[0].slice(0, 160) : null,
+      drift_without_resets: row.state_drift && !row.state_drift.error ? { scenarios_differing: row.state_drift.scenarios_differing, drift: row.state_drift.drift, unexplained_without_reset: row.state_drift.unexplained_without_reset } : null,
+    };
+  });
+}
+/** The same, as a table: two lines for each application. */
+export function besideTheRoundLines(rows, { round = 'Round 1 as recorded (first contact, nothing restored)', check = 'This check (exposed application, state restored)' } = {}) {
+  const lines = ['', '## Beside the round', '', 'The round\'s own results are as they were recorded and are not altered by this check. The two lines of an application are not the same measurement and are not a before and an after of the same thing: the round met the application for the first time.', '', '| Application | | Scenarios | Changed in some run | Unstable (H4), both blocks | Runs reporting a change after the rules | Faults detected | Concealed | Reads reached | Commands · lines by hand (reset) | Median run |', '|---|---|---:|---:|---:|---|---|---:|---|---|---:|'];
+  const cells = (side, failed) => (side ? `${side.scenarios} | ${side.changed_in_some_run} | ${side.unstable} | ${side.runs_reporting_a_change_after_rules} | ${side.faults_detected} | ${side.faults_concealed} | ${side.reads_reached} | ${side.commands} · ${side.lines_by_hand} (${side.of_which_reset}) | ${side.seconds_median} s` : `no result: ${String(failed ?? 'not recorded').replace(/\|/g, '/')} | | | | | | | |`);
+  for (const row of rows) {
+    lines.push(`| ${row.application} | ${round} | ${cells(row.in_the_round, row.in_the_round_failed)} |`);
+    lines.push(`| | ${check} | ${cells(row.in_this_check, row.in_this_check_failed)} |`);
+    if (row.drift_without_resets) lines.push(`| | The same runs with nothing restored (state drift, counted by no criterion) | | | ${row.drift_without_resets.scenarios_differing} differing: ${row.drift_without_resets.drift} drift, ${row.drift_without_resets.unexplained_without_reset} unexplained | | | | | | |`);
+  }
+  return lines;
 }
 
 // ───────────────────────────── what no criterion counts ─────────────────────────────

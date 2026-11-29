@@ -29,8 +29,11 @@
 //   - "NOT MEASURED": a criterion that had nothing to count. On an application compared with
 //     writes that has no state.reset configuration, H4 is printed as not measured: the
 //     exposed applications have none, and the rehearsal does not refuse them as the round does.
-//   - "state drift (beside H4, counted by no criterion)": the identical runs once more with
-//     nothing restored (ENGINE_QUALITY.md §10).
+//   - "reset configuration: n lines" and "state drift (beside H4, counted by no criterion)":
+//     the identical runs once more with nothing restored, with the rig's own reads of the
+//     state before and after each (ENGINE_QUALITY.md §10). The applications of these two
+//     sets declare no reset: to run round 1's under the amended protocol, with their resets,
+//     use scripts/eval-acceptance-1-regression.mjs, which is a regression check and says so.
 //
 //   --set development     postgrest, httpbin, vikunja, meilisearch, directus (the default;
 //                         scripts/eval/targets-development.mjs)

@@ -55,10 +55,10 @@ import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, prox
 import { describeEngine, rigDiffers, sameEngine } from './engine.mjs';
 import { blockOf, faultRoutes, faultSeen, identityJudge, onboardingOf, plantedFaults, runOf, secretsIn, standInFigures, wrongRun } from './observing.mjs';
 import { blockDetail, countBy, drawRecord, driftLines, metCell, notMeasured, notScoredLines, ownerItems, ownerLines, proxyLine, withEvidence, withoutReportLines, witnesses } from './reporting.mjs';
-import { again, fetchRetry, requestRetries } from './rig.mjs';
+import { again, requestRetries } from './rig.mjs';
 import { RIG_STEPS, carryOver, fresh, leftBehind, refusal } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
-import { dependencies, driftOf, resetOf, stateChange, volatileIn, whereOf, withResetCommands, withoutReset, writeReset } from './state.mjs';
+import { dependencies, driftOf, resetOf, varyingBetween, watch, whereOf, withResetCommands, withoutReset, writeReset } from './state.mjs';
 
 const execute = promisify(execFile);
 /** A pattern for `compare --filter` that no scenario's name or id matches: the comparison then carries out the state.reset and nothing else. */
@@ -89,9 +89,10 @@ function standIn(kind) {
  * `rigMayDiffer` says that the operator allows a continuation on another revision of the rig
  * than the one the earlier pass ran on (`--although-the-rig-changed`); `amended` that the
  * pass is run under the protocol of ENGINE_QUALITY.md §10 (round 2 and everything after it);
- * `title` is printed above the results and saved with them (a regression check says so).
+ * `title` is printed above the results and saved with them, and `prefix` begins the name of
+ * every file that is kept (a regression check says what it is in both).
  */
-export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`), rigMayDiffer = false, amended = typeof round === 'number' && round >= 2, title = null }) {
+export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`), rigMayDiffer = false, amended = typeof round === 'number' && round >= 2, title = null, prefix = '' }) {
   const WORK = workDir(`acceptance-${round}`);
   // Draws go on past the first `--faults` until that many faults were applied and a third of
   // them aimed, up to a fixed cap (ROUND2_PLAN.md, "Rig, not engine"; ./scoring.mjs).
@@ -381,17 +382,21 @@ export async function accept({ round, targets, names, network, substitutions = [
         const upstream = { baseline: upstreamA, candidate: upstreamB };
         const depends = dependencies(restored.first, DRIFT_READS);
         const observation = { reads: { baseline: depends.reads.baseline.length, candidate: depends.reads.candidate.length }, paths_not_read: depends.not_read, requests: 0, failed: 0, credentials: typeof target.authHeaders === 'function', varying_by_themselves: 0 };
+        // One read, asked once and never waited for longer than Parity waits for an answer.
+        // An answer that says "not now" (429, 502, 503, 504), or none in ten seconds, is no
+        // observation: it says nothing of the state, and is counted. An answer of more than
+        // 200,000 characters is taken by its checksum: it is the same or it is not.
         const read = async (side, route) => {
           observation.requests += 1;
           try {
-            const res = await fetchRetry(`${upstream[side]}${route}`, { attempts: 2, redirect: 'manual', headers: { accept: 'application/json', ...(target.authHeaders?.(env, side) ?? {}) } });
+            const res = await fetch(`${upstream[side]}${route}`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { accept: 'application/json', ...(target.authHeaders?.(env, side) ?? {}) } });
             const text = await res.text();
-            // A very large answer is taken by its checksum: it is the same or it is not.
-            if (text.length > 2_000_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
+            if ([429, 502, 503, 504].includes(res.status)) throw new Error(`answered ${res.status}`);
+            if (text.length > 200_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
             try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
           } catch (error) {
             observation.failed += 1;
-            return { failed: String(error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
+            return { failed: String(error?.name === 'TimeoutError' ? 'no answer in ten seconds' : error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
           }
         };
         const readAll = async () => {
@@ -407,9 +412,14 @@ export async function accept({ round, targets, names, network, substitutions = [
         let first = null;
         try {
           if (reset) {
-            // Parity's own reset, and no scenario: the experiment starts from the restored state.
-            await compare(['--filter', NO_SCENARIO]);
-            const alone = reportWritten();
+            // Parity's own reset, and no scenario: the experiment starts from the restored
+            // state. Its report is asked for in a file of its own: a comparison that selected
+            // nothing does not write over the report of the run before it.
+            const apart = path.join(dir, '.parity', 'state-reset-alone.json');
+            rmSync(apart, { force: true });
+            await cli(['compare', '--quiet', '--filter', NO_SCENARIO, '--output', apart]);
+            let alone = null;
+            try { alone = JSON.parse(readFileSync(apart, 'utf8')); } catch {}
             const carriedOut = alone && ['prepared', 'equivalent'].includes(alone.state?.status) && (alone.summary?.total ?? alone.scenarios?.length ?? 0) === 0;
             started = carriedOut ? 'the restored state: a comparison of no scenario, in which Parity carried out the state.reset and nothing else' : `what the comparison before it left: a comparison of no scenario did not carry out the state.reset (${alone ? `state ${alone.state?.status ?? 'not stated'}, ${alone.summary?.total ?? '?'} scenarios` : 'no report'})`;
             putBack = withoutReset(dir, reset);
@@ -417,9 +427,10 @@ export async function accept({ round, targets, names, network, substitutions = [
           // What varies by itself at each read: two readings with nothing between them but a second.
           const early = await readAll();
           await sleep(1100);
-          let before = await readAll();
-          const volatile = new Map([...before.keys()].map((key) => [key, volatileIn(early.get(key), before.get(key))]));
+          const before = await readAll();
+          const volatile = varyingBetween(early, before);
           observation.varying_by_themselves = [...volatile.values()].filter((set) => set.size > 0).length;
+          const changedSince = watch(before, volatile);
           for (let i = 0; i < REPEATS; i++) {
             const out = await compare();
             const r = reportWritten();
@@ -428,16 +439,9 @@ export async function accept({ round, targets, names, network, substitutions = [
             places.push(whereOf(r));
             if (i === 0) first = r;
             // The first and the last report of the experiment are kept beside the others.
-            if (i === 0 || i === REPEATS - 1) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-drift-${i === 0 ? 'first' : 'last'}.json.gz`)), gzipSync(JSON.stringify(r)));
+            if (i === 0 || i === REPEATS - 1) writeFileSync(fresh(path.join(evidence, 'reports', `${prefix}${target.name}-drift-${i === 0 ? 'first' : 'last'}.json.gz`)), gzipSync(JSON.stringify(r)));
             // What the rig sees of the state now, against what it saw before this run.
-            const after = await readAll();
-            const changed = new Map();
-            for (const key of after.keys()) {
-              const where = stateChange(before.get(key), after.get(key), volatile.get(key));
-              if (where.length > 0) changed.set(key, where);
-            }
-            changes.push(changed);
-            before = after;
+            changes.push(changedSince(await readAll()));
           }
         } finally {
           putBack?.();
@@ -587,7 +591,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       at('keeping the first reports');
       mkdirSync(path.join(evidence, 'reports'), { recursive: true });
       // The first report of each block, compressed: the raw evidence behind the figures.
-      for (const label of ['default-1', 'with-rules-1']) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-${label}.json.gz`)), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
+      for (const label of ['default-1', 'with-rules-1']) writeFileSync(fresh(path.join(evidence, 'reports', `${prefix}${target.name}-${label}.json.gz`)), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
 
       // ── 6. The state-drift experiment (ENGINE_QUALITY.md §10) ──
       // After everything a criterion reads, and after the outputs were searched, so that no
@@ -627,7 +631,7 @@ export async function accept({ round, targets, names, network, substitutions = [
 
   const out = { protocol: 'ENGINE_QUALITY.md', round, ...said, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, not_measured: unmeasured, applications: results };
   // An earlier file of the same name is another pass: nothing is written over.
-  const kept = fresh(path.join(evidence, `results-${revision.slice(0, 7)}.json`));
+  const kept = fresh(path.join(evidence, `${prefix}results-${revision.slice(0, 7)}.json`));
   mkdirSync(path.dirname(kept), { recursive: true });
   const write = () => {
     whole(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));

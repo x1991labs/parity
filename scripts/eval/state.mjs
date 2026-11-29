@@ -296,6 +296,36 @@ export function stateChange(before, after, volatile = new Set()) {
   return [...differing(x, y, '$', new Set())].slice(0, 6);
 }
 
+/**
+ * What varies by itself at each read: `early` and `later` are two readings of everything
+ * (Maps from a read to what `read` gave), made one after the other with nothing between
+ * them. A Map from each read to the places that were not the same.
+ */
+export function varyingBetween(early, later) {
+  return new Map([...later.keys()].map((key) => [key, volatileIn(early.get(key), later.get(key))]));
+}
+
+/**
+ * Follows the state from one reading to the next. `first` is the reading made before the
+ * first run and `volatile` what varies by itself (`varyingBetween`). The function returned
+ * is given the reading made after each run, in order, and says what changed since the
+ * reading before it: a Map from each read that changed to the places where. It is the state
+ * at the start of a run against the state at the start of the next, never against an
+ * earlier one.
+ */
+export function watch(first, volatile = new Map()) {
+  let before = first;
+  return (after) => {
+    const changed = new Map();
+    for (const key of after.keys()) {
+      const where = stateChange(before.get(key), after.get(key), volatile.get(key));
+      if (where.length > 0) changed.set(key, where);
+    }
+    before = after;
+    return changed;
+  };
+}
+
 // ───────────────────────────── the experiment, read ─────────────────────────────
 
 export const DRIFT = 'drift';

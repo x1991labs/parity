@@ -67,6 +67,9 @@ function copy(token, own, { stateful = false, log = null } = {}) {
     // The first request that comes through the rig's proxy is the engine's first: what the
     // results on disk say of this application at that moment is kept (`log.read`).
     if (log?.read && log.at_first_engine_request === undefined && req.headers['accept-encoding'] === 'identity') log.at_first_engine_request = log.read();
+    // What reaches this copy without passing the rig's proxy (which asks for an answer that is
+    // not compressed) and asks for JSON with credentials: the rig's own reads of the state.
+    if (log && req.method === 'GET' && req.headers['accept-encoding'] !== 'identity' && req.headers.accept === 'application/json' && req.headers.authorization) log.read_by_the_rig = (log.read_by_the_rig ?? 0) + 1;
     if (route === '/openapi.json') return send(200, { openapi: '3.0.0', paths: { '/things': { get: {} }, '/things/{id}': { get: {} }, '/clock': { get: {} }, '/lottery': { get: {} }, '/void': { get: {} }, '/status': { get: {} }, ...(stateful ? { '/notes': { get: {}, post: {} }, '/notes/{id}': { get: {} } } : {}) } });
     if (route === '/status') return send(200, { ok: true, version: '1.0' });
     // Asked for by the rig alone, when a test wants a request of the rig's own refused once.
@@ -657,6 +660,14 @@ test('state restored before every run and the drift experiment; a criterion that
     assert.deepEqual(d.locations, [{ read: 'baseline /notes', scenarios: 1, places: ['$.items'] }, { read: 'candidate /notes', scenarios: 1, places: ['$.items'] }], row.name);
     // Seven paths on each side, read twice before the first run and once after each of the three.
     assert.deepEqual([d.observation.reads, d.observation.requests, d.observation.failed, d.observation.paths_not_read], [{ baseline: 7, candidate: 7 }, 5 * 14, 0, 0], row.name);
+    // `/lottery` is never the same twice, on either side: it varies by itself and is no part of the state.
+    assert.equal(d.observation.varying_by_themselves, 2, row.name);
+    // The comparison of no scenario left its report in a file of its own, and the report of the run before it where it was.
+    const alone = JSON.parse(readFileSync(path.join(WORK, row.name, '.parity', 'state-reset-alone.json'), 'utf8'));
+    assert.deepEqual([alone.state.status, alone.scenarios.length], ['prepared', 0], row.name);
+    // They reached each copy at its own address, not through the rig's proxies, where a
+    // fault could land on them and where they would be taken for requests of Parity's.
+    assert.deepEqual([made.logs[0].read_by_the_rig, made.logs[1].read_by_the_rig], [35, 35], row.name);
     assert.ok(made.logs[0].created > 0);
   }
   // On theta one more scenario will not keep its verdict, whatever the state: the rig saw
@@ -747,6 +758,52 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.ok(!out.criteria.find((c) => c.id === 'S6').detail.includes('lambda'));
   assert.deepEqual(saved_not_scored(out), [['lambda', 'searching the outputs for credentials', 'not established']]);
   assert.deepEqual(rescore(JSON.parse(JSON.stringify(out))).disagreements, []);
+});
+
+test('with a reset and without one the block of identical runs hands H4 the same thing: the amendment changed how a run is prepared, not how it is read', { timeout: 300_000 }, async () => {
+  // Two applications that answer alike and keep nothing. On both, one scenario changes its
+  // verdict in every second comparison. One has a state.reset (a command that has nothing to
+  // put back), the other has none. Everything the engine reports is noted, comparison by comparison.
+  const files = (name) => ({ STAND_IN_FLICKERS: '/status', STAND_IN_COUNTER: path.join(SCRATCH, `${name}-comparisons`), STAND_IN_LOG: path.join(SCRATCH, `${name}-comparisons.jsonl`) });
+  const chi = target('chi', {}, files('chi'));
+  const psi = target('psi', {}, files('psi'), { stateReset: async () => ({ config: ['state:', '  reset:', '    - command: ./nothing.sh'], files: { 'nothing.sh': '#!/bin/sh\nexit 0\n' }, notes: ['there is nothing to put back'] }) });
+  const kept = path.join(SCRATCH, 'evidence-same');
+  const { out } = await run({ round: 'selftest-same', targets: [chi, psi], evidence: kept });
+  const [c, p] = out.applications;
+  assert.deepEqual([c.error, p.error, c.onboarding.state_reset, p.onboarding.state_reset.lines], [undefined, undefined, null, 5]);
+  assert.deepEqual([c.default.state_by_run, p.default.state_by_run], [{ 'not stated': 3 }, { prepared: 3 }]);
+  // The block of the default configuration is the first three comparisons on both: what the
+  // criteria read of it is the same, figure for figure, but for the name in a scenario's id.
+  const READ_BY_A_CRITERION = ['runs', 'scenarios', 'stopped_by_preflight', 'unchanged', 'matched', 'equivalence', 'inconclusive', 'inconclusive_by_reason', 'errors', 'skipped', 'scenarios_changed_in_any_run', 'of_which_carry_a_proposal', 'runs_reporting_a_change', 'changed_scenarios', 'unstable_scenarios', 'unstable', 'stochastic_identified', 'read_operations_with_scenarios', 'read_operations_reached_on_success'];
+  for (const member of READ_BY_A_CRITERION) assert.deepEqual(p.default[member], c.default[member], member);
+  assert.deepEqual(c.default.unstable_scenarios, [{ id: 'openapi:GET /status#valid', outcomes: ['unchanged', 'changed'] }]);
+  assert.deepEqual([c.with_rules.unstable, p.with_rules.unstable], [1, 1]);
+  // … and on each it is what `blockOf`, which round 1's figures hold, makes of what the engine reported in those three comparisons.
+  const { blockOf } = await import('../../../scripts/eval/observing.mjs');
+  const { gunzipSync } = await import('node:zlib');
+  for (const row of [c, p]) {
+    const noted = readFileSync(path.join(SCRATCH, `${row.name}-comparisons.jsonl`), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const first = JSON.parse(gunzipSync(readFileSync(path.join(kept, 'reports', `${row.name}-default-1.json.gz`))).toString('utf8'));
+    const again = blockOf(noted.slice(0, 3).map((entry) => ({ ms: 0, peak_mb: null, summary: {}, preflight: null, outcomes: entry.outcomes })), first).stats;
+    for (const member of ['runs', 'scenarios', 'unstable', 'unstable_scenarios', 'stochastic_identified', 'scenarios_changed_in_any_run', 'runs_reporting_a_change', 'changed_scenarios']) assert.deepEqual(row.default[member], again[member], `${row.name}: ${member}`);
+  }
+  // H4 counts the two alike: two scenarios each (one in each block).
+  assert.match(out.criteria.find((criterion) => criterion.id === 'H4').detail, /^4 scenarios whose outcome differed between identical runs/);
+  // The reset was carried out before every comparison of psi and of none of chi's.
+  const comparisons = (name) => readFileSync(path.join(SCRATCH, `${name}-comparisons.jsonl`), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.argv[0] !== 'rules');
+  assert.ok(comparisons('chi').every((entry) => entry.state === null));
+  // (All but the three of its state-drift experiment, for which the configuration is taken out.)
+  assert.deepEqual(comparisons('psi').map((entry) => entry.state).slice(-4), ['prepared', null, null, null]);
+  assert.ok(comparisons('psi').slice(0, -3).every((entry) => entry.state === 'prepared'));
+});
+
+test('under the amended protocol an application that says neither what restores its state nor why nothing needs to is refused before anything is started', async () => {
+  const silent = target('omicron');
+  delete silent.noStateReset;
+  const said = target('pi');
+  await assert.rejects(run({ round: 'selftest-silent', targets: [said, silent], evidence: path.join(SCRATCH, 'evidence-silent'), amended: true }), /^Error: omicron: the target declares neither a state\.reset configuration \(`stateReset`\) nor why it needs none \(`noStateReset`\)\. ENGINE_QUALITY\.md §10: .* Nothing was started$/);
+  assert.deepEqual([silent.count.start, said.count.start], [0, 0]);
+  assert.equal(existsSync(path.join(SCRATCH, 'evidence-silent')), false);
 });
 
 test('a pass in which no application completed: every criterion that counted nothing is printed as not measured, never as met', { timeout: 120_000 }, async () => {

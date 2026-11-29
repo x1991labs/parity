@@ -5,7 +5,9 @@
 //   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--burst 300] [--reads] [--reset] [--json out.json]
 //
 // `--round 1` (the default) checks scripts/eval/targets-acceptance-1.mjs; `--round 2` checks all
-// ten targets of scripts/eval/targets-acceptance-2.mjs, the six selected and the four reserves.
+// ten targets of scripts/eval/targets-acceptance-2.mjs, the six selected and the four reserves;
+// `--round 1-regression` checks round 1's applications as the regression check under the
+// amended protocol runs them (scripts/eval/targets-acceptance-1-regression.mjs).
 // `--pull-missing` pulls an image that is not on this machine before its target starts and
 // removes it again afterwards (the Docker VM here cannot hold all ten), after checking that
 // at least `--min-free-gb` (default 1.5) is free; images that were already here are left alone.
@@ -73,20 +75,24 @@
 //
 // Then the containers are removed (unless `--keep`). Exit status 1 if any check failed.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker, proxy, relayRecord, removeContainers } from './harness.mjs';
+import { faultRoutes } from './observing.mjs';
 import { again, requestRetries } from './rig.mjs';
 import { resetOf, stateChange, volatileIn, withResetCommands, writeReset } from './state.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const ROUND = Number(option('--round', '1'));
-if (![1, 2].includes(ROUND)) throw new Error(`--round ${ROUND}: there are rounds 1 and 2`);
-const set = await import(`./targets-acceptance-${ROUND}.mjs`);
+// `1-regression`: round 1's applications as the regression check under the amended protocol runs them (with their state.reset).
+const SET = option('--round', '1');
+if (!['1', '2', '1-regression'].includes(SET)) throw new Error(`--round ${SET}: there are rounds 1 and 2, and 1-regression`);
+const ROUND = Number.parseInt(SET, 10);
+const set = await import(`./targets-acceptance-${SET}.mjs`);
 const { NAMES, NETWORK, TARGETS } = set;
 const PULL_MISSING = args.includes('--pull-missing');
 const MIN_FREE_GB = Number(option('--min-free-gb', '1.5'));
@@ -206,7 +212,9 @@ async function readOne(url, headers) {
   try {
     const res = await fetch(url, { headers: { accept: 'application/json', ...headers }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     const text = await res.text();
-    if (text.length > 2_000_000) return { status: res.status, body: `(${text.length} characters)` };
+    // "Not now" is no reading of the state; a very large answer is taken by its checksum.
+    if ([429, 502, 503, 504].includes(res.status)) return { failed: `answered ${res.status}` };
+    if (text.length > 200_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
     try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
   } catch (error) {
     return { failed: String(error?.name === 'TimeoutError' ? 'no answer in ten seconds' : error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
@@ -250,9 +258,12 @@ async function readsOf(target, which, base, env, referenceText, answers) {
     else routes.add(`${prefix}${route}`);
   }
   const listed = new Map();
+  const plain = [...routes];
   for (const route of templated) {
     const above = route.split('/{')[0];
-    if (!listed.has(above)) listed.set(above, routes.has(above) ? identifiersIn((await answers(above)).body) : []);
+    // The list an item is read from: the route above it, or else the one whose address begins as that does (`/message/{ID}` beside `/messages`).
+    const list = routes.has(above) ? above : plain.filter((other) => other.startsWith(above) && !other.slice(above.length).includes('/')).sort((x, y) => x.length - y.length)[0] ?? null;
+    if (!listed.has(above)) listed.set(above, list ? identifiersIn((await answers(list)).body) : []);
     const ids = listed.get(above).length > 0 ? listed.get(above) : ['1'];
     for (const id of ids) routes.add(route.replace(/\{[^}]+\}/g, encodeURIComponent(id)));
   }
@@ -423,6 +434,9 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       for (const [which, base] of sides) reads[which] = await readsOf(target, which, base, env, referenceText, (route) => readOne(`${base}${route}`, target.authHeaders(env, which)));
       const changedBetween = (before, after, volatile) => [...after.keys()].map((key) => ({ read: key, places: stateChange(before.get(key), after.get(key), volatile?.get(key)) })).filter((entry) => entry.places.length > 0);
       const told = (list) => list.slice(0, 12).map((entry) => `${entry.read} (${entry.places.slice(0, 3).join(', ')})`).join('; ') + (list.length > 12 ? `; and ${list.length - 12} more` : '');
+      // What was seen to vary by itself at each read, over everything read in this check.
+      const varying = new Map();
+      const alsoVarying = (first, second) => { for (const key of second.keys()) varying.set(key, new Set([...(varying.get(key) ?? []), ...volatileIn(first.get(key), second.get(key))])); };
 
       if (READS) {
         const first = await state();
@@ -434,7 +448,8 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         // What differs between two reads with nothing but two seconds between them varies by itself: a clock, or a count of the reads themselves.
         const bare = new Map([...second.keys()].map((key) => [key, new Set()]));
         const byItself = changedBetween(first, second, bare);
-        const volatile = new Map([...second.keys()].map((key) => [key, volatileIn(first.get(key), second.get(key))]));
+        alsoVarying(first, second);
+        const volatile = new Map([...second.keys()].map((key) => [key, new Set(varying.get(key))]));
         // As a run would: everything read three times over, and ten requests with credentials the application refuses.
         const began = Date.now();
         for (let n = 0; n < 3; n++) await state();
@@ -472,14 +487,40 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
             const once = [];
             for (const command of reset.commands) once.push({ command, ...(await asParityRuns(command, dir, env, '', '')) });
             if (once.length > 0) check(once.every((ran) => ran.status === 0), `run once by hand: ${once.map((ran) => `${ran.command}: exit ${ran.status} in ${ran.ms} ms${ran.said ? ` (${ran.said})` : ''}`).join('; ')}`);
-            const steps = reset.config.filter((line) => /^ {4}- /.test(line)).map((line) => ({ command: /^ {4}- command: (.+)$/.exec(line)?.[1]?.trim() ?? null, line: line.trim() }));
-            const requests = steps.filter((step) => !step.command);
-            if (requests.length > 0) check(false, `${requests.length} steps of the reset are not commands (${requests.map((step) => step.line).join('; ')}): only Parity can carry them out, and they are NOT VERIFIED here`);
+            // A step is a command, or a request in one of two forms the rig can read without
+            // Parity: `METHOD /path`, or an object written as JSON (which is YAML too).
+            const steps = reset.config.filter((line) => /^ {4}- /.test(line)).map((line) => {
+              const command = /^ {4}- command: (.+)$/.exec(line)?.[1]?.trim() ?? null;
+              const plain = /^ {4}- request: ([A-Z]+) (\/\S*)$/.exec(line);
+              let asked = plain ? { method: plain[1], path: plain[2] } : null;
+              try { if (!command && !asked) asked = JSON.parse(/^ {4}- request: (\{.*\})$/.exec(line)?.[1] ?? 'null'); } catch {}
+              return { command, request: asked?.method && asked?.path ? asked : null, line: line.trim() };
+            });
+            const unread = steps.filter((step) => !step.command && !step.request);
+            if (unread.length > 0) check(false, `${unread.length} steps of the reset can be read by Parity alone (${unread.map((step) => step.line).join('; ')}): they are NOT VERIFIED here`);
+            const asRequests = steps.filter((step) => step.request);
+            if (asRequests.length > 0) console.log(`  note ${asRequests.length} steps of the reset are requests (${asRequests.map((step) => `${step.request.method} ${step.request.path}`).join('; ')}). Parity sends them itself, with each environment's credentials, to the address it is given. Here the rig sends the same request in its place: what the request does to the application is verified, Parity's own reading of the step is not`);
             const times = [];
+            let sentAsRequests = 0;
             // The reset, as Parity carries it out: each step on the baseline and then on the candidate.
             const carryOut = async (more = {}) => {
               const ran = [];
-              for (const step of steps.filter((entry) => entry.command)) for (const which of ['baseline', 'candidate']) ran.push({ which, ...(await asParityRuns(step.command, dir, { ...env, ...more }, which, urls[which])) });
+              for (const step of steps.filter((entry) => entry.command || entry.request)) for (const which of ['baseline', 'candidate']) {
+                if (step.command) { ran.push({ which, ...(await asParityRuns(step.command, dir, { ...env, ...more }, which, urls[which])) }); continue; }
+                const began = Date.now();
+                sentAsRequests += 1;
+                let status = null;
+                let said = '';
+                try {
+                  const res = await fetch(`${urls[which]}${step.request.path}`, { method: step.request.method, redirect: 'manual', headers: { ...(step.request.body === undefined ? {} : { 'content-type': 'application/json' }), ...target.authHeaders({ ...env, ...more }, which), ...(step.request.headers ?? {}) }, body: step.request.body === undefined ? undefined : JSON.stringify(step.request.body) });
+                  await res.arrayBuffer();
+                  status = res.status < 400 ? 0 : res.status;
+                  said = `answered ${res.status}`;
+                } catch (error) {
+                  said = String(error?.cause?.code ?? error?.message ?? error);
+                }
+                ran.push({ which, status, ms: Date.now() - began, said });
+              }
               return ran;
             };
             // Once before anything is changed: the state every comparison starts from is the one after a reset.
@@ -487,8 +528,16 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
             check(initial.every((ran) => ran.status === 0), `the reset on the application as seeded: ${initial.map((ran) => `${ran.which} exit ${ran.status} in ${ran.ms} ms${ran.said ? ` (${ran.said})` : ''}`).join(', ')}`);
             const restored = await state();
             await sleep(1500);
+            const settled = await state();
+            alsoVarying(restored, settled);
+            // The reset once more with nothing changed in between: what is not the same then
+            // varies by itself, or with the reset itself, and is said, not passed over.
+            const idle = await carryOut();
             const again = await state();
-            const volatile = new Map([...again.keys()].map((key) => [key, volatileIn(restored.get(key), again.get(key))]));
+            const withTheReset = changedBetween(settled, again, varying);
+            alsoVarying(settled, again);
+            const volatile = varying;
+            check(idle.every((ran) => ran.status === 0), `the reset again with nothing changed in between: ${idle.map((ran) => `${ran.which} exit ${ran.status}`).join(', ')}; ${withTheReset.length === 0 ? 'every read is what it was' : `${withTheReset.length} reads are not what they were, and are left out of what follows as varying by themselves or with the reset: ${told(withTheReset)}`}`);
             const rounds = [];
             for (const [n, more] of [[1, {}], [2, {}], [3, target.wrongCredentials('both')]]) {
               const did = (await target.disturb?.(a, b, env)) ?? [];
@@ -515,7 +564,10 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
               }
             }
             const passed = { baseline: relayRecord(stateA), candidate: relayRecord(stateB) };
-            check(passed.baseline.requests + passed.candidate.requests === 0, `of the reset, ${passed.baseline.requests + passed.candidate.requests} requests passed the rig's proxy, which is the address Parity is given (PARITY_URL): a fault the rig plants could land on one, and none may`);
+            const through = passed.baseline.requests + passed.candidate.requests;
+            // A fault is planted on a route the candidate answered with JSON that has something to act on.
+            const open = [...new Set([...faultRoutes(stateA.seen), ...faultRoutes(stateB.seen)])];
+            check(through === sentAsRequests && open.length === 0, `of the reset, ${through} requests passed the rig's proxy, which is the address Parity is given (${sentAsRequests} are its request steps; a command that passes it is not expected to), and ${open.length === 0 ? 'none was answered with anything a fault could be planted on' : `A FAULT COULD BE PLANTED on the answer to ${open.join(', ')}, where no scenario would report it`}`);
             // What Parity's first request after a reset meets, through the rig's proxy.
             const firstThrough = [];
             for (const which of ['baseline', 'candidate']) firstThrough.push(await get(`${urls[which]}${where(probe, which)}`, target.authHeaders(env, which)));
@@ -593,7 +645,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         }
       }
     }
-    if (target.traits) {
+    if (target.traits && 'described' in target.traits) {
       check(Boolean(target.reference) === target.traits.described && Boolean(target.truth) === target.traits.truth, `traits: ${JSON.stringify(target.traits)}`);
       row.traits = target.traits;
       row.reserve = target.reserve ?? null;
@@ -625,5 +677,5 @@ if (set.rulesBroken && ONLY.length === 0) {
 
 console.log(`\n${results.filter((r) => r.name !== '(selection rules)').length} targets, ${results.reduce((n, r) => n + r.checks.length, 0)} checks, ${failed} failed`);
 const out = option('--json', '');
-if (out) writeFileSync(out, `${JSON.stringify({ checked_at: new Date().toISOString(), round: ROUND, parity_run: false, results }, null, 2)}\n`);
+if (out) writeFileSync(out, `${JSON.stringify({ checked_at: new Date().toISOString(), round: SET === String(ROUND) ? ROUND : SET, parity_run: false, results }, null, 2)}\n`);
 process.exit(failed ? 1 : 0);

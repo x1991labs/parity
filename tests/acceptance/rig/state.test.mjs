@@ -22,9 +22,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rng } from '../../../scripts/eval/harness.mjs';
 import { blockOf } from '../../../scripts/eval/observing.mjs';
-import { driftLines, metCell, notMeasured, notMeasuredLines, ownerItems, ownerLines, stateItems } from '../../../scripts/eval/reporting.mjs';
+import { besideTheRound, besideTheRoundLines, driftLines, metCell, notMeasured, notMeasuredLines, ownerItems, ownerLines, stateItems } from '../../../scripts/eval/reporting.mjs';
 import { criteriaOf } from '../../../scripts/eval/scoring.mjs';
-import { DRIFT, UNEXPLAINED, canonical, dependencies, driftOf, inOrder, resetOf, stateChange, unstableIn, volatileIn, whereOf, withResetCommands, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
+import { DRIFT, UNEXPLAINED, canonical, dependencies, driftOf, inOrder, resetOf, stateChange, unstableIn, varyingBetween, volatileIn, watch, whereOf, withResetCommands, withoutReset, writeReset } from '../../../scripts/eval/state.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const saved = JSON.parse(readFileSync(path.join(ROOT, 'tests/acceptance/round-1/results-303d750.json'), 'utf8'));
@@ -190,6 +190,8 @@ test('a scenario depends on what it read, on each side under that side\'s own ad
     scenario('events#valid', 'GET /events', [step('GET', '/events?page=1')]),
     // A write: the collection it writes to, when something read it.
     scenario('create#valid', 'POST /notes', [step('POST', '/notes')]),
+    // A write to something nobody read: the rig does not read it either (it would be a request Parity never sent).
+    scenario('send#valid', 'POST /mail', [step('POST', '/mail')]),
     // A read of something nothing else read, under a path whose parents nobody read.
     scenario('deep#valid', 'GET /admin/stats/today', [step('GET', '/admin/stats/today')]),
     // Nothing to tell by: no request and no collection in its operation.
@@ -203,6 +205,7 @@ test('a scenario depends on what it read, on each side under that side\'s own ad
     'event#valid': ['baseline /events', 'candidate /events'],
     'events#valid': ['baseline /events', 'candidate /events'],
     'create#valid': ['baseline /notes', 'candidate /notes'],
+    'send#valid': [],
     'deep#valid': ['baseline /admin/stats/today', 'candidate /admin/stats/today'],
     'status#valid': [],
   });
@@ -211,7 +214,7 @@ test('a scenario depends on what it read, on each side under that side\'s own ad
   assert.deepEqual(found.reads.candidate.map((read) => read.path), ['/notes', '/events', '/admin/stats/today', '/notes/b7']);
   assert.equal(found.not_read, 0);
   // Nothing is read that Parity did not read: no POST, no parent nobody asked for.
-  assert.ok(!found.reads.baseline.some((read) => ['/admin', '/admin/stats'].includes(read.path)));
+  assert.ok(!found.reads.baseline.some((read) => ['/admin', '/admin/stats', '/mail'].includes(read.path)));
   // Under a cap, the reads most scenarios depend on are kept, and what was left out is counted.
   const capped = dependencies(report, 1);
   assert.deepEqual([capped.reads.baseline, capped.not_read], [[{ path: '/notes', route: '/notes' }], 6]);
@@ -252,6 +255,29 @@ test('the state is what is there, not the order it is listed in, and not what va
   assert.deepEqual([...volatileIn(at({ a: 1 }), at({ a: 2 }, 503))], []);
   assert.deepEqual(stateChange({ failed: 'ECONNREFUSED' }, at({ a: 1 })), []);
   assert.deepEqual(stateChange(undefined, at({ a: 1 })), []);
+});
+
+test('the state is followed from the start of one run to the start of the next, never against an earlier one', () => {
+  const reading = (notes, served, queue) => new Map([['baseline /notes', { status: 200, body: { items: notes, served } }], ['candidate /notes', { status: 200, body: { items: notes, served: served + 1 } }], ['baseline /queue', { status: 200, body: queue }]]);
+  // Two readings with nothing between them: the count of requests served moves by itself, on both sides.
+  const [early, before] = [reading([], 10, { length: 0 }), reading([], 12, { length: 0 })];
+  const volatile = varyingBetween(early, before);
+  assert.deepEqual([...volatile].map(([key, places]) => [key, [...places]]), [['baseline /notes', ['$.served']], ['candidate /notes', ['$.served']], ['baseline /queue', []]]);
+  const changedSince = watch(before, volatile);
+  const seen = (map) => [...map].map(([key, places]) => `${key} ${places.join(',')}`);
+  // During the first run a note appeared on both sides, and the queue grew.
+  assert.deepEqual(seen(changedSince(reading([{ id: 'note-1' }], 40, { length: 3 }))), ['baseline /notes $.items', 'candidate /notes $.items', 'baseline /queue $.length']);
+  // During the second nothing changed: what the first run left is not counted a second time.
+  assert.deepEqual(seen(changedSince(reading([{ id: 'note-1' }], 77, { length: 3 }))), []);
+  // During the third the queue emptied again: a change, although it is now as it was before the first run.
+  assert.deepEqual(seen(changedSince(reading([{ id: 'note-1' }], 99, { length: 0 }))), ['baseline /queue $.length']);
+  // A read that could not be made says nothing, then or after.
+  const lost = reading([{ id: 'note-1' }], 120, { length: 0 });
+  lost.set('baseline /queue', { failed: 'no answer in ten seconds' });
+  assert.deepEqual(seen(changedSince(lost)), []);
+  assert.deepEqual(seen(changedSince(reading([{ id: 'note-1' }], 130, { length: 5 }))), []);
+  // Without what varies by itself left out, every reading would look like a change.
+  assert.deepEqual(seen(watch(before)(reading([], 13, { length: 0 }))), ['baseline /notes $.served', 'candidate /notes $.served']);
 });
 
 // ── The experiment, read ──
@@ -463,6 +489,60 @@ test('a reset that failed, a run with rejected credentials that stopped at the r
   assert.deepEqual(notMeasured(rows), [{ criterion: 'H2', application: 'mailpit', because: 'the comparison against a stand-in candidate that answers a web page was stopped before any scenario, because the state could not be prepared (state: failed): nothing was measured there' }]);
   // The scoring is not changed by any of it.
   assert.deepEqual(criteriaOf(clone(rows)), criteriaOf(completed()));
+});
+
+test('an application without a reset whose runs count as unstable what the experiment saw drift: H4 is not established for it, and that is said', () => {
+  const rows = completed();
+  const row = rows[1];
+  row.onboarding.no_state_reset = 'reads that change nothing';
+  row.default.unstable = 2;
+  row.default.unstable_scenarios = [{ id: 'openapi:GET /stock#valid', outcomes: ['unchanged', 'changed'] }, { id: 'openapi:GET /flaky#valid', outcomes: ['unchanged', 'changed'] }];
+  // The experiment saw one of the two drift: the state changed at what it reads. The other it could not explain.
+  row.state_drift = { runs: 20, scenarios_differing: 2, drift: 1, unexplained_without_reset: 1, drift_scenarios: ['openapi:GET /stock#valid'], unexplained: [{ id: 'openapi:GET /flaky#valid' }] };
+  assert.deepEqual(notMeasured(rows), [{ criterion: 'H4', application: 'grocy', because: 'it has no state.reset, and 1 of the scenarios H4 counts for it as unstable are scenarios the state-drift experiment saw drift: the rig saw the state change between runs at what they depend on (openapi:GET /stock#valid). What H4 counts there may be drift and not instability (ENGINE_QUALITY.md §10)' }]);
+  // The count is not changed, and the table does not print it without saying so.
+  const h4 = criteriaOf(clone(rows)).find((c) => c.id === 'H4');
+  assert.deepEqual([h4.met, /^2 scenarios whose outcome differed/.test(h4.detail)], [false, true]);
+  assert.equal(metCell(h4, notMeasured(rows)), '**no** (and not measured on grocy: see below)');
+  // Drift that the runs H4 counts did not show takes nothing from H4; nor does anything on an application with a reset.
+  row.default.unstable_scenarios = [{ id: 'openapi:GET /flaky#valid', outcomes: ['unchanged', 'changed'] }];
+  assert.deepEqual(notMeasured(rows), []);
+  row.default.unstable_scenarios.push({ id: 'openapi:GET /stock#valid', outcomes: ['unchanged', 'changed'] });
+  row.onboarding.state_reset = { lines: 3 };
+  row.default.state_by_run = { prepared: 20 };
+  row.with_rules.state_by_run = { prepared: 20 };
+  assert.deepEqual(notMeasured(rows), []);
+});
+
+test('a regression check is set beside the round it repeats, and alters nothing of it', () => {
+  // The check: round 1's rows as another pass would have written them, one with a reset and its experiment, one lost again.
+  const before = JSON.stringify(saved);
+  const check = clone(saved);
+  const mailpit = check.applications.find((a) => a.name === 'mailpit');
+  mailpit.default.scenarios_changed_in_any_run = 2;
+  mailpit.onboarding.lines_by_hand += 3;
+  mailpit.onboarding.state_reset = { lines: 3, lines_of_configuration: 3, lines_by_file: {}, commands: [], notes: [] };
+  mailpit.state_drift = { runs: 20, scenarios_differing: 3, drift: 2, unexplained_without_reset: 1 };
+  const rows = besideTheRound(check, saved);
+  assert.equal(JSON.stringify(saved), before, 'the round\'s results are read and not written');
+  assert.deepEqual(rows.map((row) => row.application), ['mailpit', 'grocy', 'unleash', 'ctfd', 'traccar', 'planka']);
+  const row = rows[0];
+  const recorded = saved.applications[0];
+  assert.deepEqual(row.in_the_round, { scenarios: 68, changed_in_some_run: 11, unstable: 0, runs_reporting_a_change_after_rules: '20 of 20', faults_detected: '12 of 23', faults_concealed: recorded.default.faults.concealed + recorded.with_rules.faults.concealed + recorded.with_rules.planted.concealed, reads_reached: '4 of 17', commands: 3, lines_by_hand: 4, of_which_reset: 0, seconds_median: 0.05 });
+  assert.deepEqual([row.in_this_check.changed_in_some_run, row.in_this_check.lines_by_hand, row.in_this_check.of_which_reset, row.drift_without_resets], [2, 7, 3, { scenarios_differing: 3, drift: 2, unexplained_without_reset: 1 }]);
+  // An application that has no result says so, on whichever side.
+  const unleash = rows.find((entry) => entry.application === 'unleash');
+  assert.deepEqual([unleash.in_the_round, unleash.in_this_check], [null, null]);
+  assert.match(unleash.in_the_round_failed, /answered 429/);
+  const lines = besideTheRoundLines(rows);
+  assert.equal(lines[1], '## Beside the round');
+  assert.match(lines[3], /^The round's own results are as they were recorded and are not altered by this check\. The two lines of an application are not the same measurement/);
+  assert.ok(lines.includes('| mailpit | Round 1 as recorded (first contact, nothing restored) | 68 | 11 | 0 | 20 of 20 | 12 of 23 | 0 | 4 of 17 | 3 · 4 (0) | 0.05 s |'));
+  assert.ok(lines.includes('| | This check (exposed application, state restored) | 68 | 2 | 0 | 20 of 20 | 12 of 23 | 0 | 4 of 17 | 3 · 7 (3) | 0.05 s |'));
+  assert.ok(lines.includes('| | The same runs with nothing restored (state drift, counted by no criterion) | | | 3 differing: 2 drift, 1 unexplained | | | | | | |'));
+  assert.ok(lines.some((line) => line.startsWith('| unleash | Round 1 as recorded (first contact, nothing restored) | no result: Error: GET http://127.0.0.1:19121/api/admin/projects/default/features/new-basket answered 429')));
+  // An application the round did not have is said to be that.
+  assert.equal(besideTheRound({ applications: [{ name: 'other', error: 'Error: did not come up' }] }, saved)[0].in_the_round_failed, 'not in the round');
 });
 
 test('the report says so when the rig of a continued pass is not the rig that ran it, or cannot be compared', () => {

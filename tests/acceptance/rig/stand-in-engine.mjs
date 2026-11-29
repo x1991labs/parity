@@ -38,7 +38,10 @@
 //
 // `compare --filter PATTERN` keeps the scenarios whose name or id holds PATTERN (`*` for
 // anything), as the product's does; when none is kept the state is prepared all the same and
-// nothing is compared.
+// nothing is compared. `--output FILE` writes the report there instead of `.parity/report.json`.
+// As on the engine's branches that hold the pending fixes (crates/parity-cli/src/main.rs,
+// `holds_a_run`), a comparison that selected nothing does not write over the report of a run
+// that compared something, unless it is told where to write.
 //
 // More modes, for the tests of what must not read as a pass: STAND_IN_PANICS_AGAINST_A_STAND_IN
 // stops with status 101 and no report whenever `--candidate` names another candidate;
@@ -273,7 +276,9 @@ if (argv[0] === '--version') {
     process.exit(101);
   }
   mkdirSync('.parity', { recursive: true });
-  writeFileSync('.parity/report.json', JSON.stringify(report));
+  const holdsARun = () => { try { return JSON.parse(readFileSync('.parity/report.json', 'utf8')).scenarios.length > 0; } catch { return false; } };
+  if (valueOf('--output')) writeFileSync(valueOf('--output'), JSON.stringify(report));
+  else if (!(scenarios.length === 0 && holdsARun())) writeFileSync('.parity/report.json', JSON.stringify(report));
   if (process.env.STAND_IN_LOG) appendFileSync(process.env.STAND_IN_LOG, `${JSON.stringify({ argv: argv.slice(1), state: report.state?.status ?? null, preflight: Boolean(report.preflight), outcomes: Object.fromEntries(scenarios.map((s) => [s.id, `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`])) })}\n`);
   process.exitCode = notPrepared ? 2 : report.summary.changed > 0 || rejected.length > 0 ? 1 : 0;
 } else if (argv[0] === 'rules' && argv[1] === 'accept') {

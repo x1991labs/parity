@@ -91,7 +91,7 @@ export function uncommitted(root, ...paths) {
 }
 
 /** What the rig is: the programs that conduct a round, read the reports and score them. */
-export const RIG_PATHS = ['scripts/eval', 'scripts/eval-acceptance.mjs', 'scripts/eval-acceptance-2.mjs', 'scripts/eval-acceptance-rehearsal.mjs'];
+export const RIG_PATHS = ['scripts/eval', 'scripts/eval-acceptance.mjs', 'scripts/eval-acceptance-2.mjs', 'scripts/eval-acceptance-rehearsal.mjs', 'scripts/eval-acceptance-1-regression.mjs'];
 /**
  * What of the rig differs between two revisions of the checkout: the names of the files, an
  * empty list when it is the same rig (a commit that only added results changes nothing here),

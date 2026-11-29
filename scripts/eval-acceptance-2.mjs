@@ -11,6 +11,44 @@
 // scripts/eval/verify-targets.mjs --round 2. To try the rig itself, on applications that are
 // already exposed: scripts/eval-acceptance-rehearsal.mjs.
 //
+// THE PROTOCOL AS AMENDED ON 29 NOVEMBER 2026 (ENGINE_QUALITY.md §10), which this round is
+// the first to run under:
+//
+//   1. Before each of the 20 identical runs of a block, and before every other comparison,
+//      both environments are returned to their starting state by PARITY ITSELF, through the
+//      `state.reset` the application's target declares (`stateReset`): lines of parity.yaml
+//      and the scripts they run, written as a user would write them. The rig restores
+//      nothing. An application that needs no reset says why (`noStateReset`), with what was
+//      seen on the application itself; one that says neither is refused.
+//   2. Every line of that configuration is counted as written by hand, and every command the
+//      user runs once for it as a command (S5). Each application's results say
+//      "reset configuration: n lines".
+//   3. After everything a criterion reads, the STATE-DRIFT EXPERIMENT: the same number of
+//      identical runs with nothing restored before any of them. It begins from Parity's own
+//      reset (one comparison of no scenario) and then the configuration is taken out. Before
+//      and after each run the rig reads the application's state itself, without Parity and
+//      not through its proxies, at what the scenarios depend on. A scenario whose outcome
+//      differs between two runs is DRIFT when the state was seen to change there between
+//      those runs, and UNEXPLAINED WITHOUT RESET otherwise; each of those is listed. The
+//      experiment is printed under its own heading beside H4 and is counted by no criterion.
+//   4. H4 is what it was: an outcome that differs between identical runs, now made from a
+//      restored state. Its threshold, the string compared, every other criterion, threshold,
+//      denominator and kind of fault are unchanged (scripts/eval/scoring.mjs and
+//      observing.mjs are, byte for byte, what they were: tests/acceptance/rig/amended.test.mjs).
+//
+// Before the round, without Parity, the resets are checked on the applications themselves
+// (state changed through the application's own API, the reset run exactly as Parity runs it,
+// the state read back), and what reading changes on the others:
+//
+//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs --round 2 --dry-onboard --pull-missing --burst 300 --reads --reset
+//
+// What the amendment costs in what is measured, and is not hidden: Parity carries the reset
+// out inside the comparison, so S6 times it with the run and the peak of memory is the
+// largest of the processes of a run, the reset's included; the state-drift experiment gives
+// the time of the same runs without it. And Parity prepares the state before it checks the
+// credentials: where a reset needs them, a run with rejected credentials stops at the reset
+// with no preflight, and H6 counts it as not stopped (said with the application's results).
+//
 // Before it starts anything it refuses to run when: the binary does not exist; the engine
 // (crates/, Cargo.toml, Cargo.lock) or the rig (scripts/) has uncommitted changes; the binary
 // says it was built from a commit whose engine sources are not this checkout's, or from
@@ -35,6 +73,9 @@
 //                       (scripts/eval/scoring.mjs; the cap is recorded in SELECTION.md)
 //   --seed 7            the seed of the draws
 //   --pause-ms 3000     the pause between the blocks of an application
+//   --drift-reads 300   the most reads of its own the rig makes of each copy before and after
+//                       each run of the state-drift experiment (the paths most scenarios
+//                       depend on first; what is left out is counted and printed)
 //   --json out.json     a further copy of the results
 //
 // If an application is lost (ENGINE_QUALITY.md §4: "an application the rig could not set up is
@@ -99,9 +140,12 @@
 // for each application and side, what the rig's proxy did with Parity's requests besides
 // passing them on (requests sent again, requests the application did not answer, by route);
 // every criterion that was NOT MEASURED, wholly or on one application (it is printed as that
-// in the table, never as met); the state.reset configuration of each application, counted in
-// its hand-written lines; and the state-drift experiment (ENGINE_QUALITY.md §10): the
-// identical runs once more with nothing restored, reported beside H4 and counted by none.
+// in the table, never as met); the reset configuration of each application, counted in its
+// hand-written lines and commands, or why it has none; every comparison whose state.reset
+// could not be carried out (it compared nothing and was made again); and the state-drift
+// experiment (ENGINE_QUALITY.md §10): the identical runs once more with nothing restored,
+// drift told from what is unexplained by the rig's own reads of the state, reported beside H4
+// and counted by none.
 // `node scripts/eval/rescore.mjs <results.json>` prints all of it again from the file alone.
 //
 // What is measured and how is in scripts/eval/acceptance.mjs and scripts/eval/scoring.mjs,

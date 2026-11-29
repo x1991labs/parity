@@ -341,6 +341,27 @@ they fail, and each such retry is written into the results; and it pauses three 
 between blocks. A 429 that Parity itself receives is passed on to it untouched: how the engine
 deals with it is part of the measurement.
 
+### State: the reset configuration of each application (added 29 November 2026, after the amendment)
+
+Added after the owner's protocol amendment of 04:48 UTC (`ENGINE_QUALITY.md` section 10) was
+implemented in the rig; the rest of this section is as it was. The whole account, with what
+was verified and how, is in the last section of this file. "Lines" are the lines the
+acceptance run counts as written by hand for the reset (S5), on top of the application's
+other onboarding lines; a command is counted as a command.
+
+| Application | Reset configuration | Lines | Commands run once | Why, or what it is |
+|---|---|---:|---:|---|
+| jellyfin | none | 0 | 0 | Reads only. 246 reads of each copy, three times over, left nothing that stays: only the last-activity time of the account in use moved, with every request and with the clock |
+| komga | none | 0 | 0 | Reads only. 180 reads of each copy left nothing but entries in its record of sign-ins, to which every request adds one, the request that reads it included |
+| **weaviate** | `state.reset` with one `command` | **24** (3 in `parity.yaml`, 13 in `restore-state.sh`, 8 in `save-state.sh`) | **1** (`./save-state.sh`) | Compared with writes. A copy of each data directory, taken once, is put back before every comparison; the application is stopped and started for it |
+| influxdb | none | 0 | 0 | Reads only. 126 reads of each copy changed nothing that was read back |
+| umami | none | 0 | 0 | Twelve hand-written reads; nothing read back had changed |
+| linkding | none | 0 | 0 | Eleven hand-written reads; nothing read back had changed |
+| R1 shlink | none | 0 | 0 | Twelve hand-written reads (none follows a short address); nothing read back had changed |
+| R2 healthchecks | none | 0 | 0 | Nine hand-written reads (none is a ping); nothing read back had changed |
+| R3 flipt | none | 0 | 0 | Eleven hand-written reads; nothing read back had changed |
+| R4 rabbitmq | none | 0 | 0 | Twelve hand-written reads; nothing read back had changed but the rates in `/api/overview`, which move by themselves |
+
 ## After the rig was verified (29 November 2026, later)
 
 Appended after an independent verification of the rig. Nothing above this heading was
