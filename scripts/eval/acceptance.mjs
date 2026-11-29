@@ -385,12 +385,12 @@ export async function accept({ round, targets, names, network, substitutions = [
         const upstream = { baseline: upstreamA, candidate: upstreamB };
         const depends = dependencies(restored.first, DRIFT_READS);
         const observation = { reads: { baseline: depends.reads.baseline.length, candidate: depends.reads.candidate.length }, paths_not_read: depends.not_read, requests: 0, failed: 0, credentials: typeof target.authHeaders === 'function', varying_by_themselves: 0, changed_by_reading: [] };
-        // One read, asked once and never waited for longer than Parity waits for an answer.
+        // One read, never waited for longer than Parity waits for an answer.
         // An answer that says "not now" (429, 502, 503, 504), or none in ten seconds, is no
         // observation: it says nothing of the state, and is counted. An answer of more than
         // 200,000 characters is taken by its checksum: it is the same or it is not.
-        const read = async (side, route) => {
-          observation.requests += 1;
+        const read = async (side, route, again = true) => {
+          if (again) observation.requests += 1;
           try {
             const res = await fetch(`${upstream[side]}${route}`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { accept: 'application/json', ...(target.authHeaders?.(env, side) ?? {}) } });
             const text = await res.text();
@@ -398,6 +398,8 @@ export async function accept({ round, targets, names, network, substitutions = [
             if (text.length > 200_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
             try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
           } catch (error) {
+            // A connection kept from before the application was started again is dead: a read can be made twice.
+            if (again && error?.name !== 'TimeoutError' && !/^answered \d+$/.test(String(error?.message))) return read(side, route, false);
             observation.failed += 1;
             return { failed: String(error?.name === 'TimeoutError' ? 'no answer in ten seconds' : error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
           }

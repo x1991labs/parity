@@ -165,6 +165,56 @@ function importCalls(dir, urls, calls, credential, baseline, candidate, note) {
   return { commands: ['parity init --no-discover', 'parity import calls.sh', 'parity compare'], lines: calls.length + 2, notes: [note], after: ['import', 'calls.sh'] };
 }
 
+/**
+ * The state.reset of an application that keeps what it holds in one directory of its
+ * container, as a person who runs the two copies would write it (ENGINE_QUALITY.md §10): a
+ * copy of that directory, taken once by hand with `./save-state.sh`, is put back before every
+ * comparison by `./restore-state.sh`, which Parity runs once for each environment. The
+ * application is stopped for it and started again, and the script waits until it answers on
+ * its own port (`ready`), at most a minute; where an application answers before it has
+ * finished starting, until it answers with the word it says only then (`answers`). The
+ * directory (`dir`) and the place of the copy
+ * (`seed`) are volumes of the container, so that a second container can reach them while the
+ * first is stopped. It uses docker and no credential, and it reaches the application at its
+ * own address and never through the one Parity is given, which in a round is the rig's proxy.
+ *
+ * Both scripts are counted line by line as written by hand, and running the first is a
+ * command (scripts/eval/state.mjs).
+ */
+function dataDirectoryReset({ one, many, what, containers: [a, b], dir, seed, port, ready, answers = null }) {
+  const asked = `curl -fsS ${answers ? '' : '-o /dev/null '}"http://$(docker port "$c" ${port})${ready}" 2>/dev/null`;
+  const up = answers ? `[ "$(${asked})" = ${answers} ]` : asked;
+  const save = `#!/bin/sh
+# Run once by hand, while both ${many} hold their starting data: keeps a copy of each ${what} directory.
+set -eu
+for c in ${a} ${b}; do
+  docker stop "$c" >/dev/null
+  docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'cp -a ${dir}/. ${seed}/'
+  docker start "$c" >/dev/null
+done
+`;
+  const restore = `#!/bin/sh
+# Run by Parity before every comparison (state.reset), once for each environment: puts that
+# ${one}'s ${what} directory back as save-state.sh kept it and waits until it answers again.
+set -eu
+case "$PARITY_ENVIRONMENT" in baseline) c=${a} ;; candidate) c=${b} ;; esac
+docker kill "$c" >/dev/null 2>&1 || true
+docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'test -n "$(ls -A ${seed})" && find ${dir} -mindepth 1 -delete && cp -a ${seed}/. ${dir}/'
+docker start "$c" >/dev/null
+n=0
+until ${up}; do
+  n=$((n + 1)); [ "$n" -lt 300 ] || { echo "$c did not come back" >&2; exit 1; }
+  sleep 0.2
+done
+`;
+  return {
+    config: ['state:', '  reset:', '    - command: ./restore-state.sh'],
+    files: { 'save-state.sh': save, 'restore-state.sh': restore },
+    commands: ['./save-state.sh'],
+    notes: [`a copy of each ${what} directory, taken once with ./save-state.sh, is put back before every comparison by ./restore-state.sh, which stops the application, replaces its ${what} and starts it again; it uses docker and no credential, and reaches the application at its own address and never through the one Parity is given`],
+  };
+}
+
 // ───────────────────────────── jellyfin ─────────────────────────────
 
 const JELLYFIN_PASSWORD = 'acc2-jellyfin-pass-5a0e';
@@ -177,6 +227,28 @@ const JELLYFIN_USERS = [
 ];
 const JELLYFIN_LIBRARIES = [['Films', 'movies', '/media/films'], ['Concerts', 'musicvideos', '/media/concerts'], ['Home videos', 'homevideos', '/media/home']];
 const jellyfinAuth = (token) => ({ authorization: `MediaBrowser Token="${token}"` });
+// Jellyfin is compared with reads only, and reading changes it all the same: it makes some of
+// its items when they are first asked for (the first read of /LiveTv/Channels makes a view
+// called "Live TV", with an identifier of its own on each installation), and they stay. A run
+// therefore leaves something behind that the next run finds, and the state is put back before
+// every comparison like Weaviate's: a copy of its configuration directory, which holds its
+// databases (ENGINE_QUALITY.md §10; seen on the application, verify-targets.mjs --reads).
+//
+// A Jellyfin that is starting answers before it has finished: for a second a first server says
+// "Degraded" on /health and serves its public information, then every connection is dropped
+// and everything is answered 503 until the real one says "Healthy". The script waits for that
+// word; waiting for an answer alone, it returned two seconds too early (seen on the application).
+const JELLYFIN_RESET = dataDirectoryReset({ one: 'Jellyfin', many: 'Jellyfins', what: 'configuration', containers: ['acc2-jellyfin-a', 'acc2-jellyfin-b'], dir: '/config', seed: '/config-seed', port: 8096, ready: '/health', answers: 'Healthy' });
+/** For the check of the reset (verify-targets.mjs --reset): what a run may leave behind, and more. Returns what was done. */
+async function disturbJellyfin(base, token) {
+  const auth = jellyfinAuth(token);
+  const did = [];
+  const send = async (what, route, options) => did.push(`${what} ${(await request(`${base}${route}`, { headers: auth, attempts: 1, ...options })).status}`);
+  await send('a read that makes an item', '/LiveTv/Channels');
+  await send('a user more', '/Users/New', { body: { Name: 'margaret-h', Password: 'left-behind-by-the-check' } });
+  await send('a collection more', `/Collections?name=${encodeURIComponent('Left behind')}`, { method: 'POST' });
+  return did;
+}
 const jellyfin = {
   tokens: {},
   /** The first-run wizard, then signing in, then the data. */
@@ -316,8 +388,8 @@ async function seedWeaviate(base) {
 }
 
 // The state.reset a person who runs these two Weaviates would write (ENGINE_QUALITY.md §10):
-// a copy of each data directory, taken once, and put back before every comparison. Both
-// scripts are counted line by line as written by hand, and running the first is a command.
+// a copy of each data directory, taken once, and put back before every comparison
+// (`dataDirectoryReset`, above).
 //
 // Why the data directory and not the API: a reset through the API (remove every class, make
 // the two again, import the objects under the identifiers they had) was written and tried
@@ -327,29 +399,7 @@ async function seedWeaviate(base) {
 // so that a run with a rejected key would stop at the reset and never reach Parity's
 // preflight. The copy gives back every byte, needs no credential, and sends nothing through
 // the address Parity is given.
-const WEAVIATE_SAVE = `#!/bin/sh
-# Run once by hand, while both Weaviates hold their starting data: keeps a copy of each data directory.
-set -eu
-for c in acc2-weaviate-a acc2-weaviate-b; do
-  docker stop "$c" >/dev/null
-  docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'cp -a /var/lib/weaviate/. /var/lib/weaviate-seed/'
-  docker start "$c" >/dev/null
-done
-`;
-const WEAVIATE_RESTORE = `#!/bin/sh
-# Run by Parity before every comparison (state.reset), once for each environment: puts that
-# Weaviate's data directory back as save-state.sh kept it and waits until it answers again.
-set -eu
-case "$PARITY_ENVIRONMENT" in baseline) c=acc2-weaviate-a ;; candidate) c=acc2-weaviate-b ;; esac
-docker kill "$c" >/dev/null 2>&1 || true
-docker run --rm --volumes-from "$c" --entrypoint /bin/sh "$(docker inspect -f '{{.Image}}' "$c")" -c 'test -n "$(ls -A /var/lib/weaviate-seed)" && find /var/lib/weaviate -mindepth 1 -delete && cp -a /var/lib/weaviate-seed/. /var/lib/weaviate/'
-docker start "$c" >/dev/null
-n=0
-until curl -fsS -o /dev/null "http://$(docker port "$c" 8080)/v1/.well-known/ready" 2>/dev/null; do
-  n=$((n + 1)); [ "$n" -lt 300 ] || { echo "$c did not come back" >&2; exit 1; }
-  sleep 0.2
-done
-`;
+const WEAVIATE_RESET = dataDirectoryReset({ one: 'Weaviate', many: 'Weaviates', what: 'data', containers: ['acc2-weaviate-a', 'acc2-weaviate-b'], dir: '/var/lib/weaviate', seed: '/var/lib/weaviate-seed', port: 8080, ready: '/v1/.well-known/ready' });
 /** For the check of the reset (verify-targets.mjs --reset): changes of every kind the API allows, on one copy. Returns what was done. */
 async function disturbWeaviate(base) {
   const did = [];
@@ -738,7 +788,8 @@ export const TARGETS = [
     what: 'Jellyfin (C#/ASP.NET Core, OpenAPI 3 at /api-docs/openapi.json, a first-run wizard and then a token per installation obtained by signing in and sent as Authorization: MediaBrowser Token="…", GUIDs generated per installation). Read-only',
     async start() {
       alone();
-      const bases = pair('jellyfin', 19201, (name, port) => docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:8096`, IMAGES.jellyfin));
+      // `/config` is a volume of the image; a second one holds the copy its state.reset puts back.
+      const bases = pair('jellyfin', 19201, (name, port) => docker('run', '-d', ...DNS, '--name', name, '-p', `127.0.0.1:${port}:8096`, '-v', '/config-seed', IMAGES.jellyfin));
       for (const base of bases) await until(`${base} server`, async () => (await once(`${base}/System/Info/Public`)).status === 200);
       for (const [i, base] of bases.entries()) jellyfin.tokens[`JELLYFIN_TOKEN_${side(i)}`] = await jellyfin.prepare(base, containers('jellyfin')[i]);
       return bases;
@@ -762,8 +813,10 @@ export const TARGETS = [
       JELLYFIN_TOKEN_BASELINE: pick(which, 'baseline', jellyfin.tokens.JELLYFIN_TOKEN_BASELINE, sha(`wrong ${jellyfin.tokens.JELLYFIN_TOKEN_BASELINE}`).slice(0, jellyfin.tokens.JELLYFIN_TOKEN_BASELINE.length)),
       JELLYFIN_TOKEN_CANDIDATE: pick(which, 'candidate', jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE, sha(`wrong ${jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE}`).slice(0, jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE.length)),
     }),
-    // ENGINE_QUALITY.md §10: why this application has no state.reset.
-    noStateReset: 'compared with reads only (generation.methods: [GET]); 246 reads of each copy, every GET operation of its description, made three times over with ten refused requests, left nothing behind that stays: only the last-activity time of the account in use had moved, which moves with every request and with the clock, as the sizes of the server\'s log files and its clocks do (seen without Parity, verify-targets.mjs --reads, 29 November 2026)',
+    // ENGINE_QUALITY.md §10. Verified on the application itself, without Parity:
+    // verify-targets.mjs --round 2 --only jellyfin --reads --reset.
+    stateReset: async () => JELLYFIN_RESET,
+    disturb: async (a, b) => [...(await disturbJellyfin(a, jellyfin.tokens.JELLYFIN_TOKEN_BASELINE)), ...(await disturbJellyfin(b, jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE))],
     publicRoutes: ['/System/Info/Public', '/System/Ping', '/Branding/Configuration', '/api-docs/openapi.json'],
     get secrets() { return [jellyfin.tokens.JELLYFIN_TOKEN_BASELINE, jellyfin.tokens.JELLYFIN_TOKEN_CANDIDATE, JELLYFIN_PASSWORD].filter(Boolean); },
     authHeaders: (env, which) => jellyfinAuth(env[`JELLYFIN_TOKEN_${of(which)}`]),
@@ -872,12 +925,7 @@ export const TARGETS = [
     },
     // ENGINE_QUALITY.md §10. Verified on the application itself, without Parity:
     // verify-targets.mjs --round 2 --only weaviate --reset.
-    stateReset: async () => ({
-      config: ['state:', '  reset:', '    - command: ./restore-state.sh'],
-      files: { 'save-state.sh': WEAVIATE_SAVE, 'restore-state.sh': WEAVIATE_RESTORE },
-      commands: ['./save-state.sh'],
-      notes: ['a copy of each data directory, taken once with ./save-state.sh, is put back before every comparison by ./restore-state.sh, which stops the application, replaces its data and starts it again; it uses docker and no credential, and reaches the application at its own address and never through the one Parity is given'],
-    }),
+    stateReset: async () => WEAVIATE_RESET,
     disturb: async (a, b) => [...(await disturbWeaviate(a)), ...(await disturbWeaviate(b))],
     wrongCredentials: () => ({ WEAVIATE_KEY: 'acc2-weaviate-key-000000' }),
     publicRoutes: ['/v1/.well-known/ready', '/v1/.well-known/live', '/v1/swagger.json'],

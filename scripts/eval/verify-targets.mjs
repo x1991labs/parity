@@ -216,8 +216,12 @@ async function throughTheProxy(upstream, route, headers, n, connections) {
 // ───────────────────────────── state: what reading changes, and the reset (ENGINE_QUALITY.md §10) ─────────────────────────────
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-/** One read of the rig's own, never waited for longer than Parity would wait (its default is ten seconds). */
-async function readOne(url, headers) {
+/**
+ * One read of the rig's own, never waited for longer than Parity would wait (its default is
+ * ten seconds). A connection that fails is tried once more: after an application was started
+ * again, a connection kept from before is dead, and a read can be made twice.
+ */
+async function readOne(url, headers, again = true) {
   try {
     const res = await fetch(url, { headers: { accept: 'application/json', ...headers }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     const text = await res.text();
@@ -226,6 +230,7 @@ async function readOne(url, headers) {
     if (text.length > 200_000) return { status: res.status, body: createHash('sha256').update(text).digest('hex') };
     try { return { status: res.status, body: JSON.parse(text) }; } catch { return { status: res.status, body: text }; }
   } catch (error) {
+    if (again && error?.name !== 'TimeoutError') return readOne(url, headers, false);
     return { failed: String(error?.name === 'TimeoutError' ? 'no answer in ten seconds' : error?.cause?.code ?? error?.message ?? error).slice(0, 80) };
   }
 }
@@ -443,6 +448,8 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
       for (const [which, base] of sides) reads[which] = await readsOf(target, which, base, env, referenceText, (route) => readOne(`${base}${route}`, target.authHeaders(env, which)));
       const changedBetween = (before, after, volatile) => [...after.keys()].map((key) => ({ read: key, places: stateChange(before.get(key), after.get(key), volatile?.get(key)) })).filter((entry) => entry.places.length > 0);
       const told = (list) => list.slice(0, 12).map((entry) => `${entry.read} (${entry.places.slice(0, 3).join(', ')})`).join('; ') + (list.length > 12 ? `; and ${list.length - 12} more` : '');
+      // What was seen to keep varying by itself at each read (never what a reading changed once): the check of the reset leaves it out too.
+      let keptVarying = new Map();
 
       if (READS) {
         const first = await state();
@@ -457,6 +464,7 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         // time varies by itself (a clock, a count of the reads themselves). What was not the
         // same the second time and then stayed was changed by the first reading.
         const { varying: volatile, changed_by_reading: once } = calibrate(first, second, third);
+        keptVarying = volatile;
         const byItself = [...volatile].filter(([, places]) => places.size > 0).map(([key, places]) => ({ read: key, places: [...places].slice(0, 6) }));
         const byReading = [...once].map(([key, places]) => ({ read: key, places: places.slice(0, 6) }));
         // As a run would: everything read three times over, and ten requests with credentials the application refuses.
@@ -541,23 +549,27 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
             const afterOne = await state();
             const idle = await carryOut();
             const reference = await state();
-            const volatile = new Map([...reference.keys()].map((key) => [key, volatileIn(afterOne.get(key), reference.get(key))]));
-            const withTheReset = [...volatile].filter(([, places]) => places.size > 0).map(([key, places]) => ({ read: key, places: [...places].slice(0, 6) }));
-            // And what keeps varying by itself, from two more reads at once.
-            const [next, last] = [await state(), await state()];
-            const { varying: keeps } = calibrate(reference, next, last);
+            const volatile = new Map([...reference.keys()].map((key) => [key, new Set(keptVarying.get(key) ?? [])]));
+            const withTheReset = changedBetween(afterOne, reference, volatile);
+            for (const entry of withTheReset) for (const place of volatileIn(afterOne.get(entry.read), reference.get(entry.read))) volatile.get(entry.read).add(place);
+            // And what keeps varying by itself, from two more reads two seconds apart.
+            await sleep(2000);
+            const next = await state();
+            await sleep(2000);
+            const { varying: keeps } = calibrate(reference, next, await state());
             for (const [key, places] of keeps) for (const place of places) volatile.get(key).add(place);
-            check(idle.every((ran) => ran.status === 0), `the reset again with nothing changed in between: ${idle.map((ran) => `${ran.which} exit ${ran.status}`).join(', ')}; ${withTheReset.length === 0 ? 'what is read right after it is what was read right after the first, at every read' : `${withTheReset.length} reads are not what they were after the first, and are left out of what follows as varying by themselves or with the reset: ${told(withTheReset)}`}`);
+            check(idle.every((ran) => ran.status === 0), `the reset again with nothing changed in between: ${idle.map((ran) => `${ran.which} exit ${ran.status}`).join(', ')}; ${withTheReset.length === 0 ? 'what is read right after it is what was read right after the first, at every read' : `${withTheReset.length} reads are not what they were after the first, and are left out of what follows as varying with the reset: ${told(withTheReset)}`}`);
             const rounds = [];
             for (const [n, more] of [[1, {}], [2, {}], [3, target.wrongCredentials('both')]]) {
-              // From the state a comparison starts from: the reset, then the change, then a reading.
+              // The reset, and a reading right after it: what the readings of this round are held against.
               const fresh = await carryOut();
+              const control = await state();
               const did = (await target.disturb?.(a, b, env)) ?? [];
-              const changed = changedBetween(reference, await state(), volatile);
+              const changed = changedBetween(control, await state(), volatile);
               const sides2 = new Set(changed.map((entry) => entry.read.split(' ')[0]));
               const ran = await carryOut(more);
               times.push(...ran.filter((r) => r.status === 0).map((r) => r.ms));
-              const back = changedBetween(reference, await state(), volatile);
+              const back = changedBetween(control, await state(), volatile);
               rounds.push({ round: n, spoiled: n === 3, did, changed: changed.length, both_changed: sides2.size === 2, ran, left: back });
               if (n < 3) {
                 check(fresh.every((r) => r.status === 0) && did.length > 0 && sides2.size === 2, `change ${n} through the application's own API (${did.slice(0, 6).join(', ') || 'the target has no disturb()'}): ${changed.length} reads are not what they are right after a reset, on ${[...sides2].join(' and ') || 'neither copy'}`);
@@ -571,28 +583,54 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
                 else {
                   // Put back for what follows, with the right credentials.
                   const repaired = await carryOut();
-                  check(repaired.every((r) => r.status === 0) && changedBetween(reference, await state(), volatile).length === 0, 'after that failed reset, a reset with the right credentials gives the state back');
+                  const still = changedBetween(control, await state(), volatile);
+                  check(repaired.every((r) => r.status === 0) && still.length === 0, `after that failed reset, a reset with the right credentials gives the state back${still.length ? `: NOT at ${told(still)}` : ''}`);
                 }
               }
             }
-            // Does the application stay as the reset left it? A reset, half a minute of
-            // nothing, and a reading: against the reading made right after a reset.
-            const settle = await carryOut();
+            // Does the application stay as the reset left it? A reset and a reading at once;
+            // then a reset, half a minute of nothing, and a reading. What differs is either
+            // something the application changed by itself in that half minute, or something
+            // that moves with time whatever is done; a third reset and a reading at once
+            // tells the two apart.
+            const settle = [...(await carryOut())];
+            const atOnce = await state();
+            settle.push(...(await carryOut()));
             await sleep(30_000);
-            const later = changedBetween(reference, await state(), volatile);
-            check(settle.every((r) => r.status === 0) && later.length === 0, `half a minute after a reset, with nothing sent: ${later.length === 0 ? 'the state is what it is right after the reset' : `${later.length} READS ARE NOT WHAT THEY ARE RIGHT AFTER THE RESET: the application changes by itself after it, so that two environments reset one after the other, or one comparison at its start and at its end, do not meet the same state: ${told(later)}`}`);
+            let later = changedBetween(atOnce, await state(), volatile);
+            let withTime = [];
+            if (later.length > 0) {
+              settle.push(...(await carryOut()));
+              const moved = new Set(changedBetween(atOnce, await state(), volatile).flatMap((entry) => entry.places.map((place) => `${entry.read} ${place}`)));
+              withTime = later.map((entry) => ({ read: entry.read, places: entry.places.filter((place) => moved.has(`${entry.read} ${place}`)) })).filter((entry) => entry.places.length > 0);
+              later = later.map((entry) => ({ read: entry.read, places: entry.places.filter((place) => !moved.has(`${entry.read} ${place}`)) })).filter((entry) => entry.places.length > 0);
+              if (withTime.length > 0) console.log(`  note moves with time whatever is reset (not the same right after a later reset either): ${told(withTime)}`);
+            }
+            check(settle.every((r) => r.status === 0) && later.length === 0, `half a minute after a reset, with nothing sent: ${later.length === 0 ? 'the state is what it is right after a reset' : `${later.length} READS ARE NOT WHAT THEY ARE RIGHT AFTER A RESET: the application changes by itself after it, so that two environments reset one after the other, or one comparison at its start and at its end, do not meet the same state: ${told(later)}`}`);
             const passed = { baseline: relayRecord(stateA), candidate: relayRecord(stateB) };
             const through = passed.baseline.requests + passed.candidate.requests;
             // A fault is planted on a route the candidate answered with JSON that has something to act on.
             const open = [...new Set([...faultRoutes(stateA.seen), ...faultRoutes(stateB.seen)])];
             check(through === sentAsRequests && open.length === 0, `of the reset, ${through} requests passed the rig's proxy, which is the address Parity is given (${sentAsRequests} are its request steps; a command that passes it is not expected to), and ${open.length === 0 ? 'none was answered with anything a fault could be planted on' : `A FAULT COULD BE PLANTED on the answer to ${open.join(', ')}, where no scenario would report it`}`);
-            // What Parity's first request after a reset meets, through the rig's proxy.
-            const firstThrough = [];
-            for (const which of ['baseline', 'candidate']) firstThrough.push(await get(`${urls[which]}${where(probe, which)}`, target.authHeaders(env, which)));
+            // What Parity's requests meet after a reset, through the rig's proxy, when the
+            // proxy holds connections it kept from the comparison before: sixteen requests
+            // at once through each proxy, the reset, and sixteen at once again. A connection
+            // the application ended when it was stopped must not be what a request is sent
+            // on: a read would be sent again (and recorded), and a write would be handed to
+            // Parity as a 502 the application never gave.
+            const sixteen = async () => {
+              const statuses = [];
+              for (const which of ['baseline', 'candidate']) statuses.push(...(await Promise.all(Array.from({ length: 16 }, () => get(`${urls[which]}${where(probe, which)}`, target.authHeaders(env, which)).then((res) => res.status).catch(() => 'no answer')))));
+              return statuses;
+            };
+            const kept = await sixteen();
+            const between = await carryOut();
+            const firstThrough = await sixteen();
             const after = { baseline: relayRecord(stateA), candidate: relayRecord(stateB) };
-            check(firstThrough.every((res) => res.status === 200) && ['baseline', 'candidate'].every((name) => after[name].sent_again.times + after[name].not_answered_by_the_application.times === 0), `the first request through the rig's proxy after a reset: ${firstThrough.map((res) => res.status).join(', ')}; sent again ${after.baseline.sent_again.times + after.candidate.sent_again.times}, not answered ${after.baseline.not_answered_by_the_application.times + after.candidate.not_answered_by_the_application.times}`);
+            const [sentAgainNow, unansweredNow] = [after.baseline.sent_again.times + after.candidate.sent_again.times, after.baseline.not_answered_by_the_application.times + after.candidate.not_answered_by_the_application.times];
+            check(between.every((ran) => ran.status === 0) && kept.every((status) => status === 200) && firstThrough.every((status) => status === 200) && sentAgainNow + unansweredNow === 0, `through the rig's proxy with connections kept from before a reset, sixteen requests at once on each side right after it: ${Object.entries(firstThrough.reduce((by, status) => ({ ...by, [status]: (by[status] ?? 0) + 1 }), {})).map(([status, n]) => `${status} ×${n}`).join(', ')}; sent again ${sentAgainNow}, not answered ${unansweredNow}`);
             console.log(`  note the reset takes ${middle(times)} ms for one environment (the middle of ${times.length}); Parity carries it out inside every comparison, so S6 times it with the run`);
-            row.reset = { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, commands: reset.commands, configuration: reset.config, notes: reset.notes, onboarding_commands_with_it: DRY_ONBOARD && row.onboard ? withResetCommands(row.onboard.commands, reset).length : null, ms_for_one_environment: middle(times), reads_compared: reference.size, varying_by_themselves_or_with_the_reset: withTheReset, changed_half_a_minute_after_a_reset: later, rounds };
+            row.reset = { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, commands: reset.commands, configuration: reset.config, notes: reset.notes, onboarding_commands_with_it: DRY_ONBOARD && row.onboard ? withResetCommands(row.onboard.commands, reset).length : null, ms_for_one_environment: middle(times), reads_compared: reference.size, varying_with_the_reset: withTheReset, changed_half_a_minute_after_a_reset: later, moving_with_time: withTime, rounds };
           }
         } finally {
           for (const each of proxies) try { each.close(); } catch {}
