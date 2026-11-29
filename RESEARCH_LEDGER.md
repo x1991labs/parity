@@ -781,38 +781,118 @@ before the freeze. A rerun on an exposed application is a regression check, neve
   item is not finished when its tests pass; it is finished when the entry has a number in
   "against the previous engine".
 
-### E-open Review of the round 2 items before the freeze (IN PROGRESS)
+### E-029 Adversarial review of the engine before the second freeze (COMPLETED; the freeze was called off)
 
-- **When, revision.** 29 November 2026, at `781b38c`.
-- **Failure mechanism.** The question is whether E-028's items do what the owner's approval
-  requires, before an untouched set of applications is spent on finding out.
-- **Hypothesis.** Not recorded.
-- **Baseline.** E-028.
-- **Reproduced so far.** Each by one pass of the handover assessment: on servers it started on
-  the loopback address, by replaying saved answers, or, for the last, by reading. **Each is
-  reproduced by one pass, verification pending.**
-  1. Item 3. A second identifier is paired automatically. A reference that is wrong in the
-     candidate on both routes that show it (a different owner for the same task) was reported
-     as unchanged, classed as observed equality, with no rule and no key. Under the rig's fault
-     model a fault sits on one route and would end inconclusive, not unchanged.
-  2. Item 5. With wrong credentials in both environments and the two shortest addresses public,
-     the check ended "not established" and the run was not stopped (exit 0). With working
-     credentials and one operation that answers 401, the run was stopped (exit 2). H6 requires
-     the first always to stop and the second never to.
-  3. Item 2. An accepted `clock` rule on an epoch number hides a value moved by one, which is
-     exactly the rig's own `value_change` fault on a number.
-  4. An empty 200 where JSON is promised counts as unchanged on success. In round 1, 19 of
-     Grocy's 98 such scenarios were empty answers; the replay at `781b38c` gives the same.
-  5. Two environments that both answer an HTML page with 200 pass with exit 0.
-  6. The six uncommitted documentation files contain 16 statements the code contradicts.
-- **Also.** Reproduced by the mapping pass: a rules file holding a switched-off kind stops
-  every command, including the `parity rules remove` its own message recommends. Found by
-  reading, not run: the reduced upload does not reduce the resolved-request record added by
-  item 4, which carries what a pair was made on.
-- **Result.** Verification in progress.
-- **Decision.** None yet.
-- **Evidence.** The handover reports of 29 November, which are not in the repository. What they
-  ran is summarised in `agents/STATE.md`.
+- **When, revision.** 29 November 2026, 00:57 to 02:20 UTC, engine at `781b38c` (`main` at
+  `71fb304`, which differs in documents only).
+- **Failure mechanism.** Round 2's six items (E-028) were written in seventeen minutes and never
+  reviewed. Whatever is wrong at a freeze is what the fresh applications measure, once.
+- **Hypothesis.** Stated before the review, from a mapping pass that reproduced six defects: the
+  items contain further defects that would fail a hard criterion, and finding them on synthetic
+  servers costs less than finding them on applications that cannot be used twice.
+- **Method.** Nine reviewers, one lens each (H1 through rules; H1 in the default configuration;
+  H3 and request rewriting; H2; H4; H5; H6; item reads and generation; the command line). Every
+  finding needed an executable reproduction against the binary at `781b38c`, on two synthetic
+  servers on the loopback address. Findings were merged by root cause, and each of the forty most
+  serious went to a separate skeptic instructed to refute it: re-run the reproduction, read the
+  code, check the owner's texts for authorisation, and say whether the round as scripted would
+  observe it.
+- **Result.** 120 findings, 232 reproduction scripts, 95 distinct defects. Of the 40 examined by
+  a skeptic: 38 confirmed, 2 confirmed in part, none refuted; 39 to be fixed before a freeze.
+  After verification: 11 blockers, 21 high, 8 medium. 55 further findings (4 high, 36 medium, 15
+  low) were not examined by a skeptic. Reviewers also recorded 110 things they tried to break and
+  could not.
+- **What it showed, by mechanism rather than by item.**
+  1. *Correspondence by bare value.* Every identity pair is stored and applied as a value with
+     no resource and no type (F05). After accepting the one key the engine itself proposed, an
+     unrelated `?limit=17` was rewritten and an identical list of another resource was aligned
+     one against two. Derived pairs (item 3) made a consistently wrong reference equal in the
+     default configuration (F09, F10). A created identifier is paired wherever the two values
+     meet, across JSON types (F01). With a key accepted, the candidate's own identifier in the
+     keyed list is checked by nothing (F08).
+  2. *Outcome by coincidence.* A time each environment stamps while answering gives `unchanged`
+     when the two readings fall in the same tick and `inconclusive` or `changed` when they do
+     not (F02): 2 to 5 of 83 scenarios unstable on the bundled example by the rig's own H4 rule.
+     A member with a few random values is unchanged, changed or varying by sample (F39). One
+     failed identity read turns inconclusive scenarios into changed ones (F38).
+  3. *Success without substance.* A redirect from both sides (F14), an empty or non-JSON body
+     where JSON is promised (F15), the same web page for every source but a description (F16)
+     all count as matched success.
+  4. *The credential check decides on status alone.* Any answer under 400 from a declared
+     operation is "accepted": redirects, sign-in pages, a stand-in (F07). A single 401 is a
+     rejection (F25, F26). The budget goes to operations that answer anyone (F27).
+  5. *Redaction left to each producer.* The importer keeps credentials from query strings,
+     unlisted headers and bodies under a comment saying they were left out (F11). Item 6 can put
+     a secret into an address (F12). A secret issued in a workflow is in clear wherever a later
+     step uses it (F13).
+  6. *Defaults that conceal.* `parity init` writes active ignores for `$.requestId` and
+     `$.timestamp` (F04), since the first commit.
+  7. *Rules.* An accepted `clock` rule on a number hides a value moved by one (F03); a changed
+     spelling of a time is not a change (F20); values settled inside lists are not attributed to
+     a rule, the scenario is called observed equality and the rule is reported as possibly
+     obsolete (F32, F33).
+- **Several of these predate round 2.** F01, F04, F05's diff side, F14 and F02's RFC 3339 case
+  were present at `engine-freeze-0` and `engine-freeze-1`: round 1 measured an engine that had
+  them, on applications where they happened not to show or were not looked for (round 1 compared
+  no writes from a description).
+- **Comparison against the previous engine.** Not a change to the engine: a measurement of it.
+  Round 1 reported H2, H3, H4 and H5 as met. This review reproduces violations of each on
+  synthetic servers at that same revision or its successor. The lesson is about the instrument:
+  six applications and thirty random faults each do not find what directed reviewers with
+  synthetic servers find in ninety minutes.
+- **Decision.** The freeze and round 2 are postponed. Retained as practice: a directed
+  adversarial review with executable reproductions and independent refutation before every
+  freeze. The reproductions become a committed suite (`tests/adversarial/`). Fixes follow by
+  root mechanism, in two waves, each package verified independently, then a second review.
+- **What we would do differently.** Review before spending round 1. Treat a remediation written
+  in minutes as a hypothesis.
+- **Evidence.** The 95 findings with their reproductions are being committed under
+  `tests/adversarial/`; until then they are in `~/.cache/parity-night-2026-11-29/` on the
+  owner's machine.
+
+### E-030 A design panel for evidence-driven exploration (RETAINED as a plan; not yet measured)
+
+- **When, revision.** 29 November 2026, about 01:20 to 01:50 UTC, engine read at `781b38c`.
+- **Failure mechanism.** Generation is one-shot: every request value is chosen from the schema
+  before any request is sent, and nothing reads a failed answer. Success of the valid request
+  falls with path parameters: 104 of 144 operations with none, 70 of 152 with one, 8 of 55 with
+  two or more, across four exposed applications. Harvesting a value for a path parameter is
+  coupled to cross-environment identity, so where identifiers are per installation nothing is
+  offered.
+- **Hypothesis.** An architecture that keeps a model of operations after generation, gives each
+  environment its own pool of observed values, and lets the baseline's answers alone decide
+  where each input comes from, raises verified-executable reads substantially without
+  fabricating success, and does so without touching the comparison engine.
+- **Method.** Three independent designs from three angles (structure first; feedback first; the
+  plan as the product), each attacked by an adversary, then one synthesis.
+- **Result.** Each design had four fatal flaws by its adversary's count. Among them: a
+  "required members only" body would have emptied a mailbox, because that application's bulk
+  delete reads an empty body as "all"; a repair taken from the candidate's error message lets a
+  regression shape the request it is judged by; a value read from one environment's error body
+  would be sent to the other; a verdict from each side's own unpaired item compares two
+  different resources. The synthesis keeps late-bound recipes backed by evidence, the baseline
+  alone deciding, reads first, and a benchmark that cannot be scored by fabricated success. It
+  also restates round 1: by its count 52 of the 78 parameterised operations counted successful
+  were sent with a made-up type constant, and none of the 8 "successes" with two or more
+  parameters was honest. That count is being re-derived independently in EX-1.
+- **Rejected, with reasons** (kept so that they are not rebuilt): control probes as proof of a
+  binding; any made-up identifier on a write; verdicts from each side's own unpaired item;
+  repairs that copy a literal out of an error body; refinement driven by the candidate's
+  answers; shrinking write bodies; singleton, unscoped and bulk writes by default; shared
+  run-level fixtures by default; a committed file of environment facts; following links from
+  answers; learnt policies, bandits and fitness search at a budget of a few hundred requests.
+- **Decision.** Proceed in stages, each a ledger entry: EX-1 (own values for reads, measured
+  outside the engine), EX-2 and EX-3 (created subjects, nesting), then after the second freeze
+  EX-4 (recipes into the engine) and EX-5 (first contact on three untouched applications).
+- **Evidence.** `research/exploration-architecture.md` and `research/panel/` on branch
+  `research/explore`.
+
+### EX-1 Own values for reads, measured outside the engine (IN PROGRESS)
+
+- **When, revision.** Started 29 November 2026, about 02:00 UTC, on branch `research/explore`.
+- **Failure mechanism, hypothesis, metrics, stop condition.** As written before the work in
+  `research/exploration-architecture.md`, stage EX-1.
+- **Result.** None yet.
 
 ## Standing lessons
 

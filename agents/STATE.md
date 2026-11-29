@@ -1,6 +1,6 @@
 # State
 
-Rewritten 29 November 2026, about 01:25 UTC, from a recovery pass that re-ran or re-read what is
+Rewritten 29 November 2026, about 01:25 UTC (the "Now" section last updated 02:40), from a recovery pass that re-ran or re-read what is
 below (its reports are in `/tmp/parity-handover/`, not in the repository). Times are UTC. A line
 is a claim: where a check is given, run it before relying on it. Update this file when you
 finish, start or abandon work. See also `RESEARCH_LEDGER.md`, `ENGINE_QUALITY.md` §9 (the owner's
@@ -20,11 +20,19 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
   `work/ci-ledger` (CI self-test, usage-ledger overshoot, ingest sanitisation, an Action test).
   All three are unmerged and had newer commits by 01:22, none verified here. **None is
   finished.** Check: `git log --oneline main..<branch>`.
-- Engine: round 2 is approved and committed, **not measured**, and under adversarial review
-  tonight. The owner's mandate of 00:36: "The previous two-round limit is no longer an absolute
+- Engine: round 2 is approved and committed, **not measured, and not ready to freeze.** An
+  adversarial review finished at 02:20 (`RESEARCH_LEDGER.md` E-029): 95 distinct defects with
+  executable reproductions; of 40 examined by an independent skeptic, 38 confirmed, 2 in part,
+  none refuted, 39 to fix before a freeze (11 blockers). **The freeze and round 2 are
+  postponed.** Fixes are in progress in two waves of packages, one branch each (`fix/identity`,
+  `fix/created`, `fix/preflight`, `fix/time`, `fix/success`, `fix/secrets`, `fix/cli`,
+  `fix/suite`); none is merged. After they are integrated a second review runs before any tag.
+- The owner's mandate of 00:36: "The previous two-round limit is no longer an absolute
   termination condition for engine development. It remains a checkpoint for deciding whether the
   current architecture is working." At 00:42: "Continue autonomously within the approved
   engineering scope overnight."
+- Research: a design panel for evidence-driven exploration is recorded as E-030; its first
+  experiment, EX-1, is in progress on `research/explore`, outside `crates/`.
 - **Never run `parity` or `scripts/eval-acceptance*.mjs` against an application in
   `tests/acceptance/round-2/SELECTION.md`** (on `t3/prepare-round-two-targets`; named below). They
   must not meet the engine before the freeze: the first run is the result.
