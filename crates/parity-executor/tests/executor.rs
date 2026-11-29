@@ -1148,6 +1148,32 @@ fn probe_settings(world: &World, server: &TlsServer, keep: &world::TempDir) -> p
     settings
 }
 
+/// The complete wire form of the result of `probe`: the identifiers copied from the signed probe
+/// and the four facts. Comparing a result with this value, rather than searching its text, shows
+/// that it has these twelve members with these values and no other.
+fn wire_result(
+    probe: &parity_executor::job::Probe,
+    answered: bool,
+    matched: bool,
+    address: Option<&str>,
+    failure: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "probe_result",
+        "version": 1,
+        "probe_id": probe.probe_id,
+        "tenant_id": probe.tenant_id,
+        "executor_id": EXECUTOR,
+        "nonce": probe.nonce,
+        "origin": {"scheme": probe.origin.scheme, "host": probe.origin.host, "port": probe.origin.port},
+        "challenge_id": probe.challenge_id,
+        "answered": answered,
+        "matched": matched,
+        "address": address,
+        "failure": failure,
+    })
+}
+
 async fn run_probe(supervisor: &parity_executor::supervisor::Supervisor, envelope: &parity_executor::job::Envelope) -> ProbeResult {
     match supervisor.execute_probe(envelope).await {
         ProbeOutcome::Ran(result) => *result,
@@ -1220,16 +1246,14 @@ async fn a_signed_probe_runs_in_its_own_process_and_returns_exactly_the_specifie
         (result.answered, result.matched, result.failure),
         (true, false, ProbeFailure::HttpStatus)
     );
-    let serialised = serde_json::to_string(&result).unwrap();
-    assert!(!serialised.contains("MARKER") && !serialised.contains("418"), "{serialised}");
+    // Every member is compared with the value it must have, so there is no member left in which
+    // the status, a header or the body could travel. (Searching the text for "418" would prove
+    // less and fail by chance: the nonce is random hexadecimal and the port is ephemeral.)
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&serialised)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .len(),
-        12
+        serde_json::to_value(&result).unwrap(),
+        wire_result(&probe, true, false, Some("127.0.0.1"), "http_status")
     );
+    assert!(!serde_json::to_string(&result).unwrap().contains("MARKER"));
 }
 
 #[tokio::test]
@@ -1372,11 +1396,18 @@ async fn nothing_a_probe_process_prints_can_change_the_tenant_origin_or_challeng
         );
         assert_eq!(value["challenge_id"], CHALLENGE_ID, "case {index}");
         assert_eq!(value.as_object().unwrap().len(), 12, "case {index}");
+        // The whole result, member by member: the identifiers of the signed probe and the four
+        // facts, and nothing else. A status, a body or another tenant's name has no member to be
+        // in. (The text is not searched for "404": the nonce is random hexadecimal, and thirty
+        // positions in ten results contain those three digits by chance in about one run in
+        // fourteen.)
+        let facts = match expected {
+            ProbeFailure::TokenMismatch => (true, Some("93.184.216.34"), "token_mismatch"),
+            _ => (false, None, "executor"),
+        };
+        assert_eq!(value, wire_result(&probe, facts.0, false, facts.1, facts.2), "case {index}");
         let text = value.to_string();
-        assert!(
-            !text.contains("globex") && !text.contains("secret") && !text.contains("404"),
-            "case {index}: {text}"
-        );
+        assert!(!text.contains("globex") && !text.contains("secret"), "case {index}: {text}");
     }
 }
 
