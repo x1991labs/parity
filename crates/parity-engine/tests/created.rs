@@ -3267,8 +3267,8 @@ fn another_code(answer: &mut Value) {
 /// carries a code that holds its identifier inside a longer word, with nothing between
 /// (`T<id>`). The two codes are one code but for the two identifiers: the created thing's
 /// identifier as a part of the code, or two codes that happen to differ by exactly that.
-/// That is neither a change nor the same thing, for a text identifier of any length, and
-/// another code is still a change.
+/// That is neither a change nor the same thing, for a text identifier of any length and for
+/// a number of any size, and another code is still a change.
 #[tokio::test]
 async fn an_identifier_inside_a_longer_word_is_not_a_change() {
     let only: Vec<Scenario> = generated(DESCRIPTION)
@@ -3287,6 +3287,8 @@ async fn an_identifier_inside_a_longer_word_is_not_a_change() {
         ("words", SAME.words(), SAME.first(500).words()),
         ("padded", SAME.padded(), SAME.first(500).padded()),
         ("drawn", drawn, drawn.first(137)),
+        ("numbers", SAME, SAME.first(500)),
+        ("large numbers", SAME.first(70_000_000_001), SAME.first(4_611_686_018_427_387_904)),
     ] {
         let app = App::new(b.stamp(), c.stamp());
         let report = execute(&only, &app).await;

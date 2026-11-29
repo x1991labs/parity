@@ -300,11 +300,11 @@ pub struct Uses {
 ///
 /// The same holds for two texts that are one text but for these two identifiers, where
 /// nothing says that what they differ by is the created resource ([`Open::Quoted`]): a
-/// number quoted as a number of its own (`7 comments`); a text identifier inside a longer
-/// word (`INK<id>`), where the same characters may be a piece of something else; a text
-/// identifier one environment quotes where the other holds the very same characters. A
-/// number that is a part of a longer one (`3.50`, `1.3.0`, a date) is that number's digits,
-/// and compared as text.
+/// number quoted as a number of its own (`7 comments`, `INK7`); a text identifier inside a
+/// longer word (`INK<id>`), where the same characters may be a piece of something else; a
+/// text identifier one environment quotes where the other holds the very same characters. A
+/// number that is a part of a longer one (`31`, `3.50`, `1.3.0`, a date) is that number's
+/// digits, and compared as text.
 ///
 /// None of this holds where one environment answers with a value the scenario itself sent at
 /// that place: that is the scenario's value coming back, whatever the member is called, and
@@ -471,8 +471,9 @@ enum Sought {
     /// same characters may be a piece of something else.
     Text,
     /// A created identifier that is a number. It is quoted where it stands as a number of
-    /// its own: as a word, and not a part of a longer number either (`3` is not in `3.50`,
-    /// in `1.3.4`, in `2026-03-11` or in `10:03`). Anywhere else it is that number's digits.
+    /// its own, beside words or inside one (`INK3`): not where it is a part of a longer
+    /// number (`3` is not in `31`, in `3.50`, in `1.3.4`, in `2026-03-11` or in `10:03`).
+    /// There it is that number's digits.
     Number,
 }
 
@@ -510,9 +511,10 @@ impl Sought {
             Sought::Text if word => Standing::Whole,
             Sought::Text => Standing::Inside,
             Sought::Number => {
-                let joined_before = last.is_some_and(joins) && earlier.is_some_and(|c| c.is_ascii_digit());
-                let joined_after = first.is_some_and(joins) && later.is_some_and(|c| c.is_ascii_digit());
-                whole(word && !joined_before && !joined_after)
+                let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+                let joined_before = last.is_some_and(joins) && digit(earlier);
+                let joined_after = first.is_some_and(joins) && digit(later);
+                whole(!digit(last) && !digit(first) && !joined_before && !joined_after)
             }
         }
     }
@@ -1010,8 +1012,9 @@ impl Correlation {
 
     /// The same where what the texts differ by is not known to be the created resource: an
     /// identifier that is a number, quoted as a number of its own outside the created
-    /// resource's address (`7 comments`); a text identifier inside a longer word (`INK<id>`);
-    /// or a text identifier one environment quotes where the other holds the same characters.
+    /// resource's address (`7 comments`, `INK7`); a text identifier inside a longer word
+    /// (`INK<id>`); or a text identifier one environment quotes where the other holds the
+    /// same characters.
     /// Such a text quotes the created resource or differs by coincidence, and nothing says
     /// which.
     fn quoted_in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
@@ -4187,9 +4190,12 @@ mod tests {
             let (left, right) = (format!("written by {}", quote(&b)), format!("signed by {}", quote(&c)));
             let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
             assert_eq!(d[0].unsettled, None, "{left} / {right}");
-            // A piece of a longer word: for a number, that longer number's digits, and a
-            // change; for a text, neither equal nor a change.
+            // A piece of a longer word: neither equal nor a change. A number that is a piece
+            // of a longer number is that number's digits, and a change.
             let (left, right) = (format!("written by {}x", quote(&b)), format!("written by {}x", quote(&c)));
+            let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
+            assert_eq!(d[0].unsettled, Some(Unsettled::Identity), "{left} / {right}");
+            let (left, right) = (format!("written by {}0", quote(&b)), format!("written by {}0", quote(&c)));
             let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
             let inside = if b.is_number() { None } else { Some(Unsettled::Identity) };
             assert_eq!(d[0].unsettled, inside, "{left} / {right}");
@@ -4392,7 +4398,7 @@ mod tests {
                     ("$.seen_by[0]".to_string(), Some(Unsettled::Identity)),
                     ("$.avatar".to_string(), Some(Unsettled::Identity)),
                     ("$.note".to_string(), Some(Unsettled::Identity)),
-                    ("$.code".to_string(), None),
+                    ("$.code".to_string(), Some(Unsettled::Identity)),
                 ],
                 "{b} / {c}"
             );
@@ -4451,7 +4457,8 @@ mod tests {
         }
     }
 
-    /// F01: a number is quoted in a text where it stands as a number of its own. As a part
+    /// F01: a number is quoted in a text where it stands as a number of its own, beside
+    /// words or inside one (`INK3`). As a part
     /// of a longer number (a price, a version, a date, a time) it is that number's digits,
     /// and two texts that differ there differ as texts. The addresses of what the scenario
     /// created are the same addresses wherever they are quoted, several in one text as well.
@@ -4496,7 +4503,7 @@ mod tests {
         ] {
             assert!(judged(b, c).is_empty(), "{b} / {c}");
         }
-        // The number alone: quoted, or a coincidence.
+        // The number alone, beside words or inside one: quoted, or a coincidence.
         for (b, c) in [
             ("/avatars/3.png", "/avatars/4.png"),
             ("comment 10 by 3", "comment 14 by 4"),
@@ -4504,10 +4511,14 @@ mod tests {
             ("3 comments", "4 comments"),
             ("user 3 has 3 comments", "user 4 has 3 comments"),
             ("3 of 3", "4 of 4"),
+            ("a3", "a4"),
+            ("INK3", "INK4"),
+            ("user3@example.test", "user4@example.test"),
+            ("T10x.png", "T14x.png"),
         ] {
             assert_eq!(judged(b, c), vec![Some(Unsettled::Identity)], "{b} / {c}");
         }
-        // A part of a longer number or word, or another text: a change.
+        // A part of a longer number, or another text: a change.
         for (b, c) in [
             ("3.50", "4.50"),
             ("v1.3.0", "v1.4.0"),
@@ -4515,7 +4526,8 @@ mod tests {
             ("10:03", "14:03"),
             ("1,300", "1,400"),
             ("page 31", "page 41"),
-            ("a3", "a4"),
+            ("INK03", "INK04"),
+            ("INK30", "INK40"),
             ("/users/31", "/users/41"),
             ("comment 10 by 3", "remark 14 by 4"),
         ] {
@@ -4665,7 +4677,10 @@ mod tests {
         };
         assert_eq!(number("3 of 3", "4 of 3"), Some(false));
         assert_eq!(number("3 comments", "4 comments"), Some(false));
-        assert_eq!(number("T3", "T4"), None);
+        assert_eq!(number("T3", "T4"), Some(false));
+        assert_eq!(number("T3x", "T4x"), Some(false));
+        assert_eq!(number("T30", "T40"), None);
+        assert_eq!(number("T03", "T04"), None);
         assert_eq!(number("3.50", "4.50"), None);
         let address = |baseline: &str, candidate: &str| {
             let one = Quoted {
