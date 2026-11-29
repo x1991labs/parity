@@ -7,6 +7,18 @@
 //
 // It understands: `--version`; `init --baseline URL --candidate URL`; `compare --quiet
 // [--candidate URL]`; `rules accept ID…`; `report --format X`.
+//
+// A scenario whose two answers differ is asked of the baseline once more: if the baseline does
+// not agree with itself there, the scenario is `inconclusive` (`nondeterministic`), otherwise
+// `changed`. With STAND_IN_PANICS_WITH_RULES set it stops with exit status 101 and writes no
+// report once a rule has been accepted, as an engine that crashes would; with
+// STAND_IN_PANICS_AT=4,5 it does so in its 4th and 5th comparison (counted in the file
+// STAND_IN_COUNTER names), after it has made its requests; with STAND_IN_STOPS_AT=2 its
+// second comparison is stopped as if the candidate had rejected the credentials; with
+// STAND_IN_LEAKS it prints the candidate's credential in `report --format junit`.
+//
+// It always reports one applied pair of identifiers (a → b), and a second one (c → x) once a
+// rule is in force: enough for the rig's judging of pairs to have something to judge.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -44,6 +56,17 @@ if (argv[0] === '--version') {
     console.log('This API publishes no description.');
   }
 } else if (argv[0] === 'compare') {
+  if (process.env.STAND_IN_PANICS_WITH_RULES && existsSync(RULES)) {
+    console.error("thread 'main' panicked at stand-in-engine.mjs: a crash, for the test of the rig");
+    process.exit(101);
+  }
+  // Which comparison this is, for the modes that act on a numbered one.
+  let nth = 0;
+  if (process.env.STAND_IN_COUNTER) {
+    nth = (existsSync(process.env.STAND_IN_COUNTER) ? Number(readFileSync(process.env.STAND_IN_COUNTER, 'utf8')) : 0) + 1;
+    writeFileSync(process.env.STAND_IN_COUNTER, String(nth));
+  }
+  const numbered = (name) => (process.env[name] ?? '').split(',').filter(Boolean).map(Number).includes(nth);
   const config = readFileSync('parity.yaml', 'utf8');
   const side = (name) => {
     const block = new RegExp(`  ${name}:\\n((?:    .*\\n)+)`).exec(config)?.[1] ?? '';
@@ -68,6 +91,7 @@ if (argv[0] === '--version') {
   // The credentials, first: an environment that refuses them stops the run.
   const rejected = [];
   for (const from of sides) if ((await get(from, operations.find((o) => !o.includes('{') && !o.endsWith('/status')).slice(4))).response.status === 401) rejected.push(from.name);
+  if (numbered('STAND_IN_STOPS_AT') && rejected.length === 0) rejected.push('candidate');
   const scenarios = [];
   for (const operation of operations) {
     const id = `openapi:${operation}#valid`;
@@ -100,13 +124,29 @@ if (argv[0] === '--version') {
       differences.push(difference);
     }
     const success = a.response.status >= 200 && a.response.status < 300;
+    // Does the baseline agree with itself where the two differ?
+    let varies = false;
+    if (differences.length > 0) {
+      const again = scalars((await get(sides[0], new URL(a.request.url).pathname)).response.body);
+      varies = differences.some((d) => d.location === 'body' && JSON.stringify(again.get(d.path)) !== JSON.stringify(left.get(d.path)));
+    }
+    if (varies) {
+      scenarios.push({ id, name: `${operation} · valid request`, outcome: 'inconclusive', reason_code: 'nondeterministic', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
+      continue;
+    }
     scenarios.push({ id, name: `${operation} · valid request`, outcome: differences.length > 0 ? 'changed' : 'unchanged', matched: differences.length > 0 ? undefined : success ? 'success' : 'expected_error', equivalence: Object.keys(normalized.approved).length > 0 ? 'approved' : 'observed', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
   }
   const of = (outcome) => scenarios.filter((s) => s.outcome === outcome).length;
   report.scenarios = scenarios;
   report.rules = rules.map((rule) => ({ ...rule, applied: applied[rule.id] }));
-  report.summary = { total: scenarios.length, unchanged: of('unchanged'), changed: of('changed'), errors: 0, inconclusive: 0, skipped: of('skipped'), requests, matched: { success: scenarios.filter((s) => s.matched === 'success').length, expected_error: scenarios.filter((s) => s.matched === 'expected_error').length, unsettled_error: 0, unexpected_error: 0 }, equivalence: { observed: scenarios.filter((s) => s.outcome === 'unchanged' && s.equivalence === 'observed').length, verified: 0, approved: scenarios.filter((s) => s.outcome === 'unchanged' && s.equivalence === 'approved').length } };
+  report.identity.mappings = [{ baseline: 'a', candidate: 'b', evidence: 'natural_key' }, ...(rules.length > 0 ? [{ baseline: 'c', candidate: 'x', evidence: 'position' }] : [])];
+  report.identity.mappings_total = report.identity.mappings.length;
+  report.summary = { total: scenarios.length, unchanged: of('unchanged'), changed: of('changed'), errors: 0, inconclusive: of('inconclusive'), skipped: of('skipped'), requests, matched: { success: scenarios.filter((s) => s.matched === 'success').length, expected_error: scenarios.filter((s) => s.matched === 'expected_error').length, unsettled_error: 0, unexpected_error: 0 }, equivalence: { observed: scenarios.filter((s) => s.outcome === 'unchanged' && s.equivalence === 'observed').length, verified: 0, approved: scenarios.filter((s) => s.outcome === 'unchanged' && s.equivalence === 'approved').length } };
   if (rejected.length > 0) report.preflight = { rejected, message: `${rejected.join(' and ')} rejected the credentials. No scenario was run.` };
+  if (numbered('STAND_IN_PANICS_AT')) {
+    console.error("thread 'main' panicked at stand-in-engine.mjs: a crash after the requests, for the test of the rig");
+    process.exit(101);
+  }
   mkdirSync('.parity', { recursive: true });
   writeFileSync('.parity/report.json', JSON.stringify(report));
   process.exitCode = report.summary.changed > 0 || rejected.length > 0 ? 1 : 0;
@@ -121,6 +161,10 @@ if (argv[0] === '--version') {
   writeFileSync(RULES, text);
 } else if (argv[0] === 'report') {
   console.log(`stand-in report, format ${valueOf('--format')}: ${JSON.parse(readFileSync('.parity/report.json', 'utf8')).summary.total} scenarios`);
+  if (process.env.STAND_IN_LEAKS && valueOf('--format') === 'junit') {
+    const variable = /candidate:\n(?:    .*\n)*?    auth: .*\$\{([A-Z_]+)\}/.exec(readFileSync('parity.yaml', 'utf8'))?.[1];
+    console.log(`<property name="authorization" value="Bearer ${process.env[variable]}"/>`);
+  }
 } else {
   console.error(`the stand-in does not understand: ${argv.join(' ')}`);
   process.exit(2);

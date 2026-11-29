@@ -21,17 +21,23 @@
 // and the criteria are computed from it by ./scoring.mjs, and tests/acceptance/rig/ holds
 // both to round 1's recorded figures and to the round 1 program. What is reported beside the
 // criteria (./reporting.mjs) is read by none of them.
+//
+// What a round cannot undo is refused before anything is started (./round.mjs): running an
+// application a second time, starting a stopped round again from nothing, replacing an
+// application the engine failed on. Each row says how far its application got and, if it
+// failed, at which step and whose step that was; and what the proxy between Parity and the
+// application did besides passing requests on is saved with it.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
-import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, proxy, removeContainers, report, sleep, workDir } from './harness.mjs';
+import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, proxy, relayRecord, removeContainers, report, sleep, workDir } from './harness.mjs';
 import { describeEngine, sameEngine } from './engine.mjs';
 import { blockOf, faultRoutes, faultSeen, identityJudge, onboardingOf, plantedFaults, runOf, secretsIn, standInFigures, wrongRun } from './observing.mjs';
-import { blockDetail, drawRecord, ownerItems, ownerLines, withEvidence, witnesses } from './reporting.mjs';
+import { blockDetail, drawRecord, notScoredLines, ownerItems, ownerLines, proxyLine, withEvidence, withoutReportLines, witnesses } from './reporting.mjs';
 import { again } from './rig.mjs';
-import { carryOver, fresh } from './round.mjs';
+import { RIG_STEPS, carryOver, fresh, leftBehind, refusal } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
 
 /** A candidate that knows nothing: every request gets the same answer. */
@@ -72,6 +78,13 @@ export async function accept({ round, targets, names, network, substitutions = [
   };
   // Everything that can refuse the run comes first, before a container or a file is touched.
   if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it`);
+  // A numbered round is one pass. Whatever an earlier pass left in its working directory, a
+  // completed pass or one that was stopped, must be accounted for by the pass this one
+  // continues: an application that is not would be run a second time.
+  if (typeof round === 'number') {
+    const unaccounted = leftBehind(path.join(WORK, 'results.json'), earlier?.results ?? null);
+    if (unaccounted.length > 0) throw refusal(unaccounted, path.join(WORK, 'results.json'), round);
+  }
   // The checkout's last engine commit, the binary's checksum and what it prints; refused when
   // the engine has uncommitted changes or the binary is not built from it (./engine.mjs).
   const engine = describeEngine(PARITY, ROOT);
@@ -94,7 +107,8 @@ export async function accept({ round, targets, names, network, substitutions = [
   process.on('SIGINT', () => process.exit(130));
   cleanup();
   // The working directory of a formal round is evidence: an earlier one is set aside, not deleted.
-  if (typeof round === 'number' && existsSync(WORK)) renameSync(WORK, fresh(`${WORK}.before-${new Date().toISOString().replace(/[:.]/g, '-')}`));
+  const setAside = typeof round === 'number' && existsSync(WORK) ? fresh(`${WORK}.before-${new Date().toISOString().replace(/[:.]/g, '-')}`) : null;
+  if (setAside) renameSync(WORK, setAside);
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(WORK, { recursive: true });
 
@@ -108,17 +122,39 @@ export async function accept({ round, targets, names, network, substitutions = [
     protocol_deviations: deviations,
     lost_applications: carried.lost,
     continues,
+    // Where the working directory of the pass before this one was put, when there was one.
+    working_directory_set_aside: setAside,
   };
-  const save = () => writeFileSync(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
+  // Written whole or not at all: a pass stopped in the middle of a write leaves the file as it was.
+  const whole = (file, text) => {
+    writeFileSync(`${file}.writing`, text);
+    renameSync(`${file}.writing`, file);
+  };
+  const save = () => whole(path.join(WORK, 'results.json'), JSON.stringify({ protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, applications: results }, null, 2));
 
   for (const target of running) {
     console.error(`\n${target.name}: starting…`);
-    const row = { name: target.name, what: target.what, started_at: new Date().toISOString() };
+    // `reached`: the step of the protocol the application is at and how often the engine has
+    // been run on it, saved at every step. If the rig is stopped, the row says how far it got.
+    const row = { name: target.name, what: target.what, started_at: new Date().toISOString(), reached: { step: 'start()', engine_runs: 0 } };
     results.push(row);
     // On the record before anything is done to it: if the rig is stopped during this
     // application, the file says that it was started, and it is not run a second time.
     save();
+    const at = (step) => {
+      row.reached.step = step;
+      save();
+    };
+    const runEngine = (argv, cwd, env) => {
+      row.reached.engine_runs += 1;
+      return parity(argv, cwd, env);
+    };
+    // A failure that is the engine's own: it wrote no report, or refused its own proposals.
+    const engineFailed = (message) => Object.assign(new Error(message), { whose: 'engine' });
     const transcript = [];
+    let relayed = null;
+    // Closed whatever becomes of the application: a proxy left listening keeps the program from ending.
+    const proxies = [];
     try {
       // The rig's own steps are run again when they fail (a 429 answered to the rig, an
       // application that did not come up), and every retry is recorded. Parity's requests are
@@ -127,25 +163,62 @@ export async function accept({ round, targets, names, network, substitutions = [
         (row.rig_retries ??= []).push(entry);
         console.error(`${target.name}: ${entry.step} failed (attempt ${entry.attempt}): ${entry.error}; trying again`);
       };
-      const [upstreamA, upstreamB] = await again('start()', () => target.start(), { attempts: 2, before: cleanup, onRetry: retried });
+      const started = await again('start()', () => target.start(), { attempts: 2, before: cleanup, onRetry: retried });
+      const [upstreamA, upstreamB] = started;
+      // What the target had to do to bring the application up, when it says so (a container
+      // that stopped during its own set-up and was started again).
+      if (started.notes?.length) row.start_notes = [...started.notes];
+      at('credentials()');
       const env = { ...(target.env ?? {}), ...((await again('credentials()', async () => target.credentials?.(upstreamA, upstreamB), { onRetry: retried })) ?? {}) };
+      at("the rig's proxies");
       const stateB = { seen: new Map() };
       const stateA = { empty: new Set() };
-      const [a, b] = [await proxy(upstreamA, stateA), await proxy(upstreamB, stateB)];
+      // `connections`: 'own' for an application known to end every connection itself (./harness.mjs).
+      const a = await proxy(upstreamA, stateA, { connections: target.connections });
+      proxies.push(a);
+      const b = await proxy(upstreamB, stateB, { connections: target.connections });
+      proxies.push(b);
+      relayed = () => ({ baseline: relayRecord(stateA), candidate: relayRecord(stateB) });
       const urls = { baseline: a.url, candidate: b.url };
       const dir = path.join(WORK, target.name);
       mkdirSync(dir, { recursive: true });
       const cli = async (argv, extraEnv) => {
-        const out = await parity(argv, dir, extraEnv ?? env);
+        const out = await runEngine(argv, dir, extraEnv ?? env);
         transcript.push(out.out);
         return out;
       };
-      const compare = (extra = [], extraEnv) => cli(['compare', '--quiet', ...extra], extraEnv);
+      // The report of the comparison just made, and of no other. A comparison that wrote none
+      // (the engine crashed, or stopped before it had one) leaves the report of the one
+      // before it in its place; read as its own, that would give one run the outcomes of
+      // another. So the file is looked at before and after: one that was not written anew is
+      // no report, which is what every reader below already allows for. Each such comparison
+      // is recorded with the step it belongs to.
+      const reportStamp = () => {
+        try {
+          const file = statSync(path.join(dir, '.parity/report.json'), { bigint: true });
+          return `${file.ino} ${file.mtimeNs} ${file.size}`;
+        } catch {
+          return null;
+        }
+      };
+      let written = false;
+      const compare = async (extra = [], extraEnv) => {
+        const before = reportStamp();
+        const out = await cli(['compare', '--quiet', ...extra], extraEnv);
+        const after = reportStamp();
+        written = after !== null && after !== before;
+        if (!written) (row.comparisons_without_a_report ??= []).push({ step: row.reached.step, exit: out.code });
+        return out;
+      };
+      const reportWritten = () => (written ? report(dir) : null);
 
       // ── Onboarding ──
+      at('parity init');
       const init = await cli(['init', ...(target.initArgs ?? []), '--baseline', urls.baseline, '--candidate', urls.candidate]);
+      at('onboard()');
       const steps = await target.onboard(dir, urls, init, env);
       if (steps.after) await cli(steps.after);
+      at('reference()');
       const referenceText = target.reference ? await again('reference()', () => target.reference(upstreamA, env), { onRetry: retried }) : null;
       row.onboarding = onboardingOf(steps, init.out, referenceText, Boolean(target.reference));
 
@@ -154,8 +227,8 @@ export async function accept({ round, targets, names, network, substitutions = [
         const runs = [];
         for (let i = 0; i < REPEATS; i++) {
           const run = await compare();
-          const r = report(dir);
-          if (!r) throw new Error(`${label}: no report (exit ${run.code}): ${run.out.slice(0, 300)}`);
+          const r = reportWritten();
+          if (!r) throw engineFailed(`${label}: no report (exit ${run.code}): ${run.out.slice(0, 300)}`);
           runs.push(runOf(run, r));
           if (i === 0) writeFileSync(path.join(dir, `${label}-1.json`), JSON.stringify(r));
         }
@@ -168,11 +241,14 @@ export async function accept({ round, targets, names, network, substitutions = [
           stateB.applied = 0;
           stateB.appliedPath = undefined;
           await compare();
-          const r = report(dir);
+          const r = reportWritten();
           const seen = faultSeen(r, fault.route, noisy);
           const recorded = { ...fault, field: stateB.appliedPath, applied: stateB.applied, ...seen.flags };
-          // Reporting only: what the scenarios involved relied on, for a fault that was not detected.
+          // Reporting only: what the scenarios involved relied on, for a fault that was not detected,
+          // and that the engine wrote no report for this run (the flags are then all false, as
+          // they were in round 1 for a report that could not be read).
           if (recorded.applied > 0 && !recorded.detected) recorded.seen_as = witnesses(seen.involved);
+          if (!r) recorded.no_report = true;
           return recorded;
       };
       const inject = async (faults, noisy) => {
@@ -183,6 +259,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       };
 
       // ── 1. Default configuration ──
+      at('identical runs, default configuration');
       const before = await identical('default');
       row.default = before.stats;
       row.default.detail = blockDetail(before.first, before.everChanged);
@@ -190,6 +267,7 @@ export async function accept({ round, targets, names, network, substitutions = [
       row.routes_answering_json = routes.length;
       // The list itself, so that the draws can be made again from the seed, the name and this.
       row.routes_drawn_from = routes;
+      at('faults, default configuration');
       await rest();
       // Round 1's draws, in round 1's order, and then the ones that follow them in the same
       // sequence until enough have been applied or the cap is reached.
@@ -206,12 +284,14 @@ export async function accept({ round, targets, names, network, substitutions = [
 
       // Identity: what was applied, against pairs the rig establishes itself (H3).
       if (target.truth) {
+        at('truth()');
         const identity = identityJudge(await again('truth()', () => target.truth(upstreamA, upstreamB, env), { onRetry: retried }));
         row.identity_truth = { known_pairs: identity.known_pairs };
         row.judge_identity = identity.judge;
         row.default.identity = row.judge_identity(before.first);
       }
 
+      at('runs with rejected credentials');
       await rest();
       // ── 2. Credentials (H6) ──
       if (target.wrongCredentials) {
@@ -221,7 +301,7 @@ export async function accept({ round, targets, names, network, substitutions = [
           // One variable serving both environments cannot be spoiled on one side only.
           if (which === 'candidate' && JSON.stringify(spoiled) === JSON.stringify(target.wrongCredentials('both'))) continue;
           await compare([], { ...env, ...spoiled });
-          const r = report(dir);
+          const r = reportWritten();
           wrong.push(wrongRun(which, r));
         }
         row.credentials = { wrong, working_runs: before.stats.runs, working_runs_stopped: before.stats.stopped_by_preflight };
@@ -229,35 +309,39 @@ export async function accept({ round, targets, names, network, substitutions = [
         row.credentials = null;
       }
 
+      at('runs against a stand-in candidate');
       await rest();
       // ── 3. A candidate that knows nothing (H2) ──
       row.stand_in = {};
       for (const kind of ['json', 'html']) {
         const stand = await standIn(kind);
         await compare(['--candidate', stand.url]);
-        const r = report(dir);
+        const r = reportWritten();
         row.stand_in[kind] = standInFigures(kind, r, stateA.empty);
         stand.close();
       }
 
+      at('accepting the proposed rules');
       await rest();
       // ── 4. Accept what was proposed, each rule by name, and nothing else ──
       const acceptedIds = [];
       let passes = 0;
       for (let pass = 0; pass < 5; pass++) {
         await compare();
-        const ids = (report(dir)?.suggestions ?? []).map((s) => s.rule.id).filter((id) => !acceptedIds.includes(id));
+        const ids = (reportWritten()?.suggestions ?? []).map((s) => s.rule.id).filter((id) => !acceptedIds.includes(id));
         if (ids.length === 0) break;
         const out = await cli(['rules', 'accept', ...ids]);
-        if (out.code !== 0) throw new Error(`rules accept failed: ${out.out.slice(0, 300)}`);
+        if (out.code !== 0) throw engineFailed(`rules accept failed: ${out.out.slice(0, 300)}`);
         acceptedIds.push(...ids);
         passes += 1;
       }
       const rulesFile = path.join(dir, 'parity.rules.yaml');
       row.rules = { accepted: acceptedIds.length, accept_commands: passes, file: existsSync(rulesFile) ? readFileSync(rulesFile, 'utf8') : null };
+      at('identical runs, rules accepted');
       const after = await identical('with-rules');
       row.with_rules = after.stats;
       row.with_rules.detail = blockDetail(after.first, after.everChanged);
+      at('faults, rules accepted');
       await rest();
       row.with_rules.faults = await inject(draws, after.everChanged);
       if (row.judge_identity) row.with_rules.identity = row.judge_identity(after.first);
@@ -265,25 +349,34 @@ export async function accept({ round, targets, names, network, substitutions = [
 
       // Faults planted at, and beside, every location a rule covers (amendment 4).
       const planted = plantedFaults(after.first.rules, routes);
+      at('faults planted at the rules');
       await rest();
       row.with_rules.planted = await inject(planted, after.everChanged);
 
       // ── 5. The credentials in use must be in nothing Parity wrote (H5) ──
+      at('searching the outputs for credentials');
       const texts = { 'terminal output': transcript.join('\n') };
-      for (const format of ['markdown', 'junit', 'html', 'json', 'pretty']) texts[`report --format ${format}`] = (await parity(['report', '--format', format], dir, env)).out;
+      for (const format of ['markdown', 'junit', 'html', 'json', 'pretty']) texts[`report --format ${format}`] = (await runEngine(['report', '--format', format], dir, env)).out;
       const walk = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(path.join(folder, entry.name)) : [path.join(folder, entry.name)]));
       // What the user wrote (the curl commands, with their token) is not Parity's output.
       for (const file of walk(dir).filter((f) => !/calls\.sh$/.test(f))) texts[path.relative(dir, file)] = readFileSync(file, 'utf8');
       row.secrets = secretsIn(texts, target.secrets);
 
+      at('keeping the first reports');
       mkdirSync(path.join(evidence, 'reports'), { recursive: true });
       // The first report of each block, compressed: the raw evidence behind the figures.
       for (const label of ['default-1', 'with-rules-1']) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-${label}.json.gz`)), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
-      a.close();
-      b.close();
     } catch (error) {
       row.error = String(error?.stack ?? error).slice(0, 900);
+      // The step it failed at, and whose step that was: the rig's own (its requests to the
+      // application, its files), the engine's own, or not established. ./round.mjs reads this
+      // when a replacement is asked for.
+      row.failed = { step: row.reached.step, whose: error?.whose ?? (RIG_STEPS.includes(row.reached.step) ? 'rig' : 'not established'), engine_runs: row.reached.engine_runs };
     }
+    delete row.reached;
+    for (const each of proxies) try { each.close(); } catch {}
+    // What the proxies did with Parity's requests besides passing them on. Reporting only.
+    if (relayed) try { row.proxy = relayed(); } catch {}
     row.finished_at = new Date().toISOString();
     save();
     console.error(`${target.name}: ${row.error ? `FAILED: ${row.error}` : 'done'}`);
@@ -298,8 +391,8 @@ export async function accept({ round, targets, names, network, substitutions = [
   const kept = fresh(path.join(evidence, `results-${revision.slice(0, 7)}.json`));
   mkdirSync(path.dirname(kept), { recursive: true });
   const write = () => {
-    writeFileSync(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));
-    writeFileSync(kept, JSON.stringify(out, null, 2));
+    whole(path.join(WORK, 'results.json'), JSON.stringify(out, null, 2));
+    whole(kept, JSON.stringify(out, null, 2));
     if (option('--json')) writeFileSync(option('--json'), JSON.stringify(out, null, 2));
   };
   write();
@@ -323,7 +416,11 @@ export async function accept({ round, targets, names, network, substitutions = [
   for (const c of criteria) console.log(`| ${c.id} | ${c.met === null ? 'see below' : c.met ? 'yes' : '**no**'} | ${c.detail} |`);
   for (const r of results) {
     console.log(`\n### ${r.name}\n${r.what ?? ''}`);
-    if (r.error) { console.log(`FAILED: ${r.error}`); continue; }
+    if (r.error) {
+      console.log(`FAILED: ${r.error}`);
+      for (const line of notScoredLines(r)) console.log(line);
+      continue;
+    }
     const line = (label, s) => console.log(`- ${label}: ${s.scenarios} scenarios, ${s.unchanged} unchanged (${s.matched.success} on success; ${s.equivalence ? `${s.equivalence.observed} observed / ${s.equivalence.verified} verified / ${s.equivalence.approved} approved` : ''}), ${s.inconclusive} inconclusive (${Object.entries(s.inconclusive_by_reason).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), ${s.scenarios_changed_in_any_run} changed in some run, ${s.unstable} unstable; reads reached ${s.read_operations_reached_on_success}; ${s.seconds_median} s, ${s.peak_memory_mb} MB`);
     console.log(`- onboarding: ${r.onboarding.description_found}; reference ${r.onboarding.reference_operations ?? 'none'} operations; ${r.onboarding.commands.length} commands, ${r.onboarding.lines_by_hand} lines`);
     line('default', r.default);
@@ -341,6 +438,8 @@ export async function accept({ round, targets, names, network, substitutions = [
     if (r.credentials) console.log(`- wrong credentials: ${r.credentials.wrong.map((w) => `${w.which}: ${w.stopped ? `stopped after ${w.requests} requests (${w.rejected.join(' and ')})` : `NOT stopped (${w.scenarios_run} scenarios ran)`}`).join('; ')}; working credentials stopped ${r.credentials.working_runs_stopped} of ${r.credentials.working_runs} runs`);
     console.log(`- stand-in candidate: ${r.stand_in.json.unchanged_on_success} of ${r.stand_in.json.scenarios} unchanged on success against \`{}\`, ${r.stand_in.html.unchanged_on_success} of ${r.stand_in.html.scenarios} against a web page; ${r.stand_in.json.baseline_answer_is_itself_empty} more matched an empty object where the baseline's own answer is an empty object (reported, not counted as fabricated, and not coverage)${r.stand_in.json.names.length ? ` (${r.stand_in.json.names.slice(0, 5).join('; ')})` : ''}`);
     console.log(`- credentials in outputs: ${r.secrets.leaks.length} occurrences of ${r.secrets.planted} in ${r.secrets.outputs_searched} outputs${r.secrets.leaks.length ? ` (${r.secrets.leaks.slice(0, 5).map((l) => l.where).join(', ')})` : ''}`);
+    if (r.proxy) console.log(proxyLine(r));
+    for (const line of withoutReportLines(r)) console.log(line);
   }
   if (beside) for (const line of ownerLines(beside, out)) console.log(line);
   console.error(`\nResults: ${kept}`);

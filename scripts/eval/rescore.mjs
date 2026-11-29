@@ -35,7 +35,7 @@ export function rescore(saved) {
       const again = plain(faultTally(faults.trials));
       const { trials, draws, not_detected: kept, ...figures } = faults;
       const { not_detected: recomputed, ...figuresAgain } = again;
-      if (!isDeepStrictEqual(figuresAgain, plain(figures)) || !isDeepStrictEqual(recomputed, plain(kept.map(({ seen_as, ...miss }) => miss)))) disagreements.push(`${a.name}, faults (${label}): the figures in the file are not the tally of its trials`);
+      if (!isDeepStrictEqual(figuresAgain, plain(figures)) || !isDeepStrictEqual(recomputed, plain(kept.map(({ seen_as, no_report, ...miss }) => miss)))) disagreements.push(`${a.name}, faults (${label}): the figures in the file are not the tally of its trials`);
     }
   }
   // The draws of the default block are the seeded sequence, in order, from its first draw.

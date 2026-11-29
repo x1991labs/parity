@@ -13,7 +13,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { SOFT, blockDetail, drawRecord, failuresByCapability, locationCovers, ownerItems, ownerLines, rulesIn, withEvidence, witnesses } from '../../../scripts/eval/reporting.mjs';
+import { SOFT, blockDetail, drawRecord, failuresByCapability, locationCovers, notScored, notScoredLines, ownerItems, ownerLines, proxyItems, proxyLine, recordedBeforeFailure, rulesIn, withEvidence, withoutReportLines, witnesses } from '../../../scripts/eval/reporting.mjs';
 import { criteriaOf, faultRequirement, faultTally } from '../../../scripts/eval/scoring.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -244,4 +244,122 @@ test('the printed lines carry replacements, deviations and retries', () => {
   assert.match(lines, /Round 1: 73 of 132 .* not comparable/);
   assert.match(lines, /Manual configuration: 14 commands and 40 hand-written lines/);
   assert.match(lines, /H1 is not met\. What produced the failures:\n {2}- 16 × an approved rule of kind volatile \(ctfd 16\)/);
+});
+
+// ───────────────────────────── what no criterion counts, and must not go unseen ─────────────────────────────
+
+/**
+ * A round in which the engine failed on one application after its default block had recorded
+ * two concealed faults and three unstable scenarios. The rows are round 1's, renamed.
+ */
+function roundWithAnEngineFailure() {
+  const rows = completed.map(clone);
+  const komga = { ...clone(rows[0]), name: 'komga' };
+  delete komga.with_rules;
+  delete komga.secrets;
+  delete komga.stand_in;
+  komga.default.faults = { ...komga.default.faults, injected: 30, detected: 25, masked: 1, inconclusive: 2, concealed: 2 };
+  komga.default.unstable = 3;
+  komga.error = "Error: with-rules: no report (exit 101): thread 'main' panicked at crates/…\n    at identical (acceptance.mjs)";
+  komga.failed = { step: 'identical runs, rules accepted', whose: 'engine', engine_runs: 143 };
+  komga.comparisons_without_a_report = [{ step: 'identical runs, rules accepted', exit: 101 }];
+  return { rows, komga };
+}
+
+test('an application the engine failed on: what its row had recorded is printed and reported, and no criterion is moved by it', () => {
+  const { rows, komga } = roundWithAnEngineFailure();
+  const six = [...rows, komga];
+  const criteria = criteriaOf(clone(six));
+  // The scoring is round 1's: it sums over the applications that completed. So the two
+  // concealed faults and the three unstable scenarios are in no criterion.
+  assert.deepEqual(criteria.filter((c) => /^H/.test(c.id)), criteriaOf(clone(rows)).filter((c) => /^H/.test(c.id)));
+  assert.equal(criteria.find((c) => c.id === 'H4').met, true);
+  assert.deepEqual(recordedBeforeFailure(komga).counted_by_no_criterion, { H1: 2, H4: 3 });
+  const out = { ...clone(saved), applications: six, criteria };
+  const beside = ownerItems(out, null);
+  assert.deepEqual(beside.not_scored.map((entry) => [entry.application, entry.replaced_by, entry.failed_at, entry.whose, entry.engine_runs, entry.recorded_before.counted_by_no_criterion]), [['komga', null, 'identical runs, rules accepted', 'engine', 143, { H1: 2, H4: 3 }]]);
+  const lines = ownerLines(beside, out).join('\n');
+  assert.match(lines, /- NOT SCORED: komga has no complete result and stays among the applications as a failure: Error: with-rules: no report \(exit 101\)/);
+  assert.match(lines, /- failed at "identical runs, rules accepted" \(the engine's own step\), after 143 runs of the engine on it/);
+  assert.match(lines, /- what it had recorded before that, which no criterion counts: default configuration: 20 runs, \d+ of \d+ scenarios changed between identical copies, 3 unstable; faults: 2 concealed, 1 masked, 2 inconclusive, 25 detected of 30/);
+  assert.match(lines, /- comparisons in which the engine wrote no report .*: 1 \(identical runs, rules accepted, exit 101 ×1\)/);
+  assert.match(lines, /- NOT COUNTED, because the application has no complete result: H1 would have counted 2; H4 would have counted 3/);
+
+  // Replaced on the operator's word: lost, with the same said about it, and the deviation printed.
+  const replaced = { ...out, applications: [...rows, { ...clone(rows[1]), name: 'shlink' }], lost_applications: [{ ...komga, replaced_by: 'shlink' }], substitutions: [{ lost: 'komga', replaced_by: 'shlink', reserve_number: 1 }], protocol_deviations: [{ rule: 'an application is replaced only when the rig could not set it up (ENGINE_QUALITY.md §4)', because: 'komga was replaced by shlink although the engine had been run on it 143 times' }] };
+  replaced.criteria = criteriaOf(clone(replaced.applications));
+  const after = ownerItems(replaced, null);
+  assert.deepEqual(after.not_scored.map((entry) => [entry.application, entry.replaced_by]), [['komga', 'shlink']]);
+  const said = ownerLines(after, replaced).join('\n');
+  assert.match(said, /- PROTOCOL DEVIATION: replacement rule not kept: an application is replaced only when the rig could not set it up/);
+  assert.match(said, /- LOST: komga, replaced by shlink: Error: with-rules: no report \(exit 101\)[^\n]*\n {2}- failed at "identical runs, rules accepted" \(the engine's own step\)/);
+  assert.match(said, /NOT COUNTED, because the application has no complete result: H1 would have counted 2; H4 would have counted 3/);
+});
+
+test('a row that failed before it recorded anything, or that was written before steps were recorded, is still reported', () => {
+  assert.deepEqual(notScoredLines({ name: 'x', error: 'Error: did not start', failed: { step: 'start()', whose: 'rig', engine_runs: 0 } }), ['- failed at "start()" (the rig\'s own step), after 0 runs of the engine on it', '- it had recorded nothing before that']);
+  // Round 1's Unleash: no step recorded; its default block is there.
+  const unleash = saved.applications.find((a) => a.error);
+  const lines = notScoredLines(unleash);
+  // Its default block had finished before the rig stopped: 20 runs in which 459 of its 500
+  // scenarios did not say the same thing every time (its rate limit answered Parity too). No
+  // criterion of round 1 counted them, because the application had no complete result; H4
+  // was met over the five that had. Round 1's rig printed none of this.
+  assert.deepEqual(lines, [
+    '- what it had recorded before that, which no criterion counts: default configuration: 20 runs, 18 of 500 scenarios changed between identical copies, 459 unstable; faults: 0 concealed, 0 masked, 0 inconclusive, 0 detected of 0',
+    '- NOT COUNTED, because the application has no complete result: H4 would have counted 459',
+  ]);
+  assert.deepEqual(notScored(saved).map((entry) => [entry.application, entry.failed_at, entry.whose]), [['unleash', 'not recorded', 'not established']]);
+  // A row the rig was stopped on says where it was.
+  assert.match(notScoredLines({ name: 'x', error: 'interrupted', reached: { step: 'faults, default configuration', engine_runs: 37 } })[0], /^- failed at "faults, default configuration" \(whose failure is not established\), after 37 runs of the engine on it$/);
+  for (const bad of [null, undefined, 3, {}, { default: 3 }, { default: { faults: 'x' } }]) assert.doesNotThrow(() => notScoredLines(bad));
+});
+
+test('what the proxy did besides passing on is reported by application and side, and in total', () => {
+  const quiet = (requests, connections = 'kept') => ({ connections, requests, sent_again: { times: 0, by_route: [] }, not_answered_by_the_application: { times: 0, by_route: [] } });
+  const rows = completed.map(clone);
+  rows[0].proxy = { baseline: quiet(5000), candidate: { ...quiet(5200), sent_again: { times: 3, by_route: [{ route: 'GET /api/v1/messages', times: 2, because: { 'socket hang up': 2 }, then_answered: { 200: 2 } }, { route: 'GET /api/v1/info', times: 1, because: { 'read ECONNRESET': 1 }, then_answered: { 200: 1 } }] } } };
+  rows[1].proxy = { baseline: { ...quiet(900), not_answered_by_the_application: { times: 1, by_route: [{ route: 'POST /api/objects', times: 1, because: { 'no answer on a connection the proxy was reusing (socket hang up)': 1 }, passed_on_as: { 502: 1 } }] } }, candidate: quiet(880) };
+  rows[2].proxy = { baseline: quiet(100, 'own'), candidate: quiet(100, 'own') };
+  const out = { ...clone(saved), applications: rows };
+  out.criteria = criteriaOf(clone(rows));
+  const beside = ownerItems(out, null);
+  assert.deepEqual({ ...beside.proxy, by_application: undefined }, { applications_recorded: 3, requests: 12180, sent_again: 3, not_answered_by_the_application: 1, by_application: undefined });
+  assert.deepEqual(beside.proxy.by_application[2], { application: rows[2].name, connections: 'own', baseline: { requests: 100, sent_again: 0, not_answered_by_the_application: 0 }, candidate: { requests: 100, sent_again: 0, not_answered_by_the_application: 0 } });
+  const lines = ownerLines(beside, out);
+  const at = lines.findIndex((line) => line.startsWith("- The rig's proxy passed on"));
+  assert.equal(lines[at], "- The rig's proxy passed on 12180 requests of Parity's. Sent again after a connection it was reusing failed before any answer (reads only): 3. Not answered by the application, and passed on as 502 or a cut connection: 1.");
+  // Only the applications where something happened are listed under it.
+  assert.deepEqual(lines.slice(at + 1, at + 3), [
+    `  - ${rows[0].name}: baseline: 5000 requests, 0 sent again, 0 not answered by the application; candidate: 5200 requests, 3 sent again (GET /api/v1/messages ×2, GET /api/v1/info ×1), 0 not answered by the application`,
+    `  - ${rows[1].name}: baseline: 900 requests, 0 sent again, 1 not answered by the application (POST /api/objects ×1); candidate: 880 requests, 0 sent again, 0 not answered by the application`,
+  ]);
+  assert.ok(!lines[at + 3].startsWith('  - '));
+  assert.equal(proxyLine(rows[2]), "- the rig's proxy: baseline: 100 requests, a connection for each, 0 sent again, 0 not answered by the application; candidate: 100 requests, a connection for each, 0 sent again, 0 not answered by the application");
+  // Results written before the proxy kept a record say nothing, and nothing is made up for them.
+  assert.equal(proxyItems(saved).applications_recorded, 0);
+  assert.ok(!ownerLines(ownerItems(saved, null), saved).some((line) => line.includes("rig's proxy")));
+  // The criteria are what they were without the record.
+  assert.deepEqual(out.criteria, criteriaOf(clone(completed)));
+});
+
+test('a fault in whose run the engine wrote no report is traced to that, and the figures stay as the tally gives them', () => {
+  const trials = [
+    { route: 'GET /a', kind: 'drop_field', leaf: 3, field: '$.x', applied: 1, detected: false, masked: false, inconclusive: false, stopped: false, no_report: true },
+    { route: 'GET /a', kind: 'null_field', leaf: 4, field: '$.y', applied: 1, detected: true, masked: false, inconclusive: false, stopped: false },
+    { route: 'GET /b', kind: 'null_field', leaf: 4, field: undefined, applied: 0, detected: false, masked: false, inconclusive: false, stopped: false, no_report: true },
+  ];
+  const tally = faultTally(trials);
+  const withIt = withEvidence(tally, trials);
+  assert.deepEqual(withIt.not_detected, [{ route: 'GET /a', kind: 'drop_field', field: '$.x', outcome: 'concealed', planted: undefined, no_report: true }]);
+  assert.deepEqual([withIt.injected, withIt.concealed, withIt.detected, withIt.not_applicable], [tally.injected, tally.concealed, tally.detected, tally.not_applicable]);
+  assert.deepEqual(withIt.trials.map((t) => t.no_report), [true, undefined, true]);
+  const rows = completed.map(clone);
+  rows[0].default.faults = { ...rows[0].default.faults, ...withIt };
+  const out = { ...clone(saved), applications: rows };
+  out.criteria = criteriaOf(clone(rows));
+  const h1 = failuresByCapability(out).find((failure) => failure.criterion === 'H1');
+  assert.ok(h1.causes.some((cause) => cause.capability === 'a run in which the engine wrote no report (it crashed or stopped): nothing at all was reported about the fault' && cause.by_application[rows[0].name] === 1));
+  assert.deepEqual(withoutReportLines({ comparisons_without_a_report: [{ step: 'faults, default configuration', exit: 101 }, { step: 'faults, default configuration', exit: 101 }, { step: 'runs with rejected credentials', exit: 2 }] }), ['- comparisons in which the engine wrote no report (read as no report, never as the report of the run before): 3 (faults, default configuration, exit 101 ×2; runs with rejected credentials, exit 2 ×1)']);
+  assert.deepEqual(withoutReportLines({}), []);
 });

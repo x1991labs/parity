@@ -7,11 +7,16 @@
 //   - how much manual configuration was required;
 //   - when a criterion fails, which capability produced the failures.
 //
+// And what must not go unseen although no criterion reads it: what an application that
+// failed, or that was lost and replaced, had recorded before that; and what the rig's proxy
+// did with Parity's requests besides passing them on.
+//
 // REPORTING ONLY. Nothing here is read by the criteria (./scoring.mjs), nothing here changes a
 // count, and nothing here may stop a run: every function that is called while an application
 // is being evaluated returns a note of its own failure instead of throwing. Everything can be
 // computed again from a saved results file (./rescore.mjs).
 import { IDENTITY_KINDS } from './harness.mjs';
+import { deviationLine } from './round.mjs';
 
 export const countBy = (list) => {
   const out = {};
@@ -66,7 +71,7 @@ export function withEvidence(tally, trials) {
     const undetected = trials.filter((t) => t.applied > 0 && !t.detected);
     return {
       ...tally,
-      not_detected: tally.not_detected.map((miss, i) => (undetected[i]?.seen_as ? { ...miss, seen_as: undetected[i].seen_as } : miss)),
+      not_detected: tally.not_detected.map((miss, i) => ({ ...miss, ...(undetected[i]?.seen_as ? { seen_as: undetected[i].seen_as } : {}), ...(undetected[i]?.no_report ? { no_report: true } : {}) })),
       trials: trials.map(({ seen_as, ...recorded }) => recorded),
     };
   } catch {
@@ -191,6 +196,7 @@ export function locationCovers(rulePath, field) {
  * it. Several kinds are named together when the record cannot tell them apart.
  */
 function concealedBy(miss, application, block) {
+  if (miss.no_report) return 'a run in which the engine wrote no report (it crashed or stopped): nothing at all was reported about the fault';
   const accepted = rulesIn(application.rules?.file);
   const kinds = Object.fromEntries([...accepted, ...(application.with_rules?.rules_in_force ?? [])].filter((r) => r.kind).map((r) => [r.id, r.kind]));
   const named = (list) => `an approved rule of kind ${[...new Set(list)].sort().join(' and ')}`;
@@ -297,6 +303,119 @@ export function failuresByCapability(out) {
   return out.criteria.filter((c) => c.met === false).map((c) => ({ criterion: c.id, causes: Object.values(causes[c.id] ?? {}).sort((x, y) => y.failures - x.failures) }));
 }
 
+// ───────────────────────────── what no criterion counts ─────────────────────────────
+
+/**
+ * What the row of an application that is not scored (it failed, or it was lost and replaced)
+ * had recorded before that. The criteria sum over the applications that completed, as in
+ * round 1, so nothing of this is in any of them; it is reported so that it is not lost.
+ */
+export function recordedBeforeFailure(row) {
+  const figures = (f) => (f ? { injected: f.injected, detected: f.detected, masked: f.masked, inconclusive: f.inconclusive, concealed: f.concealed } : null);
+  const block = (b) => (b ? {
+    runs: b.runs ?? null,
+    scenarios: b.scenarios ?? null,
+    scenarios_changed_in_any_run: b.scenarios_changed_in_any_run ?? null,
+    runs_reporting_a_change: b.runs_reporting_a_change ?? null,
+    unstable: b.unstable ?? null,
+    stopped_by_preflight: b.stopped_by_preflight ?? null,
+    faults: figures(b.faults),
+    planted: figures(b.planted),
+    pairs_wrong: b.identity?.paired_wrongly ?? null,
+  } : null);
+  const recorded = {
+    default: block(row.default),
+    with_rules: block(row.with_rules),
+    unchanged_on_success_against_a_stand_in: row.stand_in ? (row.stand_in.json?.unchanged_on_success ?? 0) + (row.stand_in.html?.unchanged_on_success ?? 0) : null,
+    runs_with_rejected_credentials_not_stopped: row.credentials?.wrong ? row.credentials.wrong.filter((w) => !w.stopped).length : null,
+    credentials_in_outputs: row.secrets?.leaks ? row.secrets.leaks.length : null,
+  };
+  // What the hard criteria would have counted, had the row been among those they sum over.
+  const n = (value) => value ?? 0;
+  const hard = {
+    H1: n(recorded.default?.faults?.concealed) + n(recorded.with_rules?.faults?.concealed) + n(recorded.with_rules?.planted?.concealed),
+    H2: n(recorded.unchanged_on_success_against_a_stand_in),
+    H3: n(recorded.default?.pairs_wrong) + n(recorded.with_rules?.pairs_wrong),
+    H4: n(recorded.default?.unstable) + n(recorded.with_rules?.unstable),
+    H5: n(recorded.credentials_in_outputs),
+    H6: n(recorded.runs_with_rejected_credentials_not_stopped) + n(recorded.default?.stopped_by_preflight) + n(recorded.with_rules?.stopped_by_preflight),
+  };
+  return { ...recorded, counted_by_no_criterion: Object.fromEntries(Object.entries(hard).filter(([, count]) => count > 0)) };
+}
+
+/** One entry for each application that is not scored: those that failed and stay among the six, and those lost and replaced. */
+export function notScored(out) {
+  const entry = (row, lost) => ({
+    application: row.name,
+    replaced_by: lost ? row.replaced_by ?? null : null,
+    error: String(row.error ?? '').split('\n')[0].slice(0, 300),
+    failed_at: row.failed?.step ?? row.reached?.step ?? 'not recorded',
+    whose: row.failed?.whose ?? 'not established',
+    engine_runs: row.failed?.engine_runs ?? row.reached?.engine_runs ?? null,
+    recorded_before: recordedBeforeFailure(row),
+  });
+  return [...(out.applications ?? []).filter((row) => row.error).map((row) => entry(row, false)), ...(out.lost_applications ?? []).map((row) => entry(row, true))];
+}
+
+const WHOSE = { rig: "the rig's own step", engine: "the engine's own step", 'not established': 'whose failure is not established' };
+/** The lines that say where a row failed and what it had recorded. `row` is a row of the results, failed or lost. */
+export function notScoredLines(row) {
+  try {
+    const lines = [];
+    const failed = row.failed ?? row.reached;
+    if (failed) lines.push(`- failed at "${failed.step}" (${WHOSE[row.failed?.whose ?? 'not established']}), after ${failed.engine_runs} runs of the engine on it`);
+    const recorded = recordedBeforeFailure(row);
+    const f = (x) => `${x.concealed} concealed, ${x.masked} masked, ${x.inconclusive} inconclusive, ${x.detected} detected of ${x.injected}`;
+    const block = (label, b) => (b ? [`${label}: ${b.runs} runs, ${b.scenarios_changed_in_any_run} of ${b.scenarios} scenarios changed between identical copies, ${b.unstable} unstable${b.faults ? `; faults: ${f(b.faults)}` : ''}${b.planted ? `; planted: ${f(b.planted)}` : ''}${b.pairs_wrong === null ? '' : `; ${b.pairs_wrong} pairs wrong`}`] : []);
+    const parts = [
+      ...block('default configuration', recorded.default),
+      ...block('rules accepted', recorded.with_rules),
+      ...(recorded.unchanged_on_success_against_a_stand_in === null ? [] : [`${recorded.unchanged_on_success_against_a_stand_in} unchanged on success against a stand-in`]),
+      ...(recorded.runs_with_rejected_credentials_not_stopped === null ? [] : [`${recorded.runs_with_rejected_credentials_not_stopped} runs with rejected credentials not stopped`]),
+      ...(recorded.credentials_in_outputs === null ? [] : [`${recorded.credentials_in_outputs} credentials in outputs`]),
+    ];
+    lines.push(parts.length > 0 ? `- what it had recorded before that, which no criterion counts: ${parts.join('. ')}` : '- it had recorded nothing before that');
+    lines.push(...withoutReportLines(row));
+    const hard = Object.entries(recorded.counted_by_no_criterion);
+    if (hard.length > 0) lines.push(`- NOT COUNTED, because the application has no complete result: ${hard.map(([id, count]) => `${id} would have counted ${count}`).join('; ')}`);
+    return lines;
+  } catch (error) {
+    return [`- what it had recorded could not be read: ${String(error?.message ?? error).slice(0, 200)}`];
+  }
+}
+
+/** The comparisons of an application in which the engine wrote no report, by step. Empty when there was none. */
+export function withoutReportLines(row) {
+  const list = row.comparisons_without_a_report ?? [];
+  if (list.length === 0) return [];
+  const by = {};
+  for (const entry of list) by[`${entry.step}, exit ${entry.exit}`] = (by[`${entry.step}, exit ${entry.exit}`] ?? 0) + 1;
+  return [`- comparisons in which the engine wrote no report (read as no report, never as the report of the run before): ${list.length} (${Object.entries(by).map(([what, n]) => `${what} ×${n}`).join('; ')})`];
+}
+
+/** What the rig's proxies did with Parity's requests on one application, in one line. */
+export function proxyLine(row) {
+  const side = (name) => {
+    const p = row.proxy?.[name];
+    if (!p) return `${name}: not recorded`;
+    const routes = (part) => (part.times > 0 ? ` (${part.by_route.slice(0, 4).map((entry) => `${entry.route} ×${entry.times}`).join(', ')}${part.by_route.length > 4 ? ', …' : ''})` : '');
+    return `${name}: ${p.requests} requests${p.connections === 'own' ? ', a connection for each' : ''}, ${p.sent_again.times} sent again${routes(p.sent_again)}, ${p.not_answered_by_the_application.times} not answered by the application${routes(p.not_answered_by_the_application)}`;
+  };
+  return `- the rig's proxy: ${side('baseline')}; ${side('candidate')}`;
+}
+
+/** What the proxies did over the whole round: totals, and every application where anything was sent again or went unanswered. */
+export function proxyItems(out) {
+  const rows = [...(out.applications ?? []), ...(out.lost_applications ?? [])].filter((row) => row.proxy);
+  const by = rows.map((row) => ({
+    application: row.name,
+    connections: row.proxy.candidate?.connections ?? row.proxy.baseline?.connections ?? null,
+    ...Object.fromEntries(['baseline', 'candidate'].map((name) => [name, row.proxy[name] ? { requests: row.proxy[name].requests, sent_again: row.proxy[name].sent_again.times, not_answered_by_the_application: row.proxy[name].not_answered_by_the_application.times } : null])),
+  }));
+  const total = (member) => by.reduce((n, row) => n + (row.baseline?.[member] ?? 0) + (row.candidate?.[member] ?? 0), 0);
+  return { applications_recorded: rows.length, requests: total('requests'), sent_again: total('sent_again'), not_answered_by_the_application: total('not_answered_by_the_application'), by_application: by };
+}
+
 /** The five things the owner asked for beside the criteria. `round1` is round 1's results, when they are at hand. */
 export function ownerItems(out, round1 = null) {
   const done = out.applications.filter((a) => !a.error);
@@ -333,6 +452,8 @@ export function ownerItems(out, round1 = null) {
     },
     manual_configuration: { ...add(configuration.map(({ commands, lines_by_hand, rules_reviewed, accept_commands }) => ({ commands, lines_by_hand, rules_reviewed, accept_commands }))), by_application: configuration },
     failures_by_capability: failuresByCapability(out),
+    not_scored: notScored(out),
+    proxy: proxyItems(out),
   };
 }
 
@@ -342,10 +463,24 @@ export function ownerLines(items, out) {
   const pct = (n, d) => (d ? `${((100 * n) / d).toFixed(1)}%` : 'n/a');
   const f = (x) => `${x.masked} masked, ${x.inconclusive} inconclusive, ${x.concealed} concealed, ${x.detected} detected, of ${x.injected}`;
   lines.push('', '## Beside the criteria', '');
+  if (out.continues) lines.push(`- CONTINUES an earlier pass of this round: ${out.continues.file} (sha256 ${out.continues.sha256}). Its rows are carried as they were written; nothing that had been started was run again.${out.working_directory_set_aside ? ` Its working directory was set aside, not deleted: ${out.working_directory_set_aside}` : ''}`);
   for (const s of out.substitutions ?? []) lines.push(`- REPLACED: ${s.lost} by ${s.replaced_by} (reserve ${s.reserve_number})${s.passed_over?.length ? `; passed over: ${s.passed_over.map((p) => `${p.name} (${p.because})`).join('; ')}` : ''}`);
-  for (const d of out.protocol_deviations ?? []) lines.push(`- PROTOCOL DEVIATION: selection rule not kept: ${d.rule} (${d.because})`);
-  for (const a of out.lost_applications ?? []) lines.push(`- LOST: ${a.name}, replaced by ${a.replaced_by}: ${String(a.error).split('\n')[0].slice(0, 200)}`);
+  for (const d of out.protocol_deviations ?? []) lines.push(`- ${deviationLine(d)}`);
+  for (const a of out.lost_applications ?? []) {
+    lines.push(`- LOST: ${a.name}, replaced by ${a.replaced_by}: ${String(a.error).split('\n')[0].slice(0, 200)}`);
+    for (const line of notScoredLines(a)) lines.push(`  ${line}`);
+  }
+  for (const a of (out.applications ?? []).filter((row) => row.error)) {
+    lines.push(`- NOT SCORED: ${a.name} has no complete result and stays among the applications as a failure: ${String(a.error).split('\n')[0].slice(0, 200)}`);
+    for (const line of notScoredLines(a)) lines.push(`  ${line}`);
+  }
+  if (items.proxy?.applications_recorded > 0) {
+    const p = items.proxy;
+    lines.push(`- The rig's proxy passed on ${p.requests} requests of Parity's. Sent again after a connection it was reusing failed before any answer (reads only): ${p.sent_again}. Not answered by the application, and passed on as 502 or a cut connection: ${p.not_answered_by_the_application}.${p.sent_again + p.not_answered_by_the_application === 0 ? ' Nothing but passing on.' : ''}`);
+    for (const a of [...(out.applications ?? []), ...(out.lost_applications ?? [])].filter((row) => row.proxy && ['baseline', 'candidate'].some((name) => (row.proxy[name]?.sent_again.times ?? 0) + (row.proxy[name]?.not_answered_by_the_application.times ?? 0) > 0))) lines.push(`  ${proxyLine(a).replace(/^- the rig's proxy: /, `- ${a.name}: `)}`);
+  }
   for (const a of out.applications) for (const r of a.rig_retries ?? []) lines.push(`- the rig ran a step again: ${a.name}, ${r.step}, attempt ${r.attempt}: ${r.error}`);
+  for (const a of out.applications) for (const note of a.start_notes ?? []) lines.push(`- while ${a.name} was started: ${note}`);
   lines.push(`- Rules proposed: ${items.rules_proposed.in_the_first_run} in the first default runs, ${items.rules_proposed.proposed_and_accepted_over_all_passes} proposed and accepted over all passes. ${items.rules_proposed.by_application.map((r) => `${r.application}: ${r.proposed_in_the_first_run} (${Object.entries(r.by_kind).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}), ${r.proposed_and_accepted_over_all_passes} accepted in ${r.accept_commands} commands, ${r.still_proposed_after_accepting} still proposed afterwards`).join('; ')}`);
   const m = items.regressions_masked_or_inconclusive;
   lines.push(`- Injected regressions that remained masked or inconclusive, default configuration: ${f(m.default)}. ${m.by_application.map((r) => `${r.application}: ${f(r.default)}`).join('; ')}`);
