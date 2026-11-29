@@ -183,6 +183,17 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
 - The Docker VM disk on this machine fills up (it invalidated one evaluation pass). Check
   `docker run --rm alpine df -h /` before a long run.
 
+- **Acceptance round 1 (2026-11-29): not met** at `engine-freeze-1`. Results and the criteria
+  are in `ENGINE_QUALITY.md` §8; raw evidence in `tests/acceptance/round-1/`. Failed: H1 (a
+  `volatile` rule proposed for the whole answer `$` concealed faults on CTFd), H6 (preflight
+  does not stop curl-imported scenario sets that include a public route), S1 to S5. **Do not
+  change `crates/` until the owner approves the round 2 remediation scope.** Round 2 is the
+  last formal round. Mailpit, Grocy, Unleash, CTFd, Traccar and Planka are now exposed.
+- Managed execution control plane: built in `apps/web/src/server/managed/`, gated off, verified
+  end to end against the real executor binary locally (5 tests). Verification over HTTP is
+  designed as an executor probe job; **the executor side is not built** (deferred crate change,
+  `infra/executor/ARCHITECTURE.md`), so nothing can be verified by HTTP yet.
+
 Things learned the hard way in this programme
 
 - One clean run proves nothing about false positives. `scripts/measure-discovery.mjs` compares

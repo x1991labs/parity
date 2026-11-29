@@ -168,3 +168,37 @@ priority, not a reason to reopen the acceptance.
 | S6 | Run cost, up to 500 scenarios, local targets | median ≤ 30.0 s and peak resident memory ≤ 150 MB | 20 runs |
 
 A soft criterion is met by the round when it is met on at least 5 of the 6 applications.
+
+## 8. Round 1 result (29 November 2026): not met
+
+Engine `engine-freeze-1` (last engine commit `95de69f`). Raw results:
+`tests/acceptance/round-1/results-303d750.json`, the full output beside it, and the first report
+of each block under `reports/`. Selection: `tests/acceptance/round-1/SELECTION.md`.
+
+Five applications completed (Mailpit, Grocy, CTFd, Traccar, Planka). **Unleash produced no
+result**: after the default runs and faults, the application rate-limited the rig's own request
+(429) and the rig stopped. It was exposed to the engine and is spent. No reserve application
+was run, because no outcome of one could change the verdict below.
+
+| # | Met | Result |
+|---|---|---|
+| H1 | **No** | Concealed: 0 of 116 in the default configuration; **4 of 116 after accepting the proposed rules; 17 of 68 planted at and beside rules**. All on CTFd, all behind one kind of proposal: a `volatile` rule for the whole answer (`$`). Volume also short: 116 of 150 injected, 25 of 50 aimed at identifiers and times |
+| H2 | Yes | 0 of 1638 scenarios unchanged on success against a stand-in candidate; 0 honestly empty matches |
+| H3 | Yes, on little evidence | 0 wrong pairs; only 3 applied pairs could be judged, of 51 the rig knows |
+| H4 | Yes | 0 unstable scenarios in 200 identical runs; 1 alternated only with "inconclusive: varies" |
+| H5 | Yes | 0 occurrences of 16 credentials in 64 outputs |
+| H6 | **No** | 5 of 9 runs with rejected credentials stopped within 6 requests. Not stopped: Traccar and Planka, whose scenarios come from curl commands (nothing says which need credentials) and include a public route among the probes. 0 of 200 runs with working credentials stopped |
+| S1 | **No**, 1 of 5 | Changed between identical copies: Mailpit 11 of 68 (16.2%), Grocy 44 of 282 (15.6%), CTFd 5 of 446 (1.1%), Traccar 0 of 12, Planka 6 of 11 (54.5%). Most carried no proposal |
+| S2 | **No**, 1 of 5 | After accepting what was proposed, a change was still reported in 20 of 20 runs on four applications |
+| S3 | **No**, 2 of 5 | Detected: Mailpit 12 of 23, Grocy 10 of 24, CTFd 22 of 22, Traccar 23 of 23, Planka 10 of 24. The rest were masked by false changes (Mailpit, Grocy) or inconclusive (Planka) |
+| S4 | **No**, 4 of 5 counted, 2 of 3 with a description | Reads answered successfully: Mailpit 4 of 17, Grocy 21 of 41, CTFd 48 of 74 |
+| S5 | **No**, 4 of 5 counted | CTFd needs 5 hand-written lines |
+| S6 | Yes | At most 3.3 s and 28 MB |
+
+What a developer faced: first-run inconclusive scenarios were 0 of 68, 2 of 282, 20 of 446,
+0 of 12 and 3 of 11. Rules proposed for review: 1, 1, 9, 0 and 9, accepted in one command each.
+The engine did not hide behind inconclusive results. Its failures are false changes it cannot
+explain, and one proposal kind that conceals.
+
+Round 2 is the last formal round (section 5). Its remediation scope must be written down and
+approved before work starts.
