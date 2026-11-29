@@ -1274,6 +1274,14 @@ async fn rows_with_the_same_number_are_not_paired() {
                 "{}",
                 run.messages("/products")
             );
+            // A request that names a product by the baseline's own UUID is not sent to the
+            // candidate to be answered "not found", and is not a change.
+            assert_eq!(
+                run.outcome(by_uuid.as_str()),
+                "inconclusive:identity_unresolved",
+                "{}",
+                run.summary()
+            );
         } else {
             // Different rows under the same number differ in what they hold, and say so.
             assert_eq!(run.outcome("/products"), "changed", "{shape}\n{}", run.summary());
@@ -1813,6 +1821,20 @@ async fn an_answer_that_is_not_a_failure_is_neither_retried_nor_reported() {
         assert_eq!(run.outcome("/projects/prj_alpha"), "changed", "{refusal}\n{}", run.summary());
         assert_eq!(run.json["identity"]["environments"], "shared");
     }
+    // A server error that is the application's own (500) is not tried again, and is not taken
+    // for an answer either: the list is unread, and nothing is called a change on that account.
+    let scenarios = reads(&["/users", ADA_IN_THE_BASELINE]);
+    let api = flaky(Some((Trouble::Status(500), Side::Baseline, 1)), false);
+    let run = compare(&api, &config("", false), &scenarios).await;
+    assert_eq!(
+        api.received(Side::Baseline).iter().filter(|sent| *sent == "GET /users").count(),
+        2,
+        "not retried"
+    );
+    assert_eq!(run.report.summary.changed, 0, "{}", run.summary());
+    assert_ne!(run.json["identity"]["environments"], "shared", "{}", run.summary());
+    assert!(run.problems().iter().any(|p| p.contains("status 500")), "{:?}", run.problems());
+
     // A list the candidate never answers is not a pass, and nothing is equal on its strength.
     let api = Api::new(|call| match call.path.as_str() {
         "/users" if call.side == Side::Candidate => Answer::Json(503, json!({"error": "down"})),

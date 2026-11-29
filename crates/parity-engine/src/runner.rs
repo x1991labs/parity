@@ -315,7 +315,7 @@ pub async fn run<T: Transport>(
         .filter(|failed| !failed.is_empty())
     {
         policy.warnings.push(format!(
-            "{} made to establish which resource is which could not be answered ({}), at a second attempt either; what depends on {} is inconclusive in this run, and nothing about the candidate follows from it",
+            "{} made to establish which resource is which could not be answered ({}); what depends on {} is not compared in this run, and nothing about the candidate follows from it",
             if failed.len() == 1 { "1 read".to_string() } else { format!("{} reads", failed.len()) },
             failed.iter().map(|address| format!("`{address}`")).collect::<Vec<_>>().join(", "),
             if failed.len() == 1 { "it" } else { "them" }
@@ -1182,6 +1182,9 @@ async fn identity_read_one<T: Transport>(
                     .map(Duration::from_secs);
                 (format!("status {}", raw.status), false, wait)
             }
+            // Any other server error is the application's own. It is not tried again, and it
+            // is no more an answer about identifiers than the others are.
+            Ok(raw) if raw.status >= 500 => return Read::Failed(format!("status {}", raw.status), false),
             Ok(raw) => {
                 return match observe(raw).body {
                     ObservedBody::Json(value) if (200..300).contains(&raw.status) => Read::Json(value),
