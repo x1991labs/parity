@@ -1,0 +1,29 @@
+{
+  "graph": {
+    "replacement": {
+      "binary": "c02702366f27f7a077efed07518cde135bce6a3b30d6b798f6db4cb010d29198",
+      "recording": "953b982db15944a74222dc4aa05fac58ffd7e299bc6547cb2ba11ee9a822b652",
+      "schema": "c21fc5c1c2e75901d694c47b4e1bcbe2e71d5711f77f81f5053d29e658ebfe4e",
+      "learnExit": 0,
+      "learnMs": 43,
+      "learnedWorkflow": true,
+      "candidateLearningCalls": 0,
+      "fabricatedProof": false,
+      "replayPairs": 20,
+      "medianReplayMs": 40,
+      "eligibleFaults": 2,
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "eligibleStagesPerClean": 10,
+      "pairedStagesOnFirstClean": 10,
+      "cleanAlerts": 0,
+      "cleanInconclusive": 0,
+      "greenWithoutWorkflow": 0,
+      "cleanVerdictPatterns": 1,
+      "incorrectWriteBindings": 0,
+      "faultApplied": 2,
+      "qualifiedDetections": 2,
+      "qualified": true
+    }
+  }
+}

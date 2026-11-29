@@ -1,0 +1,188 @@
+{
+  "digests": {
+    "PROTOCOL.md": "786b28d9a6852c838e8c591e09ebcce6dbb3312127871bfa3394e91773c52414",
+    "cases.json": "04b52eb26020b05bf2ce6bd560845711dd11d8603576cd76bee6773e1a5b7802",
+    "oracle.json": "715a1102e57c7a0c682980d9a3222393befdea54b0553c680c132196da308588",
+    "prompt.txt": "e65ccb19d3db04c4784a490e02c710f495f8eb84bf306f5bbb69ef1b76a81a0b"
+  },
+  "arms": {
+    "all-changes": {
+      "elapsedMs": 1.0637500000000006,
+      "informative": {
+        "cases": 6,
+        "exact": 0,
+        "correct": 8,
+        "extra": 15,
+        "missing": 0
+      },
+      "indistinguishable": {
+        "cases": 2,
+        "abstentions": 0,
+        "matchedHiddenOutput": 0
+      },
+      "answers": {
+        "A": [
+          "/autoRenew",
+          "/auditCount",
+          "/recordedAt"
+        ],
+        "B": [
+          "/remaining",
+          "/state",
+          "/revision",
+          "/viewCount"
+        ],
+        "C": [
+          "/payable",
+          "/appliedCredit",
+          "/receiptSequence",
+          "/observedAt"
+        ],
+        "D": [
+          "/copies",
+          "/shippingCredit",
+          "/changeTicket",
+          "/lastWrite"
+        ],
+        "E": [
+          "/entries",
+          "/readCount",
+          "/lastGate",
+          "/sampleInstant"
+        ],
+        "F": [
+          "/loan/expiresOn",
+          "/loan/renewals",
+          "/clock",
+          "/etag"
+        ],
+        "G": [
+          "/a",
+          "/b",
+          "/observedAt"
+        ],
+        "H": [
+          "/a",
+          "/b",
+          "/observedAt"
+        ]
+      }
+    },
+    "literal-and-categorical": {
+      "elapsedMs": 0.14145800000000008,
+      "informative": {
+        "cases": 6,
+        "exact": 1,
+        "correct": 3,
+        "extra": 1,
+        "missing": 5
+      },
+      "indistinguishable": {
+        "cases": 2,
+        "abstentions": 2,
+        "matchedHiddenOutput": 0
+      },
+      "answers": {
+        "A": [
+          "/autoRenew"
+        ],
+        "B": [
+          "/state"
+        ],
+        "C": [],
+        "D": [
+          "/copies"
+        ],
+        "E": [
+          "/lastGate"
+        ],
+        "F": [],
+        "G": [],
+        "H": []
+      }
+    },
+    "word-overlap": {
+      "elapsedMs": 0.13729199999999864,
+      "informative": {
+        "cases": 6,
+        "exact": 1,
+        "correct": 3,
+        "extra": 3,
+        "missing": 5
+      },
+      "indistinguishable": {
+        "cases": 2,
+        "abstentions": 2,
+        "matchedHiddenOutput": 0
+      },
+      "answers": {
+        "A": [],
+        "B": [],
+        "C": [
+          "/appliedCredit"
+        ],
+        "D": [
+          "/copies",
+          "/shippingCredit"
+        ],
+        "E": [
+          "/lastGate"
+        ],
+        "F": [
+          "/loan/expiresOn",
+          "/loan/renewals"
+        ],
+        "G": [],
+        "H": []
+      }
+    },
+    "model": {
+      "model": "gpt-6.2-sol",
+      "elapsedMs": 5386,
+      "usage": {
+        "input_tokens": 17504,
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 129,
+        "reasoning_output_tokens": 0
+      },
+      "status": 0,
+      "informative": {
+        "cases": 6,
+        "exact": 6,
+        "correct": 8,
+        "extra": 0,
+        "missing": 0
+      },
+      "indistinguishable": {
+        "cases": 2,
+        "abstentions": 2,
+        "matchedHiddenOutput": 0
+      },
+      "answers": {
+        "A": [
+          "/autoRenew"
+        ],
+        "B": [
+          "/remaining",
+          "/state"
+        ],
+        "C": [
+          "/payable"
+        ],
+        "D": [
+          "/copies",
+          "/shippingCredit"
+        ],
+        "E": [
+          "/entries"
+        ],
+        "F": [
+          "/loan/expiresOn"
+        ],
+        "G": [],
+        "H": []
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "model": "gpt-6.2-sol",
+  "reasoning": "low",
+  "cli": "codex-cli 0.172.0",
+  "elapsedMs": 82,
+  "status": 1,
+  "events": [],
+  "toolEvents": [],
+  "usage": null,
+  "answer": null,
+  "error": [
+    "Error loading config.toml: invalid type: boolean `false`, expected struct UpdatePlanToolConfig"
+  ]
+}

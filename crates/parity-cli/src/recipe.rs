@@ -29,9 +29,19 @@ enum Action {
         /// A synthetic single-origin HAR with successful writes and independent JSON item reads
         #[arg(long)]
         recording: Option<PathBuf>,
+        /// Native collection metadata or an exported table/foreign-key catalog for cross-resource bindings
+        #[arg(long, requires = "recording")]
+        context: Option<PathBuf>,
         /// New recipe file. Learning leaves a test record on the baseline.
         #[arg(long)]
         recipe: PathBuf,
+    },
+    /// Inspect an offline workflow proposal, including writes, subject checks and observed fields
+    Inspect {
+        #[arg(long)]
+        recording: PathBuf,
+        #[arg(long)]
+        context: Option<PathBuf>,
     },
     /// Verify the frozen contract on two restored copies and report the outcome
     Compare {
@@ -84,6 +94,19 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 }
 
 async fn execute(args: RecipeArgs) -> Result<i32, Error> {
+    if let Action::Inspect { recording, context } = &args.action {
+        let redactor = if args.config.exists() {
+            let cfg = Config::load(&args.config).map_err(|_| config_error("Unable to load project redaction settings."))?;
+            Redactor::new(&cfg.redaction, &cfg.secrets)
+        } else {
+            Redactor::new(&Default::default(), &[])
+        }
+        .map_err(|_| config_error("Invalid redaction settings."))?;
+        let plan = recording::propose(&read(recording)?, context.as_deref().map(read).transpose()?.as_deref(), &redactor)
+            .map_err(|s| (exit::INCONCLUSIVE, s.into()))?;
+        println!("Proposed workflow, pending baseline verification.\n{}", plan.description());
+        return Ok(exit::PASS);
+    }
     let config = Config::load(&args.config)
         .map_err(|_| config_error("Unable to load the project configuration. Check the file and credential environment variables."))?;
     let redactor = Redactor::new(&config.redaction, &config.secrets).map_err(|_| config_error("Invalid project redaction settings."))?;
@@ -96,10 +119,12 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
     })
     .map_err(|_| config_error("Could not initialize HTTP transport."))?;
     match args.action {
+        Action::Inspect { .. } => unreachable!(),
         Action::Learn {
             schema,
             goal,
             recording,
+            context,
             recipe,
         } => {
             if recipe
@@ -109,7 +134,14 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
                 return Err(config_error("Recipe already exists. Use it for comparison or select a new path."));
             }
             let contents = if let Some(path) = recording {
-                let frozen = recording::learn(&config, &transport, &read(&path)?, &redactor).await?;
+                let frozen = recording::learn(
+                    &config,
+                    &transport,
+                    &read(&path)?,
+                    context.as_deref().map(read).transpose()?.as_deref(),
+                    &redactor,
+                )
+                .await?;
                 serde_json::to_vec_pretty(&frozen).unwrap()
             } else {
                 let frozen = prove(&config, &transport, &read(&schema.unwrap())?, &read(&goal.unwrap())?, &redactor).await?;

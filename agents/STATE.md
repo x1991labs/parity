@@ -2,16 +2,18 @@
 
 ## Transfer beyond the collection-schema slice
 
-A new opt-in recording input derives a transition from a normal HAR. It scopes each
-generated identifier to its creation route, corroborates the subject through an item
-read, and compares business fields after the recorded write. Three fresh native
-development services exposed failures in addressing generated subjects and binding
-a conditional revision. The incumbent completed 0/60 clean workflows. The first
-recorded-recipe preview completed 60/60 with no clean alerts and identified all three
-planted fields. An independent negative control then found a fabricated creation: a faulty
-POST reused an existing row. This preview is unqualified. Each arm received the same recordings. Independent qualification,
-deeper relationships and negative controls are in progress. The existing PocketBase
-schema input remains available.
+The opt-in HAR learner accepts a demonstrated JSON journey. `recipe inspect` displays the proposed writes, side-local binding sources and independent outcomes offline. `recipe learn` tests those claims on baseline and freezes the observations for deterministic `recipe compare`. An ordinary session can omit its initial item read when the recorded creation and later item address support adding it. Learning needs a mutation-authorized disposable copy. Repeat comparisons need two independently restored copies.
+
+| Development workflow | Incumbent verified / clean alerts | Recorded recipe verified / clean alerts | Qualified persisted faults |
+| --- | --- | --- | --- |
+| PouchDB revision-conditional approval | 0/20 · 20/20 | 20/20 · 0/20 | 1/1 |
+| Typesense quantity update | 0/20 · 20/20 | 20/20 · 0/20 | 1/1 |
+| mountebank nested listener change | 0/20 · 20/20 | 20/20 · 0/20 | 1/1 |
+| Ten-stage Typesense reservation with three foreign keys and an alternative valid depot | 0/20 | 20/20 · 0/20 | 2/2 |
+
+These are development comparisons on the exact-vacancy preview. All four workflows used client-selected keys in place of native allocation. Native-allocator coverage was 0/20 for each. The graph also required a native collection export. Independent native readers checked each business outcome. Credentials, response data and model reasoning are unnecessary for routine CI beyond the configured API credentials and frozen recipe.
+
+The early recording preview fabricated creation when a successful POST overwrote an existing row. The revised engine requires an observed vacancy at the actual acknowledged address, or an explicit complete unpaginated item-view contract whose exact membership increases by the acknowledged key. It checks opaque conditional versions with invalid and stale requests and separate reads. Public opaque controls require inventory context when the service ignores client-selected keys. With that contract, incorrect IDs, hollow responses, overwritten subjects and unexpected removals withhold success. Without it the original opaque controls cannot learn. A separate public run retained an ordinary count equal to a local identifier and diagnosed its exact changed field. Native controls, first failures and timing receipts appear in [the transfer study](../tests/recipe-transfer/README.md). The preserved incumbent and PocketBase evidence follow below. Independent transfer qualification is pending.
 
 ## Clean-sheet engine milestone
 

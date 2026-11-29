@@ -1,6 +1,7 @@
 //! One recorded journey provides both an operation vocabulary and examples of
 //! observational goals. Only baseline replay can promote them to a recipe.
 mod learn;
+mod relations;
 mod replay;
 
 use super::{digest, Outcome};
@@ -39,6 +40,7 @@ struct Operation {
     bindings: BTreeMap<String, Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     if_match: Option<usize>,
+    conditional_fields: Vec<String>,
     status: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     witness: Option<Witness>,
@@ -70,8 +72,19 @@ struct CreateGuard {
     /// True when the recorded write specifies its own address or primary key.
     fixed: bool,
     recorded_key: String,
-    /// Related-row presence can also be seen through the collection read.
-    marker: Option<String>,
+    key_pointer: String,
+    numeric_value: bool,
+    acknowledgement: Option<Source>,
+    complete_view: Option<ItemView>,
+}
+
+/// An explicit data-owner contract for one unpaginated collection GET.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ItemView {
+    collection_path: String,
+    items_pointer: String,
+    identity_pointer: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +100,8 @@ pub struct Frozen {
     version: String,
     plan: Proposal,
     recording_sha256: String,
+    context_sha256: Option<String>,
+    conditional_probes: Vec<usize>,
     baseline_observations: Vec<replay::Observation>,
     sha256: String,
 }
@@ -146,7 +161,17 @@ fn leaves(v: &Value) -> Result<BTreeMap<String, Value>, &'static str> {
 
 impl Frozen {
     fn checksum(&self) -> String {
-        digest(&serde_json::to_vec(&(&self.version, &self.plan, &self.recording_sha256, &self.baseline_observations)).unwrap())
+        digest(
+            &serde_json::to_vec(&(
+                &self.version,
+                &self.plan,
+                &self.recording_sha256,
+                &self.context_sha256,
+                &self.conditional_probes,
+                &self.baseline_observations,
+            ))
+            .unwrap(),
+        )
     }
     pub fn open(bytes: &[u8], redactor: &Redactor) -> Result<Self, &'static str> {
         let f: Self = serde_json::from_slice(bytes).map_err(|_| "Invalid recorded recipe.")?;
@@ -178,7 +203,14 @@ impl Proposal {
                     Segment::From(b) => b.step >= i,
                 })
                 || s.bindings.values().any(|b| b.step >= i)
-                || s.if_match.is_some_and(|step| step >= i)
+                || s.if_match
+                    .is_some_and(|j| j >= i || self.steps[j].witness.is_none() || self.steps[j].path != s.path)
+                || s.conditional_fields.iter().any(|p| {
+                    !s.bindings.get(p).is_some_and(|b| {
+                        b.step < i && self.steps[b.step].witness.is_some() && self.steps[b.step].path == s.path && &b.pointer == p
+                    })
+                })
+                || s.bindings.keys().any(|p| s.body.as_ref().and_then(|v| v.pointer(p)).is_none())
                 || s.query.iter().any(|(k, v)| {
                     !safe_segment(k) || redactor.text(v) != *v || redactor.is_sensitive_field(k) || {
                         let mut u = url::Url::parse("https://example.invalid/").unwrap();
@@ -202,26 +234,75 @@ impl Proposal {
                 }
             }
         }
-        if self
-            .guards
-            .iter()
-            .any(|g| g.write >= g.item_read || g.item_read >= self.steps.len() || !safe_segment(&g.recorded_key))
+        if self.guards.is_empty()
+            || self.guards.iter().any(|g| {
+                g.write >= g.item_read
+                    || g.item_read >= self.steps.len()
+                    || !safe_segment(&g.recorded_key)
+                    || redactor.text(&g.recorded_key) != g.recorded_key
+                    || !matches!(self.steps[g.write].method.as_str(), "POST" | "PUT")
+                    || !self.steps[g.item_read]
+                        .witness
+                        .as_ref()
+                        .is_some_and(|w| w.identity.contains_key(&g.key_pointer))
+                    || g.acknowledgement.as_ref().is_some_and(|s| s.step != g.write)
+                    || (!g.fixed && g.acknowledgement.is_none())
+            })
         {
             return Err("Invalid creation precondition.");
+        }
+        for (i, op) in self.steps.iter().enumerate().filter(|(_, op)| op.method != "GET") {
+            if self.guards.iter().any(|g| g.write == i) {
+                continue;
+            }
+            let subject = self
+                .guards
+                .iter()
+                .filter(|g| g.item_read < i && op.path.starts_with(&self.steps[g.item_read].path))
+                .max_by_key(|g| self.steps[g.item_read].path.len())
+                .ok_or("A write has no previously witnessed subject.")?;
+            if !self.steps[i + 1..]
+                .iter()
+                .any(|read| read.path == self.steps[subject.item_read].path && read.witness.as_ref().is_some_and(|w| w.after_mutation))
+            {
+                return Err("A recorded change requires an independent postcondition on its own subject.");
+            }
         }
         Ok(())
     }
     pub fn description(&self) -> String {
         let mut lines = Vec::new();
         for (i, op) in self.steps.iter().enumerate() {
+            let n = i + 1;
+            if let Some(g) = self.guards.iter().find(|g| g.write == i) {
+                let mode = if g.complete_view.is_some() {
+                    "declared complete inventory"
+                } else if g.fixed {
+                    "vacant recorded address"
+                } else {
+                    "vacant fixture address"
+                };
+                lines.push(format!(
+                    "{n}. {} creates the subject for read {} using {mode}.",
+                    op.method,
+                    g.item_read + 1
+                ));
+            } else if op.method != "GET" {
+                lines.push(format!("{n}. {} changes a previously observed subject.", op.method));
+            }
             if let Some(w) = &op.witness {
-                if w.after_mutation {
-                    lines.push(format!(
-                        "Read {} verifies {}",
-                        i + 1,
-                        w.fields.keys().cloned().collect::<Vec<_>>().join(", ")
-                    ));
-                }
+                lines.push(format!(
+                    "{n}. GET checks identity {} and fields {}.",
+                    w.identity.keys().cloned().collect::<Vec<_>>().join(", "),
+                    w.fields.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+            for (ptr, b) in &op.bindings {
+                lines.push(format!(
+                    "   Bind {ptr} from step {} field {} on this environment.",
+                    b.step + 1,
+                    b.pointer
+                ));
             }
         }
         lines.join("\n")

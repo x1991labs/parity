@@ -1,0 +1,74 @@
+{
+  "model": "gpt-6.2-sol",
+  "reasoning": "low",
+  "cli": "codex-cli 0.172.0",
+  "elapsedMs": 5386,
+  "status": 0,
+  "events": [
+    "thread.started",
+    "item.completed",
+    "turn.started",
+    "item.completed",
+    "turn.completed"
+  ],
+  "toolEvents": [
+    "error"
+  ],
+  "usage": {
+    "input_tokens": 17504,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 129,
+    "reasoning_output_tokens": 0
+  },
+  "answer": {
+    "results": [
+      {
+        "case": "A",
+        "pointers": [
+          "/autoRenew"
+        ]
+      },
+      {
+        "case": "B",
+        "pointers": [
+          "/remaining",
+          "/state"
+        ]
+      },
+      {
+        "case": "C",
+        "pointers": [
+          "/payable"
+        ]
+      },
+      {
+        "case": "D",
+        "pointers": [
+          "/copies",
+          "/shippingCredit"
+        ]
+      },
+      {
+        "case": "E",
+        "pointers": [
+          "/entries"
+        ]
+      },
+      {
+        "case": "F",
+        "pointers": [
+          "/loan/expiresOn"
+        ]
+      },
+      {
+        "case": "G",
+        "pointers": []
+      },
+      {
+        "case": "H",
+        "pointers": []
+      }
+    ]
+  }
+}

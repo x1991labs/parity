@@ -1,0 +1,11 @@
+{
+  "name": "parity-native-recording-transfer-study",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "express-pouchdb": "4.2.0",
+    "mountebank": "2.9.1",
+    "pouchdb-adapter-memory": "9.0.0",
+    "pouchdb-core": "9.0.0"
+  }
+}

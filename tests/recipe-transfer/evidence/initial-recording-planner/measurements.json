@@ -1,0 +1,74 @@
+{
+  "pouch": {
+    "replacement": {
+      "binary": "5592d045634776cec1aeda04fbe02c80fe30aace9d47627d4d88889110c3ec06",
+      "recording": "3fcbb468253f3b3394a653855386fac608765614da61031abbf60c5a4fe42298",
+      "learnExit": 0,
+      "learnMs": 486,
+      "learnedWorkflow": true,
+      "candidateLearningCalls": 0,
+      "fabricatedProof": false,
+      "replayPairs": 20,
+      "medianReplayMs": 17.5,
+      "eligibleFaults": 1,
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "eligibleStagesPerClean": 4,
+      "pairedStagesOnFirstClean": 4,
+      "cleanAlerts": 0,
+      "cleanInconclusive": 0,
+      "greenWithoutWorkflow": 0,
+      "cleanVerdictPatterns": 1,
+      "faultApplied": 1,
+      "qualified": true
+    }
+  },
+  "typesense": {
+    "replacement": {
+      "binary": "5592d045634776cec1aeda04fbe02c80fe30aace9d47627d4d88889110c3ec06",
+      "recording": "ddba8c2ec85259ea05d1971274b0cbc025b9291383d0afbd1e839ab055228062",
+      "learnExit": 0,
+      "learnMs": 42,
+      "learnedWorkflow": true,
+      "candidateLearningCalls": 0,
+      "fabricatedProof": false,
+      "replayPairs": 20,
+      "medianReplayMs": 19,
+      "eligibleFaults": 1,
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "eligibleStagesPerClean": 4,
+      "pairedStagesOnFirstClean": 4,
+      "cleanAlerts": 0,
+      "cleanInconclusive": 0,
+      "greenWithoutWorkflow": 0,
+      "cleanVerdictPatterns": 1,
+      "faultApplied": 1,
+      "qualified": true
+    }
+  },
+  "mountebank": {
+    "replacement": {
+      "binary": "5592d045634776cec1aeda04fbe02c80fe30aace9d47627d4d88889110c3ec06",
+      "recording": "5bac91569fe473cf3db8b26e7add6d55b0aea2ac09e08a991992178523ff4648",
+      "learnExit": 0,
+      "learnMs": 25,
+      "learnedWorkflow": true,
+      "candidateLearningCalls": 0,
+      "fabricatedProof": false,
+      "replayPairs": 20,
+      "medianReplayMs": 16,
+      "eligibleFaults": 1,
+      "cleanPairs": 20,
+      "verifiedClean": 20,
+      "eligibleStagesPerClean": 4,
+      "pairedStagesOnFirstClean": 4,
+      "cleanAlerts": 0,
+      "cleanInconclusive": 0,
+      "greenWithoutWorkflow": 0,
+      "cleanVerdictPatterns": 1,
+      "faultApplied": 1,
+      "qualified": true
+    }
+  }
+}

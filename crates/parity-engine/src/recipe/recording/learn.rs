@@ -1,12 +1,12 @@
 use super::*;
 use url::Url;
 
-struct Exchange {
-    method: String,
-    path: Vec<String>,
+pub(super) struct Exchange {
+    pub(super) method: String,
+    pub(super) path: Vec<String>,
     query: Vec<(String, String)>,
-    input: Option<Value>,
-    output: Value,
+    pub(super) input: Option<Value>,
+    pub(super) output: Value,
     status: u16,
     if_match: Option<String>,
     etag: Option<String>,
@@ -81,6 +81,13 @@ fn parse(bytes: &[u8], redactor: &Redactor) -> Result<Vec<Exchange>, &'static st
         if input.as_ref().is_some_and(|v| redactor.body(v) != *v) {
             return Err("Replace sensitive write data with synthetic fixture values.");
         }
+        if ["if-none-match", "if-modified-since", "if-unmodified-since", "if-range"]
+            .iter()
+            .any(|h| header(req, h).is_some())
+            || (method == "GET" && header(req, "if-match").is_some())
+        {
+            return Err("The recording contains an unsupported conditional request. Its precondition cannot be dropped.");
+        }
         trace.push(Exchange {
             method,
             path,
@@ -96,12 +103,12 @@ fn parse(bytes: &[u8], redactor: &Redactor) -> Result<Vec<Exchange>, &'static st
 }
 
 #[derive(Clone)]
-struct Entity {
-    birth: usize,
-    read: usize,
-    address: Vec<String>,
+pub(super) struct Entity {
+    pub(super) birth: usize,
+    pub(super) read: usize,
+    pub(super) address: Vec<String>,
     creation_id: Option<Source>,
-    identity_pointer: String,
+    pub(super) identity_pointer: String,
     key: String,
     fixed: bool,
 }
@@ -172,8 +179,62 @@ fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> {
     Ok(entities)
 }
 
-fn write_on(op: &Exchange, e: &Entity) -> bool {
-    op.method != "GET" && op.path.starts_with(&e.address)
+/// A demonstrated detail URL authorizes an additional independent read.
+/// Use the creation payload only to propose the missing pre-state. Live
+/// baseline execution must independently reproduce it before compilation.
+fn insert_missing_reads(trace: &mut Vec<Exchange>) -> Result<(), &'static str> {
+    let entities = entities(trace)?;
+    for e in entities.iter().rev() {
+        if !trace[e.birth + 1..e.read]
+            .iter()
+            .any(|op| op.method != "GET" && op.path.starts_with(&e.address))
+        {
+            continue;
+        }
+        let birth = &trace[e.birth];
+        let terminal = &trace[e.read];
+        let Some(mut projection) = birth.input.clone().filter(Value::is_object) else {
+            continue;
+        };
+        if let Some(fields) = birth.output.as_object() {
+            for (k, v) in fields {
+                projection[k] = v.clone();
+            }
+        }
+        let Some(field) = e.identity_pointer.strip_prefix('/').filter(|p| !p.contains('/')) else {
+            continue;
+        };
+        projection[field.replace("~1", "/").replace("~0", "~")] =
+            terminal.output.pointer(&e.identity_pointer).cloned().unwrap_or(Value::Null);
+        let read = Exchange {
+            method: "GET".into(),
+            path: terminal.path.clone(),
+            query: terminal.query.clone(),
+            input: None,
+            output: projection,
+            status: terminal.status,
+            if_match: None,
+            etag: None,
+        };
+        trace.insert(e.birth + 1, read);
+    }
+    if trace.len() > MAX_STEPS {
+        return Err("The additional independent reads exceed the bounded workflow limit.");
+    }
+    Ok(())
+}
+
+fn owns_write(index: usize, trace: &[Exchange], entity: &Entity, entities: &[Entity]) -> bool {
+    if let Some(birth) = entities.iter().find(|e| e.birth == index) {
+        return birth.birth == entity.birth;
+    }
+    let op = &trace[index];
+    op.method != "GET"
+        && entities
+            .iter()
+            .filter(|e| e.birth < index && op.path.starts_with(&e.address))
+            .max_by_key(|e| e.address.len())
+            .is_some_and(|e| e.birth == entity.birth)
 }
 
 fn safe_values(v: &Value, redactor: &Redactor) -> Result<BTreeMap<String, Value>, &'static str> {
@@ -190,8 +251,9 @@ fn supplied(fields: &BTreeMap<String, Value>, p: &str, v: &Value) -> bool {
         .any(|(source, x)| x == v && (p == source || p.ends_with(source) || source.ends_with(p)))
 }
 
-pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static str> {
-    let trace = parse(bytes, redactor)?;
+pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Result<Proposal, &'static str> {
+    let mut trace = parse(bytes, redactor)?;
+    insert_missing_reads(&mut trace)?;
     let entities = entities(&trace)?;
     let mut plan = Proposal {
         steps: vec![],
@@ -206,6 +268,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
             body: op.input.clone(),
             bindings: BTreeMap::new(),
             if_match: None,
+            conditional_fields: vec![],
             status: op.status,
             witness: None,
         };
@@ -226,7 +289,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                 .iter()
                 .enumerate()
                 .take(i)
-                .filter(|(n, s)| *n == entity.birth || (*n > entity.birth && write_on(s, entity)))
+                .filter(|(n, _)| owns_write(*n, &trace, entity, &entities))
                 .collect();
             let mut inputs = vec![];
             for (_, s) in &writes {
@@ -235,7 +298,14 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                 }
             }
             let observed = safe_values(&op.output, redactor)?;
-            let initial = &trace[entity.read].output;
+            let previous = (entity.birth + 1..i)
+                .rev()
+                .find(|j| trace[*j].method == "GET" && same_target(&trace[*j], op));
+            let since = writes.iter().filter(|(n, _)| previous.map_or(true, |prior| *n > prior)).count();
+            if since > 1 {
+                return Err("Multiple changes to one subject need a separate readback for each transition.");
+            }
+            let initial = &trace[previous.unwrap_or(entity.read)].output;
             let mut fields = BTreeMap::new();
             for (p, v) in &observed {
                 if p == &entity.identity_pointer {
@@ -245,7 +315,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                     fields.insert(p.clone(), Expected::Literal(value_hash(v)));
                 }
             }
-            let is_final = writes.len() > 1;
+            let is_final = previous.is_some() && since == 1;
             if is_final {
                 // An action with no target value in its request can still have an
                 // observable effect. Require an independently read categorical transition.
@@ -260,7 +330,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                         if let Some(prior) = initial.pointer(p) {
                             if prior != v && simple(prior) && simple(v) {
                                 fields.insert(p.clone(), Expected::Literal(value_hash(v)));
-                                if let Some(w) = plan.steps.get_mut(entity.read).and_then(|s| s.witness.as_mut()) {
+                                if let Some(w) = plan.steps.get_mut(previous.unwrap_or(entity.read)).and_then(|s| s.witness.as_mut()) {
                                     w.fields.insert(p.clone(), Expected::Literal(value_hash(prior)));
                                 }
                             }
@@ -283,7 +353,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                 after_mutation: is_final,
             });
         }
-        if let Some(input) = op.input.as_ref().filter(|_| op.method != "GET") {
+        if op.method != "GET" {
             let prior = (0..i).rev().find(|j| trace[*j].method == "GET" && same_target(&trace[*j], op));
             if let Some(j) = prior {
                 let previous = &trace[j];
@@ -293,7 +363,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                     }
                     step.if_match = Some(j);
                 }
-                let inputs = leaves(input)?;
+                let inputs = op.input.as_ref().map(leaves).transpose()?.unwrap_or_default();
                 for (p, v) in inputs {
                     // A server-issued opaque token observed at creation, read on
                     // this exact item, consumed at the same field, and replaced
@@ -312,6 +382,7 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
                             .and_then(|s| s.output.pointer(&p))
                             .is_some_and(|x| x != &v && x.is_string() && leaves(&op.output).is_ok_and(|m| m.values().any(|v| v == x)));
                         if issued && replaced {
+                            step.conditional_fields.push(p.clone());
                             step.bindings.insert(
                                 p.clone(),
                                 Source {
@@ -330,22 +401,21 @@ pub fn propose(bytes: &[u8], redactor: &Redactor) -> Result<Proposal, &'static s
         plan.steps.push(step);
     }
     for e in &entities {
-        let original = trace[e.birth].input.as_ref().map(leaves).transpose()?.unwrap_or_default();
-        let marker = original
-            .iter()
-            .find(|(p, v)| trace[e.read].output.pointer(p) == Some(v) && v.as_str().is_some_and(|s| s.len() >= 4 && s != e.key))
-            .map(|(_, v)| value_hash(v));
         plan.guards.push(CreateGuard {
             write: e.birth,
             item_read: e.read,
             fixed: e.fixed,
             recorded_key: e.key.clone(),
-            marker,
+            key_pointer: e.identity_pointer.clone(),
+            numeric_value: trace[e.read].output.pointer(&e.identity_pointer).is_some_and(Value::is_number),
+            acknowledgement: e.creation_id.clone(),
+            complete_view: None,
         });
     }
     if trace.iter().enumerate().any(|(i, s)| s.method != "GET" && !justified.contains(&i)) {
         return Err("A recorded write has no independently witnessed subject and effect. Include item GETs before and after the change.");
     }
+    super::relations::bind(&mut plan, &trace, &entities, context)?;
     plan.validate(redactor)?;
     Ok(plan)
 }
