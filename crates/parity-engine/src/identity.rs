@@ -3074,9 +3074,12 @@ impl<'a> Builder<'a> {
                 (None, Some((side, why))) => self.refute(&joined, side, why),
                 (Some(index), None) => {
                     // What would have confirmed it, and why it did not.
-                    let read = match self.unanswered.get(&at) {
-                        Some(said) => format!("the read of the item by that identifier said nothing ({said})"),
-                        None => "no read of the item by that identifier".to_string(),
+                    let read = match (self.unanswered.get(&at), self.served.get(&at)) {
+                        (Some(said), _) => format!("the read of the item by that identifier said nothing ({said})"),
+                        (None, Some(Served::Neither)) => {
+                            "the read of the item found it in neither environment under the identifier that environment lists".to_string()
+                        }
+                        (None, _) => "no read of the item by that identifier".to_string(),
                     };
                     self.map.doubt[index] = Some(format!(
                         "the two resources were paired by their declared key from the two lists alone, and nothing else in this run confirms the candidate's identifier for it: {read}, and no other request that refers to it. Until something does, the two identifiers are neither equal nor a change"

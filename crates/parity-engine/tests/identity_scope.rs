@@ -1542,6 +1542,28 @@ async fn a_confirming_read_that_fails_is_on_record_and_is_not_called_a_read_neve
         assert!(run.problems().is_empty(), "{:?}", run.problems());
         assert!(run.messages("/users").contains("status 403"), "{}", run.messages("/users"));
     }
+    // Neither environment serves one user at the address of one item, under the identifier it
+    // lists that user by. That is the same in both, so it is no change; it confirms nothing;
+    // and it is not described as a read that was not made.
+    let neither = Api::new(|call| {
+        let p = if call.side == Side::Baseline { "0b0e7c1f" } else { "9a1d2e3f" };
+        let id = |n: usize| format!("{p}-1111-4a6b-9c1d-00000000000{n}");
+        let user = |n: usize| json!({"id": id(n), "email": format!("user{n}@example.test")});
+        match call.path.as_str() {
+            "/users" => ok(Value::Array((1..=3).map(user).collect())),
+            path => [1, 3]
+                .into_iter()
+                .find(|n| path == format!("/users/{}", id(*n)))
+                .map_or_else(missing, |n| ok(user(n))),
+        }
+    });
+    let run = compare(&neither, &config, &scenarios).await;
+    assert_eq!(run.outcome("/users"), "inconclusive:identity_unresolved", "{}", run.summary());
+    assert_eq!(run.unsettled("/users"), ["$[1].id"], "{}", run.summary());
+    assert!(run.problems().is_empty(), "{:?}", run.problems());
+    let said = run.messages("/users");
+    assert!(said.contains("found it in neither environment"), "{said}");
+    assert!(!said.contains("no read of the item"), "{said}");
 }
 
 // F08
