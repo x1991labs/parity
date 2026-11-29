@@ -93,7 +93,7 @@ fn random_hex(bytes: usize) -> String {
 pub fn config_fingerprint(config: &Config) -> String {
     // Everything that decides which scenarios exist and what counts as a difference: the
     // sources with their filters and scoped rules, the global rules, generation and state.
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "version": config.version,
         "comparison": config.comparison,
         "identity": config.identity,
@@ -103,6 +103,12 @@ pub fn config_fingerprint(config: &Config) -> String {
         "state": config.state,
         "replay_mutating": config.execution.replay_mutating,
     });
+    // What is redacted decides which values may fill an address, and so which requests are
+    // sent. A project that configures none has the fingerprint it always had.
+    let redaction = format!("{:?}", config.redaction);
+    if redaction != format!("{:?}", crate::config::Redaction::default()) {
+        doc["redaction"] = serde_json::Value::String(redaction);
+    }
     format!("sha256:{}", hex::encode(Sha256::digest(doc.to_string().as_bytes())))
 }
 
@@ -144,6 +150,13 @@ pub async fn run<T: Transport>(
     // One redactor for the whole run: what it learns to be sensitive while the environments
     // are prepared and identity is established is removed from the report like the rest.
     let redactor = Redactor::for_config(config)?;
+    // What a scenario itself writes under a credential's name is a secret whether or not the
+    // request is ever sent (a dry run writes what it would have sent).
+    for scenario in scenarios {
+        for (_, step) in phases(scenario) {
+            redactor.learn_written(&step.request);
+        }
+    }
     // Preparation runs under the rules as written. What it learns about identity is then part
     // of the rules everything else is compared under.
     let preparing = Ctx {

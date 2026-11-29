@@ -124,8 +124,9 @@ pub fn distinctive(value: &str) -> bool {
 /// (`Token abc…`, which an answer quotes as `abc…`). Percent-encoded forms are not listed:
 /// [`Matcher`] decodes what it searches, so every such spelling is found.
 fn spellings(secret: &str, floor: usize, out: &mut Vec<String>) {
+    // (The same form twice is harmless: the matcher files each string once.)
     let mut add = |form: String| {
-        if form.len() >= floor && !out.contains(&form) {
+        if form.len() >= floor {
             out.push(form);
         }
     };
@@ -159,12 +160,17 @@ fn spellings(secret: &str, floor: usize, out: &mut Vec<String>) {
 
 /// Finds any of a set of strings in a text, in one pass whatever the size of the set.
 ///
-/// Each string is filed under its first four bytes. A text is searched as written and, where
-/// it holds percent-escapes, as what it decodes to: `Hk%2F7d` and `Hk%2f7d` are both `Hk/7d`.
+/// Each string is filed under its first four bytes, by its length. At a position of a text,
+/// what is asked is whether the next `n` bytes are one of the strings, for each length `n`
+/// filed under the four bytes found there: the cost does not grow with the number of strings,
+/// even when thousands begin alike (`tok_…`). A text is searched as written and, where it
+/// holds percent-escapes, as what it decodes to: `Hk%2F7d` and `Hk%2f7d` are both `Hk/7d`.
 #[derive(Debug, Default)]
 struct Matcher {
-    /// Longest first under each key, so that a secret containing another is replaced whole.
-    by_prefix: HashMap<[u8; 4], Vec<Box<[u8]>>>,
+    entries: HashSet<Box<[u8]>>,
+    /// The lengths filed under each four bytes, longest first, so that a secret containing
+    /// another is replaced whole.
+    lengths: HashMap<[u8; 4], Vec<usize>>,
     /// Which first two bytes any entry begins with: almost every position of a text is
     /// rejected by this before anything is looked up.
     starts: Vec<u64>,
@@ -173,31 +179,30 @@ struct Matcher {
 impl Matcher {
     fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut matcher = Matcher {
-            by_prefix: HashMap::new(),
+            entries: HashSet::new(),
+            lengths: HashMap::new(),
             starts: vec![0u64; 1024],
         };
-        let mut seen: HashSet<&str> = HashSet::new();
         for value in values {
             let bytes = value.as_bytes();
-            if bytes.len() < 4 || !seen.insert(value) {
+            if bytes.len() < 4 || !matcher.entries.insert(bytes.into()) {
                 continue;
             }
             let pair = usize::from(bytes[0]) << 8 | usize::from(bytes[1]);
             matcher.starts[pair >> 6] |= 1 << (pair & 63);
-            matcher
-                .by_prefix
-                .entry([bytes[0], bytes[1], bytes[2], bytes[3]])
-                .or_default()
-                .push(bytes.into());
+            let lengths = matcher.lengths.entry([bytes[0], bytes[1], bytes[2], bytes[3]]).or_default();
+            if !lengths.contains(&bytes.len()) {
+                lengths.push(bytes.len());
+            }
         }
-        for entries in matcher.by_prefix.values_mut() {
-            entries.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        for lengths in matcher.lengths.values_mut() {
+            lengths.sort_unstable_by(|a, b| b.cmp(a));
         }
         matcher
     }
 
     fn is_empty(&self) -> bool {
-        self.by_prefix.is_empty()
+        self.entries.is_empty()
     }
 
     /// The length of the entry that begins at `at`, if one does.
@@ -207,8 +212,11 @@ impl Matcher {
         if self.starts[pair >> 6] & (1 << (pair & 63)) == 0 {
             return None;
         }
-        let entries = self.by_prefix.get(&[head[0], head[1], head[2], head[3]])?;
-        entries.iter().find(|entry| bytes[at..].starts_with(entry)).map(|entry| entry.len())
+        let lengths = self.lengths.get(&[head[0], head[1], head[2], head[3]])?;
+        lengths
+            .iter()
+            .copied()
+            .find(|length| bytes.get(at..at + length).is_some_and(|candidate| self.entries.contains(candidate)))
     }
 
     /// Every entry found in `bytes`, leftmost first and never overlapping, as byte ranges.
@@ -344,7 +352,7 @@ impl Redactor {
                 }
             }
             for (name, value) in &env.query {
-                if probe.is_sensitive_query(name) {
+                if probe.carries_a_secret(name) {
                     secrets.push(value.clone());
                 }
             }
@@ -377,6 +385,14 @@ impl Redactor {
         SENSITIVE_QUERY.iter().any(|s| n == *s || n.ends_with(s))
             || SENSITIVE_QUERY_WHOLE.contains(&n.as_str())
             || self.is_sensitive_field(name)
+    }
+
+    /// Whether what a query parameter (or a form field) of this name carries is a secret to
+    /// be searched for everywhere else. Narrower than [`Redactor::is_sensitive_query`], which
+    /// only withholds a value from the address it is in: `sort_key=created_at` is withheld
+    /// there and costs nothing, but `created_at` must not be blanked in the rest of a report.
+    fn carries_a_secret(&self, name: &str) -> bool {
+        credential_query(name) || self.is_sensitive_field(name)
     }
 
     /// The one question about a place in a JSON body: is what is there withheld from what is
@@ -648,38 +664,47 @@ impl Redactor {
 
     /// Learns every string an answer, or a request, holds at a redacted place of its JSON body.
     pub fn learn_body(&self, body: &Value) {
-        fn every_string(value: &Value, each: &mut dyn FnMut(&str)) {
+        let mut values = Vec::new();
+        self.collect_body(body, &mut values);
+        for value in values {
+            self.learn(value);
+        }
+    }
+
+    /// Every string a JSON body holds at a redacted place.
+    fn collect_body<'v>(&self, body: &'v Value, out: &mut Vec<&'v str>) {
+        fn every_string<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
             match value {
-                Value::String(text) => each(text),
-                Value::Array(items) => items.iter().for_each(|item| every_string(item, each)),
-                Value::Object(map) => map.values().for_each(|item| every_string(item, each)),
+                Value::String(text) => out.push(text),
+                Value::Array(items) => items.iter().for_each(|item| every_string(item, out)),
+                Value::Object(map) => map.values().for_each(|item| every_string(item, out)),
                 _ => {}
             }
         }
-        fn walk(redactor: &Redactor, value: &Value, path: &mut Vec<PathElem>) {
+        fn walk<'v>(redactor: &Redactor, value: &'v Value, path: &mut Vec<PathElem>, out: &mut Vec<&'v str>) {
             if !path.is_empty() && redactor.is_sensitive_leaf(path) {
-                every_string(value, &mut |text| redactor.learn(text));
+                every_string(value, out);
                 return;
             }
             match value {
                 Value::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
                         path.push(PathElem::Index(index));
-                        walk(redactor, item, path);
+                        walk(redactor, item, path, out);
                         path.pop();
                     }
                 }
                 Value::Object(map) => {
                     for (key, item) in map {
                         path.push(PathElem::Key(key.clone()));
-                        walk(redactor, item, path);
+                        walk(redactor, item, path, out);
                         path.pop();
                     }
                 }
                 _ => {}
             }
         }
-        walk(self, body, &mut Vec::new());
+        walk(self, body, &mut Vec::new(), out);
     }
 
     /// Learns what the headers of a request or an answer carry under a redacted name.
@@ -697,7 +722,7 @@ impl Redactor {
     pub fn learn_form(&self, text: &str) {
         if text.contains('=') && !text.contains(['\n', '{', '<']) {
             for (name, value) in url::form_urlencoded::parse(text.as_bytes()) {
-                if self.is_sensitive_query(&name) {
+                if self.carries_a_secret(&name) {
                     self.learn(&value);
                 }
             }
@@ -716,10 +741,49 @@ impl Redactor {
         }
     }
 
+    /// Learns what a request holds under a credential's name as its scenario wrote it, before
+    /// anything is sent: a dry run sends nothing and still writes what it would send. What is
+    /// a template is not a value, and is learned when it is rendered.
+    pub fn learn_written(&self, request: &crate::scenario::RequestSpec) {
+        let literal = |text: &str| !text.contains("{{");
+        if let Some((_, query)) = request.path.split_once('?') {
+            for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+                if self.carries_a_secret(&name) && literal(&value) {
+                    self.learn(&value);
+                }
+            }
+        }
+        for (name, value) in &request.query {
+            if let (true, Value::String(text)) = (self.carries_a_secret(name), value) {
+                if literal(text) {
+                    self.learn(text);
+                }
+            }
+        }
+        for (name, value) in &request.headers {
+            if self.is_sensitive_header(name) && literal(value) {
+                for secret in header_secrets(name, value) {
+                    self.learn_secret(&secret);
+                }
+            }
+        }
+        match &request.body {
+            crate::scenario::Body::Json(body) => {
+                let mut values = Vec::new();
+                self.collect_body(body, &mut values);
+                for value in values.iter().filter(|value| literal(value)) {
+                    self.learn(value);
+                }
+            }
+            crate::scenario::Body::Text(text) if literal(text) => self.learn_form(text),
+            _ => {}
+        }
+    }
+
     /// Learns the query values of an address that sit under credential names.
     pub fn learn_query(&self, pairs: &[(String, String)]) {
         for (name, value) in pairs {
-            if self.is_sensitive_query(name) {
+            if self.carries_a_secret(name) {
                 self.learn(value);
             }
         }
@@ -811,7 +875,7 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
 /// [`Redactor::url`] it needs no redactor and no valid URL: it is what an error about an
 /// address that could not be parsed prints.
 pub fn display_address(raw: &str) -> String {
-    if let Ok(mut parsed) = url::Url::parse(raw) {
+    if let Some(mut parsed) = url::Url::parse(raw).ok().filter(url::Url::has_host) {
         if parsed.username().is_empty() && parsed.password().is_none() {
             return raw.to_string();
         }
@@ -970,6 +1034,7 @@ pub fn credential_query(name: &str) -> bool {
         "apisecret",
         "password",
         "passwd",
+        "signature",
     ]
     .iter()
     .any(|end| n.ends_with(end))
@@ -1243,6 +1308,312 @@ mod tests {
         let mut doc = json!({"a": ["x tok_live_abcdef123456 y"], "tok_live_abcdef123456": {"b": "tok_live_abcdef123456"}});
         r.scrub(&mut doc);
         assert!(!doc.to_string().contains("tok_live_abcdef123456"));
+    }
+
+    /// F54: a secret is found however it is written: percent-encoded in either case, partly
+    /// encoded, with a space as `+`, escaped for JSON or HTML, decoded when it was configured
+    /// encoded, and without the scheme word it was configured with.
+    #[test]
+    fn a_secret_is_found_in_every_spelling() {
+        let r = Redactor::new(
+            &Redaction::default(),
+            &[
+                "Qk+b64/9fA3x==Zm9v YmFy0123".to_string(),
+                "p%40ss%2Fw0rd-123456".to_string(),
+                "Token s3ss10n-Kq9Zt4mVx".to_string(),
+                "quo\"te<&>'d-secret".to_string(),
+            ],
+        )
+        .unwrap();
+        for (written, expected) in [
+            ("x Qk+b64/9fA3x==Zm9v YmFy0123 y", "x [REDACTED] y"),
+            ("/hooks/Qk%2Bb64%2F9fA3x%3D%3DZm9v%20YmFy0123/d", "/hooks/[REDACTED]/d"),
+            (
+                "/hooks/qk%2bb64%2f9fa3x%3d%3dzm9v%20ymfy0123/d",
+                "/hooks/qk%2bb64%2f9fa3x%3d%3dzm9v%20ymfy0123/d",
+            ),
+            ("/hooks/Qk%2bb64%2f9fA3x%3d%3dZm9v%20YmFy0123/d", "/hooks/[REDACTED]/d"),
+            ("?auth=Qk%2Bb64%2F9fA3x%3D%3DZm9v+YmFy0123&p=2", "?auth=[REDACTED]&p=2"),
+            ("?auth=Qk+b64/9fA3x%3D%3DZm9v%20YmFy0123", "?auth=[REDACTED]"),
+            ("signed in with ci:p@ss/w0rd-123456.", "signed in with ci:[REDACTED]."),
+            ("url http://ci:p%40ss%2Fw0rd-123456@h/", "url http://ci:[REDACTED]@h/"),
+            ("session s3ss10n-Kq9Zt4mVx expired", "session [REDACTED] expired"),
+            ("header Token s3ss10n-Kq9Zt4mVx", "header [REDACTED]"),
+            (r#"{"k":"quo\"te<&>'d-secret"}"#, r#"{"k":"[REDACTED]"}"#),
+            ("<b>quo&quot;te&lt;&amp;&gt;&#39;d-secret</b>", "<b>[REDACTED]</b>"),
+            ("100% of it, and 50%2", "100% of it, and 50%2"),
+            ("é%C3%A9 unrelated", "é%C3%A9 unrelated"),
+        ] {
+            assert_eq!(r.text(written), expected, "{written}");
+        }
+        // The address of a request is scrubbed by what it decodes to.
+        assert_eq!(
+            r.url("http://h.test/hooks/Qk%2Bb64%2F9fA3x%3D%3DZm9v%20YmFy0123/x?auth=Qk%2Bb64%2F9fA3x%3D%3DZm9v+YmFy0123&sid=abc"),
+            "http://h.test/hooks/[REDACTED]/x?auth=%5BREDACTED%5D&sid=%5BREDACTED%5D"
+        );
+    }
+
+    /// The floor below which a learned value is not searched for elsewhere, and the one for
+    /// configured secrets.
+    #[test]
+    fn only_a_distinctive_value_is_searched_for_elsewhere() {
+        for value in [
+            "1",
+            "true",
+            "abc",
+            "12345",
+            "secret",
+            "password",
+            "string",
+            "unchanged",
+            "changeme",
+            "12345678",
+            "production",
+            "",
+            "a@b.c",
+        ] {
+            assert!(!distinctive(value), "{value}");
+        }
+        for value in [
+            "hunter2-hunter2",
+            "Password1",
+            "ada@x.io",
+            "RESETTOKb-7a7a8b8b9c9c0d0d",
+            "4111111111111111",
+            "correcthorsebattery",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            assert!(distinctive(value), "{value}");
+        }
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        for value in ["1", "password", "unchanged", "hunter2-hunter2", "ada@x.io"] {
+            r.learn(value);
+        }
+        // Nothing learned is applied where a value is recorded: only by the last pass.
+        assert_eq!(r.text("hunter2-hunter2"), "hunter2-hunter2");
+        let sealed: Value = r
+            .seal(&json!({"a": "1 password unchanged", "b": "it was hunter2-hunter2", "c": ["mail ada@x.io", 1, true]}))
+            .unwrap();
+        assert_eq!(
+            sealed,
+            json!({"a": "1 password unchanged", "b": "it was [REDACTED]", "c": ["mail [REDACTED]", 1, true]})
+        );
+        assert!(r.is_secret("hunter2-hunter2") && !r.is_secret("password") && !r.is_secret("hunter2"));
+        // A credential is held to the lower floor.
+        r.learn_secret("abc123");
+        r.learn_secret("abc12");
+        assert_eq!(r.seal(&json!("abc123 abc12")).unwrap(), json!("[REDACTED] abc12"));
+        // What one copy of a redactor learns, every copy knows.
+        let copy = r.clone();
+        copy.learn("learned-by-the-copy-1");
+        assert_eq!(r.seal(&json!("learned-by-the-copy-1")).unwrap(), json!("[REDACTED]"));
+    }
+
+    /// What an answer holds at a redacted place is learned: under a name, under a configured
+    /// path (and everything below it), in a redacted header, in a cookie. Numbers, booleans and
+    /// what sits elsewhere are not.
+    #[test]
+    fn what_an_answer_holds_at_a_redacted_place_is_learned() {
+        let r = redactor();
+        r.learn_response(
+            &[
+                ("Set-Cookie".into(), "sid=COOKIE-1a2b3c4d5e; Path=/; HttpOnly".into()),
+                ("X-Auth-Token".into(), "HEADER-2b3c4d5e6f".into()),
+                ("X-Trace".into(), "TRACE-3c4d5e6f7a".into()),
+            ],
+            br#"{"customer": {"email": "ada.lovelace@corp.example", "name": "Ada Lovelace-Byron", "api_key": "KEY-4d5e6f7a8b", "pin": 12345678},
+                "items": [{"access_token": {"value": "NESTED-5e6f7a8b9c", "kind": "bearer-kind-x"}, "note": "NOTE-6f7a8b9c0d"}], "IBAN": "DE00-1234-5678-9012"}"#,
+        );
+        for learned in [
+            "COOKIE-1a2b3c4d5e",
+            "HEADER-2b3c4d5e6f",
+            "ada.lovelace@corp.example",
+            "KEY-4d5e6f7a8b",
+            "NESTED-5e6f7a8b9c",
+            "bearer-kind-x",
+            "DE00-1234-5678-9012",
+        ] {
+            assert!(r.is_secret(learned), "{learned}");
+        }
+        for not in ["TRACE-3c4d5e6f7a", "Ada Lovelace-Byron", "NOTE-6f7a8b9c0d", "12345678"] {
+            assert!(!r.is_secret(not), "{not}");
+        }
+    }
+
+    /// A parameter that is only named a little like a credential is withheld from the address
+    /// it is in, and its value is not searched for anywhere else: an ordinary word under
+    /// `sort_key` must not be blanked throughout a report.
+    #[test]
+    fn a_value_under_a_name_that_only_resembles_a_credential_is_not_learned() {
+        let r = Redactor::new(&Redaction::default(), &[]).unwrap();
+        r.learn_query(&[
+            ("sort_key".into(), "created_at".into()),
+            ("partition_key".into(), "tenant-eu-1".into()),
+            ("api_key".into(), "KEY-1a2b3c4d5e".into()),
+            ("access_token".into(), "TOKEN-2b3c4d5e6f".into()),
+            ("auth".into(), "AUTH-3c4d5e6f7a".into()),
+        ]);
+        assert_eq!(
+            r.url("http://h.test/x?sort_key=created_at&api_key=KEY-1a2b3c4d5e"),
+            "http://h.test/x?sort_key=%5BREDACTED%5D&api_key=%5BREDACTED%5D"
+        );
+        let sealed: Value = r
+            .seal(&json!({"path": "$.items[0].created_at", "note": "tenant-eu-1 KEY-1a2b3c4d5e TOKEN-2b3c4d5e6f AUTH-3c4d5e6f7a"}))
+            .unwrap();
+        assert_eq!(
+            sealed,
+            json!({"path": "$.items[0].created_at", "note": "tenant-eu-1 [REDACTED] [REDACTED] [REDACTED]"})
+        );
+    }
+
+    /// F40 note 3: one question about a place, with subtree semantics, for every consumer.
+    #[test]
+    fn a_place_below_a_redacted_place_is_redacted() {
+        let r = Redactor::new(
+            &Redaction {
+                paths: vec!["$.customer.address".into(), "$.items[*].card".into()],
+                fields: vec!["iban".into()],
+                ..Redaction::default()
+            },
+            &[],
+        )
+        .unwrap();
+        let path = |text: &str| JsonPath::parse(text).unwrap().to_concrete().unwrap();
+        for withheld in [
+            "$.customer.address",
+            "$.customer.address.city",
+            "$.customer.address.lines[0]",
+            "$.items[3].card.number",
+            "$.account.iban",
+            "$.account.iban.country",
+            "$.session.token",
+        ] {
+            assert!(r.withholds(&path(withheld)), "{withheld}");
+        }
+        for shown in ["$.customer", "$.customer.name", "$.items[3].sku", "$.address.city"] {
+            assert!(!r.withholds(&path(shown)), "{shown}");
+        }
+    }
+
+    /// F56: an address is shown without what stands before its `@`, whether or not it can be
+    /// read as a URL; and credentials are taken out of any URL in a line of text.
+    #[test]
+    fn an_address_is_shown_without_its_credentials() {
+        for (raw, shown) in [
+            ("https://api.example.test/v1", "https://api.example.test/v1"),
+            ("https://api.example.test/v1/", "https://api.example.test/v1/"),
+            ("https://ci:pw@api.example.test/v1", "https://api.example.test/v1"),
+            ("https://ci:Up/w#rd-SECRET@staging.example.test", "https://staging.example.test"),
+            (
+                "https://ci:Up/w#rd-SECRET@staging.example.test:99999/x",
+                "https://staging.example.test:99999/x",
+            ),
+            ("ci:pw@host:8080/x", "host:8080/x"),
+            ("not a url", "not a url"),
+        ] {
+            assert_eq!(display_address(raw), shown, "{raw}");
+        }
+        for (text, shown) in [
+            ("http://ci:pw@127.0.0.1:9 did not answer", "http://127.0.0.1:9 did not answer"),
+            (
+                "(http://a:b@h.test/x and http://c:d@i.test).",
+                "(http://h.test/x and http://i.test).",
+            ),
+            (
+                "`https://ci:Up/w#rd@staging.example.test` is not valid",
+                "`https://staging.example.test` is not valid",
+            ),
+            ("see https://h.test/path?email=a@b.c", "see https://h.test/path?email=a@b.c"),
+            ("see https://h.test:8443/p?e=a@b.c", "see https://h.test:8443/p?e=a@b.c"),
+            ("mail a@b.c about it", "mail a@b.c about it"),
+        ] {
+            assert_eq!(without_url_credentials(text), shown, "{text}");
+        }
+    }
+
+    /// A value known to be withheld at one place is taken out of a line as a whole word,
+    /// whatever its length, and never out of the middle of another.
+    #[test]
+    fn a_value_is_withheld_from_a_line_as_a_whole_word() {
+        assert_eq!(
+            without_value("`17` → `23` (users[id=17])", "17"),
+            "`[REDACTED]` → `23` (users[id=[REDACTED]])"
+        );
+        assert_eq!(without_value("order 1789 of 17", "17"), "order 1789 of [REDACTED]");
+        assert_eq!(without_value("171717 17", "17"), "171717 [REDACTED]");
+        assert_eq!(without_value("nothing here", "17"), "nothing here");
+        assert_eq!(without_value("17", ""), "17");
+    }
+
+    /// F11: the names an importer removes are narrower than the names redaction withholds from
+    /// display. Request data that is named a little like a credential stays.
+    #[test]
+    fn what_an_importer_removes_is_a_credential_by_its_name() {
+        for header in [
+            "Authorization",
+            "Proxy-Authorization",
+            "Cookie",
+            "X-Api-Key",
+            "X-Auth",
+            "X-Auth-Token",
+            "Token",
+            "X-Acme-Token",
+            "X-CSRF-Token",
+            "X-XSRF-TOKEN",
+            "X-Amz-Security-Token",
+            "Ocp-Apim-Subscription-Key",
+            "X-Session-Id",
+            "X-Hub-Signature",
+            "X-Client-Secret",
+        ] {
+            assert!(credential_header(header), "{header}");
+        }
+        for header in [
+            "Idempotency-Key",
+            "X-Tenant",
+            "X-Request-Id",
+            "Content-Type",
+            "X-Trace",
+            "Accept-Language",
+            "X-Partition-Key",
+        ] {
+            assert!(!credential_header(header), "{header}");
+        }
+        for query in [
+            "api_key",
+            "apikey",
+            "apiKey",
+            "key",
+            "token",
+            "access_token",
+            "auth",
+            "sid",
+            "sig",
+            "signature",
+            "password",
+            "client_secret",
+            "jwt",
+            "session_id",
+            "X-Amz-Signature",
+            "refresh_token",
+        ] {
+            assert!(credential_query(query), "{query}");
+        }
+        for query in [
+            "limit",
+            "page_token",
+            "next_token",
+            "sort_key",
+            "code",
+            "q",
+            "author",
+            "keyword",
+            "monkey",
+            "token_count",
+            "continuation_token",
+        ] {
+            assert!(!credential_query(query), "{query}");
+        }
     }
 
     /// REMEDIATION.md T18: a credential is recognised by what it is, not only by where it is.

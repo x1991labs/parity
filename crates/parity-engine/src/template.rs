@@ -419,6 +419,149 @@ mod tests {
         assert_eq!(left.render("{{$run}}").unwrap(), json!("r1"));
     }
 
+    /// Data is written so that rendering gives it back: whatever reads as a template in it
+    /// is text. A whole value, part of one, nested, and beside a real template.
+    #[test]
+    fn what_is_data_renders_to_itself() {
+        let v = vars();
+        let ctx = TemplateContext::new(&v, "r1", 42, "now", "s/1").without_process_environment();
+        for data in [
+            "{{$env.HOME}}",
+            "{{id}}",
+            "hello {{name}} and {{$env.PATH}}",
+            "{{",
+            "{{{{",
+            "}} {{ }}",
+            "{{$open}}",
+            "a {{$uuid}} b",
+            "{{unterminated",
+            "plain",
+        ] {
+            assert_eq!(ctx.render(&literal(data)).unwrap(), json!(data), "{data}");
+            assert_eq!(unliteral(&literal(data)), data);
+            let mut names = Vec::new();
+            references(&literal(data), &mut names);
+            assert!(names.is_empty(), "{data}: {names:?}");
+        }
+        // Beside a template the engine wrote, the template is still one.
+        assert_eq!(
+            ctx.render(&format!("{} is {{{{id}}}}", literal("{{id}}"))).unwrap(),
+            json!("{{id}} is 17")
+        );
+        assert_eq!(
+            ctx.render_json(&literal_json(&json!({"a": ["{{id}}", 3], "{{id}}": "x{{name}}"})))
+                .unwrap(),
+            json!({"a": ["{{id}}", 3], "{{id}}": "x{{name}}"})
+        );
+    }
+
+    /// `$env` reads the process environment only where a person wrote the template for
+    /// Parity; elsewhere it is an error, never a value. What it read is reported, and is shown
+    /// as withheld.
+    #[test]
+    fn the_process_environment_is_read_only_where_it_is_allowed() {
+        std::env::set_var("PARITY_TEMPLATE_TEST_VALUE", "from-the-environment");
+        let v = vars();
+        let trusted = TemplateContext::new(&v, "r1", 42, "now", "s/1");
+        let rendered = trusted
+            .render_text_shown("key={{$env.PARITY_TEMPLATE_TEST_VALUE}}&id={{id}}", &|s| s.to_string())
+            .unwrap();
+        assert_eq!(rendered.sent, "key=from-the-environment&id=17");
+        assert_eq!(rendered.shown, "key=[REDACTED]&id=17");
+        assert_eq!(trusted.environment_values(), ["from-the-environment".to_string()]);
+
+        let data = TemplateContext::new(&v, "r1", 42, "now", "s/1").without_process_environment();
+        assert_eq!(
+            data.render("{{$env.PARITY_TEMPLATE_TEST_VALUE}}"),
+            Err(TemplateError::EnvNotAllowed("PARITY_TEMPLATE_TEST_VALUE".into()))
+        );
+        assert!(data.environment_values().is_empty());
+        // The other built-ins are the engine's own and stay available.
+        assert_eq!(data.render("{{$run}}").unwrap(), json!("r1"));
+    }
+
+    /// A variable that is withheld is sent as it is and shown as `[REDACTED]`, wherever it is
+    /// substituted: alone (whatever its type), inside text, encoded, inside a document. No
+    /// other variable is affected, and the marker cannot be read by a template.
+    #[test]
+    fn a_withheld_variable_is_sent_and_not_shown() {
+        let mut v = vars();
+        v.insert("token".into(), json!("tok/1 2"));
+        v.insert("pin".into(), json!(1234));
+        withhold(&mut v, "token");
+        withhold(&mut v, "pin");
+        withhold(&mut v, "pin");
+        assert!(is_withheld(&v, "token") && is_withheld(&v, "pin") && !is_withheld(&v, "id"));
+        let ctx = TemplateContext::new(&v, "r1", 42, "now", "s/1");
+        let encode = |s: &str| s.replace('/', "%2F").replace(' ', "%20");
+        let path = ctx.render_text_shown("/reset/{{token}}/of/{{id}}", &encode).unwrap();
+        assert_eq!(path.sent, "/reset/tok%2F1%202/of/17");
+        assert_eq!(path.shown, "/reset/[REDACTED]/of/17");
+        let whole = ctx
+            .render_json_shown(&json!({"pin": "{{pin}}", "note": "pin {{pin}} for {{name}}", "n": ["{{token}}", "{{id}}"]}))
+            .unwrap();
+        assert_eq!(whole.sent, json!({"pin": 1234, "note": "pin 1234 for Ada", "n": ["tok/1 2", 17]}));
+        assert_eq!(
+            whole.shown,
+            json!({"pin": "[REDACTED]", "note": "pin [REDACTED] for Ada", "n": ["[REDACTED]", 17]})
+        );
+        assert!(matches!(ctx.render("{{$withheld}}"), Err(TemplateError::UnknownBuiltin(_))));
+        // The plain renderers give what is sent, as before.
+        assert_eq!(ctx.render("{{token}}").unwrap(), json!("tok/1 2"));
+    }
+
+    /// A string that begins and ends with braces is one expression only if it is one.
+    #[test]
+    fn two_expressions_are_not_one() {
+        let v = vars();
+        let ctx = TemplateContext::new(&v, "r1", 42, "now", "s/1");
+        assert_eq!(ctx.render("{{id}}").unwrap(), json!(17));
+        assert_eq!(ctx.render("{{id}} and }}").unwrap(), json!("17 and }}"));
+        assert_eq!(ctx.render("{{$open}}id}}").unwrap(), json!("{{id}}"));
+    }
+
+    /// An address stays where the environment's URL puts it.
+    #[test]
+    fn an_address_cannot_leave_its_environment() {
+        let check = |base: &str, path: &str| check_destination(base, path, path, &format!("{base}{path}"));
+        for path in [
+            "/users/1",
+            "/users/a.b/..c/d..",
+            "/users/.../x",
+            "/a/./b",
+            "/x?next=../../y",
+            "/x#../..",
+        ] {
+            assert_eq!(check("http://api.test/v1", path), Ok(()), "{path}");
+        }
+        for path in [
+            "/users/../admin",
+            "/users/%2e%2e/admin",
+            "/users/%2E./admin",
+            "/users/.%2e",
+            "/..",
+            "/a\\..\\b",
+            "/users/..?x=1",
+        ] {
+            let error = check("http://api.test/v1", path).expect_err(path);
+            assert!(
+                error.to_string().contains("`..` segment") && error.to_string().contains("was not sent"),
+                "{error}"
+            );
+        }
+        // What would read as part of the host, or as credentials, changes where it is sent.
+        for path in ["@evil.test/x", ".evil.test/x", ":x@evil.test/"] {
+            let error = check("http://api.test", path).expect_err(path);
+            assert!(
+                error.to_string().contains("another") || error.to_string().contains("other than"),
+                "{error}"
+            );
+        }
+        // What is written about a refusal is the form that may be written.
+        let error = check_destination("http://api.test", "/a/../SECRET", "/a/../[REDACTED]", "http://api.test/a/../SECRET").unwrap_err();
+        assert!(!error.to_string().contains("SECRET") && error.to_string().contains("[REDACTED]"));
+    }
+
     #[test]
     fn collects_references() {
         let mut out = Vec::new();

@@ -405,6 +405,9 @@ fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
         config.generation.max_scenarios = max;
     }
     config.validate()?;
+    // Whatever command loaded this configuration: from here on, nothing it prints holds a
+    // secret the configuration names.
+    ui::guard(parity_engine::redact::Redactor::for_config(&config)?);
     Ok(config)
 }
 
@@ -835,7 +838,7 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             "warnings": warnings,
             "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
         });
-        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        println!("{}", ui::guarded(&serde_json::to_string_pretty(&doc).unwrap_or_default()));
         return exit::PASS;
     }
 

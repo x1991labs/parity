@@ -1561,3 +1561,45 @@ fn a_report_from_an_earlier_version_still_loads_and_uploads() {
         assert!(text.contains("users[…]"));
     }
 }
+
+// ───────────────────────────── cost ─────────────────────────────
+
+/// F13 note 5: the last pass does not get slower with the number of values learned. Five
+/// thousand tokens against a document of a few megabytes is sealed in about the time one is.
+/// (Measured, not asserted to a deadline: run with `--ignored --nocapture`.)
+#[test]
+#[ignore = "a measurement; run with --ignored --nocapture"]
+fn the_last_pass_costs_the_same_however_much_was_learned() {
+    use parity_engine::redact::Redactor;
+    let document = |n: usize| -> Value {
+        Value::Array(
+            (0..n)
+                .map(|i| {
+                    json!({
+                        "id": i,
+                        "url": format!("http://candidate.test/api/v1/orders/{i}/items?page=2&limit=50"),
+                        "message": format!("`$.items[{i}].total` changed from 10 to 11 in the answer to request number {i}."),
+                        "body": {"name": format!("Customer number {i}"), "note": "nothing in particular to see in this text at all", "token": format!("TOK-{:016x}", i * 2654435761usize)},
+                    })
+                })
+                .collect(),
+        )
+    };
+    let doc = document(20_000);
+    let bytes = serde_json::to_string(&doc).unwrap().len();
+    for learned in [0usize, 1, 100, 5_000, 50_000] {
+        let redactor = Redactor::new(&Default::default(), &["configured-secret-0123456789".to_string()]).unwrap();
+        for i in 0..learned {
+            redactor.learn(&format!("TOK-{:016x}", i * 2654435761usize));
+        }
+        let started = std::time::Instant::now();
+        let sealed = redactor.seal(&doc).unwrap();
+        let took = started.elapsed();
+        let left = serde_json::to_string(&sealed).unwrap().matches("TOK-").count();
+        println!(
+            "{learned:>6} learned values, {} MB: sealed in {took:?}; tokens left: {left}",
+            bytes / 1_000_000
+        );
+        assert_eq!(left, 20_000usize.saturating_sub(learned.min(20_000)));
+    }
+}
