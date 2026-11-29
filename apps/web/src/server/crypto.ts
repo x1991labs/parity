@@ -89,6 +89,17 @@ export function derivedSecret(purpose: string): Buffer {
   return createHmac('sha256', dataKey().key).update(`parity:${purpose}`).digest();
 }
 
+/**
+ * The same derivation under every data key this deployment still holds, the
+ * current one first. For verifying something signed before a key rotation;
+ * sign with `derivedSecret`.
+ */
+export function derivedSecrets(purpose: string): Buffer[] {
+  const { current, all } = loadKeys();
+  const keys = [current.key, ...[...all.entries()].filter(([id]) => id !== current.id).map(([, key]) => key)];
+  return keys.map((key) => createHmac('sha256', key).update(`parity:${purpose}`).digest());
+}
+
 // ---- encryption at rest (gzip, then AES-256-GCM) ----------------------------
 
 const encoder = new TextEncoder();

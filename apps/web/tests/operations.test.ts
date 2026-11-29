@@ -360,12 +360,15 @@ describe('migrations with a staging gate', () => {
   test('schema rollback: only the newest, only with a down script, and never once it holds a financial record', async () => {
     const db = await fresh();
     await applyPending(db, files, STG);
-    const managed = files[files.length - 1]!.name;
-    const ledger = files[files.length - 2]!.name;
-    const older = files[files.length - 3]!.name;
+    const probes = files[files.length - 1]!.name;
+    const managed = files[files.length - 2]!.name;
+    const ledger = files[files.length - 3]!.name;
+    const older = files[files.length - 4]!.name;
+    expect(probes).toBe('20261129000000_parity_managed_probes');
     expect(managed).toBe('20261128210000_parity_managed_execution');
     expect(ledger).toBe('20261128200000_x1991_usage_ledger');
     await expect(rollbackLatest(db, files, ledger, STG)).rejects.toThrow(/not the newest applied migration/);
+    await expect(rollbackLatest(db, files, managed, STG)).rejects.toThrow(/not the newest applied migration/);
 
     // Managed execution: with a managed run on record the down script refuses and changes nothing.
     await db.exec(`insert into x1991.organizations (id, slug, name, created_at, updated_at) values ('org_1', 'one', 'One', 0, 0)`);
@@ -375,17 +378,31 @@ describe('migrations with a staging gate', () => {
                                         executor_id, nonce, reservation_id, max_duration_ms, queue_expires_at, created_at, updated_at)
        values ('mrun_1', 'org_1', 'prj_1', 'queued', 'dst_1', 'dst_1', 'https://a.example.org', 'https://a.example.org', '{}', '{}', 'exec-1', 'nonce-1', 'res_1', 1000, 0, 0, 0)`,
     );
+    // Probes are not financial records: that migration reverses even then (a verification made through one stays).
+    await db.exec(`insert into parity.managed_destinations (id, org_id, scheme, host, port, status, method, challenge_id, token, challenge_expires_at, created_at, updated_at)
+                   values ('dst_1', 'org_1', 'https', 'a.example.org', 443, 'pending', 'http', 'c1', 't1', 0, 0, 0)`);
+    await db.exec(`insert into parity.managed_probes (id, org_id, destination_id, scheme, host, port, challenge_id, expected_body_sha256, status, executor_id, nonce, queue_expires_at, created_at, updated_at)
+                   values ('prb_1', 'org_1', 'dst_1', 'https', 'a.example.org', 443, 'c1', '${'0'.repeat(64)}', 'queued', 'exec-1', 'nonce-p', 0, 0, 0)`);
+    // The schema itself refuses a plain-http destination from here on.
+    await expect(db.exec(`insert into parity.managed_destinations (id, org_id, scheme, host, port, status, method, challenge_id, token, challenge_expires_at, created_at, updated_at)
+                          values ('dst_2', 'org_1', 'http', 'a.example.org', 80, 'pending', 'dns', 'c2', 't2', 0, 0, 0)`)).rejects.toThrow(/managed_destinations_https_only/);
+    await rollbackLatest(db, files, probes, STG);
+    expect(names((await planMigrations(db, files)).pending)).toEqual([probes]);
+    expect((await db.query<{ ok: boolean }>(`select to_regclass('parity.managed_probes') is null as ok`))[0]!.ok).toBe(true);
+    expect(await db.query(`select column_name from information_schema.columns where table_schema = 'parity' and column_name in ('capabilities', 'last_verified_at')`)).toEqual([]);
+    expect((await db.query<{ n: number }>('select count(*)::int as n from parity.managed_destinations'))[0]!.n).toBe(1);
     await expect(rollbackLatest(db, files, managed, STG)).rejects.toThrow(/no longer reversible/);
-    expect((await planMigrations(db, files)).pending).toEqual([]);
+    expect(names((await planMigrations(db, files)).pending)).toEqual([probes]);
     expect((await db.query<{ n: number }>('select count(*)::int as n from parity.managed_runs'))[0]!.n).toBe(1);
 
     // The ledger: with an entry in it the down script refuses and changes nothing.
     const held = await fresh();
     await applyPending(held, files, STG);
+    await rollbackLatest(held, files, probes, STG);
     await rollbackLatest(held, files, managed, STG);
     await held.exec(`insert into x1991.usage_ledger (id, org_id, product, kind, period, created_at) values ('ule_1', 'org_1', 'parity', 'limit_change', '2026-11', 0)`);
     await expect(rollbackLatest(held, files, ledger, STG)).rejects.toThrow(/no longer reversible/);
-    expect(names((await planMigrations(held, files)).pending)).toEqual([managed]);
+    expect(names((await planMigrations(held, files)).pending)).toEqual([managed, probes]);
     expect((await held.query<{ n: number }>('select count(*)::int as n from x1991.usage_ledger'))[0]!.n).toBe(1);
 
     // On a database where neither holds anything they reverse cleanly, newest first, and re-apply.
@@ -394,17 +411,20 @@ describe('migrations with a staging gate', () => {
     await clean.exec(`insert into x1991.organizations (id, slug, name, created_at, updated_at) values ('org_keep', 'keep', 'Keep', 0, 0)`);
     // Destinations and switches are configuration: they go with the tables.
     await clean.exec(`insert into parity.managed_settings (key, value, updated_at) values ('dispatch_paused', '{"paused":true}', 0)`);
+    await rollbackLatest(clean, files, probes, STG);
     await rollbackLatest(clean, files, managed, STG);
-    expect(names((await planMigrations(clean, files)).pending)).toEqual([managed]);
+    expect(names((await planMigrations(clean, files)).pending)).toEqual([managed, probes]);
     expect((await clean.query<{ ok: boolean }>(`select to_regclass('parity.managed_runs') is null and to_regclass('parity.managed_destinations') is null and to_regclass('parity.managed_settings') is null as ok`))[0]!.ok).toBe(true);
     await rollbackLatest(clean, files, ledger, STG);
-    expect(names((await planMigrations(clean, files)).pending)).toEqual([ledger, managed]);
+    expect(names((await planMigrations(clean, files)).pending)).toEqual([ledger, managed, probes]);
     expect((await clean.query<{ ok: boolean }>(`select to_regclass('x1991.usage_ledger') is null as ok`))[0]!.ok).toBe(true);
     expect(await clean.query('select id from x1991.organizations')).toEqual([{ id: 'org_keep' }]);
     // The rollback wiped the verification too: the re-applied migrations have to earn it again.
-    expect(names(await applyPending(clean, files, STG))).toEqual([ledger, managed]);
+    expect(names(await applyPending(clean, files, STG))).toEqual([ledger, managed, probes]);
+    expect((await clean.query<{ ok: boolean }>(`select to_regclass('parity.managed_probes') is not null as ok`))[0]!.ok).toBe(true);
     expect((await stagingEvidence(clean, files.slice(-1)))[0]!.problem).toBe('applied on staging but not marked verified');
     // The migration before them has no down script: not reversible.
+    await rollbackLatest(clean, files, probes, STG);
     await rollbackLatest(clean, files, managed, STG);
     await rollbackLatest(clean, files, ledger, STG);
     await expect(rollbackLatest(clean, files, older, STG)).rejects.toThrow(/not reversible/);

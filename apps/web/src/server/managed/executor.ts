@@ -6,6 +6,12 @@
  *   POST …/v1/executor/poll      → 200 { jobs: [envelope], cancels: [envelope] } | 204
  *   POST …/v1/executor/progress  → 200
  *   POST …/v1/executor/results   → 200 (a result envelope, or the rejection of a dispatch)
+ *   POST …/v1/executor/probe-results → 200 (the result of a verification probe; probe-dispatch.ts)
+ *
+ * A poll response also carries `probes` (signed verification probes), but only
+ * for an executor whose poll names the `probe` capability. The crate does not
+ * yet; see infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1
+ * concludes".
  *
  * AUTHENTICATION. Every request carries the executor's name and an Ed25519
  * signature over the method, the PROTOCOL path (`/v1/executor/poll`, whatever
@@ -52,6 +58,7 @@ import { ingestReport } from '../ingest.ts';
 import { loadOrg } from '../platform.ts';
 import { PARITY_PRODUCT, settleUsage } from '../usage-ledger.ts';
 import { executorKeys, type ExecutorKeys } from './executor-config.ts';
+import { acceptProbeResult, collectProbes, probeResultSchema, rejectProbe } from './probe-dispatch.ts';
 import { assertManagedExecution } from './gate.ts';
 import { STOP_GRACE_MS, TERMINAL, finishWithoutResult, killSwitch, type ManagedRunRow } from './runs.ts';
 import { destinationStillVerified } from './verification.ts';
@@ -60,6 +67,7 @@ import {
   EXECUTOR_PATH,
   JOB_VERSION,
   MAX_PAYLOAD_BYTES,
+  PROBE_CAPABILITY,
   cancelPayload,
   fromUtf8,
   jobPayload,
@@ -144,12 +152,16 @@ const pollSchema = z.object({
   active: z.array(wireId).max(1_000).default([]),
   wait_s: z.number().int().min(0).max(3_600).default(0),
   version: z.string().max(64).default(''),
+  /** What this executor can do besides runs. `probe`: verification probes. Absent from an executor that predates them. */
+  capabilities: z.array(z.string().regex(/^[a-z0-9_-]{1,32}$/)).max(16).default([]),
 });
 type Poll = z.infer<typeof pollSchema>;
 
 interface Work {
   jobs: Envelope[];
   cancels: Envelope[];
+  /** Verification probes. Only ever non-empty for an executor that named the capability in this poll. */
+  probes: Envelope[];
 }
 
 /** One look for work, in one transaction: what is handed out is marked handed out, or nothing is. */
@@ -158,7 +170,7 @@ async function collectWork(keys: ExecutorKeys, poll: Poll, now: number): Promise
   // Never earlier than the executor's own clock at the time it asked (see the header comment).
   const issuedAt = Math.max(nowS, poll.sent_at);
   return tx(async () => {
-    const work: Work = { jobs: [], cancels: [] };
+    const work: Work = { jobs: [], cancels: [], probes: [] };
 
     const toCancel = await query<{ id: string }>(
       `SELECT id FROM parity.managed_runs
@@ -171,8 +183,13 @@ async function collectWork(keys: ExecutorKeys, poll: Poll, now: number): Promise
       await exec('UPDATE parity.managed_runs SET cancel_sent_at = $2, updated_at = $2 WHERE id = $1', [id, now]);
     }
 
+    // The kill switch stops everything that makes the executor send a request: runs and probes alike.
+    if ((await killSwitch()).paused) return work;
+    // A probe is one small request and takes no run slot.
+    work.probes = await collectProbes(keys, poll, issuedAt, now);
+
     const room = Math.min(poll.free_slots, config.managed.maxJobsPerPoll);
-    if (room <= 0 || (await killSwitch()).paused) return work;
+    if (room <= 0) return work;
 
     const queued = await query<ManagedRunRow>(
       `SELECT * FROM parity.managed_runs WHERE executor_id = $1 AND status = 'queued' ORDER BY created_at, id LIMIT $2 FOR UPDATE SKIP LOCKED`,
@@ -194,7 +211,8 @@ async function collectWork(keys: ExecutorKeys, poll: Poll, now: number): Promise
         }
         const d = checked.row;
         if (!destinations.some((seen) => seen.scheme === d.scheme && seen.host === d.host && seen.port === d.port)) {
-          destinations.push({ scheme: d.scheme, host: d.host, port: d.port, verified_until: Math.floor((d.verified_until ?? 0) / 1000), method: d.method });
+          // The moment the authorisation ends (hours for a shared-platform name): the executor refuses requests from then on.
+          destinations.push({ scheme: d.scheme, host: d.host, port: d.port, verified_until: Math.floor(checked.until / 1000), method: d.method });
         }
       }
       if (problem) {
@@ -244,10 +262,10 @@ export async function handlePoll(req: Request, now: () => number = Date.now): Pr
   const received = now();
   await assertFresh(keys.executorId, poll.sent_at, poll.nonce, received);
   await exec(
-    `INSERT INTO parity.managed_executors (executor_id, last_poll_at, clock_skew_s, version, free_slots, active, updated_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $2)
+    `INSERT INTO parity.managed_executors (executor_id, last_poll_at, clock_skew_s, version, free_slots, active, capabilities, updated_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $2)
      ON CONFLICT (executor_id) DO UPDATE SET last_poll_at = EXCLUDED.last_poll_at, clock_skew_s = EXCLUDED.clock_skew_s, version = EXCLUDED.version,
-                                             free_slots = EXCLUDED.free_slots, active = EXCLUDED.active, updated_at = EXCLUDED.updated_at`,
-    [keys.executorId, received, poll.sent_at - Math.floor(received / 1000), poll.version, poll.free_slots, JSON.stringify(poll.active.slice(0, 100))],
+                                             free_slots = EXCLUDED.free_slots, active = EXCLUDED.active, capabilities = EXCLUDED.capabilities, updated_at = EXCLUDED.updated_at`,
+    [keys.executorId, received, poll.sent_at - Math.floor(received / 1000), poll.version, poll.free_slots, JSON.stringify(poll.active.slice(0, 100)), JSON.stringify(poll.capabilities)],
   );
 
   const deadline = received + Math.min(poll.wait_s, config.managed.pollMaxHoldSeconds) * 1000;
@@ -256,7 +274,10 @@ export async function handlePoll(req: Request, now: () => number = Date.now): Pr
     // being handed out once, would only be noticed when its lease ran out.
     if (req.signal.aborted) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     const work = await collectWork(keys, poll, now());
-    if (work.jobs.length > 0 || work.cancels.length > 0) return json(work);
+    if (work.jobs.length > 0 || work.cancels.length > 0 || work.probes.length > 0) {
+      // An executor that did not name the capability is answered exactly as before: no `probes` key at all.
+      return json(poll.capabilities.includes(PROBE_CAPABILITY) ? work : { jobs: work.jobs, cancels: work.cancels });
+    }
     const interval = config.managed.pollIntervalMs;
     if (now() + interval > deadline) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     await sleep(interval);
@@ -451,6 +472,8 @@ async function acceptRejection(m: z.infer<typeof rejectionSchema>, keys: Executo
   if (m.executor_id !== keys.executorId) return { accepted: false, reason: 'executor_mismatch' };
   // The executor already accepted this job once and is running it; the copy it refused changes nothing.
   if (m.code === 'replayed') return { accepted: true, reason: 'already_running' };
+  // A probe is rejected the same way as a job: by the hash of what was handed out.
+  if (await rejectProbe(m.payload_sha256, keys.executorId, m.code, now)) return { accepted: true };
   return tx(async () => {
     const run = await maybeOne<ManagedRunRow>(`SELECT * FROM parity.managed_runs WHERE job_payload_sha256 = $1 AND executor_id = $2 AND status = 'dispatched' FOR UPDATE`, [m.payload_sha256, keys.executorId]);
     if (!run) return { accepted: false, reason: 'unknown_dispatch' };
@@ -490,6 +513,37 @@ export async function handleResults(req: Request, now = Date.now()): Promise<Res
   return json(await acceptResult(parsed.data, keys, appOrigin(req), now));
 }
 
+// ---- probe results ------------------------------------------------------------------------------------------
+
+const PROBE_RESULT_BYTES = 16 * 1024;
+
+/**
+ * The result of a verification probe. Authenticated twice by the executor's
+ * key: the request, and the envelope inside it under the probe-result
+ * context, so a run's result can never be presented here, nor a probe's
+ * result as a run's.
+ */
+export async function handleProbeResults(req: Request, now = Date.now()): Promise<Response> {
+  const { keys, body } = await authenticate(req, EXECUTOR_PATH.probeResults, PROBE_RESULT_BYTES);
+  let envelope: Envelope;
+  try {
+    envelope = JSON.parse(fromUtf8(body)) as Envelope;
+  } catch {
+    throw new HttpError(400, 'invalid_request', 'The body is not valid JSON.');
+  }
+  const opened = openEnvelope('probe_result', envelope, keys.signingPublicKeys, PROBE_RESULT_BYTES);
+  if (!opened.ok) throw opened.code === 'too_large' ? new HttpError(413, 'payload_too_large', 'The result is larger than this service accepts.') : unauthenticated('result_signature_invalid');
+  let message: unknown;
+  try {
+    message = JSON.parse(fromUtf8(opened.payload));
+  } catch {
+    throw new HttpError(400, 'invalid_request', 'The result is not valid JSON.');
+  }
+  const parsed = probeResultSchema.safeParse(message);
+  if (!parsed.success) throw new HttpError(400, 'invalid_request', 'The probe result is not well formed.');
+  return json(await acceptProbeResult(parsed.data, keys, now));
+}
+
 // ---- what an operator can see ------------------------------------------------------------------------------
 
 export interface ExecutorStatus {
@@ -500,11 +554,13 @@ export interface ExecutorStatus {
   version: string;
   free_slots: number;
   active: string[];
+  /** What it said it can do in its last poll. Without `probe`, no destination can be verified by the HTTP method. */
+  capabilities: string[];
 }
 
 export async function executorStatus(): Promise<ExecutorStatus[]> {
-  const rows = await query<{ executor_id: string; last_poll_at: number; clock_skew_s: number; version: string; free_slots: number; active: string[] }>(
-    'SELECT executor_id, last_poll_at, clock_skew_s, version, free_slots, active FROM parity.managed_executors ORDER BY executor_id',
+  const rows = await query<{ executor_id: string; last_poll_at: number; clock_skew_s: number; version: string; free_slots: number; active: string[]; capabilities: string[] }>(
+    'SELECT executor_id, last_poll_at, clock_skew_s, version, free_slots, active, capabilities FROM parity.managed_executors ORDER BY executor_id',
   );
   return rows.map((r) => ({ ...r, last_poll_at: new Date(r.last_poll_at).toISOString() }));
 }

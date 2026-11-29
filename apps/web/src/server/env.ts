@@ -279,18 +279,11 @@ export const config = {
     get dohUrl(): string {
       return str('PARITY_MANAGED_DOH_URL') ?? 'https://cloudflare-dns.com/dns-query';
     },
-    /** `fetch` or `local`. Local answers from an in-memory table and is refused in production. */
-    get httpProbe(): 'fetch' | 'local' {
-      const raw = choice('PARITY_MANAGED_HTTP_PROBE', ['fetch', 'local'] as const);
-      const strict = process.env.NODE_ENV === 'production' && process.env.PARITY_LOCAL_PREVIEW !== '1';
-      if (raw === 'local' && strict) throw new Error('PARITY_MANAGED_HTTP_PROBE=local is not allowed in production');
-      return raw ?? (strict ? 'fetch' : 'local');
-    },
     /** Host-name suffixes refused as destinations besides the built-in list and this application's own host. */
     get denyHostSuffixes(): string[] {
       return list('PARITY_MANAGED_DENY_HOST_SUFFIXES');
     },
-    /** Suffixes treated as shared platforms (DNS verification only) besides the Public Suffix List's private section. */
+    /** Suffixes treated as shared platforms (the short authorisation) besides the Public Suffix List's private section. */
     get sharedPlatformSuffixes(): string[] {
       return list('PARITY_MANAGED_SHARED_PLATFORM_SUFFIXES');
     },
@@ -303,6 +296,25 @@ export const config = {
       return Math.max(1, int('PARITY_MANAGED_VERIFICATION_DAYS', 30));
     },
     /** The periodic job re-checks a verification this long after its last successful check. */
+    /**
+     * Hours a verification of a SHARED-PLATFORM host name (`*.vercel.app`, `*.herokuapp.com`, …) authorises
+     * runs after its last successful check. Proposed: 8; awaiting the owner's confirmation. Never extended
+     * automatically: a person checks again. Between 1 hour and 7 days.
+     */
+    get sharedVerificationHours(): number {
+      return Math.min(168, Math.max(1, int('PARITY_MANAGED_SHARED_VERIFICATION_HOURS', 8)));
+    },
+    /** Seconds a verification probe waits for an executor that can carry it out before it is given up. */
+    get probeQueueTtlSeconds(): number {
+      return Math.max(5, int('PARITY_MANAGED_PROBE_QUEUE_TTL_S', 120));
+    },
+    /** Seconds a signed probe is valid for, and (plus a margin) how long its answer is waited for. */
+    get probeTtlSeconds(): number {
+      return Math.min(300, Math.max(5, int('PARITY_MANAGED_PROBE_TTL_S', 60)));
+    },
+    get maxProbesPerPoll(): number {
+      return Math.max(1, int('PARITY_MANAGED_MAX_PROBES_PER_POLL', 4));
+    },
     get recheckDays(): number {
       return Math.max(1, int('PARITY_MANAGED_RECHECK_DAYS', 7));
     },

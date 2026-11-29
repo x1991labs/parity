@@ -687,8 +687,13 @@ export interface ManagedDestinationDto {
   method: DestinationMethod;
   /** Methods that can verify this origin. DNS always can. */
   methods_allowed: DestinationMethod[];
-  /** Why the well-known HTTP token is not accepted for this origin, when it is not. */
+  /** Why this host name is no longer accepted as a destination, when it is not. */
   http_refusal: string | null;
+  /**
+   * The name is under a shared-platform suffix (`*.vercel.app`, `*.herokuapp.com`, …): its verification
+   * lasts hours, covers this exact origin only, and is renewed only by asking for the check again.
+   */
+  shared_platform: boolean;
   /** What to publish. Null once revoked: ask for a new challenge. */
   challenge: {
     expires_at: string;
@@ -700,6 +705,8 @@ export interface ManagedDestinationDto {
   /** The verification authorises runs until this moment unless it is re-checked first. */
   verified_until: string | null;
   last_check: { at: string; outcome: 'verified' | 'mismatch' | 'unavailable'; detail: string } | null;
+  /** A well-known HTTP check the executor has not answered yet. `last_check` and `status` change when it does. */
+  pending_check: { probe_id: string; requested_at: string } | null;
   revoked_at: string | null;
   revoked_reason: string | null;
   created_at: string;
@@ -710,7 +717,19 @@ export interface ManagedDestinationsResponse {
   destinations: ManagedDestinationDto[];
   /** Days a verification lasts after its last successful check. */
   verification_days: number;
+  /** Hours a verification of a shared-platform host name lasts. Never extended automatically. */
+  shared_platform_verification_hours: number;
 }
+
+/**
+ * What a check found. `pending`: the well-known HTTP check was handed to the
+ * executor (HTTP 202); read the destination again for the answer.
+ */
+export type ManagedDestinationCheck =
+  | { outcome: 'verified' }
+  | { outcome: 'mismatch'; code: string; detail: string }
+  | { outcome: 'unavailable'; detail: string; code?: string }
+  | { outcome: 'pending'; probe_id: string };
 
 /** `POST /api/orgs/:org/managed/destinations` and `…/:destination/check` */
 export interface ManagedDestinationResponse {

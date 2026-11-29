@@ -1,13 +1,41 @@
 /**
  * Fixtures for the managed-execution tests: keys generated here (never from
- * the environment), the local DNS zone and probe table, and a stand-in for
- * the executor that signs its requests exactly as the crate does.
+ * the environment), the local DNS zone, and a stand-in for the executor that
+ * signs its requests exactly as the crate does.
+ *
+ * The stand-in also carries out VERIFICATION PROBES, which the crate does not
+ * yet (infra/executor/ARCHITECTURE.md, "Deferred until acceptance round 1
+ * concludes"). `runProbe` below is the reference for what the crate is to do:
+ * it "requests" only from `standInWeb`, an in-memory table, so nothing leaves
+ * the test process. Nothing in src/ can make that request at all.
  */
 import { localDnsZone } from '../src/server/adapters/dns/index.ts';
-import { localProbeWeb } from '../src/server/adapters/probe/index.ts';
+import { safeEqual, sha256Hex } from '../src/server/crypto.ts';
+import { classifyAnswer } from '../src/server/managed/address-policy.ts';
 import { query } from '../src/server/db.ts';
 import type { ManagedRunRow } from '../src/server/managed/runs.ts';
-import { CONTEXT, EXECUTOR_PATH, b64, ed25519PublicKey, fromUtf8, openSealed, randomBytes, randomHex, signEnvelope, signRequest, unb64, utf8, x25519PublicKey, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
+import {
+  CONTEXT,
+  EXECUTOR_PATH,
+  PROBE_CAPABILITY,
+  b64,
+  ed25519PublicKey,
+  fromUtf8,
+  openEnvelope,
+  openSealed,
+  randomBytes,
+  randomHex,
+  signEnvelope,
+  signRequest,
+  unb64,
+  utf8,
+  x25519PublicKey,
+  type Envelope,
+  type ProbeFailure,
+  type WireJob,
+  type WireProbe,
+  type WireProbeResult,
+} from '../src/server/managed/wire.ts';
 import { call, type Actor, type Result } from './helpers.ts';
 
 export const EXECUTOR_ID = 'exec-test-1';
@@ -30,6 +58,7 @@ export function newKeys(): TestKeys {
 
 /** Opens the gate and configures the executor relationship. `resetDb` undoes it before the next test. */
 export function enableManaged(keys: TestKeys, extra: Record<string, string> = {}): void {
+  resetStandInWeb();
   Object.assign(process.env, {
     PARITY_MANAGED_EXECUTION: '1',
     PARITY_MANAGED_EXECUTOR_ID: EXECUTOR_ID,
@@ -52,9 +81,42 @@ export function publish(destination: any, options: { address?: string | string[]
   if (options.txt !== false && destination.challenge?.dns) zone.txt.set(destination.challenge.dns.name, [destination.challenge.dns.value]);
 }
 
-/** Serves the HTTP token at the well-known URL in the local probe table. */
-export function serveToken(destination: any): void {
-  localProbeWeb().responses.set(destination.challenge.http.url, { status: 200, contentType: 'text/plain; charset=utf-8', body: `${destination.challenge.http.body}\n` });
+// ---- what the stand-in executor can reach: an in-memory "internet" ----------------------------
+
+export interface StandInResponse {
+  status: number;
+  /** Defaults to text/plain; null for no Content-Type at all. */
+  contentType?: string | null;
+  body?: string;
+  headers?: Record<string, string>;
+}
+
+export interface StandInWeb {
+  /** Host name → the addresses its lookup returns. A host that is not here does not resolve. */
+  addresses: Map<string, string[]>;
+  /** Hosts whose lookup fails (a resolver outage). */
+  dnsDown: Set<string>;
+  /** Exact URL → what answers there. `unreachable`: resolves, then nothing answers. A URL that is not here is a 404. */
+  responses: Map<string, StandInResponse | 'unreachable' | 'tls'>;
+  /** Every request the stand-in "sent", in order: the URL and the address it connected to. */
+  requests: { url: string; address: string }[];
+}
+
+const web: StandInWeb = { addresses: new Map(), dnsDown: new Set(), responses: new Map(), requests: [] };
+export const standInWeb = (): StandInWeb => web;
+export function resetStandInWeb(): void {
+  web.addresses.clear();
+  web.dnsDown.clear();
+  web.responses.clear();
+  web.requests.length = 0;
+}
+
+export const PUBLIC_ADDRESS = '93.184.216.34';
+
+/** Serves the HTTP token at the well-known URL, on a host with a public address, in the stand-in's internet. */
+export function serveToken(destination: any, options: { address?: string | string[] } = {}): void {
+  web.addresses.set(destination.host, options.address === undefined ? [PUBLIC_ADDRESS] : [options.address].flat());
+  web.responses.set(destination.challenge.http.url, { status: 200, contentType: 'text/plain; charset=utf-8', body: `${destination.challenge.http.body}\n` });
 }
 
 export async function challenge(who: Actor, url: string, method: 'dns' | 'http' = 'dns', extra: Record<string, unknown> = {}): Promise<any> {
@@ -108,10 +170,22 @@ export interface PollOptions extends ExecutorCallOptions {
   nonce?: string;
   waitS?: number;
   active?: string[];
+  /** What the executor says it can do. Omitted: the body today's crate sends. */
+  capabilities?: string[];
 }
 
 export function pollBody(options: PollOptions = {}): string {
-  return JSON.stringify({ executor_id: options.executorId ?? EXECUTOR_ID, sent_at: options.sentAt ?? nowS(), nonce: options.nonce ?? randomHex(12), free_slots: options.freeSlots ?? 2, active: options.active ?? [], wait_s: options.waitS ?? 0, version: '0.1.0' });
+  return JSON.stringify({
+    executor_id: options.executorId ?? EXECUTOR_ID,
+    sent_at: options.sentAt ?? nowS(),
+    nonce: options.nonce ?? randomHex(12),
+    free_slots: options.freeSlots ?? 2,
+    active: options.active ?? [],
+    wait_s: options.waitS ?? 0,
+    version: '0.1.0',
+    // Today's crate sends no `capabilities` at all; the stand-in does only when a test asks it to.
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+  });
 }
 
 export const poll = (keys: TestKeys, options: PollOptions = {}): Promise<Result> => executorPost(keys, EXECUTOR_PATH.poll, pollBody(options), options);
@@ -186,3 +260,121 @@ export const runRow = async (id: string): Promise<ManagedRunRow> => (await query
 export async function ageHandOut(id: string, ms: number): Promise<void> {
   await query('UPDATE parity.managed_runs SET handed_out_at = handed_out_at - $2 WHERE id = $1', [id, ms]);
 }
+
+// ---- verification probes: the stand-in executor's side ------------------------------------------
+
+/** A poll from an executor that carries out probes. */
+export const pollProbes = (keys: TestKeys, options: PollOptions = {}): Promise<Result> => poll(keys, { capabilities: [PROBE_CAPABILITY], ...options });
+
+/** Verifies a probe envelope with the dispatch public key under the probe context, as the executor is to, and returns the probe. */
+export function openProbe(keys: TestKeys, envelope: Envelope): WireProbe {
+  const opened = openEnvelope('probe', envelope, [keys.dispatchPublic]);
+  if (!opened.ok) throw new Error(`the probe envelope is not signed by the dispatch key under ${JSON.stringify(CONTEXT.probe)}: ${opened.code}`);
+  return JSON.parse(fromUtf8(opened.payload)) as WireProbe;
+}
+
+const ASCII_WHITESPACE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+
+/**
+ * Carries out a probe against the stand-in's internet. THE REFERENCE for the
+ * crate's probe: build the URL from the origin and the challenge id; resolve
+ * once and refuse the whole answer if any address is not public; connect to a
+ * validated address; one GET, no redirect followed, no credentials; read at
+ * most `max_body_bytes`; compare the SHA-256 of the trimmed body with the
+ * expected digest in constant time. Report four facts and nothing else.
+ */
+export function runProbe(probe: WireProbe): Pick<WireProbeResult, 'answered' | 'matched' | 'address' | 'failure'> {
+  const none = (failure: ProbeFailure): ReturnType<typeof runProbe> => ({ answered: false, matched: false, address: null, failure });
+  const { host, port } = probe.origin;
+  if (web.dnsDown.has(host)) return none('dns_unavailable');
+  const addresses = web.addresses.get(host) ?? [];
+  if (addresses.length === 0) return none('no_address');
+  if (!classifyAnswer(addresses).public) return none('address_not_public');
+  const address = addresses[0]!;
+  const url = `https://${host}${port === 443 ? '' : `:${port}`}/.well-known/parity-challenge/${probe.challenge_id}`;
+  web.requests.push({ url, address });
+  const entry = web.responses.get(url) ?? { status: 404, body: 'not found' };
+  if (entry === 'unreachable') return none('connect');
+  if (entry === 'tls') return none('tls');
+  const answered = (failure: ProbeFailure): ReturnType<typeof runProbe> => ({ answered: true, matched: false, address, failure });
+  if (entry.status >= 300 && entry.status < 400) return answered('redirect');
+  if (entry.status !== 200) return answered('http_status');
+  const contentType = entry.contentType === undefined ? 'text/plain' : entry.contentType;
+  if (!/^text\/plain\s*(;|$)/i.test(contentType ?? '')) return answered('content_type');
+  const body = entry.body ?? '';
+  if (utf8(body).length > probe.max_body_bytes) return answered('body_too_large');
+  const matched = safeEqual(sha256Hex(body.replace(ASCII_WHITESPACE, '')), probe.expected_body_sha256);
+  return matched ? { answered: true, matched: true, address, failure: 'none' } : answered('token_mismatch');
+}
+
+export function probeResultMessage(probe: WireProbe, facts: Pick<WireProbeResult, 'answered' | 'matched' | 'address' | 'failure'>, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    kind: 'probe_result',
+    version: 1,
+    probe_id: probe.probe_id,
+    tenant_id: probe.tenant_id,
+    executor_id: EXECUTOR_ID,
+    nonce: probe.nonce,
+    origin: probe.origin,
+    challenge_id: probe.challenge_id,
+    ...facts,
+    ...overrides,
+  };
+}
+
+export interface ProbeResultOptions extends ExecutorCallOptions {
+  /** Sign the result envelope with another key than the request. */
+  envelopeSeed?: Uint8Array;
+  /** Sign the envelope under another context (a run's result presented as a probe's, say). */
+  context?: keyof typeof CONTEXT;
+}
+
+/** Delivers a probe result: an envelope under the probe-result context, inside a signed request. */
+export function postProbeResultMessage(keys: TestKeys, message: unknown, options: ProbeResultOptions = {}): Promise<Result> {
+  const envelope = signEnvelope(options.context ?? 'probe_result', utf8(JSON.stringify(message)), options.envelopeSeed ?? options.seed ?? keys.executorSeed);
+  return executorPost(keys, EXECUTOR_PATH.probeResults, JSON.stringify(envelope), options);
+}
+
+/** The stand-in executor's first poll: from here on the control plane knows an executor that carries out probes is connected. */
+export async function connectProbeExecutor(keys: TestKeys): Promise<void> {
+  const res = await pollProbes(keys);
+  if (res.status !== 204 && res.status !== 200) throw new Error(`the stand-in executor's poll failed: ${res.status} ${JSON.stringify(res.body)}`);
+}
+
+/** One round of the stand-in executor: collect the probes on offer, carry each out, deliver each result. */
+export async function executorRound(keys: TestKeys): Promise<{ probe: WireProbe; facts: ReturnType<typeof runProbe>; ack: Result }[]> {
+  const res = await pollProbes(keys);
+  const done = [];
+  for (const envelope of (res.body?.probes ?? []) as Envelope[]) {
+    const probe = openProbe(keys, envelope);
+    const facts = runProbe(probe);
+    done.push({ probe, facts, ack: await postProbeResultMessage(keys, probeResultMessage(probe, facts)) });
+  }
+  return done;
+}
+
+export const destinationOf = async (who: Actor, id: string): Promise<any> =>
+  (await call('GET', destinationsPath(who), { cookie: who.cookie })).body.destinations.find((d: any) => d.id === id);
+
+/**
+ * A check by the well-known HTTP method, start to finish: the control plane
+ * accepts it (202), the stand-in executor carries it out, and the destination
+ * is read back. Returns the destination as it is afterwards.
+ */
+export async function httpCheck(keys: TestKeys, who: Actor, id: string): Promise<{ accepted: Result; destination: any }> {
+  await connectProbeExecutor(keys);
+  const accepted = await check(who, id);
+  if (accepted.status === 202) await executorRound(keys);
+  return { accepted, destination: await destinationOf(who, id) };
+}
+
+/** A destination verified by the well-known HTTP method through the stand-in executor. */
+export async function verifiedByHttp(keys: TestKeys, who: Actor, url: string): Promise<any> {
+  const destination = await challenge(who, url, 'http');
+  serveToken(destination);
+  const { accepted, destination: after } = await httpCheck(keys, who, destination.id);
+  if (accepted.status !== 202 || after.status !== 'verified') throw new Error(`HTTP verification failed: ${accepted.status} ${JSON.stringify(accepted.body)} → ${JSON.stringify(after)}`);
+  return after;
+}
+
+export const probeRows = (): Promise<any[]> => query('SELECT * FROM parity.managed_probes ORDER BY created_at, id');

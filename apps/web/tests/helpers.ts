@@ -38,7 +38,6 @@ import { resetLocalDns, setDnsResolverForTests } from '../src/server/adapters/dn
 import { setEmailProviderForTests } from '../src/server/adapters/email/index.ts';
 import { setClerkBackendForTests } from '../src/server/adapters/identity/index.ts';
 import { sessionFromDevData } from '../src/server/adapters/identity/local.ts';
-import { resetLocalProbe, setHttpProbeForTests } from '../src/server/adapters/probe/index.ts';
 import { resetRateLimits } from '../src/server/adapters/ratelimit/index.ts';
 import { flushBackground } from '../src/server/background.ts';
 import { setSubscription } from '../src/server/billing.ts';
@@ -123,6 +122,7 @@ export async function call<T = any>(method: string, path: string, options: CallO
 }
 
 const TABLES = [
+  'parity.managed_probes',
   'parity.managed_runs',
   'parity.managed_check_counters',
   'parity.managed_destinations',
@@ -180,9 +180,7 @@ export async function resetDb(): Promise<void> {
   setBindingsForTests(undefined);
   setInternalTokenForTests(null);
   setDnsResolverForTests(null);
-  setHttpProbeForTests(null);
   resetLocalDns();
-  resetLocalProbe();
 }
 
 export async function shutdown(): Promise<void> {
