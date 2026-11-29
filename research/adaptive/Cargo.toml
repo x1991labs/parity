@@ -1,0 +1,17 @@
+[package]
+name = "parity-adaptive"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+indexmap = "2.11.4"
+parity-engine = { path = "../../crates/parity-engine" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+tokio = { version = "1.53.3", features = ["macros", "rt"] }
+tokio-util = "0.7.19"
+url = "2.5.9"
