@@ -232,6 +232,7 @@ connection. Authorisation and expiry are still checked on every request.
 | `max_response_bytes` | Engine transport, while streaming | That response is refused (`too_large`); the run continues |
 | `max_total_response_bytes` | Guard | Run stops; `limit_exceeded: total_response_bytes` |
 | `max_scenarios` | Run process, before anything is sent | Nothing runs; `limit_exceeded: scenarios`; not billable |
+| Ten seconds to read the plan (`child.rs::PLAN_READ_LIMIT`; not a number the job chooses) | Run process, before anything is sent: the plan is read on a thread of its own, and the process answers and exits when the time is up | Nothing runs; `refused: plan` ("reading the plan took more than 10 seconds…"); not billable |
 | Each destination's `verified_until` (not a number the job chooses: the end of the workspace's authorisation) | Before the run: `Authorisation::new`. During it: the guard on every request, and a watchdog in the run process | Before: refused, `verification_expired`, nothing sent, not billable. During: the run stops at that moment; `limit_exceeded: verification_expired`; partial report; billable for the time used |
 | `concurrency` | Guard (semaphore) and the engine's own setting | Requests wait |
 | `requests_per_second` (per host) | Guard (spacing) | Requests wait |
@@ -265,7 +266,10 @@ about it is billable.
 
 What the crate does **not** decide: what the engine's check concluded. The check has three
 outcomes for each environment (accepted, rejected, not established); only a rejection stops a run,
-and the engine's report states which it was. The executor passes the report through unchanged; the
+and the engine's report states which it was. The executor does not touch what the report says
+about the check: it reduces the report to the level the job asked for
+(`parity_engine::upload::disclose`, which leaves `preflight` and `credentials` as the engine wrote
+them) and changes nothing else; the
 control plane reads the outcome from the report's structure and records it on the run
 (`MANAGED_EXECUTION.md` §16.3). The number and order of the check's requests, whether one of them
 is sent without credentials, and the wording of its message are the engine's and are changing; no
@@ -304,7 +308,7 @@ restatement:
 Commands (from the repository root, after `export PATH="$HOME/.cargo/bin:$PATH"`):
 
 ```bash
-cargo test -p parity-executor                 # 159 tests; one more is run on purpose, below
+cargo test -p parity-executor                 # 164 tests; one more is run on purpose, below
 cargo test --workspace
 cargo build -p parity-executor --target-dir target/prod-check
 PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
@@ -331,8 +335,9 @@ tests under `src/`. Counts on 29 November 2026: `lib` 75, `executor` 39 (and the
 | Network isolation | `polling::…_with_no_listening_socket`; `guard::proxy_settings_in_the_environment_are_ignored` | The host firewall, the cgroup filter and the VPC rules: design only (`nftables.conf`, `parity-executor.service`) |
 | Restricted outbound traffic | In code: all of the above | Below the code: design only. **Not verified** |
 | Per-run credential isolation | `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else` (job on the wire, process arguments and environments, run directory, result and report), `executor::the_run_process_starts_with_an_empty_environment`, `guard::one_environments_requests_and_credentials_never_reach_the_other`, `lib job::credentials_*`, `executor::a_job_whose_credentials_were_sealed_for_another_job_is_refused`, the log assertions in `polling::jobs_arrive…` | Logs on a real host and in Cloudflare; swap and core dumps; the separate run user |
-| Signed and authenticated dispatch | `lib job::*` (13 tests), `executor::forged_replayed_and_misaddressed_jobs_start_nothing`, the `polling` tests | The control plane's side exists and the two were run together locally (`apps/web/tests/managed-wire.test.ts` for the bytes, `managed-e2e.test.ts` for the real binary). On two real hosts: not verified |
+| Signed and authenticated dispatch | `lib job::*` (19 tests), `executor::forged_replayed_and_misaddressed_jobs_start_nothing`, the `polling` tests | The control plane's side exists and the two were run together locally (`apps/web/tests/managed-wire.test.ts` for the bytes, `managed-e2e.test.ts` for the real binary). On two real hosts: not verified |
 | Resource and spending limits | `executor::the_time_limit_…`, `…the_request_limit_…`, `…a_plan_over_the_scenario_limit_…`, `…an_oversized_response_…`, `…a_job_cannot_ask_for_more_than_the_executor_allows`, `guard::no_more_requests_are_in_flight_than_the_concurrency_limit`, `guard::an_oversized_response_is_refused_and_the_total_limit_stops_the_run`, `guard::a_slow_response_times_out`, `lib limits::*`, `lib child::the_plan_cannot_raise_its_own_limits_or_allow_its_own_writes` | Runs at once and per day per workspace, the deployment's daily ceiling and the kill switch are built on the control plane and tested locally. **Per-host request limits across workspaces are not built.** Memory and CPU ceilings: unit file, design only |
+| A plan that cannot be read promptly is refused promptly | `executor::a_plan_that_cannot_be_read_promptly_is_refused_promptly_and_sends_nothing` (the real binary: flow sequences nested 110,000 deep, refused after the ten seconds, nothing sent, not billable; with the limit taken out, 101 s and then the parser's own "recursion limit exceeded"), `lib child::a_plan_that_takes_too_long_to_read_is_refused_when_the_time_is_up`, `lib child::an_ordinary_plan_as_large_as_a_plan_may_be_is_read_well_within_the_limit`. What the control plane's admission check relies on this side for: `lib child::a_plan_nested_deeper_than_the_engine_reads_is_an_invalid_plan`, `lib child::a_yaml_directive_changes_nothing_about_what_a_boolean_is` | **Memory: nothing limits what a plan's aliases expand to** (§7, point 14). An optimised build: the limit is wall-clock time and the test was run in an unoptimised one. A loaded host |
 | Cancellation | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `…a_cancellation_that_arrives_before_its_job_…`, `…a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `…a_run_process_that_overruns_its_deadline_is_killed`, `polling::a_cancellation_is_delivered…`, `polling::losing_the_control_plane…`, `polling::stopping_the_service…` | — |
 | Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing` (every request carries its own environment's credential or none, each scenario's own request carries it, and nothing of the other tenant or the other environment is anywhere in any request), `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
 | Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `…the_time_limit_covers_the_preflight_too`, `…credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
@@ -480,6 +485,29 @@ passed and 1 ignored, the end-to-end test 16 passed with none skipped, and `mana
     within a minute of the executor's. How the control plane does it: §8, point 4.
 13. **The `active` list in a poll lags by one poll**: a job handed out in one response appears as
     active from the poll after next. The control plane should rely on its own lease, not on this.
+14. **What reading a plan may cost, and a limit the specification does not have.** The run
+    process reads the plan with the engine's YAML parser on text the customer wrote. Two things
+    about that parser (measured on 29 November 2026, in unoptimised builds):
+    - It takes time quadratic in the depth of nested flow sequences before it refuses them:
+      flow sequences nested 110,000 deep, inside the 256 KiB a configuration may be, held a run
+      process for 101 seconds,
+      after which the job was `refused: plan` and not billed. **Built:** reading a plan has ten
+      seconds (`child.rs::prepare_within`, `PLAN_READ_LIMIT`); a plan that takes longer is
+      refused, saying so, and nothing is sent. The limit is wall-clock time, so a plan whose
+      reading takes close to it may be read on one day and refused on another; an ordinary plan
+      of 250 KiB is read in about a third of a second.
+    - It expands every alias in full, and limits only how many aliases it follows (a hundred for
+      every event of the document), not the size of what they stand for. A plan of 7.7 KB in
+      which a list of 1,500 members is aliased 1,500 times is a valid plan of 2.25 million values,
+      read in 5.9 seconds; the cost is the product of the two numbers, in memory as in time, and
+      the plan may be thirty times that size (nothing larger was tried). **Not built: any limit
+      on it.** The ten seconds do
+      not limit memory; the unit file's `MemoryMax` is one ceiling for the whole service, design
+      only, and the unit does not set `OOMPolicy`, whose default in systemd stops the whole unit
+      when the kernel ends one of its processes for memory (not tried on a host). Before the gate
+      opens this needs the per-run memory ceiling of the deployment plan,
+      or a limit on expansion in the engine's parser (an engine change), or a count made here
+      before the engine reads the plan. **Owner decision** (`MANAGED_EXECUTION.md` §14, row 32).
 
 ## 8. The control plane's side, and what it found in the protocol
 
@@ -817,8 +845,9 @@ successful preflight." So: the run is **not stopped** (stopping would be a false
 failure for an API whose operations answer anyone), it is **billed like any run**, and it is
 **not shown as a successful check**: the control plane records `not_established` for that
 environment, with the engine's message, on the run (`credential_check`), and records nothing at
-all when the engine's report states nothing. The executor's part is to pass the report through
-unchanged, which it does. That this is the right behaviour for a mandatory preflight (rather than
+all when the engine's report states nothing. The executor's part is to leave what the report says
+about the check as the engine wrote it, which it does (the reduction to the level the job asked
+for does not touch `preflight` or `credentials`). That this is the right behaviour for a mandatory preflight (rather than
 stopping the run) is a choice made while implementing; it is listed for the owner in
 `MANAGED_EXECUTION.md` §14 (row 29).
 

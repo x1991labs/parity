@@ -132,13 +132,44 @@ Where the engine's own report states an outcome, that statement is used and the 
 not consulted.
 
 **Reading a plan at admission.** The plan's configuration (at most 256 KiB) is parsed as YAML on
-the request's own thread to read `execution.preflight`. The parse costs processor time in
-proportion to the plan's size: a few tenths of a second for a plan at the limit on the development
-machine, whatever the plan is built of (the parser's quadratic duplicate-key check is switched
-off; a test holds each shape under five seconds of processor time, where one mapping of distinct
-keys took forty-four before).
-It runs after the project, the kill switch and both destinations have been checked, so only a
-workspace that could run the plan pays for it. **Not measured on a Worker.**
+the request's own thread to read `execution.preflight`. The parser is a general one, and four
+ways of making it spend between three and forty-five seconds of processor time on a plan inside
+the size limit were found on 29 November 2026 (`MANAGED_EXECUTION.md` §16.2). Each is closed, by
+giving the parser the plan piece by piece and stopping at a bound:
+
+| Admission stops reading a plan | And then |
+|---|---|
+| nested deeper than the engine reads any plan (128 collections inside one another) | The plan is `unreadable` to this side: it is **not refused here**. It is admitted like any plan this side cannot read, and the executor refuses it before anything is sent, unbilled (`plan`: "recursion limit exceeded") |
+| with more than 1,000 lines in a row that are blank or hold only a comment | The same: admitted. The executor reads it with the engine's parser and runs it, or refuses it for the setting (`preflight_disabled`) if it switches the check off |
+| at the first thing the parser calls an error, and at a second document | The same: admitted, and refused by the executor as an invalid plan |
+
+What that leaves is **measured, not proven**: the parser is not ours, and another way may exist.
+On the development machine, at the size limit: an ordinary plan of 5,000 requests is read in 0.2
+seconds of processor time; the known ways at their bounds in 0.2 to 0.6; the slowest shapes
+found take 1.0 to 1.3 seconds, and are plans the parser answers with an error for nearly every
+character. A random search for shapes that grow faster than their size (generated plans, each
+read at two sizes a factor of four apart: 10,000 against a copy of the reader while it was being
+written, at 24 and 96 KB, and 5,000 against the reader as committed, at 64 and 256 KiB) found none
+with the bounds in place; the slowest of those 5,000 took 1.3 seconds at 256 KiB. Against the reader as it was before, the same search found the nesting
+shape once in 1,500 plans and neither of the other two, so it is a weak instrument and says
+little about what it did not find.
+If a request for a new run ever takes seconds of processor time, look at the plan it carried:
+that is a fifth way, and the reading bounds in `runs.ts::readPlan` are where it is closed. The
+stop that does not depend on the parser is the Worker's own limit on a request's processor time
+(`limits.cpu_ms` in `apps/web/wrangler.jsonc`, 15 seconds), which has never been exercised.
+The plan is read after the project, the kill switch and both destinations have been checked, so
+only a workspace that could run the plan pays for it. **Not measured on a Worker.**
+
+**Reading a plan in the executor.** The run process reads the plan with the engine's own parser
+and gives that ten seconds (`child.rs::PLAN_READ_LIMIT`). The engine's parser also has shapes it
+is slow on: flow sequences nested 110,000 deep, inside the 256 KiB a configuration may be, took
+it 101 seconds in an unoptimised build before it refused them.
+
+| What a customer or an operator sees | What it means | What to do |
+|---|---|---|
+| A run `refused` with `refusal: plan` and a reason beginning "reading the plan took more than 10 seconds" | The run process gave up reading the plan. Nothing was sent; nothing is billed. An ordinary plan at the size limit is read in a fraction of a second, so this is a plan built to be slow, or an executor starved of processor time | Look at the plan; if it is an ordinary one, look at the host |
+| **Not tried, and not bounded:** a plan whose YAML aliases expand to more than the host's memory. From the code, a run process that is ended from outside is reported as `failed`, ours, "the run process ended without a result" | The engine's parser expands every alias in full: a list of 1,500 members aliased 1,500 times is a valid plan of 7.7 KB and 2.25 million values (read in 5.9 seconds in an unoptimised build; nothing larger was tried). The time limit does not limit memory, and a plan well inside the size limit can ask for more than the host has before the ten seconds are up. The unit file's `MemoryMax` is for the whole service, not for one run | A decision for the owner before the gate opens (`MANAGED_EXECUTION.md` §14, row 32). Until then: the per-run memory ceiling of the deployment plan |
+| `report_status: rejected` on a finished run, with a `report_detail` beginning "disclosure:" | The executor returned a report that says it carries more of what the APIs returned than the run asked for, or does not say how far it was reduced. This application did not store it. The executor reduces every report to the level in the signed job, so **this should never be seen**: it means the executor and this application disagree about a job | Stop hand-out (the kill switch) and find out which executor answered. The run was billed like any run (`MANAGED_EXECUTION.md` §14, row 33) |
 
 ## Reports: how much of the responses is stored
 
@@ -273,8 +304,11 @@ No alert is configured anywhere; this is the specification, in the form of
 | With no executor that carries out probes connected, the HTTP method answers 503 and stores nothing | `tests/managed-boundary.test.ts`, `tests/managed-probes.test.ts` | — |
 | A probe is never billed | `tests/managed-probes.test.ts`, "destination ownership verification is never charged for" (4 tests) | — |
 | Shared-platform names: exact origin, 8 hours, never renewed automatically; expiry at admission, at hand-out and during a run | `tests/managed-probes.test.ts`, "a host name on a shared platform"; `tests/managed-dispatch.test.ts`; with the real binary, `tests/managed-e2e.test.ts`, "an eight-hour authorisation that runs out during a run…" | The Public Suffix List is the snapshot bundled with `tldts`, never refreshed. Two real clocks |
-| The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; a run whose check asked nothing is recorded as `not_checked`; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (16 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (5 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run against it in throwaway merges (29 November 2026, the last with `main` at `293c40e`: 158 executor tests and 16 end-to-end tests passed) and do not depend on its request count, order or wording |
-| A plan is read at admission in time proportional to its size | `tests/managed-dispatch.test.ts`, "reading a plan costs processor time in proportion to its size…": eleven shapes at the 256 KiB limit, each under 5 s of processor time (the first of them, one mapping of distinct keys, took 44 s in the same test before the change) | **On a Worker.** The parser has not been built into a Worker bundle or measured there |
+| The credential preflight cannot be switched off; rejected credentials are billed for the time used; unestablished credentials are never recorded as accepted; a run whose check asked nothing is recorded as `not_checked`; no per-request fee | `tests/managed-dispatch.test.ts`, "billing rules…" (18 tests); with the real binary, `tests/managed-e2e.test.ts`, "billing rules with the real executor" (5 tests) | What the engine's check concludes for a real API. The engine on the main line has a newer check than this branch's; the tests were run against it in throwaway merges (29 November 2026, the last with `main` at `293c40e`: 158 executor tests and 16 end-to-end tests passed) and do not depend on its request count, order or wording |
+| The shapes of plan known to cost the parser many seconds inside the size limit are each read, or given up, in under five at admission | `tests/managed-dispatch.test.ts`: "reading a plan, keys…" (eleven shapes; the first took 44 s of processor time in the same test before the duplicate-key check was switched off); "reading a plan, nesting, blank lines and tags…" (every way to nest crossed with every way to leave a line without content, 98 shapes; the review's own plan; the blank-line and tag shapes; the worst cases inside the bounds; two of them through admission. The first of them took 40 s in the same test before reading was bounded); "reading a plan stops at its bounds…" | **That no other shape exists.** Measured, not proven. **On a Worker**: the parser is in the Worker bundle (`npm run cf:build` on 29 November 2026: exit 0, and its code is in the server function) and has never run on one |
+| What admission reads is what the engine reads: no plan is refused here that the executor would run with the check on | A comparison made by hand on 29 November 2026: 152 plans (the spellings of the tests, `%YAML` directives, tags, nesting around the limit, 1,000 and 1,001 blank lines) given to `planPreflight` and to the crate's own `child::prepare`. This side refused none that `prepare` accepted with the check on; `prepare` accepted none with the check off. In the crate: `lib child::a_plan_nested_deeper_than_the_engine_reads_is_an_invalid_plan`, `lib child::a_yaml_directive_changes_nothing_about_what_a_boolean_is` | The comparison is not a test: the two sides are in different languages. A later engine |
+| The run process gives up reading a plan after ten seconds | `executor::a_plan_that_cannot_be_read_promptly_is_refused_promptly_and_sends_nothing`, with the real binary (11 s; 101 s and "recursion limit exceeded" with the limit taken out); `lib child::a_plan_that_takes_too_long_to_read_is_refused_when_the_time_is_up`, `lib child::an_ordinary_plan_as_large_as_a_plan_may_be_is_read_well_within_the_limit` | **Memory.** Nothing limits what a plan's aliases expand to. An optimised build (the limit is wall-clock time, and the tests ran in an unoptimised one); a loaded host |
+| A report that carries more than the run asked for is not stored | `tests/managed-dispatch.test.ts`, "what is stored is decided here…": twelve combinations refused, nine stored | With the real binary, which never returns such a report |
 | A scenario's own requests carry its environment's credential; no request carries another environment's or another tenant's | In the crate, `support/world.rs::assert_only_own_credentials` (used by `executor::two_tenants_running_at_once_share_nothing`, `executor::credentials_reach_only_their_own_host_and_appear_nowhere_else`, `polling::jobs_arrive…`), with two tests that the assertion notices a scenario sent without its credential; with the real binary, `expectOwnCredentialsOnly` in `tests/managed-e2e.test.ts`, with the same test of the assertion | Against a real API |
 | A production build of the executor ignores the test hooks, plain http included | `cargo test -p parity-executor --test executor -- --ignored a_production_build` with `PARITY_EXECUTOR_PROD_BIN` (run 29 November 2026: 1 passed) | On Linux; on the deployment's own binary |
 | A report carries what the job asked for: differences by default, outline or full when asked | `tests/managed-dispatch.test.ts`, "how much of the responses a managed report carries"; in the crate, `executor::the_report_carries_what_the_job_asked_for_and_no_more_of_what_the_apis_returned`; with the real binary, `tests/managed-e2e.test.ts` (default and `outline`) | Reports of real APIs; `full` with the real binary |
