@@ -1130,29 +1130,35 @@ test('F17: a regression in a list of paired resources is a change, and the run e
     { id: candidate ? '9f8e7d6c-2222-4a6b-9c1d-0000000000a3' : '0b0e7c1f-1111-4a6b-9c1d-000000000003', email: 'cy@example.test', role: 'viewer' },
   ];
   const bodies = [];
+  // The list, and each user under its own address in the environment that has it under that
+  // identifier: a pair the key makes can be checked against what each environment serves.
   const api = (candidate, role) => createServer((req, res) => {
-    const body = JSON.stringify(req.url === '/users' ? users(candidate, role) : { status: 'ok' });
+    const one = users(candidate, role).find((user) => req.url === `/users/${user.id}`);
+    const found = req.url === '/users' ? users(candidate, role) : req.url === '/health' ? { status: 'ok' } : one;
+    const body = JSON.stringify(found ?? { error: 'not found' });
     if (!candidate && req.url === '/users') bodies.push(body);
-    res.writeHead(200, { 'content-type': 'application/json' });
+    res.writeHead(found ? 200 : 404, { 'content-type': 'application/json' });
     res.end(body);
   });
   const b = await serve(api(false, 'editor'));
   const same = await serve(api(true, 'editor'));
   const regressed = await serve(api(true, 'viewer'));
-  const dir = scratch({ 'calls.sh': `curl ${b}/users\ncurl ${b}/health\n` });
+  const dir = scratch({ 'calls.sh': `curl ${b}/users\ncurl ${b}/users/${users(false, 'editor')[0].id}\ncurl ${b}/health\n` });
   const config = (candidate) => `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${candidate}" }\nsources:\n  - curl: ./calls.sh\nidentity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n`;
 
   writeFileSync(path.join(dir, 'parity.yaml'), config(same));
   const equal = await parity(['compare'], { cwd: dir });
   assert.equal(equal.code, 0, equal.stdout + equal.stderr);
   let report = readReport(dir);
-  assert.deepEqual(report.scenarios.map((s) => [s.outcome, s.equivalence]).sort(), [['unchanged', 'observed'], ['unchanged', 'verified']]);
+  assert.deepEqual(report.scenarios.map((s) => [s.outcome, s.equivalence]).sort(), [['unchanged', 'observed'], ['unchanged', 'verified'], ['unchanged', 'verified']]);
 
   writeFileSync(path.join(dir, 'parity.yaml'), config(regressed));
   const bad = await parity(['compare'], { cwd: dir });
   assert.equal(bad.code, 1, bad.stdout + bad.stderr);
   report = readReport(dir);
-  const list = report.scenarios.find((s) => s.steps.some((step) => step.differences.length > 0));
+  const changed = report.scenarios.filter((s) => s.steps.some((step) => step.differences.length > 0));
+  assert.equal(changed.length, 1, 'the list holds the regression; the user read by itself is not the one it is in');
+  const list = changed[0];
   assert.equal(list.outcome, 'changed');
   assert.deepEqual(diffs(list).map((d) => [d.path, d.baseline, d.candidate, Boolean(d.nondeterministic)]), [['$[1].role', 'editor', 'viewer', false]]);
   assert.doesNotMatch(JSON.stringify(report), /varies between two baseline runs|differently from one moment to the next/);
@@ -1210,6 +1216,85 @@ test('F02: runs made one after the other against environments that keep their st
         [['read settings', 'unchanged'], ['list notes', 'unchanged'], ['latest note', 'unchanged'], ['update settings', 'inconclusive:rule_needed'], ['add note', 'inconclusive:rule_needed']],
       );
       assert.doesNotMatch(JSON.stringify(report), /taken from a (server's )?clock (during|while)/);
+    }
+  }
+});
+
+// F02, H4: the evaluation restores state before each of its identical runs through
+// `state.reset`, and a reset that makes records stamps them from each environment's own clock,
+// inside the run. What a read then shows is a time each environment recorded for itself during
+// this run: the same on both sides when the two stamped within the same tick, a tick apart
+// otherwise. Asked again, both give it again, so it used to be compared by value: a match in
+// the runs where the stamps coincided and `inconclusive:rule_needed` in the others, and a
+// change where a number that is not named as a time differed by one. It lies within the time
+// of the reset on each environment's clock, so the run made them record it: it is unsettled in
+// every run, with the same proposals, and the proposed rules settle it in every run.
+test('F02: with a reset that stamps its records, a read has the same outcome whether the two stamps agree or not', async () => {
+  const pad = (n) => String(n).padStart(2, '0');
+  const sql = (t) => { const d = new Date(t); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`; };
+  const epoch = (t) => Math.floor(t / 1000);
+  for (const [stamp, text] of [[sql, true], [epoch, false]]) {
+    // Both copies stamp the same reading of the clock for their n-th reset, and on every second
+    // reset the candidate's falls in the next second: nothing is left to when two requests
+    // happened to arrive.
+    const readings = [];
+    const copy = (candidate) => {
+      const state = { resets: 0 };
+      const reset = () => {
+        const n = state.resets++;
+        const at = (readings[n] ??= Date.now()) + (candidate && n % 2 === 1 ? 1000 : 0);
+        state.settings = { theme: 'light', updated_at: stamp(at), revision: stamp(at) };
+        state.notes = [{ id: 1, text: 'seed', created_at: stamp(at) }];
+      };
+      reset();
+      return createServer((req, res) => {
+        const route = `${req.method} ${req.url.split('?')[0]}`;
+        let status = 200;
+        let body;
+        if (route === 'POST /__reset') { reset(); body = { ok: true }; }
+        else if (route === 'GET /settings') body = state.settings;
+        else if (route === 'GET /notes') body = { items: state.notes, total: state.notes.length };
+        else if (route === 'GET /notes/1') body = state.notes[0];
+        else { status = 404; body = { error: 'not found' }; }
+        req.resume();
+        req.on('end', () => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); });
+      });
+    };
+    const [b, c] = [await serve(copy(false)), await serve(copy(true))];
+    const dir = scratch({
+      'calls.yaml': 'requests:\n  - { name: read settings, path: /settings }\n  - { name: list notes, path: /notes }\n  - { name: first note, path: /notes/1 }\n',
+      'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests: ./calls.yaml\nidentity:\n  discover: 0\nstate:\n  reset:\n    - request: POST /__reset\n`,
+    });
+    const block = async (count) => {
+      const runs = [];
+      for (let i = 0; i < count; i++) {
+        const run = await parity(['compare', '--quiet'], { cwd: dir });
+        assert.ok([0, 4].includes(run.code), run.stdout + run.stderr);
+        runs.push(readReport(dir));
+      }
+      return runs;
+    };
+    const outcomes = (report) => report.scenarios.map((s) => `${s.outcome}${s.reason_code ? `:${s.reason_code}` : ''}`);
+    const proposed = (report) => (report.suggestions ?? []).map((s) => `${s.rule.kind} ${s.rule.operation} ${s.rule.path}`);
+
+    const before = await block(4);
+    assert.deepEqual(unstable(before), []);
+    for (const report of before) {
+      assert.deepEqual(outcomes(report), ['inconclusive:rule_needed', 'inconclusive:rule_needed', 'inconclusive:rule_needed']);
+      assert.deepEqual(proposed(report), proposed(before[0]));
+      assert.equal(report.summary.changed, 0);
+      assert.match(JSON.stringify(report), /each environment recorded its own during this run/);
+    }
+    // A rule for each time written as text, in every run; none for a number.
+    assert.equal(proposed(before[0]).length, text ? 4 : 0, JSON.stringify(proposed(before[0])));
+    if (!text) continue;
+    const accept = await parity(['rules', 'accept', ...before[0].suggestions.map((s) => s.rule.id)], { cwd: dir });
+    assert.equal(accept.code, 0, accept.stdout + accept.stderr);
+    const after = await block(4);
+    assert.deepEqual(unstable(after), []);
+    for (const report of after) {
+      assert.deepEqual(outcomes(report), ['unchanged', 'unchanged', 'unchanged']);
+      assert.deepEqual(report.suggestions ?? [], []);
     }
   }
 });
