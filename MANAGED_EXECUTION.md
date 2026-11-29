@@ -1059,8 +1059,10 @@ limit made of one mapping of some 37,000 keys cost 44 seconds of processor time 
 now holds it, and the independent review measured 15 to 23 seconds on its own inputs. That check
 is now off (`uniqueKeys: false`), and the two keys that are read (`execution` at the top,
 `preflight` under it) are counted in one pass each: either given twice leaves the plan
-`unreadable` here, as before, and a key given twice anywhere else is not looked for (the engine
-refuses such a plan as invalid, and it changes nothing about the setting). Eleven shapes at the
+`unreadable` here, as before, and a key given twice anywhere else is not looked for: it changes
+nothing about the setting, and the engine refuses a plan in which any key is given twice, a
+setting or a member of a request, before anything is sent (pinned in the crate:
+`lib child::a_key_given_twice_anywhere_in_a_plan_is_an_invalid_plan`). Eleven shapes at the
 size limit (one mapping of distinct keys in block and in flow style, keys at the top, keys beside
 the setting, the two keys repeated, a list of small mappings, one flow list, as many documents and
 as many errors as fit, anchors and aliases) are each read in under five seconds of processor time

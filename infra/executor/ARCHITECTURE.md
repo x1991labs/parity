@@ -304,7 +304,7 @@ restatement:
 Commands (from the repository root, after `export PATH="$HOME/.cargo/bin:$PATH"`):
 
 ```bash
-cargo test -p parity-executor                 # 158 tests; one more is run on purpose, below
+cargo test -p parity-executor                 # 159 tests; one more is run on purpose, below
 cargo test --workspace
 cargo build -p parity-executor --target-dir target/prod-check
 PARITY_EXECUTOR_PROD_BIN=$PWD/target/prod-check/debug/parity-executor \
@@ -317,7 +317,7 @@ such a build, the service unit runs it before starting, and the last command abo
 build without the feature ignores the hooks, in `run-job` and in `run-probe`, plain http included
 (run on 29 November 2026: 1 passed; it makes real DNS queries for a name that does not exist,
 `no-such-host-7f3a9c.example.net`). Test names below are `file::name`; `lib` is the unit
-tests under `src/`. Counts on 29 November 2026: `lib` 74, `executor` 39 (and the one ignored),
+tests under `src/`. Counts on 29 November 2026: `lib` 75, `executor` 39 (and the one ignored),
 `guard` 24, `polling` 8, `probe` 13.
 
 ### 6.1 The owner's requirements
@@ -336,7 +336,7 @@ tests under `src/`. Counts on 29 November 2026: `lib` 74, `executor` 39 (and the
 | Cancellation | `executor::a_signed_cancellation_stops_the_run_and_returns_a_partial_report`, `…a_cancellation_that_arrives_before_its_job_…`, `…a_run_process_that_ignores_cancellation_is_killed_after_the_grace_period`, `…a_run_process_that_overruns_its_deadline_is_killed`, `polling::a_cancellation_is_delivered…`, `polling::losing_the_control_plane…`, `polling::stopping_the_service…` | — |
 | Strict tenant isolation | `executor::two_tenants_running_at_once_share_nothing` (every request carries its own environment's credential or none, each scenario's own request carries it, and nothing of the other tenant or the other environment is anywhere in any request), `…nothing_a_run_process_prints_can_change_the_tenant_of_its_result`, `…a_tenant_cannot_target_a_host_its_job_does_not_list`, `lib child::a_plan_cannot_name_files_outside_the_job` | Kernel-level separation between run processes (separate user, cgroups) |
 | Runner time and billing | `executor::time_spent_waiting_for_a_slot_is_not_runner_time`, `…the_time_limit_stops_the_run_names_itself_and_bills_only_the_time_used`, `…a_run_process_that_dies_is_the_executors_fault_and_is_not_billed`, `…the_time_limit_covers_the_preflight_too`, `…credentials_an_environment_rejects_stop_the_run_before_any_scenario_and_only_that_time_is_billed` | Metering from `usage.runner_ms` into the ledger is built and tested locally, including with this binary (`managed-e2e.test.ts`). Invoicing is not built |
-| Mandatory credential preflight: the setting cannot be switched off | `executor::a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`, `lib child::a_plan_that_switches_the_credential_preflight_off_is_refused`, `lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`, `lib child::a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting`, `lib child::the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text` | What the engine's check concludes for a real API. The engine's check is being redesigned on the main line (§6.5) |
+| Mandatory credential preflight: the setting cannot be switched off | `executor::a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`, `lib child::a_plan_that_switches_the_credential_preflight_off_is_refused`, `lib child::other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight`, `lib child::a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting`, `lib child::the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text`, `lib child::a_key_given_twice_anywhere_in_a_plan_is_an_invalid_plan` (the control plane's admission check looks for a repeated key only where it reads one, and relies on this for the rest) | What the engine's check concludes for a real API. The engine's check is being redesigned on the main line (§6.5) |
 | A plan that gives the check nothing to ask is run, and its result says so | `executor::a_plan_that_gives_the_credential_check_nothing_to_ask_is_run_and_its_result_says_so` (six pinned reads, a baseline that answers 401: twelve requests, no stop, `credential_check: "nothing_to_ask"`), `lib child::the_credential_check_has_something_to_ask_only_where_a_scenario_is_a_plain_read`, `lib child::a_read_that_waits_for_an_identifier_found_at_run_time_is_not_one_the_check_can_use`, `lib child::a_result_names_the_unasked_check_in_a_member_of_its_own_and_only_then`; with the real binary and the control plane, `managed-e2e.test.ts`, "a plan that gives the credential check nothing to ask…" | **That such a plan runs at all is not a requirement met: it is the gap of §5, stated.** The owner has not decided whether it should be refused (`MANAGED_EXECUTION.md` §14, row 30) |
 | Verification probe | §9.4 | A real host, real DNS, a real certificate chain, a deployed executor |
 

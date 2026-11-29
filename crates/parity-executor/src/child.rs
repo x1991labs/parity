@@ -957,6 +957,66 @@ mod tests {
     }
 
     #[test]
+    fn a_key_given_twice_anywhere_in_a_plan_is_an_invalid_plan() {
+        // The control plane's admission check looks for a repeated key only where it reads one
+        // (`execution` at the top, `preflight` under it) and nowhere else, because looking
+        // everywhere is what made reading a large plan cost tens of seconds. It can afford to:
+        // the engine's parser refuses a plan in which ANY key is given twice, a setting or a
+        // member of a request, whatever the two values are, before anything is sent.
+        const ONE: &str = "sources:\n  - requests:\n      - {name: health, path: /health}\n";
+        for (name, config) in [
+            (
+                "`execution` twice, off last",
+                format!("{BASE}execution:\n  preflight: true\nexecution:\n  preflight: false\n{ONE}"),
+            ),
+            (
+                "`execution` twice, on last",
+                format!("{BASE}execution:\n  preflight: false\nexecution:\n  preflight: true\n{ONE}"),
+            ),
+            (
+                "`preflight` twice, off last",
+                format!("{BASE}execution:\n  preflight: true\n  preflight: false\n{ONE}"),
+            ),
+            (
+                "`preflight` twice, on last",
+                format!("{BASE}execution:\n  preflight: false\n  preflight: true\n{ONE}"),
+            ),
+            (
+                "another setting twice",
+                format!("{BASE}execution:\n  retries: 1\n  retries: 2\n{ONE}"),
+            ),
+            (
+                "another setting twice, the check off",
+                format!("{BASE}execution:\n  preflight: false\n  retries: 1\n  retries: 2\n{ONE}"),
+            ),
+            ("`version` twice", format!("version: 1\n{BASE}{ONE}")),
+            (
+                "a query parameter twice",
+                format!("{BASE}sources:\n  - requests:\n      - {{name: flags, path: /flags, query: {{page: 1, page: 2}}}}\n"),
+            ),
+            (
+                "a query parameter twice, the check off",
+                format!(
+                    "{BASE}execution: {{preflight: false}}\nsources:\n  - requests:\n      - {{name: flags, path: /flags, query: {{page: 1, page: 2}}}}\n"
+                ),
+            ),
+            (
+                "a header twice",
+                format!("{BASE}sources:\n  - requests:\n      - {{name: flags, path: /flags, headers: {{x-a: \"1\", x-a: \"2\"}}}}\n"),
+            ),
+            (
+                "a body member twice",
+                format!("{BASE}sources:\n  - requests:\n      - {{name: flags, method: POST, path: /flags, body: {{a: 1, a: 2}}}}\n"),
+            ),
+        ] {
+            let result = refusal(&config, &[]);
+            assert_eq!(result.status, ChildStatus::Refused, "{name}");
+            assert_eq!(result.refusal.as_deref(), Some("plan"), "{name}");
+            assert!(result.detail.as_deref().unwrap().contains("duplicate"), "{name}: {:?}", result.detail);
+        }
+    }
+
+    #[test]
     fn a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting() {
         // A header, a query parameter and a body member of that name, with every value that would
         // be refused under `execution`: the plan is accepted and the check stays on.
