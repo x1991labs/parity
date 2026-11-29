@@ -590,6 +590,12 @@ test('state restored before every run and the drift experiment; a criterion that
     for (const miss of block.not_detected.filter((x) => x.route === 'POST /reset')) assert.deepEqual([miss.outcome, miss.seen_as.scenarios], ['concealed', 0]);
     assert.equal(block.not_detected.filter((x) => x.route === 'POST /reset').length, onReset.length);
   }
+  // … and the report traces them to that, not to the comparison or to a rule.
+  const unseen = [theta, rho].map((made) => out.applications.find((row) => row.name === made.name)).map((row) => [row.default.faults, row.with_rules.faults, row.with_rules.planted].flatMap((block) => block.not_detected.filter((x) => x.route === 'POST /reset' && x.outcome === 'concealed')).length);
+  assert.ok(unseen[0] > 0, 'the case was met: a fault was drawn on the route only the reset asks for');
+  const traced = out.beside_the_criteria.failures_by_capability.find((failure) => failure.criterion === 'H1').causes.find((cause) => cause.capability === 'no scenario that made the faulted request in that run (the route was reached by something other than a scenario: state preparation, a preflight or a lookup)');
+  assert.deepEqual([traced.by_application.theta ?? 0, traced.by_application.rho ?? 0], unseen);
+  assert.match(printed, new RegExp(`${traced.failures} × no scenario that made the faulted request in that run \\(the route was reached by something other than a scenario: state preparation, a preflight or a lookup\\) \\(theta ${unseen[0]}`));
 
   // ── H2: a comparison against a stand-in candidate that wrote no report measured nothing ──
   for (const kind of ['json', 'html']) assert.deepEqual(i.stand_in[kind], { scenarios: 0, unchanged_on_success: 0, baseline_answer_is_itself_empty: 0, names: [], stopped: false, no_report: true, exit: 101 });
