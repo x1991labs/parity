@@ -23,8 +23,20 @@
 //! that kind's own resources, a member or parameter named for the kind (`user_id`), a member
 //! declared to refer to it, the segment of an address that follows the kind's own segment
 //! (`/users/17`). The one exception is a value of a form that cannot recur by accident (a UUID,
-//! a long generated token): such a value names its resource wherever it stands. Everywhere else
-//! the two values are compared as written.
+//! a long generated token): such a value names its resource wherever it stands, in an answer
+//! and in a request. Everywhere else the two values are compared as written.
+//!
+//! **A word is a reason to look, and not evidence.** A kind a person declared is the list at
+//! its address, and what is addressed under it. Another address that ends in the same word, a
+//! member called `user_id`, an object under a member called `user`: there the name says which
+//! pairs to look among, and nothing shows that the place holds identifiers of that kind at all.
+//! In such a place a pair is *recognised*: two values that are exactly the two identifiers of
+//! one pair are that resource, and that they are shows the place for what it is. A pair
+//! *asserts* nothing there by itself: the same number on both sides is not called a different
+//! resource on the strength of a word, and not called equal on it either. It is a change where
+//! the place is known to hold that kind (the kind's own list, a member a person declared, a
+//! place where some answer of the run holds the two identifiers of a pair), and unsettled
+//! where only the word says so.
 //!
 //! **Its evidence is what a person configured.** A mapping written in the configuration, a
 //! natural key declared for a resource (or accepted as a rule), a variable given a value per
@@ -34,20 +46,27 @@
 //! **A key alone certifies nothing about the identifier.** A pair made by a key takes the
 //! candidate's identifier from the candidate's own list. It is equal to itself, which proves
 //! nothing, so the pair is *confirmed* only by something else in the run: the item address
-//! serving that identifier in each environment, or another request referring to the resource
-//! by it. An identifier nothing confirms is unsettled; an environment that lists a resource
-//! under one identifier and serves or refers to it under another, where the other environment
-//! does not, has changed. That holds whether or not the two identifiers differ: a resource the
-//! key finds under the same identifier in both environments is checked in the same way, since
-//! an identifier altered to the other environment's value is as wrong as any other.
+//! serving that identifier in each environment, or another answer that refers to the resource
+//! by it, in a place the comparison reached without going through the pair. An identifier
+//! nothing confirms is unsettled, and no request that changes something is sent through it; an
+//! environment that lists a resource under one identifier and serves or refers to it under
+//! another, where the other environment does not, has changed. That holds whether or not the
+//! two identifiers differ: a resource the key finds under the same identifier in both
+//! environments is checked in the same way, since an identifier altered to the other
+//! environment's value is as wrong as any other. That some other place holds the same number
+//! on both sides confirms nothing: every table numbered from 1 does.
 //!
-//! **The same value is not thereby the same resource.** Where a place names a kind of resource
-//! and the baseline's `1` is the resource the candidate holds as `2`, a candidate that says `1`
-//! refers to another resource, or to none. Two answers that agree value for value there
-//! disagree about what they refer to, and are reported so.
+//! **The same value is not thereby the same resource.** Where a place holds identifiers of a
+//! kind and the baseline's `1` is the resource the candidate holds as `2`, a candidate that
+//! says `1` refers to another resource, or to none. Two answers that agree value for value
+//! there disagree about what they refer to, and are reported so. Unless the request itself
+//! carried the value, where nothing says what it names: then each environment was asked about
+//! what it holds under that value, the two requests were not about the same resource, and the
+//! answers are neither equal nor a change.
 //!
 //! A value that would have to correspond to two different values is a conflict: it is paired
-//! with neither.
+//! with neither. Where the conflict is one environment listing two resources of a keyed list
+//! under one identifier, and the other does not, that is a change where the list is answered.
 
 use crate::jsonpath::PathElem;
 use indexmap::IndexMap;
@@ -708,12 +727,12 @@ pub struct IdentityMap {
     /// Identifiers under which a declared key found the same resource in both environments,
     /// and which one environment contradicts where the other does not: the resource, and how.
     refuted: HashMap<Key, (String, String)>,
-    /// Identifiers of a keyed list under which one environment lists two different resources
-    /// where the other lists them under two: by side, the address of the list and what to say.
-    /// A change where that list is answered; everywhere else the identifiers are in a conflict
-    /// and correspond to nothing.
-    confused_b: HashMap<Key, (String, String)>,
-    confused_c: HashMap<Key, (String, String)>,
+    /// Identifiers under which one environment lists two different keyed resources where the
+    /// other lists them under two: by side, the addresses of the lists and what to say. A
+    /// change where one of those lists is answered; everywhere else the identifiers are in a
+    /// conflict and correspond to nothing.
+    confused_b: HashMap<Key, Vec<(String, String)>>,
+    confused_c: HashMap<Key, Vec<(String, String)>>,
     /// Every value that is one side of a pair of different identifiers, or is refuted: the
     /// only values for which two environments holding the same one needs a second look.
     suspect: HashSet<String>,
@@ -1191,13 +1210,20 @@ impl IdentityMap {
     }
 
     /// Why an identifier of the answer's own resources is a change in itself: the answer is
-    /// the keyed list in which one environment has two resources under it.
+    /// a keyed list in which one environment has, under that identifier, a resource it lists
+    /// another one under as well.
     fn confused_at(&self, site: &Site, kb: &Option<Key>, kc: &Option<Key>) -> Option<String> {
-        let (origin, why) = kb
-            .as_ref()
+        if !site.own {
+            return None;
+        }
+        let address = pathname(site.request?);
+        kb.as_ref()
             .and_then(|key| self.confused_b.get(key))
-            .or_else(|| kc.as_ref().and_then(|key| self.confused_c.get(key)))?;
-        (site.own && site.request.is_some_and(|request| pathname(request) == origin)).then(|| why.clone())
+            .into_iter()
+            .chain(kc.as_ref().and_then(|key| self.confused_c.get(key)))
+            .flatten()
+            .find(|(origin, _)| origin == address)
+            .map(|(_, why)| why.clone())
     }
 
     /// Why the identifier of one element of a list is a change by itself, `site` being where
@@ -1492,24 +1518,25 @@ impl IdentityMap {
                 show(value)
             ))
         };
+        let keys: Vec<&str> = site
+            .path
+            .iter()
+            .filter_map(|elem| match elem {
+                PathElem::Key(key) => Some(key.as_str()),
+                PathElem::Index(_) => None,
+            })
+            .collect();
+        // The member that holds the object, where the value is the identifier of an object
+        // some member holds; none for one of the answer's own resources.
+        let holding = match keys.as_slice() {
+            [.., holding, _] if site.own && !(keys.len() == 2 && site.envelope == Some(*holding)) => Some(*holding),
+            _ => None,
+        };
+        // One of the answer's own resources, at an address that only ends in the kind's word.
+        let another_address = site.own && holding.is_none() && place.tie == Tie::Named;
         let by_name_alone = || {
             let member = place.member.unwrap_or_default();
             let kind = place.kind.and_then(|kind| self.kinds.labels.get(kind)).cloned().unwrap_or_default();
-            let keys: Vec<&str> = site
-                .path
-                .iter()
-                .filter_map(|elem| match elem {
-                    PathElem::Key(key) => Some(key.as_str()),
-                    PathElem::Index(_) => None,
-                })
-                .collect();
-            // The member that holds the object, where the value is the identifier of an object
-            // some member holds; none for one of the answer's own resources.
-            let holding = match keys.as_slice() {
-                [.., holding, _] if site.own && site.envelope != Some(*holding) => Some(*holding),
-                [.., holding, _] if site.own && keys.len() > 2 => Some(*holding),
-                _ => None,
-            };
             let what = match (site.own, holding) {
                 (true, Some(holding)) => format!(
                     "if what `{holding}` holds here are `{kind}`. Its name says so and nothing else in this run does. If they are, the two environments hold different resources there; if they are something else that is numbered alike, they agree. To say what the member holds, list it under `references` on the `identity.resources` entry of the resource that holds it"
@@ -1527,6 +1554,9 @@ impl IdentityMap {
             Judgement::Unsettled(format!("{said}, {what}"))
         };
         match mapping.standing {
+            // (What an address that shares the word holds is the first thing to settle there,
+            // whatever the request carried.)
+            Some(Standing::Stated | Standing::Confirmed) if another_address => by_name_alone(),
             Some(Standing::Stated | Standing::Confirmed) if echoed => not_equivalent(),
             Some(Standing::Stated | Standing::Confirmed) if known => Judgement::Different(said),
             Some(Standing::Stated | Standing::Confirmed) => by_name_alone(),
@@ -2833,97 +2863,107 @@ impl<'a> Builder<'a> {
         let mut confused: HashSet<(usize, String)> = HashSet::new();
         for _round in 0..collections.len() + 2 {
             let before = self.map.mappings.len() + self.map.shared + self.map.ambiguous.len() + confused.len();
+            // One environment lists two keyed resources under one identifier, where the other
+            // lists the same two under two: in one list, or, for an identifier that names its
+            // resource wherever it stands, in two. That environment contradicts itself and the
+            // other does not: a change where those lists are answered. Which resource the
+            // identifier names there is anybody's guess, so neither is paired.
+            for baseline_side in [true, false] {
+                let (side, other_side) = if baseline_side {
+                    ("baseline", "candidate")
+                } else {
+                    ("candidate", "baseline")
+                };
+                // Where each identifier of this side is looked up → the resources listed
+                // under it: the list, the key, the label, the other side's identifier.
+                let mut under: BTreeMap<Key, Vec<(usize, String, String, Value)>> = BTreeMap::new();
+                let mut written: HashMap<Key, Value> = HashMap::new();
+                for (at, collection) in collections.iter().enumerate().filter(|(_, c)| c.key.is_some()) {
+                    let key = collection.key.clone().unwrap_or_default();
+                    let name = collection.name.clone().unwrap_or_default();
+                    let (mine, theirs) = (self.by_key(collection, baseline_side).0, self.by_key(collection, !baseline_side).0);
+                    let (items, others) = if baseline_side {
+                        (&collection.baseline, &collection.candidate)
+                    } else {
+                        (&collection.candidate, &collection.baseline)
+                    };
+                    for (k, rows) in &mine {
+                        let (&[row], Some(&[other])) = (rows.as_slice(), theirs.get(k).map(Vec::as_slice)) else {
+                            continue;
+                        };
+                        let (Some(listed), Some(theirs_id)) =
+                            (id(&items[row], &collection.id_field), id(&others[other], &collection.id_field))
+                        else {
+                            continue;
+                        };
+                        let label = format!("{name}[{}={}]", key.join(","), self.shown(collection, &items[row]));
+                        for scope in Self::keys(&[collection.kind], &listed) {
+                            written.entry(scope.clone()).or_insert_with(|| listed.clone());
+                            under
+                                .entry(scope)
+                                .or_default()
+                                .push((at, k.clone(), label.clone(), theirs_id.clone()));
+                        }
+                    }
+                }
+                for (scope, rows) in under {
+                    let theirs: HashSet<Key> = rows
+                        .iter()
+                        .flat_map(|(at, _, _, theirs_id)| Self::keys(&[collections[*at].kind], theirs_id))
+                        .collect();
+                    if rows.len() < 2 || theirs.len() != rows.len() || rows.iter().any(|(at, k, _, _)| confused.contains(&(*at, k.clone())))
+                    {
+                        continue;
+                    }
+                    let Some(value) = written.get(&scope).cloned() else { continue };
+                    let show = |v: &Value| match v {
+                        Value::String(text) => format!("`{text}`"),
+                        other => other.to_string(),
+                    };
+                    let why = format!(
+                        "the {side} lists {} resources under the identifier {} ({}), where the {other_side} lists them under {}",
+                        rows.len(),
+                        show(&value),
+                        rows.iter().map(|(_, _, label, _)| label.as_str()).collect::<Vec<_>>().join(" and "),
+                        rows.iter()
+                            .map(|(_, _, _, theirs_id)| show(theirs_id))
+                            .collect::<Vec<_>>()
+                            .join(" and ")
+                    );
+                    for (at, k, _, theirs_id) in &rows {
+                        let origin = pathname(&collections[*at].source).to_string();
+                        let entries = [
+                            (vec![scope.clone()], baseline_side),
+                            (Self::keys(&[collections[*at].kind], theirs_id), !baseline_side),
+                        ];
+                        for (keys, on_baseline) in entries {
+                            for key in keys {
+                                let (blocked, confused_at) = if on_baseline {
+                                    (&mut self.map.blocked_b, &mut self.map.confused_b)
+                                } else {
+                                    (&mut self.map.blocked_c, &mut self.map.confused_c)
+                                };
+                                blocked.insert(key.clone());
+                                let known = confused_at.entry(key).or_default();
+                                if !known.iter().any(|(at, _)| *at == origin) {
+                                    known.push((origin.clone(), why.clone()));
+                                }
+                            }
+                        }
+                        confused.insert((*at, k.clone()));
+                    }
+                    self.map.conflicts.push(Conflict {
+                        value,
+                        side: side.to_string(),
+                        claims: rows.iter().map(|(_, _, _, theirs_id)| theirs_id.clone()).collect(),
+                        explanation: format!("{why}; neither resource is paired, and the identifier is a change where it is listed"),
+                    });
+                }
+            }
             for (at, collection) in collections.iter().enumerate().filter(|(_, c)| c.key.is_some()) {
                 let key = collection.key.clone().unwrap_or_default();
                 let name = collection.name.clone().unwrap_or_default();
                 let ((by_b, _), (by_c, _)) = (self.by_key(collection, true), self.by_key(collection, false));
-                // One environment lists two resources of this list under one identifier, where
-                // the other lists the same two under two. That environment contradicts itself
-                // and the other does not: a change where the list is answered. Which resource
-                // the identifier names there is anybody's guess, so neither is paired.
-                for baseline_side in [true, false] {
-                    let (mine, theirs, items, others) = if baseline_side {
-                        (&by_b, &by_c, &collection.baseline, &collection.candidate)
-                    } else {
-                        (&by_c, &by_b, &collection.candidate, &collection.baseline)
-                    };
-                    let mut under: BTreeMap<String, Vec<(&String, usize, usize)>> = BTreeMap::new();
-                    for (k, rows) in mine {
-                        let (&[row], Some(&[other])) = (rows.as_slice(), theirs.get(k).map(Vec::as_slice)) else {
-                            continue;
-                        };
-                        if let Some(listed) = id(&items[row], &collection.id_field).as_ref().and_then(typed) {
-                            under.entry(listed).or_default().push((k, row, other));
-                        }
-                    }
-                    for rows in under.into_values() {
-                        let theirs_ids: Vec<Value> = rows
-                            .iter()
-                            .filter_map(|(_, _, other)| id(&others[*other], &collection.id_field))
-                            .collect();
-                        let distinct: HashSet<String> = theirs_ids.iter().filter_map(typed).collect();
-                        if rows.len() < 2
-                            || distinct.len() != rows.len()
-                            || rows.iter().any(|(k, _, _)| confused.contains(&(at, (*k).clone())))
-                        {
-                            continue;
-                        }
-                        let Some(value) = id(&items[rows[0].1], &collection.id_field) else {
-                            continue;
-                        };
-                        let (side, other_side) = if baseline_side {
-                            ("baseline", "candidate")
-                        } else {
-                            ("candidate", "baseline")
-                        };
-                        let show = |v: &Value| match v {
-                            Value::String(text) => format!("`{text}`"),
-                            other => other.to_string(),
-                        };
-                        let labels: Vec<String> = rows
-                            .iter()
-                            .map(|(_, row, _)| format!("{name}[{}={}]", key.join(","), self.shown(collection, &items[*row])))
-                            .collect();
-                        let why = format!(
-                            "the {side} lists {} resources under the identifier {} ({}), where the {other_side} lists them under {}",
-                            rows.len(),
-                            show(&value),
-                            labels.join(" and "),
-                            theirs_ids.iter().map(show).collect::<Vec<_>>().join(" and ")
-                        );
-                        let origin = pathname(&collection.source).to_string();
-                        let (mine_keys, theirs_keys) = (
-                            Self::keys(&[collection.kind], &value),
-                            theirs_ids
-                                .iter()
-                                .flat_map(|v| Self::keys(&[collection.kind], v))
-                                .collect::<Vec<_>>(),
-                        );
-                        for (keys, on_baseline) in [(mine_keys, baseline_side), (theirs_keys, !baseline_side)] {
-                            for key in keys {
-                                let entry = (origin.clone(), why.clone());
-                                if on_baseline {
-                                    self.map.blocked_b.insert(key.clone());
-                                    self.map.confused_b.insert(key, entry);
-                                } else {
-                                    self.map.blocked_c.insert(key.clone());
-                                    self.map.confused_c.insert(key, entry);
-                                }
-                            }
-                        }
-                        self.map.conflicts.push(Conflict {
-                            value,
-                            side: side.to_string(),
-                            claims: theirs_ids,
-                            explanation: format!(
-                                "{why}; neither resource is paired, and the identifier is a change where the list is answered"
-                            ),
-                        });
-                        for (k, _, _) in rows {
-                            confused.insert((at, k.clone()));
-                        }
-                    }
-                }
                 for (k, at_b) in &by_b {
                     let Some(at_c) = by_c.get(k) else { continue };
                     if confused.contains(&(at, k.clone())) {
@@ -3404,6 +3444,12 @@ impl<'a> Builder<'a> {
         let mut probes = Vec::new();
         let mut beyond = 0usize;
         let joined = self.joined.clone();
+        // The keyed lists in which the key paired resources under different identifiers.
+        let own_identifiers: HashSet<usize> = joined
+            .iter()
+            .filter(|joined| joined.mapping.is_some())
+            .map(|joined| joined.collection)
+            .collect();
         let paired_first = joined
             .iter()
             .enumerate()
@@ -3419,6 +3465,14 @@ impl<'a> Builder<'a> {
             // Where a person said the two environments hold the same data under the same
             // identifiers, a resource both list under one identifier is as they said.
             if joined.mapping.is_none() && self.map.stated_shared {
+                continue;
+            }
+            // A list that holds the same identifiers in both environments, value for value, is
+            // equal as it is observed, with a key or without one: the key pairs nothing there
+            // and certifies nothing. Where the key did pair resources of the list under
+            // different identifiers, each environment evidently has its own, and one that is
+            // the same in both is the one to check.
+            if joined.mapping.is_none() && !own_identifiers.contains(&joined.collection) {
                 continue;
             }
             let collection = &collections[joined.collection];
@@ -3969,10 +4023,13 @@ impl<'a> Builder<'a> {
                 if b.is_number() && !place.identifier {
                     return;
                 }
-                if own && through_pair {
+                let Some(key) = scoped(place.kind, b) else { return };
+                // A row found by a number or a short value shows nothing about it: in a table
+                // numbered from 1 there is a row for every such number. A value of a form
+                // that cannot recur by accident is not found by accident either.
+                if own && through_pair && key.0 != ANYWHERE {
                     return;
                 }
-                let Some(key) = scoped(place.kind, b) else { return };
                 let class = self.map.class(&site, &place);
                 // The two different identifiers of one pair, here as well.
                 if b != c {
@@ -5378,7 +5435,14 @@ mod tests {
     /// another list found by that number, and not the answer to the baseline's identifier.
     #[test]
     fn the_same_number_elsewhere_confirms_a_listed_identifier_only_where_the_place_is_known() {
-        let users = || json!([{"id": 1, "email": "ada@example.test"}, {"id": 2, "email": "bob@example.test"}]);
+        // Two users under the same number in both environments, and one under its own in each.
+        let users = |cy: u64| {
+            json!([
+                {"id": 1, "email": "ada@example.test"},
+                {"id": 2, "email": "bob@example.test"},
+                {"id": cy, "email": "cy@example.test"},
+            ])
+        };
         let item = ItemRead {
             collection: None,
             path: "/users/1".to_string(),
@@ -5400,37 +5464,31 @@ mod tests {
             probes
         };
         let config = keyed(&[("users", "GET /users", &["email"])]);
-        // Nothing else: both are read.
-        assert_eq!(asked_for(&config, &[("GET /users", users(), users())]), ["1", "2"]);
+        // Nothing else: all three are read.
+        assert_eq!(asked_for(&config, &[("GET /users", users(3), users(9))]), ["1", "2", "3"]);
         // The same numbers under `user_id` of something, on rows of another table at an
-        // address that ends in the same word, and under a member called `users`: still both.
+        // address that ends in the same word, and under a member called `users`: still all.
+        let same = |rows: Value| (rows.clone(), rows);
+        let (notes, admins, teams) = (
+            same(json!([{"id": 7, "user_id": 1}, {"id": 8, "user_id": 2}])),
+            same(json!([{"id": 1, "login": "root"}, {"id": 2, "login": "ops"}])),
+            same(json!([{"id": 9, "users": [{"id": 1}, {"id": 2}]}])),
+        );
         let elsewhere = [
-            ("GET /users", users(), users()),
-            (
-                "GET /notes",
-                json!([{"id": 7, "user_id": 1}, {"id": 8, "user_id": 2}]),
-                json!([{"id": 7, "user_id": 1}, {"id": 8, "user_id": 2}]),
-            ),
-            (
-                "GET /admin/users",
-                json!([{"id": 1, "login": "root"}, {"id": 2, "login": "ops"}]),
-                json!([{"id": 1, "login": "root"}, {"id": 2, "login": "ops"}]),
-            ),
-            (
-                "GET /teams",
-                json!([{"id": 9, "users": [{"id": 1}, {"id": 2}]}]),
-                json!([{"id": 9, "users": [{"id": 1}, {"id": 2}]}]),
-            ),
+            ("GET /users", users(3), users(9)),
+            ("GET /notes", notes.0, notes.1),
+            ("GET /admin/users", admins.0, admins.1),
+            ("GET /teams", teams.0, teams.1),
         ];
-        assert_eq!(asked_for(&config, &elsewhere), ["1", "2"]);
+        assert_eq!(asked_for(&config, &elsewhere), ["1", "2", "3"]);
         // A member a person declared to refer to users, holding the same identifier in both:
-        // a second place that says so. The user nothing refers to is still read.
+        // a second place that says so. The users nothing refers to are still read.
         let mut declared = keyed(&[("users", "GET /users", &["email"]), ("notes", "GET /notes", &["text"])]);
         declared.resources[1].references.insert("author".into(), "users".into());
         let notes = || json!([{"id": 7, "text": "hello", "author": 1}]);
         assert_eq!(
-            asked_for(&declared, &[("GET /users", users(), users()), ("GET /notes", notes(), notes())]),
-            ["2"]
+            asked_for(&declared, &[("GET /users", users(3), users(9)), ("GET /notes", notes(), notes())]),
+            ["2", "3"]
         );
         // Unless the request itself carried the number.
         let mut builder = Builder::new(&declared, &|_| false);
@@ -5441,9 +5499,13 @@ mod tests {
                 text: "1".to_string(),
             }],
         );
-        builder.observe_rule(&declared.resources[0], &users(), &users()).unwrap();
+        builder.observe_rule(&declared.resources[0], &users(3), &users(9)).unwrap();
         builder.observe_rule(&declared.resources[1], &notes(), &notes()).unwrap();
-        assert_eq!(builder.establish(std::slice::from_ref(&item), 10).len(), 2);
+        assert_eq!(builder.establish(std::slice::from_ref(&item), 10).len(), 3);
+
+        // A list that holds the same identifiers in both environments, value for value, is
+        // equal as it is observed: the key pairs nothing there, and nothing is read for it.
+        assert!(asked_for(&config, &[("GET /users", users(3), users(3))]).is_empty());
     }
 
     // F05

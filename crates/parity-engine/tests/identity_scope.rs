@@ -3065,7 +3065,7 @@ async fn a_place_that_only_shares_a_word_with_a_keyed_resource_is_not_thereby_th
     );
     for (path, unsettled, says) in [
         ("/billing/accounts", vec!["$[0].id", "$[1].id"], "Declare the list at that address"),
-        ("/billing/accounts/1", vec!["$.id"], ""),
+        ("/billing/accounts/1", vec!["$.id"], "Declare the list at that address"),
         ("/invoices", vec!["$[0].account.id", "$[1].account.id"], "`references`"),
     ] {
         assert_eq!(run.outcome(path), "inconclusive:identity_unresolved", "{path}\n{}", run.summary());
@@ -3378,6 +3378,30 @@ async fn two_resources_listed_under_one_identifier_are_a_change_where_they_are_l
         }
         assert_eq!(seen.len(), 1, "own {own}: {seen:#?}");
     }
+
+    // The same where the list is wrapped, its identifiers are of a generated form, and the two
+    // resources are all it holds, so that nothing in it is paired at all.
+    let teams = |fault: bool| {
+        Api::new(move |call| {
+            let b = call.side == Side::Baseline;
+            let id = |n: usize| format!("{}-bbbb-4b7a-8e2d-00000000000{n}", if b { "3f2a9c10" } else { "c7d41e58" });
+            match call.path.as_str() {
+                "/teams" => ok(json!({"total": 2, "data": [
+                    {"id": id(1), "slug": "core"},
+                    {"id": id(if fault && !b { 1 } else { 2 }), "slug": "guests"},
+                ]})),
+                _ => missing(),
+            }
+        })
+    };
+    let keyed = "identity:\n  resources:\n    - { name: teams, request: GET /teams, key: [slug] }\n";
+    let run = compare(&teams(true), &config(keyed, false), &reads(&["/teams"])).await;
+    assert_eq!(run.outcome("/teams"), "changed", "{}", run.summary());
+    assert_eq!(run.changes("/teams"), ["$.data[0].id", "$.data[1].id"], "{}", run.summary());
+    assert_eq!(run.conflicts(), 1, "{}", run.summary());
+    let clean = compare(&teams(false), &config(keyed, false), &reads(&["/teams"])).await;
+    assert_eq!(clean.report.summary.changed, 0, "{}", clean.summary());
+    assert_eq!(clean.conflicts(), 0, "{}", clean.summary());
 }
 
 // F08

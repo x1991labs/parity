@@ -993,6 +993,10 @@ impl Walker<'_> {
         if !tallying() {
             return false;
         }
+        // A member named as a secret is never looked up as an identifier, and never quoted.
+        if matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key)) {
+            return false;
+        }
         let Some(identity) = self.rules.identity.as_ref() else {
             return false;
         };
@@ -1306,7 +1310,11 @@ impl Walker<'_> {
         };
         let as_written = by_name && sorted(&ids_b) == sorted(&ids_c);
         let counterpart = |id: &Value| identity.counterpart_in(kind, id).filter(|_| !as_written);
-        if !as_written && !ids_b.iter().any(|id| identity.counterpart_in(kind, id).is_some()) {
+        // An identifier under which one environment lists two resources of this keyed list is
+        // reported where it stands, below, whatever else is or is not paired.
+        let twice = (0..ids_b.len()).any(|i| self.listed_twice(path, i, field, &ids_b[i], true).is_some())
+            || (0..ids_c.len()).any(|j| self.listed_twice(path, j, field, &ids_c[j], false).is_some());
+        if !as_written && !twice && !ids_b.iter().any(|id| identity.counterpart_in(kind, id).is_some()) {
             // Resources in environments that generate their own identifiers, with nothing
             // saying which is which: there is no telling which element to compare with which.
             // Comparing them by position would report the differences between two different
