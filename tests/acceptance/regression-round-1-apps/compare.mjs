@@ -125,14 +125,17 @@ function keyed(report) {
   return map;
 }
 console.log('\n## Scenario by scenario\n');
-console.log('How the outcome of each scenario moved from the first column to each later one, in the first report of each block of identical runs. A scenario not listed has the same outcome in both.\n');
+console.log('How the outcome of each scenario moved from one column to the next, and from the first column to each later one, in the first report of each block of identical runs. A scenario not listed has the same outcome in both.\n');
 console.log('| Application | Block | From → to | Scenarios |');
 console.log('|---|---|---|---|');
 for (const name of names) for (const [block, title] of [['default', 'default'], ['with-rules', 'rules accepted']]) {
-  const first = firstReport(columns[0], name, block);
-  for (const c of columns.slice(1)) {
+  // Each column against the one before it, and against the first.
+  const pairs = [];
+  for (let i = 1; i < columns.length; i++) { pairs.push([columns[i - 1], columns[i]]); if (i > 1) pairs.push([columns[0], columns[i]]); }
+  for (const [from, c] of pairs) {
+    const first = firstReport(from, name, block);
     const later = firstReport(c, name, block);
-    if (!first || !later) { console.log(`| ${name} | ${title} | ${columns[0].label} → ${c.label} | no kept report |`); continue; }
+    if (!first || !later) { console.log(`| ${name} | ${title} | ${from.label} → ${c.label} | no kept report |`); continue; }
     const [a, b] = [keyed(first), keyed(later)];
     const moves = {};
     let unmatched = 0;
@@ -143,7 +146,7 @@ for (const name of names) for (const [block, title] of [['default', 'default'], 
     }
     const gone = [...a.keys()].filter((k) => !b.has(k)).length;
     const text = Object.entries(moves).map(([k, v]) => `${v}: ${k}`).join('; ') || 'none moved';
-    console.log(`| ${name} | ${title} | ${columns[0].label} → ${c.label} | ${text} (of ${b.size}${unmatched || gone ? `; ${unmatched} scenarios only in the later run, ${gone} only in the first` : ''}) |`);
+    console.log(`| ${name} | ${title} | ${from.label} → ${c.label} | ${text} (of ${b.size}${unmatched || gone ? `; ${unmatched} scenarios only in the later run, ${gone} only in the earlier` : ''}) |`);
   }
 }
 

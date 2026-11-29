@@ -3,9 +3,11 @@
 set -eu
 D=tests/acceptance/regression-round-1-apps
 columns=("round 1 (95de69f)=tests/acceptance/round-1/results-303d750.json=tests/acceptance/round-1/reports")
-for dir in "$D"/*/; do
-  results=$(ls "$dir"results-*.json 2>/dev/null | head -1)
-  [ -n "$results" ] && columns+=("$(basename "$dir")=$results=${dir}reports")
+# In the order the engines were made.
+for rev in 781b38c d6f55f4 36d52d6; do
+  dir="$D/$rev/"
+  results=$(ls "$dir"results-*.json 2>/dev/null | head -1 || true)
+  [ -n "$results" ] && columns+=("$rev=$results=${dir}reports")
 done
 {
   echo "This compares regression checks on applications that have already met the engine with the round that exposed them: a before-and-after comparison, never independent validation."
