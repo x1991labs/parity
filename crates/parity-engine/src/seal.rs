@@ -37,6 +37,13 @@ pub const OPAQUE: &[(&str, &str)] = &[
     ("Normalized", "approved"),
 ];
 
+/// The structures that say what a pair of resources was made on, and the one field that says
+/// through which pair a request was resolved. They quote body content on purpose, so a value
+/// from a place the configuration redacts is searched for in them as a whole word, whatever
+/// its length. Nowhere else: a short value would otherwise be blanked all over a report.
+const QUOTING: &[&str] = &["Mapping", "Ambiguity", "Conflict"];
+const QUOTING_FIELDS: &[(&str, &str)] = &[("RequestRecord", "resolved")];
+
 #[derive(Debug)]
 pub struct Error(String);
 
@@ -56,28 +63,51 @@ impl ser::Error for Error {
 
 /// Serialises a value into JSON with every string that is text passed through `scrub`
 /// (`None`: nothing to remove).
+/// What a text is with its secrets taken out. `None`: it holds none.
+pub type Scrub<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 #[derive(Clone, Copy)]
 pub struct Sealer<'a> {
-    scrub: &'a dyn Fn(&str) -> Option<String>,
+    scrub: Scrub<'a>,
+    /// A second scrub, for what is written about a pair of resources.
+    quoted: Option<Scrub<'a>>,
     opaque: bool,
+    quoting: bool,
 }
 
 impl<'a> Sealer<'a> {
-    pub fn new(scrub: &'a dyn Fn(&str) -> Option<String>) -> Self {
-        Sealer { scrub, opaque: false }
+    pub fn new(scrub: Scrub<'a>) -> Self {
+        Sealer {
+            scrub,
+            quoted: None,
+            opaque: false,
+            quoting: false,
+        }
+    }
+
+    /// Also passes every string of the structures in [`QUOTING`] through `quoted`.
+    pub fn quoting(mut self, quoted: Scrub<'a>) -> Self {
+        self.quoted = Some(quoted);
+        self
     }
 
     fn text(&self, text: &str) -> String {
         if self.opaque {
             return text.to_string();
         }
-        (self.scrub)(text).unwrap_or_else(|| text.to_string())
+        let scrubbed = (self.scrub)(text).unwrap_or_else(|| text.to_string());
+        match self.quoted.filter(|_| self.quoting) {
+            Some(quoted) => quoted(&scrubbed).unwrap_or(scrubbed),
+            None => scrubbed,
+        }
     }
 
     fn within(&self, structure: &'static str, field: &'static str) -> Self {
         Sealer {
             scrub: self.scrub,
+            quoted: self.quoted,
             opaque: self.opaque || OPAQUE.contains(&(structure, field)),
+            quoting: self.quoting || QUOTING.contains(&structure) || QUOTING_FIELDS.contains(&(structure, field)),
         }
     }
 }

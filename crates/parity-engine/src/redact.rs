@@ -86,6 +86,13 @@ pub struct Redactor {
     /// What the run learned to be sensitive. Shared by every copy of this redactor, added to
     /// while the run goes on, and applied once, by [`Redactor::seal`].
     learned: Arc<RwLock<HashSet<String>>>,
+    /// The member names the configuration lists under `redaction.fields`, normalised.
+    configured: Vec<String>,
+    /// Values found at a place the configuration itself redacts (`redaction.paths`,
+    /// `redaction.fields`) that are too short or too plain to be searched for everywhere.
+    /// They are searched for, as whole words, in the one place that quotes body content on
+    /// purpose: what is written about a pair of resources.
+    declared: Arc<RwLock<HashSet<String>>>,
 }
 
 /// Whether a value an environment returned at a redacted location, or a request carried under
@@ -154,6 +161,16 @@ fn spellings(secret: &str, floor: usize, out: &mut Vec<String>) {
         let word = !scheme.is_empty() && scheme.len() <= 16 && scheme.chars().all(|c| c.is_ascii_alphabetic());
         if word && !rest.contains(' ') {
             add(rest.to_string());
+            // `Basic dXNlcjpwYXNz`, configured already encoded: the pair it encodes, and its password.
+            if scheme.eq_ignore_ascii_case("basic") {
+                let pair = base64::engine::general_purpose::STANDARD
+                    .decode(rest)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
+                if let Some((_, password)) = pair.as_deref().and_then(|pair| pair.split_once(':')) {
+                    add(password.to_string());
+                }
+            }
         }
     }
 }
@@ -322,6 +339,8 @@ impl Redactor {
             known: Arc::new(Matcher::new(forms.iter().map(String::as_str))),
             recognise: config.recognise_secrets,
             learned: Arc::default(),
+            configured: config.fields.iter().map(|f| normalise(f)).collect(),
+            declared: Arc::default(),
         })
     }
 
@@ -666,24 +685,40 @@ impl Redactor {
     pub fn learn_body(&self, body: &Value) {
         let mut values = Vec::new();
         self.collect_body(body, &mut values);
-        for value in values {
-            self.learn(value);
+        for (value, declared) in values {
+            if distinctive(value) {
+                self.remember(value);
+            } else if declared && !value.is_empty() && value.len() <= 64 {
+                let known = self.declared.read().map(|set| set.contains(value)).unwrap_or(false);
+                if !known {
+                    if let Ok(mut set) = self.declared.write() {
+                        set.insert(value.to_string());
+                    }
+                }
+            }
         }
     }
 
-    /// Every string a JSON body holds at a redacted place.
-    fn collect_body<'v>(&self, body: &'v Value, out: &mut Vec<&'v str>) {
-        fn every_string<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
+    /// Whether a place is redacted because the configuration says so, by path or by name.
+    fn is_declared_leaf(&self, path: &[PathElem]) -> bool {
+        self.paths.matches(path)
+            || matches!(path.last(), Some(PathElem::Key(k)) if { let n = normalise(k); self.configured.iter().any(|f| n.ends_with(f.as_str())) })
+    }
+
+    /// Every string a JSON body holds at a redacted place, and whether the configuration is
+    /// what redacts that place.
+    fn collect_body<'v>(&self, body: &'v Value, out: &mut Vec<(&'v str, bool)>) {
+        fn every_string<'v>(value: &'v Value, declared: bool, out: &mut Vec<(&'v str, bool)>) {
             match value {
-                Value::String(text) => out.push(text),
-                Value::Array(items) => items.iter().for_each(|item| every_string(item, out)),
-                Value::Object(map) => map.values().for_each(|item| every_string(item, out)),
+                Value::String(text) => out.push((text, declared)),
+                Value::Array(items) => items.iter().for_each(|item| every_string(item, declared, out)),
+                Value::Object(map) => map.values().for_each(|item| every_string(item, declared, out)),
                 _ => {}
             }
         }
-        fn walk<'v>(redactor: &Redactor, value: &'v Value, path: &mut Vec<PathElem>, out: &mut Vec<&'v str>) {
+        fn walk<'v>(redactor: &Redactor, value: &'v Value, path: &mut Vec<PathElem>, out: &mut Vec<(&'v str, bool)>) {
             if !path.is_empty() && redactor.is_sensitive_leaf(path) {
-                every_string(value, out);
+                every_string(value, redactor.is_declared_leaf(path), out);
                 return;
             }
             match value {
@@ -771,7 +806,7 @@ impl Redactor {
             crate::scenario::Body::Json(body) => {
                 let mut values = Vec::new();
                 self.collect_body(body, &mut values);
-                for value in values.iter().filter(|value| literal(value)) {
+                for (value, _) in values.iter().filter(|(value, _)| literal(value)) {
                     self.learn(value);
                 }
             }
@@ -836,11 +871,61 @@ impl Redactor {
             }
             out
         };
+        // What is written about a pair of resources quotes body content on purpose (`users[name=Ada]`).
+        // There, and only there, a value from a place the configuration redacts is withheld as
+        // a whole word whatever its length.
+        let (words, phrases): (HashSet<String>, Vec<String>) = {
+            let set = self
+                .declared
+                .read()
+                .map_err(|_| SealError("the values learned during the run could not be read".to_string()))?;
+            // A word is what an identifier is made of: `usr_b_0001` is one word, not three.
+            let mut phrases: Vec<String> = set.iter().filter(|v| !v.chars().all(in_a_word)).cloned().collect();
+            phrases.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+            (set.iter().filter(|v| v.chars().all(in_a_word)).cloned().collect(), phrases)
+        };
+        let quoted = |text: &str| -> Option<String> {
+            if words.is_empty() && phrases.is_empty() {
+                return None;
+            }
+            let mut out = String::with_capacity(text.len());
+            let mut changed = false;
+            let mut rest = text;
+            while !rest.is_empty() {
+                let word = rest.find(|c: char| !in_a_word(c)).unwrap_or(rest.len());
+                if word > 0 {
+                    if words.contains(&rest[..word]) {
+                        out.push_str(REDACTED);
+                        changed = true;
+                    } else {
+                        out.push_str(&rest[..word]);
+                    }
+                    rest = &rest[word..];
+                } else {
+                    let width = rest.chars().next().map_or(1, char::len_utf8);
+                    out.push_str(&rest[..width]);
+                    rest = &rest[width..];
+                }
+            }
+            for phrase in &phrases {
+                if out.contains(phrase.as_str()) {
+                    let next = without_value(&out, phrase);
+                    changed |= next != out;
+                    out = next;
+                }
+            }
+            changed.then_some(out)
+        };
         let value = document
-            .serialize(crate::seal::Sealer::new(&scrub))
+            .serialize(crate::seal::Sealer::new(&scrub).quoting(&quoted))
             .map_err(|e| SealError(e.to_string()))?;
         serde_json::from_value(value).map_err(|e| SealError(e.to_string()))
     }
+}
+
+/// What a word is made of, where words are told apart in what is written about a pair.
+fn in_a_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
 }
 
 /// Why a report could not be sealed. Nothing is written when this is the answer.
@@ -1321,6 +1406,7 @@ mod tests {
                 "Qk+b64/9fA3x==Zm9v YmFy0123".to_string(),
                 "p%40ss%2Fw0rd-123456".to_string(),
                 "Token s3ss10n-Kq9Zt4mVx".to_string(),
+                "Basic Y2k6cHJlLWVuY29kZWQtcGFzc3dvcmQ=".to_string(),
                 "quo\"te<&>'d-secret".to_string(),
             ],
         )
@@ -1339,6 +1425,9 @@ mod tests {
             ("url http://ci:p%40ss%2Fw0rd-123456@h/", "url http://ci:[REDACTED]@h/"),
             ("session s3ss10n-Kq9Zt4mVx expired", "session [REDACTED] expired"),
             ("header Token s3ss10n-Kq9Zt4mVx", "header [REDACTED]"),
+            ("as Basic Y2k6cHJlLWVuY29kZWQtcGFzc3dvcmQ=", "as [REDACTED]"),
+            ("as Y2k6cHJlLWVuY29kZWQtcGFzc3dvcmQ=", "as [REDACTED]"),
+            ("ci signed in with pre-encoded-password", "ci signed in with [REDACTED]"),
             (r#"{"k":"quo\"te<&>'d-secret"}"#, r#"{"k":"[REDACTED]"}"#),
             ("<b>quo&quot;te&lt;&amp;&gt;&#39;d-secret</b>", "<b>[REDACTED]</b>"),
             ("100% of it, and 50%2", "100% of it, and 50%2"),

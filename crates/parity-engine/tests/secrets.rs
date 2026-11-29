@@ -947,6 +947,65 @@ async fn ambiguity_and_a_wrong_reference_are_explained_without_the_redacted_valu
         .any(|d| d.path == "$.owner" && d.unsettled.is_none()));
 }
 
+/// F40, below the floor: the key a resource is paired on is a short word (`admin`), listed
+/// under `redaction.paths`. A value that short is not searched for throughout a report: it
+/// would blank the word wherever it stands. It is withheld where body content is quoted on
+/// purpose, in what is written about a pair, and stays where another answer holds the same
+/// word under a member nobody redacts.
+#[tokio::test]
+async fn a_short_redacted_key_is_withheld_from_what_is_written_about_the_pair() {
+    let api = Api::new(|side, request| {
+        let letter = if side == Side::Baseline { "b" } else { "c" };
+        let role = |n: u8, name: &str| json!({"id": format!("role_{letter}_{n}"), "name": name, "level": n.to_string()});
+        match path(request) {
+            "/roles" => answer(200, json!([role(1, "admin"), role(2, "guest")])),
+            "/roles/role_b_1" | "/roles/role_c_1" => answer(200, role(1, "admin")),
+            "/about" => answer(200, json!({"maintainer": "admin", "version": "1", "motto": "guest first"})),
+            _ => answer(404, json!({"error": "not found"})),
+        }
+    });
+    let scenarios = workflows(
+        "workflows:\n  - name: roles\n    steps:\n      - request: GET /roles\n  - name: one role\n    steps:\n      - request: GET /roles/role_b_1\n  - name: about\n    steps:\n      - request: GET /about\n",
+    );
+    let report = compare(
+        &config("redaction: { paths: [\"$[*].name\", \"$.name\", \"$[*].level\", \"$.level\"] }\nreport: { include_unchanged_bodies: true }\nidentity:\n  resources:\n    - { name: roles, request: GET /roles, key: [name] }\n"),
+        &scenarios,
+        &api,
+    )
+    .await;
+    assert_eq!(scenario(&report, "one role").outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+    let identity = serde_json::to_string(report.identity.as_ref().unwrap()).unwrap();
+    assert!(!identity.contains("admin") && !identity.contains("guest"), "{identity}");
+    assert!(identity.contains("roles[name=[REDACTED]]"), "{identity}");
+    // The identifiers are not redacted and stay whole, although a redacted member holds `1`.
+    assert!(identity.contains("role_b_1") && identity.contains("role_c_1"), "{identity}");
+    let resolved = &scenario(&report, "one role").steps[0]
+        .candidate
+        .as_ref()
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap()
+        .resolved;
+    assert_eq!(resolved, &["`role_b_1` → `role_c_1` (roles[name=[REDACTED]])".to_string()]);
+    // The terminal's line about pairs, and every rendering, say the same.
+    for (name, text) in written(&report) {
+        assert!(!text.contains("name=admin") && !text.contains("name=guest"), "{name}");
+    }
+    // Elsewhere the same words are ordinary content and are left alone.
+    let about = scenario(&report, "about").steps[0]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        about.body,
+        Some(json!({"maintainer": "admin", "version": "1", "motto": "guest first"}))
+    );
+}
+
 /// F40 note 3: a difference below a listed subtree is a difference at a redacted place. The
 /// documentation's own example: `$.customer.address`.
 #[tokio::test]
