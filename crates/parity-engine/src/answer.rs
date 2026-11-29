@@ -327,10 +327,11 @@ pub fn is_page(observed: &Observed) -> bool {
     opening.starts_with("<!doctype html") || opening.starts_with("<html")
 }
 
-/// Text that is one JSON document, whatever it was sent as. A guard some servers put before
-/// JSON so that it cannot be run as a script is not part of the document.
+/// Text that is one JSON document, whatever it was sent as. Neither a byte order mark
+/// before it (RFC 8259 lets a reader ignore one) nor a guard some servers put before JSON so
+/// that it cannot be run as a script is part of the document.
 fn parses_as_json(text: &str) -> bool {
-    let trimmed = text.trim();
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
     let document = [")]}',", ")]}'", "while(1);", "for(;;);"]
         .iter()
         .find_map(|guard| trimmed.strip_prefix(guard))
@@ -543,6 +544,8 @@ mod tests {
             ("null is a document", "GET", None, false, &json_200, 200, Some("application/json"), b"null", Answer::Substantive),
             ("a number sent as plain text is a document", "GET", None, false, &json_200, 200, Some("text/plain"), b"42", Answer::Substantive),
             ("a document behind a script guard", "GET", None, false, &json_200, 200, Some("application/json"), b")]}',\n{\"id\":1}", Answer::Substantive),
+            ("a document behind a byte order mark", "GET", None, false, &json_200, 200, Some("application/json"), b"\xef\xbb\xbf{\"id\":1}", Answer::Substantive),
+            ("a document behind a byte order mark, JSON recorded", "GET", None, false, &recorded_json, 200, Some("application/json; charset=utf-8"), b"\xef\xbb\xbf[1,2]", Answer::Substantive),
             ("JSON sent under an HTML type is JSON", "GET", None, false, &json_200, 200, Some("text/html"), br#"{"id":1}"#, Answer::Substantive),
             ("a document under a class of statuses", "POST", None, false, &json_2xx, 201, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),
             ("a document under `default`, nothing else declared", "GET", None, false, &json_default_only, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive),

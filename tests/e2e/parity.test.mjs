@@ -1234,3 +1234,22 @@ test('baseline and candidate at one address are never a pass, and the report say
   assert.equal(compared.code, 0, compared.stdout + compared.stderr);
   assert.doesNotMatch(compared.stderr, /same environment/);
 });
+
+// ───────────────────────────── the same, as it was found again ─────────────────────────────
+// What an independent check of the fixes above found (F16, F29, F78): the forms the first tests
+// did not use. Loopback only.
+
+// F29
+test('a description whose response key is not a status is read, not crashed on', async () => {
+  const [b, c] = [await serve(answering(things)), await serve(answering(things))];
+  for (const key of ['✓', 'éx', '默', 'x-note']) {
+    const spec = JSON.stringify({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/things': { get: { responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', items: { type: 'object' } } } } }, [key]: { description: 'something else' } } } } } });
+    const dir = project(b, c, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+    const validated = await parity(['validate'], { cwd: dir });
+    assert.equal(validated.code, 0, `${key}: ${validated.stdout}${validated.stderr}`);
+    const run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
+    assert.equal(run.code, 0, `${key}: ${run.stdout}${run.stderr}`);
+    assert.doesNotMatch(run.stderr, /panicked/, key);
+  }
+});
+

@@ -1277,7 +1277,9 @@ fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
     for (code, response) in operation.get("responses").and_then(Value::as_object).into_iter().flatten() {
         let statuses = match code.as_str() {
             "default" => Statuses::Default,
-            class if class.len() == 3 && class[1..].eq_ignore_ascii_case("xx") => match class[..1].parse::<u16>() {
+            // A key is whatever the description's author wrote: only one of three ASCII
+            // characters can be a class, and only such a one may be cut by bytes.
+            class if class.len() == 3 && class.is_ascii() && class[1..].eq_ignore_ascii_case("xx") => match class[..1].parse::<u16>() {
                 Ok(digit) => Statuses::Class(digit),
                 Err(_) => continue,
             },

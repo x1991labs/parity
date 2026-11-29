@@ -1202,6 +1202,55 @@ async fn swagger_produces_is_a_promise_for_content_and_not_of_content() {
     assert_eq!(by["GET /thing · valid request"], "inconclusive:not_the_operation");
 }
 
+/// F29 — a description is untrusted input. A response key that is not a status (a note, a
+/// symbol, a word in any script) names no answer, and is read past without stopping the
+/// program: what the description does declare is still what is known.
+#[test]
+fn a_response_key_that_is_no_status_is_read_past() {
+    let config = config(VALID_ONLY);
+    for key in ["✓", "éx", "默", "٢xx", "2xx", "2XX", "x-note", "20", "2000", "DEFAULT", ""] {
+        let document = format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /things:\n    get:\n      responses:\n        '200': {{ description: ok, content: {{ application/json: {{ schema: {{ type: object }} }} }} }}\n        \"{key}\": {{ description: something else }}\n"
+        );
+        let scenarios = generated(&document, &config);
+        assert_eq!(scenarios.len(), 1, "{key:?}");
+        let promise = &scenarios[0].steps[0].promise;
+        assert!(promise.for_status(200).is_some_and(|answer| answer.json), "{key:?}");
+        // Only a class of statuses written as one is one.
+        assert_eq!(
+            promise.for_status(204).is_some(),
+            key.eq_ignore_ascii_case("2xx"),
+            "{key:?}: {promise:?}"
+        );
+    }
+}
+
+/// F15 — a byte order mark before a JSON document is not part of the document (RFC 8259
+/// lets a reader ignore one). An API that sends it answers with JSON, for a description and
+/// for a recording alike.
+#[tokio::test]
+async fn json_behind_a_byte_order_mark_is_json() {
+    let config = config(VALID_ONLY);
+    let sources: Vec<(&str, Vec<Scenario>)> = vec![
+        ("description", described(&["/a", "/b"], JSON_200, &config)),
+        ("recording", recording(&["/a", "/b"])),
+    ];
+    for (source, scenarios) in sources {
+        let servers = Servers::both(|path| {
+            reply(
+                200,
+                Some("application/json; charset=utf-8"),
+                format!("\u{feff}{{\"path\":\"{path}\"}}").as_bytes(),
+            )
+        });
+        let report = execute(&config, &scenarios, &servers).await;
+        for (name, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "unchanged:success", "{source}: {name}");
+        }
+        assert_eq!(report.policy.exit_code, exit::PASS, "{source}");
+    }
+}
+
 // ───────────────────────────── an error document under a success status ─────────────────────────────
 
 /// A document that has every member the description requires of its failures and none it
