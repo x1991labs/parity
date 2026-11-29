@@ -1616,6 +1616,24 @@ impl<'a> Builder<'a> {
                 format!("each environment's value of the variable `{name}`"),
                 None,
             );
+            // A variable is text put into a request: whether the configuration wrote `7` or
+            // `"7"` says nothing about how an answer writes the same identifier.
+            let other = |value: &Value| match value {
+                Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_number),
+                Value::Number(number) => Some(Value::String(number.to_string())),
+                _ => None,
+            };
+            if let (Some(b), Some(c)) = (other(b), other(c)) {
+                self.pair(
+                    &kinds,
+                    &b,
+                    &c,
+                    format!("variable {name} (as {})", if b.is_number() { "a number" } else { "text" }),
+                    Evidence::Variable,
+                    format!("each environment's value of the variable `{name}`"),
+                    None,
+                );
+            }
         }
     }
 
@@ -1915,6 +1933,13 @@ impl<'a> Builder<'a> {
             },
         };
         let kind = self.declared_kind(rule);
+        // A list that is one of several in the answer is named by the member that holds it.
+        let wrapper = envelope(baseline, &self.config.fields);
+        if let Some([member]) = rule.items.as_deref().map(keys_of).as_deref() {
+            if wrapper.as_deref() != Some(*member) {
+                self.map.kinds.by_noun.entry(noun(member)).or_insert(kind);
+            }
+        }
         let references = rule
             .references
             .keys()
@@ -1940,7 +1965,7 @@ impl<'a> Builder<'a> {
             name: Some(rule.name.clone()),
             references,
             kind,
-            envelope: envelope(baseline, &self.config.fields),
+            envelope: wrapper,
         });
         self.answers.push((source, baseline.clone(), candidate.clone()));
         Ok(())
