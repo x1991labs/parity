@@ -221,13 +221,31 @@ pub struct Correlation {
     strings: Vec<(String, String, String)>,
     others: Vec<(String, Value, Value)>,
     created: Vec<Created>,
+    /// For each variable that holds the identifier of a created resource (whether or not the
+    /// two environments issued different ones): the variables its creating request was built
+    /// from, and theirs. `order_id` comes from a request that carried `customer_id`.
+    lineage: Vec<(String, Vec<String>)>,
     /// How many created identifiers have been recorded: the next one's number.
     issued: usize,
-    /// The step whose answers are being compared: its position among the scenario's results.
+    /// The step whose answers are being compared: its position among the scenario's results,
+    /// and how its request is built from the scenario's variables.
     step: usize,
+    uses: Uses,
     /// Where a comparison that is reported met a created identifier nothing had confirmed
     /// yet, with that identifier's number.
     met: std::sync::Mutex<Vec<(usize, Met)>>,
+}
+
+/// How the request of a step is built from the scenario's variables.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Uses {
+    /// Variables that are a whole segment of the address: `/orders/{{order_id}}/items`.
+    pub addressed: Vec<String>,
+    /// Members of the body, and query parameters, that hold exactly one variable, as
+    /// `(member, variable)`: `customer_id: "{{customer_id}}"`.
+    pub sent: Vec<(String, String)>,
+    /// Every variable the address, the query or the body is built from.
+    pub all: Vec<String>,
 }
 
 /// The identifier one request of the scenario created, as each environment issued it.
@@ -235,11 +253,13 @@ pub struct Correlation {
 /// It is the same thing in both environments, and not a difference, in these places only:
 ///
 /// * where the creating answer holds it;
-/// * at the same member of the answer to a later request addressed to the created resource
-///   (`GET /orders/{{order_id}}` answers with the order's own `id`);
-/// * at a member the scenario itself sent it in (`customer_id` in the body of a later
-///   request), and at a member named for the kind of resource by the convention the generated
-///   chain rests on (`customer_id`, `customerId`, `customer`, `customer.id`);
+/// * in the answer to a later request built from it (directly, or from a resource that was
+///   itself created from it):
+///   * at the same member, when the request is addressed to the created resource
+///     (`GET /orders/{{order_id}}` answers with the order's own `id`);
+///   * at a member the scenario sent it in (`customer_id` in a request body), and at a member
+///     named for the kind of resource by the convention the generated chain rests on
+///     (`customer_id`, `customerId`, `customer`, `customer.id`);
 /// * inside the address of the created resource (`/orders/17` against `/orders/23`).
 ///
 /// Anywhere else the two values are compared as any two values: a quantity of 3 against 4 is
@@ -260,6 +280,9 @@ struct Created {
     address: Option<(String, String)>,
     /// The step that created it.
     step: usize,
+    /// The request of the step being compared is built from it, directly or through a
+    /// resource created from it.
+    in_use: bool,
     /// The request of the step being compared is addressed to the created resource.
     addressed: bool,
     /// Members the scenario has sent it in.
@@ -353,6 +376,9 @@ impl Created {
         if step == self.step && path == self.pointer.as_slice() {
             return true;
         }
+        if step != self.step && !self.in_use {
+            return false;
+        }
         let own = matches!(self.pointer.last(), Some(PathElem::Key(key)) if key == member);
         if own && self.addressed {
             return true;
@@ -407,6 +433,11 @@ impl Correlation {
             self.strings.retain(|(n, _, _)| n != name);
             self.others.retain(|(n, _, _)| n != name);
             self.created.retain(|pair| pair.name != name);
+            // What the creating request was itself built from, whatever the two values are:
+            // a later request built from this variable is built from those as well.
+            let from = self.reach(&self.uses.all);
+            self.lineage.retain(|(n, _)| n != name);
+            self.lineage.push((name.to_string(), from));
         }
         if baseline == candidate || !pairable(baseline, candidate) || pointer.is_empty() {
             return false;
@@ -421,6 +452,7 @@ impl Correlation {
             kind: kind.map(folded),
             address: address.filter(|(b, c)| b != c),
             step: self.step,
+            in_use: false,
             addressed: false,
             names: Vec::new(),
             confirmed: false,
@@ -428,27 +460,49 @@ impl Correlation {
         true
     }
 
-    /// Moves to the step at `index` of the scenario's results. `addressed` names the variables
-    /// that are a whole segment of its request's address, and `sent` the members (of its
-    /// body or query) that hold exactly one variable, as `(member, variable)`.
-    pub fn begin_step(&mut self, index: usize, addressed: &[String], sent: &[(String, String)]) {
+    /// Moves to the step at `index` of the scenario's results, whose request is built from the
+    /// scenario's variables as `uses` says.
+    pub fn begin_step(&mut self, index: usize, uses: Uses) {
         self.step = index;
+        let reach = self.reach(&uses.all);
         for pair in &mut self.created {
-            pair.addressed = !pair.name.is_empty() && addressed.contains(&pair.name);
-            for (member, variable) in sent {
-                if *variable == pair.name && !pair.name.is_empty() && !pair.names.contains(member) {
+            let named = !pair.name.is_empty();
+            pair.in_use = named && reach.contains(&pair.name);
+            pair.addressed = named && uses.addressed.contains(&pair.name);
+            for (member, variable) in &uses.sent {
+                if named && *variable == pair.name && !pair.names.contains(member) {
                     pair.names.push(member.clone());
                 }
             }
         }
+        self.uses = uses;
     }
 
-    /// A request built from these variables was answered by both environments with success:
-    /// each created identifier among them has been used by its own environment, which is what
-    /// confirms it.
-    pub fn confirm(&mut self, variables: &[String]) {
+    /// The variables a request built from `variables` is built from: those, and whatever the
+    /// requests that created them were built from.
+    fn reach(&self, variables: &[String]) -> Vec<String> {
+        let mut reach: Vec<String> = Vec::new();
+        for variable in variables {
+            let from = self
+                .lineage
+                .iter()
+                .find(|(name, _)| name == variable)
+                .map(|(_, from)| from.as_slice());
+            for name in std::iter::once(variable).chain(from.unwrap_or_default()) {
+                if !reach.contains(name) {
+                    reach.push(name.clone());
+                }
+            }
+        }
+        reach
+    }
+
+    /// The request of the current step was answered by both environments with success: each
+    /// created identifier it was built from has been used by its own environment, which is
+    /// what confirms it.
+    pub fn confirm(&mut self) {
         for pair in &mut self.created {
-            if !pair.name.is_empty() && variables.contains(&pair.name) {
+            if !pair.name.is_empty() && self.uses.all.contains(&pair.name) {
                 pair.confirmed = true;
             }
         }
@@ -2358,7 +2412,7 @@ mod tests {
         let r = rules(Comparison::default());
         let key = |name: &str| vec![PathElem::Key(name.to_string())];
         let mut corr = Correlation::default();
-        corr.begin_step(0, &[], &[]);
+        corr.begin_step(0, Uses::default());
         // Not a pair: another type, a boolean, equal values.
         assert!(!corr.created("order_id", &json!(17), &json!("17"), key("id"), Some("order"), None));
         assert!(!corr.created("order_id", &json!(true), &json!(false), key("id"), Some("order"), None));
@@ -2380,8 +2434,16 @@ mod tests {
         assert!(corr.awaits_confirmation());
 
         // A later request addressed to the order, answered by both: confirmed.
-        corr.begin_step(1, &["order_id".to_string()], &[]);
-        corr.confirm(&["order_id".to_string()]);
+        let order = || vec!["order_id".to_string()];
+        corr.begin_step(
+            1,
+            Uses {
+                addressed: order(),
+                sent: Vec::new(),
+                all: order(),
+            },
+        );
+        corr.confirm();
         assert!(!corr.awaits_confirmation());
         fn same_under(corr: &Correlation, b: Value, c: Value) -> bool {
             compare_json(&b, &c, &Comparison::default().compile().unwrap(), corr).is_empty()
@@ -2410,7 +2472,14 @@ mod tests {
         // A later request that is not addressed to the order: its `id` is somebody else's,
         // but a member named for the order, or one the scenario sent the identifier in, is
         // a reference to it.
-        corr.begin_step(2, &[], &[("parent".to_string(), "order_id".to_string())]);
+        corr.begin_step(
+            2,
+            Uses {
+                addressed: Vec::new(),
+                sent: vec![("parent".to_string(), "order_id".to_string())],
+                all: order(),
+            },
+        );
         let same = |b: Value, c: Value| same_under(&corr, b, c);
         assert!(!same(json!({"id": 17}), json!({"id": 23})));
         assert!(same(json!({"order_id": 17}), json!({"order_id": 23})));
@@ -2420,6 +2489,34 @@ mod tests {
         assert!(same(json!({"parent": 17}), json!({"parent": 23})));
         assert!(!same(json!({"customer_id": 17}), json!({"customer_id": 23})));
         assert!(!same(json!({"customer": {"id": 17}}), json!({"customer": {"id": 23}})));
+
+        // A resource created from the order carries it further: a request built from the
+        // line refers to the order as well. A request built from neither does not.
+        assert!(corr.created("line_id", &json!("ln_a"), &json!("ln_b"), key("id"), Some("line"), None));
+        let line = vec!["line_id".to_string()];
+        corr.begin_step(
+            3,
+            Uses {
+                addressed: line.clone(),
+                sent: Vec::new(),
+                all: line,
+            },
+        );
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(same(json!({"order_id": 17}), json!({"order_id": 23})));
+        corr.begin_step(4, Uses::default());
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(!same(json!({"order_id": 17}), json!({"order_id": 23})));
+        assert!(!same(json!({"parent": 17}), json!({"parent": 23})));
+        // The address of the created resource is its address wherever it is quoted.
+        assert!(same(json!({"see": "/orders/17"}), json!({"see": "/orders/23"})));
+        corr.begin_step(
+            5,
+            Uses {
+                all: order(),
+                ..Uses::default()
+            },
+        );
 
         // Counted, as verified correspondence.
         let observed = |body: Value| Observed {
@@ -2450,7 +2547,7 @@ mod tests {
     fn unconfirmed_created_identifiers_are_remembered_where_they_were_met() {
         let r = rules(Comparison::default());
         let mut corr = Correlation::default();
-        corr.begin_step(3, &[], &[]);
+        corr.begin_step(3, Uses::default());
         corr.created(
             "thing_id",
             &json!("a-1"),
@@ -2474,8 +2571,18 @@ mod tests {
         // A comparison that is not reported (a probe, a replay) leaves no trace.
         compare_json(&json!({"id": "a-1"}), &json!({"id": "b-9"}), &r, &corr);
         assert_eq!(corr.met().len(), 1);
-        corr.confirm(&["thing_id".to_string()]);
+        let thing = vec!["thing_id".to_string()];
+        corr.begin_step(
+            4,
+            Uses {
+                addressed: thing.clone(),
+                sent: Vec::new(),
+                all: thing,
+            },
+        );
+        corr.confirm();
         assert!(corr.met()[0].confirmed);
+        assert_eq!(corr.met()[0].step, 3, "where it was met, not where it was confirmed");
     }
 
     #[test]

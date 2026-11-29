@@ -25,8 +25,10 @@ use tokio_util::sync::CancellationToken;
 /// What one environment is like.
 #[derive(Clone, Copy)]
 struct Shape {
-    /// The first identifier its sequences issue.
+    /// The first identifier its sequences issue: each kind of resource has its own.
     first: i64,
+    /// Where its customers are numbered from, when not from `first`.
+    customers: Option<i64>,
     /// Identifiers are strings (`thing_00000100`) instead of numbers.
     text: bool,
     /// A thing also carries a sentence that mentions its identifier.
@@ -56,6 +58,7 @@ enum Bug {
 
 const SAME: Shape = Shape {
     first: 100,
+    customers: None,
     text: false,
     note: false,
     bug: Bug::None,
@@ -64,6 +67,12 @@ const SAME: Shape = Shape {
 impl Shape {
     fn first(self, first: i64) -> Self {
         Shape { first, ..self }
+    }
+    fn customers(self, from: i64) -> Self {
+        Shape {
+            customers: Some(from),
+            ..self
+        }
     }
     fn text(self) -> Self {
         Shape { text: true, ..self }
@@ -78,7 +87,7 @@ impl Shape {
 
 #[derive(Default)]
 struct State {
-    issued: i64,
+    issued: BTreeMap<String, i64>,
     things: BTreeMap<String, Value>,
     customers: BTreeMap<String, Value>,
     orders: BTreeMap<String, Value>,
@@ -136,8 +145,14 @@ impl App {
         let shape = self.shapes[if side == Side::Baseline { 0 } else { 1 }];
         let mut state = self.states[if side == Side::Baseline { 0 } else { 1 }].lock().unwrap();
         let issue = |state: &mut State, kind: &str| -> Value {
-            let n = shape.first + state.issued;
-            state.issued += 1;
+            let issued = state.issued.entry(kind.to_string()).or_default();
+            let first = if kind == "customer" {
+                shape.customers.unwrap_or(shape.first)
+            } else {
+                shape.first
+            };
+            let n = first + *issued;
+            *issued += 1;
             if shape.text {
                 json!(format!("{kind}_{n:08}"))
             } else {
@@ -780,6 +795,15 @@ async fn a_reference_to_a_prerequisite_is_still_the_same_resource() {
             assert_eq!(outcome(scenario), "unchanged", "text {text}: {}", summary(&[scenario]));
             assert_eq!(scenario["equivalence"], "verified", "text {text}: {name}");
         }
+    }
+    // The orders are numbered alike and the customers are not: the order's own identifier is
+    // the same in both, and its customer is still the one this scenario created.
+    let app = App::new(SAME, SAME.customers(500));
+    let report = execute(&generated(ORDERS), &app).await;
+    for name in ["POST /orders · valid request", "GET /orders/{id} · valid request"] {
+        let scenario = named(&report, name);
+        assert_eq!(outcome(scenario), "unchanged", "{}", summary(&[scenario]));
+        assert_eq!(scenario["equivalence"], "verified", "{name}");
     }
     // And a wrong relationship is still found: the candidate attaches the order to the
     // customer created before the one the request named.
