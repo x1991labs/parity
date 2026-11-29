@@ -1,0 +1,26 @@
+[package]
+name = "parity-explore"
+description = "Research experiment EX-1: evidence-backed exploration of read operations, measured outside the comparison engine."
+version = "0.0.0"
+edition = "2021"
+license = "LicenseRef-Proprietary"
+publish = false
+
+# A workspace of its own: the root workspace and its lockfile do not know this package.
+[workspace]
+
+[dependencies]
+parity-engine = { path = "../../crates/parity-engine" }
+base64 = "0.23.1"
+flate2 = "1"
+hex = "0.4.3"
+indexmap = { version = "2.11.4", features = ["serde"] }
+percent-encoding = "2.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.10.9"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process"] }
+url = "2.5.9"
+
+[profile.release]
+opt-level = 2

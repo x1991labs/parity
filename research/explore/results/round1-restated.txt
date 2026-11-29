@@ -1,0 +1,193 @@
+
+## mailpit: round 1 restated (17 operations with a valid scenario; report ../../tests/acceptance/round-1/reports/mailpit-default-1.json.gz)
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 5 of 6 | 0 of 9 | 0 of 2 | 5 of 17 |
+| — of those, a type constant stood in the path | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| **verified in both, evidence-backed inputs** | 4 of 6 | 0 of 9 | 0 of 2 | 4 of 17 |
+| verified in the baseline only | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| verified in the candidate only | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| answered a type constant (guessed input) | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| answered a value with no provenance in the evidence | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| reached empty | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| a 2xx that is not as promised | 0 of 6 | 0 of 9 | 0 of 2 | 0 of 17 |
+| no promise, and not told apart from an absent address | 1 of 6 | 0 of 9 | 0 of 2 | 1 of 17 |
+| unexercised: NoValueSource | 0 of 6 | 9 of 9 | 1 of 2 | 10 of 17 |
+| unexercised: RejectedInput | 1 of 6 | 0 of 9 | 1 of 2 | 2 of 17 |
+
+of the 4 verified, 2 rest on status, media type and size alone: the report did not keep the body.
+
+## grocy: round 1 restated (41 operations with a valid scenario; report ../../tests/acceptance/round-1/reports/grocy-default-1.json.gz)
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 16 of 17 | 12 of 21 | 2 of 3 | 30 of 41 |
+| — of those, a type constant stood in the path | 0 of 17 | 8 of 21 | 2 of 3 | 10 of 41 |
+| **verified in both, evidence-backed inputs** | 10 of 17 | 3 of 21 | 0 of 3 | 13 of 41 |
+| verified in the baseline only | 0 of 17 | 0 of 21 | 0 of 3 | 0 of 41 |
+| verified in the candidate only | 0 of 17 | 0 of 21 | 0 of 3 | 0 of 41 |
+| answered a type constant (guessed input) | 0 of 17 | 8 of 21 | 0 of 3 | 8 of 41 |
+| answered a value with no provenance in the evidence | 0 of 17 | 0 of 21 | 0 of 3 | 0 of 41 |
+| reached empty | 1 of 17 | 1 of 21 | 2 of 3 | 4 of 41 |
+| a 2xx that is not as promised | 1 of 17 | 0 of 21 | 0 of 3 | 1 of 41 |
+| no promise, and not told apart from an absent address | 4 of 17 | 0 of 21 | 0 of 3 | 4 of 41 |
+| unexercised: NoValueSource | 0 of 17 | 0 of 21 | 1 of 3 | 1 of 41 |
+| unexercised: RejectedInput | 1 of 17 | 8 of 21 | 0 of 3 | 9 of 41 |
+| unexercised: ServerError | 0 of 17 | 1 of 21 | 0 of 3 | 1 of 41 |
+
+of the 13 verified, 4 rest on status, media type and size alone: the report did not keep the body.
+
+## ctfd: round 1 restated (74 operations with a valid scenario; report ../../tests/acceptance/round-1/reports/ctfd-default-1.json.gz)
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 31 of 37 | 22 of 37 | 0 of 0 | 53 of 74 |
+| — of those, a type constant stood in the path | 0 of 37 | 17 of 37 | 0 of 0 | 17 of 74 |
+| **verified in both, evidence-backed inputs** | 17 of 37 | 1 of 37 | 0 of 0 | 18 of 74 |
+| verified in the baseline only | 0 of 37 | 0 of 37 | 0 of 0 | 0 of 74 |
+| verified in the candidate only | 0 of 37 | 0 of 37 | 0 of 0 | 0 of 74 |
+| answered a type constant (guessed input) | 0 of 37 | 17 of 37 | 0 of 0 | 17 of 74 |
+| answered a value with no provenance in the evidence | 0 of 37 | 4 of 37 | 0 of 0 | 4 of 74 |
+| reached empty | 0 of 37 | 0 of 37 | 0 of 0 | 0 of 74 |
+| a 2xx that is not as promised | 0 of 37 | 0 of 37 | 0 of 0 | 0 of 74 |
+| no promise, and not told apart from an absent address | 14 of 37 | 0 of 37 | 0 of 0 | 14 of 74 |
+| unexercised: Credentials | 1 of 37 | 0 of 37 | 0 of 0 | 1 of 74 |
+| unexercised: NoValueSource | 0 of 37 | 13 of 37 | 0 of 0 | 13 of 74 |
+| unexercised: NotServed | 5 of 37 | 0 of 37 | 0 of 0 | 5 of 74 |
+| unexercised: Precondition | 0 of 37 | 1 of 37 | 0 of 0 | 1 of 74 |
+| unexercised: ServerError | 0 of 37 | 1 of 37 | 0 of 0 | 1 of 74 |
+
+of the 18 verified, 15 rest on status, media type and size alone: the report did not keep the body.
+
+## unleash: round 1 restated (219 operations with a valid scenario; report /Users/ilia/.cache/parity-bench/round1/acceptance-1/unleash/default-1.json)
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 52 of 84 | 36 of 85 | 6 of 50 | 94 of 219 |
+| — of those, a type constant stood in the path | 0 of 84 | 15 of 85 | 6 of 50 | 21 of 219 |
+| **verified in both, evidence-backed inputs** | 50 of 84 | 19 of 85 | 0 of 50 | 69 of 219 |
+| verified in the baseline only | 0 of 84 | 0 of 85 | 0 of 50 | 0 of 219 |
+| verified in the candidate only | 0 of 84 | 0 of 85 | 0 of 50 | 0 of 219 |
+| answered a type constant (guessed input) | 0 of 84 | 15 of 85 | 3 of 50 | 18 of 219 |
+| answered a value with no provenance in the evidence | 0 of 84 | 0 of 85 | 0 of 50 | 0 of 219 |
+| reached empty | 1 of 84 | 1 of 85 | 3 of 50 | 5 of 219 |
+| a 2xx that is not as promised | 0 of 84 | 0 of 85 | 0 of 50 | 0 of 219 |
+| no promise, and not told apart from an absent address | 1 of 84 | 1 of 85 | 0 of 50 | 2 of 219 |
+| unexercised: Credentials | 13 of 84 | 2 of 85 | 1 of 50 | 16 of 219 |
+| unexercised: NoValueSource | 0 of 84 | 20 of 85 | 35 of 50 | 55 of 219 |
+| unexercised: NotServed | 3 of 84 | 0 of 85 | 0 of 50 | 3 of 219 |
+| unexercised: RateLimited | 0 of 84 | 1 of 85 | 0 of 50 | 1 of 219 |
+| unexercised: RejectedInput | 10 of 84 | 5 of 85 | 2 of 50 | 17 of 219 |
+| unexercised: ServerError | 5 of 84 | 2 of 85 | 2 of 50 | 9 of 219 |
+| unexercised: Unexplored | 1 of 84 | 19 of 85 | 4 of 50 | 24 of 219 |
+
+of the 69 verified, 40 rest on status, media type and size alone: the report did not keep the body.
+
+## Round 1, the four applications that serve a description (Unleash over all methods, the others reads)
+
+| Read operations, by path parameters | 0 | 1 | 2 or more | all |
+|---|---|---|---|---|
+| raw count: both statuses below 400 | 104 of 144 | 70 of 152 | 8 of 55 | 182 of 351 |
+| — of those, a type constant stood in the path | 0 of 144 | 40 of 152 | 8 of 55 | 48 of 351 |
+| **verified in both, evidence-backed inputs** | 81 of 144 | 23 of 152 | 0 of 55 | 104 of 351 |
+| verified in the baseline only | 0 of 144 | 0 of 152 | 0 of 55 | 0 of 351 |
+| verified in the candidate only | 0 of 144 | 0 of 152 | 0 of 55 | 0 of 351 |
+| answered a type constant (guessed input) | 0 of 144 | 40 of 152 | 3 of 55 | 43 of 351 |
+| answered a value with no provenance in the evidence | 0 of 144 | 4 of 152 | 0 of 55 | 4 of 351 |
+| reached empty | 2 of 144 | 2 of 152 | 5 of 55 | 9 of 351 |
+| a 2xx that is not as promised | 1 of 144 | 0 of 152 | 0 of 55 | 1 of 351 |
+| no promise, and not told apart from an absent address | 20 of 144 | 1 of 152 | 0 of 55 | 21 of 351 |
+| unexercised: Credentials | 14 of 144 | 2 of 152 | 1 of 55 | 17 of 351 |
+| unexercised: NoValueSource | 0 of 144 | 42 of 152 | 37 of 55 | 79 of 351 |
+| unexercised: NotServed | 8 of 144 | 0 of 152 | 0 of 55 | 8 of 351 |
+| unexercised: Precondition | 0 of 144 | 1 of 152 | 0 of 55 | 1 of 351 |
+| unexercised: RateLimited | 0 of 144 | 1 of 152 | 0 of 55 | 1 of 351 |
+| unexercised: RejectedInput | 12 of 144 | 13 of 152 | 3 of 55 | 28 of 351 |
+| unexercised: ServerError | 5 of 144 | 4 of 152 | 2 of 55 | 11 of 351 |
+| unexercised: Unexplored | 1 of 144 | 19 of 152 | 4 of 55 | 24 of 351 |
+
+The panel's figure: 52 of 78 parameterised operations counted successful were sent with a type constant.
+This ledger: 48 of 78 parameterised raw successes had a type constant in the path with no step before it.
+Of those 48, 17 are one-parameter reads with a list at the collection path: round 1's engine asked that list first, and the value may have been read from it. The report does not hold the list's answer, so the ledger cannot tell. The other 31 were sent blind for certain.
+Two or more path parameters: 0 of 55 verified with evidence-backed inputs (raw count 8).
+
+Parameterised operations the previous engine counted as successful, one per line:
+grocy | GET /objects/{entity} | ReachedEmpty | empty | entity: Declared
+grocy | GET /objects/{entity}/{objectId} | ReachedEmpty | empty | entity: Declared; objectId=`1`: type constant, blind
+grocy | GET /userfields/{entity}/{objectId} | ReachedEmpty | empty | entity: Declared; objectId=`string`: type constant, blind
+grocy | GET /users/{userId}/permissions | Verified | substance | userId: Answer("GET /users")
+grocy | GET /user/settings/{settingKey} | GuessedInput | substance, to a guessed input | settingKey=`string`: type constant; a list exists at the collection path and the report does not hold its answer
+grocy | GET /stock/entry/{entryId} | GuessedInput | substance, to a guessed input | entryId=`1`: type constant, blind
+grocy | GET /stock/products/{productId} | GuessedInput | substance, to a guessed input | productId=`1`: type constant, blind
+grocy | GET /stock/products/{productId}/locations | GuessedInput | substance, to a guessed input | productId=`1`: type constant, blind
+grocy | GET /stock/products/{productId}/entries | GuessedInput | substance, to a guessed input | productId=`1`: type constant, blind
+grocy | GET /stock/products/{productId}/price-history | GuessedInput | substance, to a guessed input | productId=`1`: type constant, blind
+grocy | GET /stock/bookings/{bookingId} | GuessedInput | substance, to a guessed input | bookingId=`1`: type constant, blind
+grocy | GET /stock/barcodes/external-lookup/{barcode} | GuessedInput | substance, to a guessed input | barcode=`string`: type constant, blind
+grocy | GET /chores/{choreId} | Verified | substance | choreId: Answer("GET /chores")
+grocy | GET /batteries/{batteryId} | Verified | substance | batteryId: Answer("GET /batteries")
+ctfd | GET /api/v1/awards/{award_id} | Verified | substance | award_id: Answer("GET /api/v1/awards")
+ctfd | GET /api/v1/challenges/{challenge_id} | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/files | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/flags | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/hints | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/ratings | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/requirements | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/solution | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/solves | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/tags | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/challenges/{challenge_id}/topics | GuessedInput | substance, to a guessed input | challenge_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/flags/{flag_id} | GuessedInput | substance, to a guessed input | flag_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/hints/{hint_id} | GuessedInput | substance, to a guessed input | hint_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/pages/{page_id} | GuessedInput | substance, to a guessed input | page_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/scoreboard/top/{count} | GuessedInput | substance, to a guessed input | count=`1`: type constant, blind
+ctfd | GET /api/v1/tags/{tag_id} | GuessedInput | substance, to a guessed input | tag_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/tokens/{token_id} | GuessedInput | substance, to a guessed input | token_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/topics/{topic_id} | GuessedInput | substance, to a guessed input | topic_id=`1`: type constant; a list exists at the collection path and the report does not hold its answer
+ctfd | GET /api/v1/users/{user_id} | UnverifiedInput | substance, to a value with no provenance in the evidence | user_id=`2`: no provenance in the report
+ctfd | GET /api/v1/users/{user_id}/awards | UnverifiedInput | substance, to a value with no provenance in the evidence | user_id=`2`: no provenance in the report
+ctfd | GET /api/v1/users/{user_id}/fails | UnverifiedInput | substance, to a value with no provenance in the evidence | user_id=`2`: no provenance in the report
+ctfd | GET /api/v1/users/{user_id}/solves | UnverifiedInput | substance, to a value with no provenance in the evidence | user_id=`2`: no provenance in the report
+unleash | DELETE /api/admin/archive/{featureName} | GuessedInput | substance, to a guessed input | featureName=`string`: type constant, blind
+unleash | GET /api/admin/strategies/{name} | Verified | substance | name: Created
+unleash | PUT /api/admin/strategies/{name} | Verified | substance | name: Created
+unleash | DELETE /api/admin/strategies/{name} | Verified | substance | name: Created
+unleash | GET /api/admin/events/{featureName} | Verified | substance | featureName: Answer("GET /api/admin/events")
+unleash | POST /api/admin/metrics/applications/{appName} | GuessedInput | substance, to a guessed input | appName=`string`: type constant, blind
+unleash | DELETE /api/admin/metrics/applications/{appName} | GuessedInput | substance, to a guessed input | appName=`string`: type constant, blind
+unleash | GET /api/admin/metrics/instances/{appName}/environment/{environment} | GuessedInput | substance, to a guessed input | appName=`string`: type constant, blind; environment=`string`: type constant, blind
+unleash | GET /api/admin/client-metrics/features/{name}/raw | GuessedInput | substance, to a guessed input | name=`string`: type constant, blind
+unleash | GET /api/admin/client-metrics/features/{name} | GuessedInput | substance, to a guessed input | name=`string`: type constant, blind
+unleash | GET /api/admin/tag-types/{name} | Verified | substance | name: Created
+unleash | PUT /api/admin/tag-types/{name} | Verified | substance | name: Created
+unleash | DELETE /api/admin/tag-types/{name} | Verified | substance | name: Created
+unleash | GET /api/admin/tag-types/{name}/values | Verified | substance | name: Created
+unleash | PUT /api/admin/api-tokens/{token} | GuessedInput | substance, to a guessed input | token=`string`: type constant, blind
+unleash | DELETE /api/admin/api-tokens/{token} | GuessedInput | substance, to a guessed input | token=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/overview | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/dora | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/applications | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/flag-creators | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/sdks/outdated | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/features | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | POST /api/admin/projects/{projectId}/stale | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/features/{child}/parents | ReachedEmpty | empty | projectId=`string`: type constant, blind; child=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/features/{parent}/parent-variants | ReachedEmpty | empty | projectId=`string`: type constant, blind; parent=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/dependencies | Undistinguished | no promise: no absent sibling address was asked | projectId: Answer("GET /api/admin/projects")
+unleash | DELETE /api/admin/projects/{projectId}/environments/{environment} | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind; environment=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/health-report | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/api-tokens | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | POST /api/admin/projects/{projectId}/delete | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | POST /api/admin/projects/{projectId}/archive/validate | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | POST /api/admin/projects/{projectId}/archive | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/insights | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/status | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/features/{featureName}/lifecycle | ReachedEmpty | empty | projectId=`string`: type constant, blind; featureName=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/context | ReachedEmpty | empty | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/projects/{projectId}/context/{contextField}/strategies | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind; contextField=`string`: type constant, blind
+unleash | POST /api/admin/projects/{projectId}/context/validate | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | GET /api/admin/projects/{projectId}/addons | Verified | substance | projectId: Answer("GET /api/admin/projects")
+unleash | GET /api/admin/environments/project/{projectId} | GuessedInput | substance, to a guessed input | projectId=`string`: type constant, blind
+unleash | POST /api/admin/splash/{id} | GuessedInput | substance, to a guessed input | id=`string`: type constant, blind
+unleash | GET /api/admin/segments/strategies/{strategyId} | GuessedInput | substance, to a guessed input | strategyId=`string`: type constant, blind
