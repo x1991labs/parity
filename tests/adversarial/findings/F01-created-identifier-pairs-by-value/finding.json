@@ -17,7 +17,13 @@
  "scripts": [
   {
    "path": "04-created-pair-conceals.mjs",
+   "note": "It exits 0 while any one of its six cases is concealed. With the created identifiers package five of them are reported (seen against the build this was recorded with): A is `changed` in the 7 of 16 scenarios that sent `POST /things` and were answered 201, with the identifier extracted as 100 and \"100\" (the other 9 were rejected and created nothing); B is `inconclusive` in the 2 of 7 scenarios whose `POST /events` was accepted; E and F are `changed`; of the four rig faults of D two are detected and two inconclusive, none concealed. It still exits 0, through case C alone: a workflow written by hand whose `extract` captures the identifiers 3 and 4, in which a quantity stored as 3 and as 4 is `unchanged (verified)`, counted as two created identifiers. That is the documented meaning of `extract` (a captured pair is equal wherever the two values meet), which the statement of this finding calls an over-statement of the claim and which the package kept; whether a captured pair of numbers stays equal anywhere is put to the owner in the package's report. So the finding stays open and reproduces through this script only. `generated-writes-pair-whatever-they-answer.mjs` asserts the generated cases alone.",
    "origin": "h1-default/04-created-pair-conceals.mjs"
+  },
+  {
+   "path": "generated-writes-pair-whatever-they-answer.mjs",
+   "note": "Not one of the review's scripts. It asserts the parts of the statement, all of them on scenarios generated from a description, and exits 0 while any of them still holds and its controls do: a created identifier that changes JSON type, a wrong identifier from a create nothing reads back, another row's identifier from a write that creates nothing, a key the caller chose answered in upper case, and a quantity that happens to equal the created pair. The hand-written workflow of case C is printed and does not decide. Against the engine of 71fb304 all five parts reproduce; against the created identifiers package none does, with every control holding. What it asserts is guarded by `a_created_identifier_of_another_type_is_a_type_change`, `a_created_identifier_no_later_request_confirms_is_unsettled`, `a_write_that_creates_nothing_pairs_nothing`, `a_key_the_caller_supplied_is_compared_not_paired` and `a_created_pair_does_not_equalise_another_member`.",
+   "origin": "written for this record from h1-default/04-created-pair-conceals.mjs"
   }
  ],
  "explorations": [

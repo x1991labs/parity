@@ -1,5 +1,5 @@
 {
- "recorded_with": "parity 0.1.0 (dda036d69c2d)",
+ "recorded_with": "parity 0.1.0 (db95eb635565)",
  "findings": {
   "F01": "reproduces",
   "F02": "reproduces",
@@ -71,7 +71,7 @@
   "F68": "reproduces",
   "F69": "reproduces",
   "F70": "reproduces",
-  "F71": "reproduces",
+  "F71": "does not reproduce",
   "F72": "reproduces",
   "F73": "reproduces",
   "F74": "reproduces",
@@ -99,6 +99,7 @@
  },
  "scripts": {
   "F01-created-identifier-pairs-by-value/04-created-pair-conceals.mjs": "reproduces",
+  "F01-created-identifier-pairs-by-value/generated-writes-pair-whatever-they-answer.mjs": "does not reproduce",
   "F02-request-time-stamp-decides-outcome/02-shop-api-after-init.mjs": "reproduces",
   "F02-request-time-stamp-decides-outcome/03-clock-boundary.mjs": "reproduces",
   "F02-request-time-stamp-decides-outcome/05-identical-runs-differ-on-a-clock.mjs": "reproduces",
@@ -169,7 +170,7 @@
   "F32-accepted-rule-called-obsolete/04-accepted-rule-told-to-remove.mjs": "reproduces",
   "F33-settled-values-not-tallied/06-differing-values-reported-as-observed.mjs": "reproduces",
   "F33-settled-values-not-tallied/06-rule-inside-list-not-counted.mjs": "reproduces",
-  "F33-settled-values-not-tallied/08-settled-values-not-attributed.mjs": "reproduces",
+  "F33-settled-values-not-tallied/08-settled-values-not-attributed.mjs": "does not reproduce",
   "F34-variable-rewrites-unrelated-literals/08-variable-pair-rewrites-unrelated-literals.mjs": "reproduces",
   "F35-numeric-identifier-sent-to-candidate/04-numeric-identifier-still-sent-to-candidate.mjs": "reproduces",
   "F36-natural-key-read-as-identifier/11-default-execution.mjs": "reproduces",
@@ -215,7 +216,7 @@
   "F68-absent-key-member-missing-resources/key-member-absent-on-one-side.mjs": "reproduces",
   "F69-sixty-second-allowance/04-sixty-second-threshold.mjs": "reproduces",
   "F70-comparison-reads-wall-clock/05-both-past-uses-now.mjs": "reproduces",
-  "F71-created-identifier-is-a-change/11-created-identifier-is-a-change.mjs": "reproduces",
+  "F71-created-identifier-is-a-change/11-created-identifier-is-a-change.mjs": "does not reproduce",
   "F72-non-identifier-parameters/06-non-identifier-parameters-not-left-alone.mjs": "reproduces",
   "F73-valid-request-violates-schema/valid-request-breaks-a-stated-constraint.mjs": "reproduces",
   "F74-list-shapes-without-listed-item/10-listed-item-not-found-made-up-identifier-sent.mjs": "reproduces",

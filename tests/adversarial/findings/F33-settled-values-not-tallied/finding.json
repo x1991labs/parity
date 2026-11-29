@@ -19,6 +19,7 @@
  "scripts": [
   {
    "path": "08-settled-values-not-attributed.mjs",
+   "note": "It exits 0 only when every one of its four checks reproduces. One of them is point 5 of the statement, a created pair of numbers (17 / 42) classed `observed` where a pair of strings is `verified`. With the created identifiers package (F01) a captured pair of numbers is counted like a pair of strings, so that check prints `not reproduced` (both are `unchanged`, equivalence `verified`) and the script stops. Its other three checks still print REPRODUCED against the build this was recorded with: the controls are attributed, the same matches inside a list of two or more are classed `observed` with nothing counted, and the run advises removing the rule that settled them. That is point 1 of the statement (values settled inside a list of two or more), which this package leaves as it was. `06-differing-values-reported-as-observed.mjs` (2 of 3 scenarios still `observed`; the one with the numeric pair is now `verified`) and `06-rule-inside-list-not-counted.mjs` still reproduce this finding.",
    "origin": "h1-rules/08-settled-values-not-attributed.mjs"
   },
   {

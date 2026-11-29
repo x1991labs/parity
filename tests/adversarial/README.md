@@ -179,6 +179,11 @@ and four scripts were written when findings were verified: two of F21, one of F3
 F14's second script was written when the fix of the credential check was merged: the review's
 script for F14 also asserts F07 (the check saying `accepted` on a redirect) and stopped with
 that fix, while both environments answering with a redirect was still compared as a success.
+F01's second script was written when the fix of created identifiers was merged, for the
+opposite reason: the review's script for F01 still exits 0 with every generated case reported,
+through its one case on a workflow written by hand, where a captured pair is equal by value by
+the documented meaning of `extract`. The second script asserts the generated cases alone, so
+that one of them coming back is noticed.
 
 ## Closing a finding
 
