@@ -1,0 +1,1257 @@
+//! Nothing the engine knows or learns to be a secret is in anything it writes.
+//!
+//! Every test here plants distinctive values where a deployment has them (a configured
+//! credential, a token an environment issues, a member the configuration redacts) and then
+//! searches everything that is written from the report: the report itself, the HTML, Markdown
+//! and JUnit renderings, the lines the terminal prints, and the copy that is uploaded at each
+//! level. The servers are synthetic and say nothing about any product.
+//!
+//! What they hold the engine to:
+//!
+//! * A value is withheld by where it came from, wherever it goes: an issued token used in a
+//!   later address, header, query or body; a redacted member the identity code quotes.
+//! * Redaction never changes what is sent to an environment that the scenario itself directs
+//!   there, and never changes a verdict.
+//! * The last pass cannot fail open, and cannot damage what a report means.
+
+use parity_engine::config::Config;
+use parity_engine::report::{Disclosure, Outcome, ReasonCode, Report};
+use parity_engine::runner::{run, RunOptions};
+use parity_engine::scenario::{parse_requests, parse_workflows, Scenario};
+use parity_engine::transport::{PreparedRequest, RawResponse, Side, Transport, TransportError};
+use parity_engine::{render, upload};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+// ───────────────────────────── two synthetic environments ─────────────────────────────
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn answer(status: u16, body: Value) -> Reply {
+    Reply {
+        status,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: serde_json::to_vec(&body).unwrap(),
+    }
+}
+
+#[allow(dead_code)]
+fn text(status: u16, body: &str) -> Reply {
+    Reply {
+        status,
+        headers: vec![("content-type".into(), "text/plain".into())],
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+type Handler = dyn Fn(Side, &PreparedRequest) -> Reply + Send + Sync;
+
+struct Api {
+    handler: Box<Handler>,
+    log: Mutex<Vec<(Side, PreparedRequest)>>,
+}
+
+impl Api {
+    fn new(handler: impl Fn(Side, &PreparedRequest) -> Reply + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Api {
+            handler: Box::new(handler),
+            log: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Every request an environment received: the address after the host, the headers and the body.
+    fn received(&self, side: Side) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, _)| *s == side)
+            .map(|(_, r)| {
+                format!(
+                    "{} {} {:?} {}",
+                    r.method,
+                    address(&r.url),
+                    r.headers,
+                    String::from_utf8_lossy(r.body.as_deref().unwrap_or_default())
+                )
+            })
+            .collect()
+    }
+
+    fn addresses(&self, side: Side) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, _)| *s == side)
+            .map(|(_, r)| format!("{} {}", r.method, address(&r.url)))
+            .collect()
+    }
+}
+
+/// The path and query of a URL.
+fn address(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or("/")
+}
+
+fn path(request: &PreparedRequest) -> &str {
+    address(&request.url).split('?').next().unwrap_or("/")
+}
+
+impl Transport for Api {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        self.log.lock().unwrap().push((side, request.clone()));
+        let reply = (self.handler)(side, request);
+        Ok(RawResponse {
+            status: reply.status,
+            headers: reply.headers,
+            body: reply.body,
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+fn config_from(raw: &str, env: &[(&str, &str)]) -> Config {
+    let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut config = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|name| {
+        env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    })
+    .unwrap();
+    // The credential check has its own tests and would add requests here.
+    config.execution.preflight = false;
+    config
+}
+
+fn config(extra: &str) -> Config {
+    config_from(
+        &format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\" }}\n  candidate: {{ url: \"http://candidate.test\" }}\nexecution: {{ nondeterminism_check: off }}\n{extra}"
+        ),
+        &[],
+    )
+}
+
+fn workflows(yaml: &str) -> Vec<Scenario> {
+    parse_workflows(yaml, Path::new("w.yaml"), "w.yaml").unwrap()
+}
+
+async fn compare(config: &Config, scenarios: &[Scenario], api: &Arc<Api>) -> Report {
+    run(
+        config,
+        scenarios,
+        api.as_ref(),
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap()
+}
+
+/// The scenarios an OpenAPI description generates.
+fn described(document: &str, config: &Config) -> Vec<Scenario> {
+    let root: Value = serde_yaml_ng::from_str(document).unwrap();
+    parity_engine::sources::openapi::generate(
+        &root,
+        "openapi.yaml",
+        &config.generation,
+        &parity_engine::sources::openapi::Filter::default(),
+        &[],
+    )
+    .unwrap()
+}
+
+// ───────────────────────────── everything that is written ─────────────────────────────
+
+/// Everything that is written from a report, by name.
+fn written(report: &Report) -> Vec<(String, String)> {
+    let mut out = vec![
+        ("report.json".to_string(), serde_json::to_string_pretty(report).unwrap()),
+        ("html".to_string(), render::html(report)),
+        ("markdown".to_string(), render::markdown(report)),
+        ("junit".to_string(), render::junit(report)),
+    ];
+    // What the terminal prints is made of these.
+    let mut terminal = vec![render::headline(report)];
+    terminal.extend(render::identity_lines(report));
+    terminal.extend(render::proposal_lines(report, usize::MAX));
+    terminal.extend(render::state_line(report));
+    terminal.extend(report.policy.violations.iter().cloned());
+    terminal.extend(report.policy.warnings.iter().cloned());
+    for scenario in &report.scenarios {
+        terminal.push(render::annotation(scenario));
+        terminal.push(scenario.name.clone());
+        terminal.extend(scenario.reason.clone());
+        for step in &scenario.steps {
+            terminal.extend(step.reason.clone());
+            terminal.extend(step.differences.iter().map(|d| d.message.clone()));
+        }
+    }
+    out.push(("terminal".to_string(), terminal.join("\n")));
+    for level in [Disclosure::Full, Disclosure::Differences, Disclosure::Outline] {
+        out.push((
+            format!("upload at `{}`", level.as_str()),
+            serde_json::to_string(&upload::disclose(report, level)).unwrap(),
+        ));
+    }
+    out
+}
+
+/// A percent-encoded text with its escapes in lower case (`%2F` as `%2f`), as some servers
+/// write them. The text itself keeps its case.
+fn lower_escapes(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    let mut rest = encoded;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let end = (at + 3).min(rest.len());
+        out.push_str(&rest[at..end].to_ascii_lowercase());
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The spellings a value travels in.
+fn spellings(secret: &str) -> Vec<String> {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+    let encoded = utf8_percent_encode(secret, NON_ALPHANUMERIC).to_string();
+    let form: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    let json = serde_json::to_string(secret).unwrap();
+    let mut out = vec![
+        secret.to_string(),
+        lower_escapes(&encoded),
+        encoded,
+        form,
+        json[1..json.len() - 1].to_string(),
+    ];
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Where a value is written, in any spelling.
+fn found(report: &Report, secret: &str) -> Vec<String> {
+    let forms = spellings(secret);
+    written(report)
+        .into_iter()
+        .filter(|(_, text)| forms.iter().any(|form| text.contains(form.as_str())))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[track_caller]
+fn assert_nowhere(report: &Report, secrets: &[&str]) {
+    for secret in secrets {
+        let places = found(report, secret);
+        assert!(
+            places.is_empty(),
+            "`{secret}` is written in: {}\n{}",
+            places.join(", "),
+            serde_json::to_string_pretty(report).unwrap()
+        );
+    }
+}
+
+fn scenario<'a>(report: &'a Report, name: &str) -> &'a parity_engine::report::ScenarioResult {
+    report.scenarios.iter().find(|s| s.name.starts_with(name)).unwrap_or_else(|| {
+        panic!(
+            "no scenario `{name}` among {:?}",
+            report.scenarios.iter().map(|s| &s.name).collect::<Vec<_>>()
+        )
+    })
+}
+
+/// What decides a result: each scenario's outcome and reason code, and the policy's.
+fn verdicts(report: &Report) -> Vec<String> {
+    let mut out: Vec<String> = report
+        .scenarios
+        .iter()
+        .map(|s| {
+            format!(
+                "{}: {:?} {:?} {:?} {}",
+                s.name,
+                s.outcome,
+                s.reason_code,
+                s.matched,
+                s.steps
+                    .iter()
+                    .flat_map(|step| &step.differences)
+                    .map(|d| format!("{}:{:?}:{:?}", d.path, d.kind, d.unsettled))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    out.push(format!("exit {} {:?}", report.policy.exit_code, report.summary));
+    out
+}
+
+// ───────────────────────────── a secret issued during a workflow (F13) ─────────────────────────────
+
+const TOKEN_B: &str = "RESETTOKb-7a7a8b8b9c9c0d0d";
+const TOKEN_C: &str = "RESETTOKc-1e1e2f2f3a3a4b4b";
+
+/// An application that issues a reset token and is then given it back at four places: a path
+/// segment, a header nobody lists, a query parameter nobody lists, a member of a body.
+fn reset_api(token_b: &'static str, token_c: &'static str) -> Arc<Api> {
+    Api::new(move |side, request| {
+        let token = if side == Side::Baseline { token_b } else { token_c };
+        match path(request) {
+            "/password/reset" => {
+                let mut reply = answer(200, json!({"reset_token": token, "expires_in": 600}));
+                reply.headers.push(("x-auth-token".into(), token.into()));
+                reply
+            }
+            _ => answer(200, json!({"ok": true})),
+        }
+    })
+}
+
+fn reset_flow(variable: &str, from: &str) -> Vec<Scenario> {
+    workflows(&format!(
+        "name: reset a password\nsteps:\n  - id: issue\n    request: POST /password/reset\n    extract:\n      {variable}: {from}\n  - id: open\n    request: GET /reset/{{{{{variable}}}}}\n  - id: confirm\n    request: {{ method: POST, path: /confirm, headers: {{ X-Reset: \"{{{{{variable}}}}}\" }} }}\n  - id: verify\n    request: {{ method: GET, path: /verify, query: {{ code: \"{{{{{variable}}}}}\" }} }}\n  - id: finish\n    request: {{ method: POST, path: /finish, body: {{ code: \"{{{{{variable}}}}}\", note: \"for {{{{{variable}}}}} only\" }} }}\n"
+    ))
+}
+
+/// F13 (a): the token an environment issued under a redacted member is used in a path, a
+/// header, a query parameter and a body. It was sent to each environment at all four places,
+/// and is written at none of them, nor anywhere else.
+#[tokio::test]
+async fn an_issued_secret_is_withheld_wherever_a_later_step_uses_it() {
+    let api = reset_api(TOKEN_B, TOKEN_C);
+    let report = compare(&config(""), &reset_flow("reset_token", "$.reset_token"), &api).await;
+    // Each environment was given its own token back, at every place the workflow uses it.
+    for (side, token, other) in [(Side::Baseline, TOKEN_B, TOKEN_C), (Side::Candidate, TOKEN_C, TOKEN_B)] {
+        let received = api.received(side).join("\n");
+        assert!(received.contains(&format!("GET /reset/{token}")), "{received}");
+        assert!(received.contains(&format!("(\"x-reset\", \"{token}\")")), "{received}");
+        assert!(received.contains(&format!("GET /verify?code={token}")), "{received}");
+        assert!(received.contains(&format!("\"code\":\"{token}\"")), "{received}");
+        assert!(!received.contains(other), "one environment's token was sent to the other");
+    }
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+    // And what is written says where a value was withheld, instead of leaving a hole.
+    let steps = &report.scenarios[0].steps;
+    let request = |index: usize| steps[index].candidate.as_ref().unwrap().request.as_ref().unwrap();
+    assert_eq!(request(1).url, "http://candidate.test/reset/[REDACTED]");
+    assert_eq!(request(2).headers["x-reset"], "[REDACTED]");
+    assert_eq!(request(3).url, "http://candidate.test/verify?code=%5BREDACTED%5D");
+    assert_eq!(request(4).body, Some(json!({"code": "[REDACTED]", "note": "for [REDACTED] only"})));
+    let extracted = steps[0].extracted.as_ref().unwrap();
+    assert_eq!(extracted.baseline["reset_token"], json!("[REDACTED]"));
+    assert_eq!(extracted.candidate["reset_token"], json!("[REDACTED]"));
+}
+
+/// F13 (b): the variable has an ordinary name. What marks the value is the place it was taken
+/// from, so it is withheld all the same, `extracted` included.
+#[tokio::test]
+async fn a_value_taken_from_a_redacted_place_is_withheld_whatever_the_variable_is_called() {
+    let api = reset_api(TOKEN_B, TOKEN_C);
+    let report = compare(&config(""), &reset_flow("code", "$.reset_token"), &api).await;
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+    let extracted = report.scenarios[0].steps[0].extracted.as_ref().unwrap();
+    assert_eq!(extracted.baseline["code"], json!("[REDACTED]"));
+}
+
+/// F13 (d): the value is taken from a response header that is redacted by its name.
+#[tokio::test]
+async fn a_value_taken_from_a_redacted_header_is_withheld() {
+    let api = reset_api(TOKEN_B, TOKEN_C);
+    let report = compare(&config(""), &reset_flow("session", "{ header: x-auth-token }"), &api).await;
+    assert!(api.received(Side::Candidate).join("\n").contains(&format!("GET /reset/{TOKEN_C}")));
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+    assert_eq!(
+        report.scenarios[0].steps[0].extracted.as_ref().unwrap().candidate["session"],
+        json!("[REDACTED]")
+    );
+}
+
+/// F13 (e), F54: a token made of the characters that are escaped in an address. In a path it
+/// travels percent-encoded, in a query form-encoded; neither spelling is written.
+#[tokio::test]
+async fn a_secret_is_withheld_in_every_spelling_it_travels_in() {
+    const B: &str = "Hk/7d+Pq=ZX hh&bXBsZQ4567";
+    const C: &str = "Qz/9f+Rs=YW 55&dGhpbmc890";
+    let api = reset_api(B, C);
+    let report = compare(&config(""), &reset_flow("code", "$.reset_token"), &api).await;
+    let received = api.received(Side::Baseline).join("\n");
+    assert!(
+        received.contains("GET /reset/Hk%2F7d%2BPq%3DZX%20hh%26bXBsZQ4567"),
+        "the token was not sent in the path: {received}"
+    );
+    assert!(received.contains("code=Hk%2F7d%2BPq%3DZX+hh%26bXBsZQ4567"), "{received}");
+    assert_nowhere(&report, &[B, C]);
+}
+
+/// F13 (c), F12 note 6: no workflow was written. The description says a token is issued and
+/// that the resource is addressed by it; the generated chain extracts it and reads it back.
+/// The token is in no `extracted` and in no recorded address.
+#[tokio::test]
+async fn a_generated_chain_that_addresses_a_resource_by_its_secret_does_not_write_it() {
+    let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /invitations:\n    post:\n      requestBody:\n        content:\n          application/json:\n            schema: { type: object, properties: { email: { type: string, example: someone@example.test } } }\n      responses:\n        '201':\n          description: created\n          content:\n            application/json:\n              schema: { type: object, properties: { token: { type: string }, email: { type: string } } }\n  /invitations/{token}:\n    get:\n      parameters:\n        - { name: token, in: path, required: true, schema: { type: string }, example: made-up }\n      responses: { '200': { description: ok } }\n    delete:\n      parameters:\n        - { name: token, in: path, required: true, schema: { type: string }, example: made-up }\n      responses: { '204': { description: gone } }\n";
+    let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let issued: Arc<Mutex<Vec<String>>> = Arc::default();
+    let api = {
+        let issued = issued.clone();
+        Api::new(move |side, request| match (request.method.as_str(), path(request)) {
+            ("POST", "/invitations") => {
+                let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let token = format!(
+                    "inv{}x{:08x}f62bba93b",
+                    if side == Side::Baseline { "b" } else { "c" },
+                    n * 7919 + 13
+                );
+                issued.lock().unwrap().push(token.clone());
+                answer(201, json!({"token": token, "email": "someone@example.test"}))
+            }
+            ("DELETE", _) => Reply {
+                status: 204,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+            (_, p) if p.starts_with("/invitations/") => answer(200, json!({"email": "someone@example.test", "state": "pending"})),
+            _ => answer(404, json!({"error": "not found"})),
+        })
+    };
+    let report = compare(&config, &described(document, &config), &api).await;
+    let issued = issued.lock().unwrap().clone();
+    assert!(issued.len() >= 2, "nothing was issued: {:?}", verdicts(&report));
+    // The chain did use the token: the read-back reached the item.
+    assert!(
+        api.addresses(Side::Baseline)
+            .iter()
+            .any(|line| line.starts_with("GET /invitations/invb")),
+        "{:?}",
+        api.addresses(Side::Baseline)
+    );
+    let tokens: Vec<&str> = issued.iter().map(String::as_str).collect();
+    assert_nowhere(&report, &tokens);
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(
+        json.contains("/invitations/[REDACTED]"),
+        "the address should say a value was withheld"
+    );
+}
+
+/// F13 (h): an ordinary identifier is not a secret. It stays readable in addresses and in
+/// `extracted`, as round 2 item 4 requires ("show the original and resolved requests").
+#[tokio::test]
+async fn an_ordinary_identifier_stays_visible() {
+    let api = Api::new(|side, request| match path(request) {
+        "/orders" => answer(201, json!({"id": if side == Side::Baseline { "ord_b_1042" } else { "ord_c_7731" }})),
+        _ => answer(200, json!({"state": "open"})),
+    });
+    let scenarios = workflows(
+        "name: an order\nsteps:\n  - request: POST /orders\n    extract: { order_id: $.id }\n  - request: GET /orders/{{order_id}}\n",
+    );
+    let report = compare(&config(""), &scenarios, &api).await;
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.contains("http://candidate.test/orders/ord_c_7731"), "{json}");
+    assert_eq!(
+        report.scenarios[0].steps[0].extracted.as_ref().unwrap().baseline["order_id"],
+        json!("ord_b_1042")
+    );
+    assert_eq!(report.scenarios[0].outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+}
+
+/// F13 (j): the control. The token is used only where a name already covers it, and that
+/// behaves as it did.
+#[tokio::test]
+async fn a_secret_used_under_names_that_are_redacted_is_withheld_as_before() {
+    let api = reset_api(TOKEN_B, TOKEN_C);
+    let scenarios = workflows(
+        "name: reset a password\nsteps:\n  - request: POST /password/reset\n    extract: { reset_token: $.reset_token }\n  - request: { method: GET, path: /verify, query: { token: \"{{reset_token}}\" }, headers: { Authorization: \"Bearer {{reset_token}}\" } }\n  - request: { method: POST, path: /finish, body: { reset_token: \"{{reset_token}}\" } }\n",
+    );
+    let report = compare(&config(""), &scenarios, &api).await;
+    assert!(api.received(Side::Candidate).join("\n").contains(&format!("token={TOKEN_C}")));
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+}
+
+/// F13 (f): withholding decides nothing. With a fault planted at the secret and beside it, the
+/// outcomes, reason codes, counts and exit code are what the comparison of the real values
+/// gives: two different secrets are unsettled (never equal), a changed neighbour is a change.
+#[tokio::test]
+async fn withholding_a_value_changes_no_verdict() {
+    for (fault, expected) in [
+        // Nothing planted: each environment's own token is unsettled, the rest is equal.
+        ("none", (Outcome::Inconclusive, Some(ReasonCode::RuleNeeded))),
+        // The candidate stops issuing a token.
+        ("missing", (Outcome::Changed, None)),
+        // The candidate issues a number where the baseline issues a string.
+        ("type", (Outcome::Changed, None)),
+        // The member beside the token changes.
+        ("beside", (Outcome::Changed, None)),
+    ] {
+        let api = Api::new(move |side, request| {
+            let candidate = side == Side::Candidate;
+            match path(request) {
+                "/password/reset" => {
+                    let mut body = json!({"reset_token": if candidate { TOKEN_C } else { TOKEN_B }, "expires_in": 600});
+                    match (candidate, fault) {
+                        (true, "missing") => {
+                            body.as_object_mut().unwrap().remove("reset_token");
+                        }
+                        (true, "type") => body["reset_token"] = json!(123456789012345678u64),
+                        (true, "beside") => body["expires_in"] = json!(601),
+                        _ => {}
+                    }
+                    answer(200, body)
+                }
+                _ => answer(200, json!({"ok": true})),
+            }
+        });
+        let scenarios = workflows("name: reset a password\nsteps:\n  - request: POST /password/reset\n    extract: { code: { path: $.reset_token, correlate: false } }\n  - request: GET /status\n");
+        let report = compare(&config(""), &scenarios, &api).await;
+        let result = &report.scenarios[0];
+        assert_eq!((result.outcome, result.reason_code), expected, "{fault}: {:?}", verdicts(&report));
+        assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+        if fault == "beside" {
+            let differences = &result.steps[0].differences;
+            assert!(
+                differences.iter().any(|d| d.path == "$.expires_in" && d.unsettled.is_none()),
+                "the change beside the secret is reported: {:?}",
+                verdicts(&report)
+            );
+        }
+    }
+}
+
+/// F13 (g), F90: values that are words of the report itself sit under names that mark them as
+/// secrets, and a configured credential is such a word too. The report still means what it
+/// meant: outcomes, kinds, paths and identifiers are intact, and nothing is blanked that is
+/// merely equal to a short or common value.
+#[tokio::test]
+async fn common_words_and_short_values_under_secret_names_damage_nothing() {
+    let api = Api::new(|side, request| {
+        let candidate = side == Side::Candidate;
+        match path(request) {
+            "/account" => answer(
+                200,
+                json!({
+                    "id": 1,
+                    "token": "1",
+                    "password": if candidate { "unchanged" } else { "changed" },
+                    "secret": "secret",
+                    "api_key": "string",
+                    "access_token": "password",
+                    "client_secret": true,
+                    "card_number": 12345,
+                    "private_key": "abc",
+                    "status": if candidate { "inconclusive" } else { "unchanged" },
+                    "count": 1,
+                }),
+            ),
+            _ => answer(200, json!({"value_changed": "unchanged", "kind": "secret", "n": 1})),
+        }
+    });
+    let scenarios = workflows("workflows:\n  - name: account\n    steps:\n      - request: GET /account\n  - name: words\n    steps:\n      - request: GET /words/1\n");
+    // The credential in use is the word `secret`; another is an ordinary key.
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", auth: { bearer: secret } }\n  candidate: { url: \"http://candidate.test\", auth: { bearer: \"${OTHER}\" } }\nexecution: { nondeterminism_check: off }\nreport: { include_unchanged_bodies: true }\n",
+        &[("OTHER", "TENANTKEY-9f8e7d6c5b4a3928")],
+    );
+    let report = compare(&config, &scenarios, &api).await;
+    assert_nowhere(&report, &["TENANTKEY-9f8e7d6c5b4a3928"]);
+    // The report reads back as itself, with what it decided intact.
+    let reread = Report::from_json(&serde_json::to_string(&report).unwrap()).unwrap();
+    assert_eq!(reread, report);
+    let account = scenario(&report, "account");
+    assert_eq!(account.outcome, Outcome::Changed, "{:?}", verdicts(&report));
+    let status = account.steps[0].differences.iter().find(|d| d.path == "$.status").unwrap();
+    assert_eq!(status.baseline, Some(json!("unchanged")));
+    assert_eq!(status.candidate, Some(json!("inconclusive")));
+    assert!(status.id.starts_with("d_") && status.id.len() == 26, "{}", status.id);
+    let password = account.steps[0].differences.iter().find(|d| d.path == "$.password").unwrap();
+    assert!(password.redacted && password.unsettled == Some(parity_engine::diff::Unsettled::Secret));
+    assert_eq!(scenario(&report, "words").outcome, Outcome::Unchanged);
+    // Nothing else that happens to hold `1`, `abc`, `string`, `password` or `unchanged` was blanked.
+    let body = account.steps[0]
+        .baseline
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert_eq!(body["id"], json!(1));
+    assert_eq!(body["count"], json!(1));
+    assert_eq!(body["status"], json!("unchanged"));
+    assert_eq!(body["token"], json!("[REDACTED]"));
+    let words = scenario(&report, "words").steps[0].baseline.as_ref().unwrap();
+    assert_eq!(words.request.as_ref().unwrap().url, "http://baseline.test/words/1");
+    assert_eq!(
+        words.response.as_ref().unwrap().body,
+        Some(json!({"value_changed": "unchanged", "kind": "[REDACTED]", "n": 1})),
+        "only the configured credential, the word `secret`, is searched for"
+    );
+}
+
+/// F13 (i): which scenario finishes first decides nothing. The same run, eight scenarios at a
+/// time, gives the same report every time: the same redaction and the same difference ids.
+#[tokio::test]
+async fn the_same_run_writes_the_same_report_whatever_finishes_first() {
+    let mut yaml = String::from("workflows:\n");
+    for n in 0..24 {
+        yaml.push_str(&format!(
+            "  - name: flow {n}\n    steps:\n      - request: GET /issue/{n}\n        extract: {{ code: $.token }}\n      - request: GET /echo/{n}\n      - request: GET /use/{{{{code}}}}\n"
+        ));
+    }
+    let scenarios = workflows(&yaml);
+    let mut config = config("");
+    config.execution.concurrency = 8;
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..6 {
+        let api = Api::new(|side, request| {
+            let side_letter = if side == Side::Baseline { "b" } else { "c" };
+            let p = path(request);
+            let n: usize = p.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if p.starts_with("/issue/") {
+                answer(200, json!({"token": format!("TOK{side_letter}-{:016x}", n * 2654435761 + 97)}))
+            } else if p.starts_with("/echo/") {
+                // Another scenario's token, repeated under an ordinary name: a difference whose
+                // values are secrets some other scenario learned.
+                let other = (n + 5) % 24;
+                answer(
+                    200,
+                    json!({"note": format!("issued TOK{side_letter}-{:016x} earlier", other * 2654435761 + 97), "side": side_letter}),
+                )
+            } else {
+                answer(200, json!({"ok": true}))
+            }
+        });
+        let report = compare(&config, &scenarios, &api).await;
+        let mut value = serde_json::to_value(&report).unwrap();
+        // What differs between any two runs by construction: when, how long, and the run's own id.
+        for key in ["id", "started_at", "finished_at", "duration_ms", "nonce"] {
+            value["run"].as_object_mut().unwrap().remove(key);
+        }
+        let text = regex_free_strip_durations(&value);
+        assert!(!text.contains("TOKb-") && !text.contains("TOKc-"), "a token is written");
+        seen.push(text);
+    }
+    for other in &seen[1..] {
+        assert_eq!(&seen[0], other, "two identical runs wrote different reports");
+    }
+}
+
+/// A report as text, without the timings.
+fn regex_free_strip_durations(value: &Value) -> String {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("duration_ms");
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = value.clone();
+    strip(&mut value);
+    serde_json::to_string(&value).unwrap()
+}
+
+/// F13 (v5): no variable is involved. An environment returns a token under a redacted member
+/// and repeats it under an ordinary one, in a link. The difference there is reported, and its
+/// values do not carry the token: not in the report, not in the default upload.
+#[tokio::test]
+async fn a_secret_an_environment_repeats_under_another_name_is_withheld_there_too() {
+    let api = Api::new(|side, _| {
+        let token = if side == Side::Baseline { TOKEN_B } else { TOKEN_C };
+        answer(
+            200,
+            json!({"reset_token": token, "link": format!("https://app.example.test/reset/{token}?from=mail")}),
+        )
+    });
+    let scenarios = workflows("name: a link\nsteps:\n  - request: GET /password/link\n");
+    let report = compare(&config(""), &scenarios, &api).await;
+    assert_nowhere(&report, &[TOKEN_B, TOKEN_C]);
+    let link = report.scenarios[0].steps[0]
+        .differences
+        .iter()
+        .find(|d| d.path == "$.link")
+        .unwrap();
+    assert_eq!(link.baseline, Some(json!("https://app.example.test/reset/[REDACTED]?from=mail")));
+    // The two links are different values, and are still reported as such.
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{:?}", verdicts(&report));
+}
+
+// ───────────────────────────── a secret in a list, and the item it would address (F12) ─────────────────────────────
+
+fn list_document(collection: &str, parameter: &str) -> String {
+    format!(
+        "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /{collection}:\n    get:\n      responses: {{ '200': {{ description: ok }} }}\n  /{collection}/{{{parameter}}}:\n    get:\n      parameters:\n        - {{ name: {parameter}, in: path, required: true, schema: {{ type: string }}, example: made-up }}\n      responses: {{ '200': {{ description: ok }} }}\n"
+    )
+}
+
+const LISTED_B: &str = "Zq7hT2mV9xLp4Rw8Kd3Nf6Yb";
+const LISTED_C: &str = "Ws5jU8nB1cMq6Tx0Ha4Gd2Ke";
+
+/// A list whose items carry `member`, each environment's own value, and an item route that
+/// answers whatever it is asked for.
+fn listing(member: &'static str) -> Arc<Api> {
+    listing_with(member, false)
+}
+
+/// The same; `shared` gives both environments the same value (one installation's data,
+/// copied) and items that have no `id`: the member is all that identifies them.
+fn listing_with(member: &'static str, shared: bool) -> Arc<Api> {
+    Api::new(move |side, request| {
+        let value = if side == Side::Baseline || shared { LISTED_B } else { LISTED_C };
+        let p = path(request);
+        if p.matches('/').count() == 1 {
+            let mut item = json!({"id": 1, "name": "ci", "label": "one"});
+            if shared {
+                item.as_object_mut().unwrap().remove("id");
+            }
+            item[member] = json!(value);
+            answer(200, json!([item]))
+        } else {
+            answer(200, json!({"id": 1, "name": "ci", "label": "one"}))
+        }
+    })
+}
+
+/// F12: an item is addressed by a member the engine treats as a secret, by its built-in name,
+/// by `redaction.fields` or by `redaction.paths`. The value is not put in an address: no
+/// request carries it, nothing written holds it, and the operation is reported as not
+/// covered, with the reason. It is never a successful match.
+#[tokio::test]
+async fn a_redacted_member_of_a_listed_item_is_never_put_in_an_address() {
+    for (collection, parameter, member, extra) in [
+        ("tokens", "token", "token", ""),
+        ("accounts", "password", "password", ""),
+        ("keys", "api_key", "api_key", ""),
+        ("keys", "apiKey", "apiKey", ""),
+        ("sessions", "access_token", "access_token", ""),
+        ("invites", "Token", "token", ""),
+        ("accounts", "iban", "iban", "redaction: { fields: [iban] }\n"),
+        ("users", "email", "email", "redaction: { paths: [\"$[*].email\", \"$.email\"] }\n"),
+        // The second arm: the configuration names the secret member as the identifier, and
+        // the two environments hold the same data, so the items are known to be the same.
+        ("tokens", "id", "token", "identity: { fields: [id, token] }\n"),
+    ] {
+        let case = format!("/{collection}/{{{parameter}}} from `{member}` {extra}");
+        let config = config(&format!("generation: {{ variations: [valid], random_valid: 0 }}\n{extra}"));
+        let api = listing_with(member, extra.starts_with("identity"));
+        let report = compare(&config, &described(&list_document(collection, parameter), &config), &api).await;
+        for side in [Side::Baseline, Side::Candidate] {
+            let sent = api.addresses(side).join("\n");
+            for value in [LISTED_B, LISTED_C] {
+                assert!(!sent.contains(value), "{case}: the value was sent in an address: {sent}");
+            }
+        }
+        assert_nowhere(&report, &[LISTED_B, LISTED_C]);
+        let item = scenario(&report, &format!("GET /{collection}/{{"));
+        assert_eq!(
+            (item.outcome, item.reason_code),
+            (Outcome::Inconclusive, Some(ReasonCode::PrerequisiteMissing)),
+            "{case}: {:?}",
+            verdicts(&report)
+        );
+        assert!(item.reason.as_deref().unwrap().contains("redacted"), "{case}: {:?}", item.reason);
+        assert_eq!(item.matched, None, "{case}: it is not a match of any kind");
+        assert!(item.steps.is_empty(), "{case}: nothing was sent, so there is no exchange to show");
+    }
+}
+
+/// F12, the controls: a parameter that names an ordinary member is still filled from it, and
+/// one named as an identifier is still filled from the identifier, beside a secret member.
+#[tokio::test]
+async fn an_ordinary_member_still_fills_the_parameter_it_names() {
+    for (collection, parameter, expected) in [
+        ("users", "name", "GET /users/ci"),
+        ("tokens", "id", "GET /tokens/1"),
+        ("tokens", "token_id", "GET /tokens/1"),
+    ] {
+        let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+        let api = listing("token");
+        let report = compare(&config, &described(&list_document(collection, parameter), &config), &api).await;
+        assert!(
+            api.addresses(Side::Candidate).contains(&expected.to_string()),
+            "/{collection}/{{{parameter}}}: {:?}",
+            api.addresses(Side::Candidate)
+        );
+        let item = scenario(&report, &format!("GET /{collection}/{{"));
+        assert_eq!(item.outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+        assert_nowhere(&report, &[LISTED_B, LISTED_C]);
+    }
+}
+
+// ───────────────────────────── a redacted member and the identity code (F40) ─────────────────────────────
+
+const EMAIL_A: &str = "ada.lovelace@corp.example";
+const EMAIL_B: &str = "bob.builder@corp.example";
+const BADGE_B: &str = "BADGEb-4f9a1c7e2d";
+const BADGE_C: &str = "BADGEc-8b3e6d0a5f";
+
+/// Two installations with the same two people, each under its own identifier and its own
+/// badge number; a project that reads one user by the baseline's identifier.
+fn people(wrong_reference: bool, duplicate_email: bool) -> Arc<Api> {
+    Api::new(move |side, request| {
+        let b = side == Side::Baseline;
+        let user = |n: usize| {
+            let (id, badge) = match (b, n) {
+                (true, 1) => ("usr_b_0001", BADGE_B.to_string()),
+                (true, _) => ("usr_b_0002", format!("{BADGE_B}x2")),
+                (false, 1) => ("usr_c_9001", BADGE_C.to_string()),
+                (false, _) => ("usr_c_9002", format!("{BADGE_C}x2")),
+            };
+            json!({
+                "id": id,
+                "email": if n == 1 || duplicate_email { EMAIL_A } else { EMAIL_B },
+                "name": if n == 1 { "Ada" } else { "Bob" },
+                "badge_id": badge,
+            })
+        };
+        match path(request) {
+            "/users" => answer(200, json!([user(1), user(2)])),
+            "/users/usr_b_0001" | "/users/usr_c_9001" => answer(200, user(1)),
+            "/team" => {
+                let owner = match (b, wrong_reference) {
+                    (true, _) => "usr_b_0001",
+                    (false, false) => "usr_c_9001",
+                    (false, true) => "usr_c_9002",
+                };
+                answer(200, json!({"name": "core", "owner": owner}))
+            }
+            _ => answer(404, json!({"error": "not found"})),
+        }
+    })
+}
+
+fn people_scenarios() -> Vec<Scenario> {
+    workflows(
+        "workflows:\n  - name: users\n    steps:\n      - request: GET /users\n  - name: one user\n    steps:\n      - request: GET /users/usr_b_0001\n  - name: team\n    steps:\n      - request: GET /team\n",
+    )
+}
+
+const BY_EMAIL: &str = "identity:\n  resources:\n    - { name: users, request: GET /users, key: [email] }\n";
+
+/// F40: the member a resource is keyed on is listed under `redaction.paths`. The pair is
+/// still made (comparison runs on the real values), and the value it was made on is written
+/// nowhere: not in the label, the basis, the resolved request, the terminal's lines, the
+/// Markdown, or an upload. The same holds when the member is listed under `redaction.fields`,
+/// and the two give the same verdicts.
+#[tokio::test]
+async fn a_member_redacted_by_path_is_not_written_by_the_identity_code() {
+    let mut outcomes: Vec<Vec<String>> = Vec::new();
+    for redaction in [
+        "redaction: { paths: [\"$[*].email\", \"$.email\"] }\n",
+        "redaction: { fields: [email] }\n",
+        // A subtree: everything below a listed place is withheld.
+        "redaction: { paths: [\"$[*]\", \"$.email\"] }\n",
+    ] {
+        let api = people(false, false);
+        let report = compare(&config(&format!("{redaction}{BY_EMAIL}")), &people_scenarios(), &api).await;
+        assert_nowhere(&report, &[EMAIL_A, EMAIL_B]);
+        // The resource was paired all the same: the candidate was asked for its own user.
+        assert!(
+            api.addresses(Side::Candidate).contains(&"GET /users/usr_c_9001".to_string()),
+            "{redaction}: {:?}",
+            api.addresses(Side::Candidate)
+        );
+        let one = scenario(&report, "one user");
+        assert_eq!(one.outcome, Outcome::Unchanged, "{redaction}: {:?}", verdicts(&report));
+        // Round 2 item 4: the original and the resolved identifier are still shown.
+        // (Where the whole item is redacted its identifier is too, and is withheld like the rest.)
+        if !redaction.contains("\"$[*]\"") {
+            let resolved = &one.steps[0].candidate.as_ref().unwrap().request.as_ref().unwrap().resolved;
+            assert!(
+                resolved
+                    .iter()
+                    .any(|line| line.contains("usr_b_0001") && line.contains("usr_c_9001")),
+                "{redaction}: {resolved:?}"
+            );
+            outcomes.push(verdicts(&report));
+        }
+    }
+    assert_eq!(
+        outcomes[0], outcomes[1],
+        "listing a member by path or by name gives the same verdicts"
+    );
+}
+
+/// F40: with no redaction configured nothing changes. The key value is in the local report,
+/// as before.
+#[tokio::test]
+async fn with_no_redaction_configured_the_key_is_shown_as_before() {
+    let report = compare(&config(BY_EMAIL), &people_scenarios(), &people(false, false)).await;
+    let identity = report.identity.as_ref().unwrap();
+    assert!(
+        identity.mappings.iter().any(|m| m.label == format!("users[email={EMAIL_A}]")),
+        "{:?}",
+        identity.mappings
+    );
+    assert_eq!(scenario(&report, "one user").outcome, Outcome::Unchanged);
+}
+
+/// F40: a further identifier of a paired resource sits at a redacted path. Its two values are
+/// not written, in a label or as the mapping's values.
+#[tokio::test]
+async fn a_further_identifier_at_a_redacted_path_is_not_written() {
+    let report = compare(
+        &config(&format!("redaction: {{ paths: [\"$[*].badge_id\", \"$.badge_id\"] }}\n{BY_EMAIL}")),
+        &people_scenarios(),
+        &people(false, false),
+    )
+    .await;
+    assert_nowhere(&report, &[BADGE_B, BADGE_C]);
+}
+
+/// F40: what two resources that cannot be told apart have in common, and what a wrong
+/// reference is explained with, are the same redacted value. Neither text shows it, and the
+/// wrong reference is still reported as a change.
+#[tokio::test]
+async fn ambiguity_and_a_wrong_reference_are_explained_without_the_redacted_value() {
+    let redaction = "redaction: { paths: [\"$[*].email\", \"$.email\"] }\n";
+    let ambiguous = compare(
+        &config(&format!("{redaction}{BY_EMAIL}")),
+        &people_scenarios(),
+        &people(false, true),
+    )
+    .await;
+    assert_nowhere(&ambiguous, &[EMAIL_A]);
+    assert!(
+        !ambiguous.identity.as_ref().unwrap().ambiguous.is_empty(),
+        "the two users share a key: {:?}",
+        ambiguous.identity
+    );
+
+    let wrong = compare(
+        &config(&format!("{redaction}{BY_EMAIL}")),
+        &people_scenarios(),
+        &people(true, false),
+    )
+    .await;
+    assert_nowhere(&wrong, &[EMAIL_A, EMAIL_B]);
+    let team = scenario(&wrong, "team");
+    assert_eq!(team.outcome, Outcome::Changed, "{:?}", verdicts(&wrong));
+    assert!(team.steps[0]
+        .differences
+        .iter()
+        .any(|d| d.path == "$.owner" && d.unsettled.is_none()));
+}
+
+/// F40 note 3: a difference below a listed subtree is a difference at a redacted place. The
+/// documentation's own example: `$.customer.address`.
+#[tokio::test]
+async fn a_difference_below_a_redacted_subtree_withholds_its_values() {
+    let api = Api::new(|side, _| {
+        let city = if side == Side::Baseline {
+            "Paris-75001-rue-A"
+        } else {
+            "Lyon-69001-rue-B"
+        };
+        answer(200, json!({"customer": {"name": "Ada", "address": {"city": city, "zip": "75001"}}}))
+    });
+    let scenarios = workflows("name: a customer\nsteps:\n  - request: GET /customer\n");
+    let report = compare(&config("redaction: { paths: [\"$.customer.address\"] }\n"), &scenarios, &api).await;
+    assert_nowhere(&report, &["Paris-75001-rue-A", "Lyon-69001-rue-B"]);
+    let difference = &report.scenarios[0].steps[0].differences[0];
+    assert_eq!(difference.path, "$.customer.address.city");
+    assert!(difference.redacted, "{difference:?}");
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
+}
+
+// ───────────────────────────── configured credentials, in every form (F54) ─────────────────────────────
+
+/// F54: a configured key made of characters that are escaped in an address is placed, by the
+/// scenario, in a path and under a query name nobody lists; an answer quotes a URL password
+/// in its decoded form and the `Basic` value it was sent as; a header value is configured
+/// with its scheme and quoted back without it. None of these spellings is written.
+#[tokio::test]
+async fn a_configured_credential_is_withheld_in_every_spelling() {
+    const KEY: &str = "Qk+b64/9fA3x==Zm9v YmFy0123";
+    const PASSWORD: &str = "p@ss/w0rd-SECRET-123456";
+    const HEADER: &str = "s3ss10n-Kq9Zt4mVxLp7Rw2";
+    let basic = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(format!("ci:{PASSWORD}"))
+    };
+    let config = config_from(
+        "version: 1\nenvironments:\n  baseline:\n    url: \"http://ci:p%40ss%2Fw0rd-SECRET-123456@baseline.test\"\n    headers: { X-Session: \"Token ${HEADER}\" }\n    variables: { hook: \"${KEY}\" }\n  candidate:\n    url: \"http://ci:p%40ss%2Fw0rd-SECRET-123456@candidate.test\"\n    headers: { X-Session: \"Token ${HEADER}\" }\n    variables: { hook: \"${KEY}\" }\nexecution: { nondeterminism_check: off }\nreport: { include_unchanged_bodies: true }\n",
+        &[("KEY", KEY), ("HEADER", HEADER)],
+    );
+    let api = {
+        let basic = basic.clone();
+        Api::new(move |side, request| {
+            let authorization = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            assert_eq!(authorization, format!("Basic {basic}"), "the password is sent decoded, as Basic");
+            answer(
+                200,
+                json!({
+                    "debug": format!("signed in with ci:{PASSWORD}"),
+                    "sent": authorization,
+                    "raw": basic,
+                    "session": HEADER,
+                    "you_asked": address(&request.url),
+                    "lower": lower_escapes(address(&request.url)),
+                    "side": side.as_str(),
+                }),
+            )
+        })
+    };
+    let scenarios = workflows(
+        "name: deliveries\nsteps:\n  - request: { method: GET, path: \"/hooks/{{hook}}/deliveries\", query: { auth: \"{{hook}}\", page: 2 } }\n",
+    );
+    let report = compare(&config, &scenarios, &api).await;
+    let received = api.received(Side::Baseline).join("\n");
+    assert!(
+        received.contains("/hooks/Qk%2Bb64%2F9fA3x%3D%3DZm9v%20YmFy0123/deliveries"),
+        "{received}"
+    );
+    assert_nowhere(&report, &[KEY, PASSWORD, HEADER, &basic, "p%40ss%2Fw0rd-SECRET-123456"]);
+    let request = report.scenarios[0].steps[0].baseline.as_ref().unwrap().request.as_ref().unwrap();
+    assert_eq!(
+        request.url,
+        "http://baseline.test/hooks/[REDACTED]/deliveries?auth=%5BREDACTED%5D&page=2"
+    );
+}
+
+// ───────────────────────────── the last pass (F90) ─────────────────────────────
+
+/// F90: the credential in use is a word the report's own vocabulary uses (`secret` is the name
+/// of a kind of unsettled difference). The last pass still runs: a second registered secret,
+/// placed in an address by the scenario, is written nowhere, and what the report decided
+/// reads back unchanged.
+#[tokio::test]
+async fn the_last_pass_runs_whatever_the_credentials_are_called() {
+    const TENANT: &str = "TENANTKEY-9f8e7d6c5b4a3928";
+    for bearer in [
+        "secret",
+        "changed",
+        "inconclusive",
+        "body_changed",
+        "status",
+        "another-bearer-value",
+    ] {
+        let config = config_from(
+            &format!(
+                "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", auth: {{ bearer: \"{bearer}\" }}, variables: {{ tenant: \"${{TENANT}}\" }} }}\n  candidate: {{ url: \"http://candidate.test\", auth: {{ bearer: \"{bearer}\" }}, variables: {{ tenant: \"${{TENANT}}\" }} }}\nexecution: {{ nondeterminism_check: off }}\n"
+            ),
+            &[("TENANT", TENANT)],
+        );
+        let api = Api::new(|side, request| match path(request) {
+            "/me" => answer(
+                200,
+                json!({"api_key": format!("key-of-{}-0123456789", side.as_str()), "status": side.as_str()}),
+            ),
+            _ => answer(200, json!([{"n": 1}])),
+        });
+        let scenarios = workflows(
+            "workflows:\n  - name: me\n    steps:\n      - request: GET /me\n  - name: items\n    steps:\n      - request: GET /tenants/{{tenant}}/items\n",
+        );
+        let report = compare(&config, &scenarios, &api).await;
+        assert_nowhere(&report, &[TENANT]);
+        let me = scenario(&report, "me");
+        assert_eq!(me.outcome, Outcome::Changed, "{bearer}: {:?}", verdicts(&report));
+        assert!(me.steps[0]
+            .differences
+            .iter()
+            .any(|d| d.unsettled == Some(parity_engine::diff::Unsettled::Secret)));
+        assert_eq!(scenario(&report, "items").outcome, Outcome::Unchanged, "{bearer}");
+        assert_eq!(Report::from_json(&serde_json::to_string(&report).unwrap()).unwrap(), report);
+    }
+}
+
+/// F90: the pass fails closed. A document that cannot be read back once it is scrubbed gives
+/// an error, never the document as it was.
+#[test]
+fn a_document_that_cannot_be_sealed_is_an_error_not_the_document() {
+    use parity_engine::redact::Redactor;
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct Strict {
+        /// Read back as a number: a scrubbed value is not one.
+        #[serde(deserialize_with = "number")]
+        value: String,
+    }
+    fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        text.parse::<u64>().map(|_| text).map_err(serde::de::Error::custom)
+    }
+    let redactor = Redactor::new(&Default::default(), &["1234567".to_string()]).unwrap();
+    let sealed = redactor.seal(&Strict { value: "991234567".into() });
+    let error = sealed.expect_err("a value that no longer reads back must not be returned as it was");
+    assert!(error.to_string().starts_with(parity_engine::redact::SEAL_FAILED), "{error}");
+    // What can be read back is sealed.
+    assert_eq!(redactor.seal(&json!({"a": "x 1234567 y"})).unwrap(), json!({"a": "x [REDACTED] y"}));
+}
+
+// ───────────────────────────── what a request file writes itself ─────────────────────────────
+
+/// A request file names a credential in its own address. The value is redacted where it is
+/// (a query parameter named as a credential) and is not written where the same file repeats
+/// it under names nobody lists.
+#[tokio::test]
+async fn a_credential_written_in_a_request_is_withheld_wherever_the_file_repeats_it() {
+    const KEY: &str = "recorded-key-9f8e7d6c5b";
+    let scenarios = parse_requests(
+        &format!(
+            "requests:\n  - name: GET /orders ?api_key\n    path: /orders\n    query: {{ api_key: {KEY} }}\n  - name: GET /orders/by/{KEY}\n    path: /orders/by/{KEY}\n    headers: {{ X-Trace: \"t-{KEY}\" }}\n"
+        ),
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    let api = Api::new(|_, request| answer(200, json!({"asked": address(&request.url)})));
+    let mut config = config("report: { include_unchanged_bodies: true }\n");
+    config.execution.concurrency = 1;
+    let report = compare(&config, &scenarios, &api).await;
+    assert!(api.addresses(Side::Candidate).contains(&format!("GET /orders?api_key={KEY}")));
+    assert_nowhere(&report, &[KEY]);
+}
+
+// ───────────────────────────── data is never a template ─────────────────────────────
+
+/// A value from an API description is data. An example that reads as a template asking for
+/// the environment of the process is sent as the text it is, at every place a description
+/// can put a value, and the environment variable's value goes nowhere.
+#[tokio::test]
+async fn a_description_cannot_read_the_process_environment() {
+    const VALUE: &str = "from-the-environment-0f9e8d7c";
+    std::env::set_var("PARITY_TEST_DESCRIPTION_SECRET", VALUE);
+    let document = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /search:\n    get:\n      parameters:\n        - { name: q, in: query, required: true, schema: { type: string, default: '{{$env.PARITY_TEST_DESCRIPTION_SECRET}}' } }\n        - { name: X-Trace, in: header, required: true, schema: { type: string }, example: 'trace-{{$env.PARITY_TEST_DESCRIPTION_SECRET}}' }\n      responses: { '200': { description: ok } }\n  /notes:\n    post:\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema:\n              type: object\n              required: [text]\n              properties:\n                text: { type: string, example: 'hello {{$env.PARITY_TEST_DESCRIPTION_SECRET}}' }\n      responses: { '201': { description: created } }\n";
+    let config = config("generation: { variations: [valid], random_valid: 0 }\n");
+    let api = Api::new(|_, _| answer(200, json!({"ok": true})));
+    let report = compare(&config, &described(document, &config), &api).await;
+    let received = [api.received(Side::Baseline), api.received(Side::Candidate)].concat().join("\n");
+    assert!(!received.contains(VALUE), "the environment's value was sent to an API: {received}");
+    assert!(
+        received.contains("PARITY_TEST_DESCRIPTION_SECRET"),
+        "the example is sent as the text it is: {received}"
+    );
+    assert!(received.contains("hello {{$env.PARITY_TEST_DESCRIPTION_SECRET}}"), "{received}");
+    assert_nowhere(&report, &[VALUE]);
+    assert!(
+        report.scenarios.iter().all(|s| s.outcome == Outcome::Unchanged),
+        "{:?}",
+        verdicts(&report)
+    );
+}
+
+/// What a person wrote for Parity may read the process environment, and what it read is a
+/// secret wherever it is used: in an address, a header nobody lists, a body.
+#[tokio::test]
+async fn a_workflow_may_read_the_environment_and_what_it_reads_is_withheld() {
+    const VALUE: &str = "workflow-env-value-4b3a2c1d";
+    std::env::set_var("PARITY_TEST_WORKFLOW_SECRET", VALUE);
+    let scenarios = workflows(
+        "name: sign in\nvariables:\n  key: \"{{$env.PARITY_TEST_WORKFLOW_SECRET}}\"\nsteps:\n  - request: { method: POST, path: /sessions, body: { login: ci, pass: \"{{$env.PARITY_TEST_WORKFLOW_SECRET}}\" }, headers: { X-Trace: \"t {{$env.PARITY_TEST_WORKFLOW_SECRET}}\" } }\n  - request: GET /keys/{{key}}\n",
+    );
+    let api = Api::new(|_, request| answer(200, json!({"asked": address(&request.url)})));
+    let report = compare(&config("report: { include_unchanged_bodies: true }\n"), &scenarios, &api).await;
+    let received = api.received(Side::Candidate).join("\n");
+    assert!(received.contains(&format!("\"pass\":\"{VALUE}\"")), "{received}");
+    assert!(received.contains(&format!("GET /keys/{VALUE}")), "{received}");
+    assert_nowhere(&report, &[VALUE]);
+}
+
+/// A value that would walk out of the path the environment's URL names is not sent, in any
+/// spelling and from any source: a description's example, a value a list returned, a request
+/// file. The scenario says why.
+#[tokio::test]
+async fn a_path_value_cannot_leave_the_environments_base_path() {
+    let base = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test/api/v1\" }\n  candidate: { url: \"http://candidate.test/api/v1\" }\nexecution: { nondeterminism_check: off }\ngeneration: { variations: [valid], random_valid: 0 }\n";
+    let config = config_from(base, &[]);
+    let api = || {
+        Api::new(|_, request| match path(request) {
+            "/api/v1/files" => answer(200, json!([{"id": 1, "name": ".."}])),
+            _ => answer(200, json!({"ok": true})),
+        })
+    };
+    let outside = |api: &Arc<Api>| -> Vec<String> {
+        [api.addresses(Side::Baseline), api.addresses(Side::Candidate)]
+            .concat()
+            .into_iter()
+            .filter(|line| {
+                let sent = url::Url::parse(&format!("http://h{}", line.split(' ').nth(1).unwrap())).unwrap();
+                !sent.path().starts_with("/api/v1")
+            })
+            .collect()
+    };
+
+    // An example of a description, plain and encoded.
+    for example in ["..", "%2e%2e", "%2E.", ".%2e"] {
+        let document = format!(
+            "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /reports/{{name}}/admin:\n    get:\n      parameters:\n        - {{ name: name, in: path, required: true, schema: {{ type: string }}, example: '{example}' }}\n      responses: {{ '200': {{ description: ok }} }}\n"
+        );
+        let api = api();
+        let report = compare(&config, &described(&document, &config), &api).await;
+        assert!(
+            outside(&api).is_empty(),
+            "`{example}`: sent outside the base path: {:?}",
+            outside(&api)
+        );
+        if example == ".." {
+            let result = &report.scenarios[0];
+            assert_eq!(
+                (result.outcome, result.reason_code),
+                (Outcome::Inconclusive, Some(ReasonCode::TemplateError)),
+                "{:?}",
+                verdicts(&report)
+            );
+            assert!(result.reason.as_deref().unwrap().contains("was not sent"), "{:?}", result.reason);
+        }
+    }
+
+    // A value a list returned, filling the parameter that names it.
+    let api_listed = api();
+    let report = compare(&config, &described(&list_document("files", "name"), &config), &api_listed).await;
+    assert!(outside(&api_listed).is_empty(), "{:?}", outside(&api_listed));
+    let item = scenario(&report, "GET /files/{");
+    assert_eq!(item.reason_code, Some(ReasonCode::TemplateError), "{:?}", verdicts(&report));
+
+    // A request file (an imported recording is one).
+    for written in ["/reports/../../admin", "/reports/%2e%2e/%2E%2E/admin", "/reports/..\\..\\admin"] {
+        let api = api();
+        let scenarios = parse_requests(
+            &format!("requests:\n  - name: climb\n    path: '{written}'\n"),
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap();
+        let report = compare(&config, &scenarios, &api).await;
+        assert!(outside(&api).is_empty(), "`{written}`: {:?}", outside(&api));
+        assert_eq!(
+            report.scenarios[0].outcome,
+            Outcome::Inconclusive,
+            "`{written}`: {:?}",
+            verdicts(&report)
+        );
+    }
+
+    // And what does not climb is sent as before.
+    let api_plain = api();
+    let scenarios = parse_requests(
+        "requests:\n  - name: plain\n    path: /reports/a.b/..c/d..\n",
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    let report = compare(&config, &scenarios, &api_plain).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Unchanged, "{:?}", verdicts(&report));
+    assert!(api_plain
+        .addresses(Side::Baseline)
+        .iter()
+        .all(|line| line == "GET /api/v1/reports/a.b/..c/d.."));
+}

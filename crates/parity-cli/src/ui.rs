@@ -1,9 +1,38 @@
 //! Terminal presentation. Quiet by default, dense when something changed.
 
 use parity_engine::config::ConfigError;
+use parity_engine::redact::{self, Redactor};
 use parity_engine::render;
 use parity_engine::report::{Outcome, Report, ScenarioResult, Verdict};
 use std::io::{IsTerminal, Write};
+use std::sync::RwLock;
+
+/// What every line this process prints is passed through. Until a configuration is loaded it
+/// knows no secret values, and still removes credentials from URLs and credentials that are
+/// recognisable by their shape; once one is loaded, [`guard`] gives it that run's redactor.
+static GUARD: RwLock<Option<Redactor>> = RwLock::new(None);
+
+/// From here on, nothing this process prints holds a secret the configuration names.
+pub fn guard(redactor: Redactor) {
+    if let Ok(mut current) = GUARD.write() {
+        *current = Some(redactor);
+    }
+}
+
+/// The text as it may be printed. If the guard cannot be consulted, nothing of it is.
+pub fn guarded(text: &str) -> String {
+    let text = redact::without_url_credentials(text);
+    match GUARD.read() {
+        Ok(current) => match current.as_ref() {
+            Some(redactor) => redactor.text(&text),
+            None => match Redactor::new(&Default::default(), &[]) {
+                Ok(redactor) => redactor.text(&text),
+                Err(_) => redact::REDACTED.to_string(),
+            },
+        },
+        Err(_) => redact::REDACTED.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
@@ -67,6 +96,7 @@ impl Style {
     }
 
     pub fn line(&self, text: &str) {
+        let text = guarded(text);
         if self.to_stderr {
             eprintln!("{text}");
         } else {
@@ -83,6 +113,7 @@ impl Style {
     /// Rewrites the current line (interactive terminals only).
     pub fn progress(&self, text: &str) {
         if self.interactive && !self.quiet {
+            let text = guarded(text);
             let mut err = std::io::stderr();
             let _ = write!(err, "\r\x1b[2K{text}");
             let _ = err.flush();
@@ -98,14 +129,14 @@ impl Style {
     }
 
     pub fn error(&self, message: &str, hint: Option<&str>) {
-        eprintln!("{} {message}", self.paint("1;31", "error:"));
+        eprintln!("{} {}", self.paint("1;31", "error:"), guarded(message));
         if let Some(hint) = hint {
-            eprintln!("  {} {hint}", self.dim("hint:"));
+            eprintln!("  {} {}", self.dim("hint:"), guarded(hint));
         }
     }
 
     pub fn warn(&self, message: &str) {
-        eprintln!("{} {message}", self.paint("33", "warning:"));
+        eprintln!("{} {}", self.paint("33", "warning:"), guarded(message));
     }
 
     pub fn config_error(&self, error: &ConfigError) {
@@ -528,9 +559,12 @@ pub fn github_annotations(report: &Report) {
             .map(|f| format!("file={},", property(f)))
             .unwrap_or_default();
         println!(
-            "::{level} {file}title={}::{}",
-            property(&truncate(&title, 120)),
-            data(&render::annotation(scenario))
+            "{}",
+            guarded(&format!(
+                "::{level} {file}title={}::{}",
+                property(&truncate(&title, 120)),
+                data(&render::annotation(scenario))
+            ))
         );
         emitted += 1;
     }

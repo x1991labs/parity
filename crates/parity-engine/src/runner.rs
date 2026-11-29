@@ -141,12 +141,15 @@ pub async fn run<T: Transport>(
         with_addresses
     };
     let nonce = options.nonce.clone().unwrap_or_else(|| random_hex(4));
+    // One redactor for the whole run: what it learns to be sensitive while the environments
+    // are prepared and identity is established is removed from the report like the rest.
+    let redactor = Redactor::for_config(config)?;
     // Preparation runs under the rules as written. What it learns about identity is then part
     // of the rules everything else is compared under.
     let preparing = Ctx {
         config,
         transport,
-        redactor: Redactor::new(&config.redaction, &config.secrets)?,
+        redactor: redactor.clone(),
         rules: config.comparison.compile()?,
         options,
         cancel,
@@ -203,7 +206,7 @@ pub async fn run<T: Transport>(
     let ctx = Ctx {
         config,
         transport,
-        redactor: Redactor::new(&config.redaction, &config.secrets)?,
+        redactor,
         rules: config.comparison.compile()?,
         options,
         cancel,
@@ -384,7 +387,11 @@ pub async fn run<T: Transport>(
         state,
         scenarios,
     };
-    Ok(scrubbed(report, &ctx.redactor))
+    // The boundary. Whatever built a string of the report, no secret the run knows or learned
+    // is in what is returned; and if that cannot be established, nothing is returned.
+    ctx.redactor
+        .seal(&report)
+        .map_err(|e| crate::config::ConfigError::new(e.to_string()))
 }
 
 /// An environment URL for display: credentials stripped, no trailing slash the user did not write.
@@ -395,19 +402,6 @@ pub fn display_url(redactor: &Redactor, raw: &str) -> String {
     } else {
         shown.trim_end_matches('/').to_string()
     }
-}
-
-/// Final pass: no known secret, and nothing shaped like a credential, survives serialisation,
-/// wherever it ended up (a scenario named after a URL that carries a key, for one).
-fn scrubbed(report: Report, redactor: &Redactor) -> Report {
-    if !redactor.scrubs() {
-        return report;
-    }
-    let Ok(mut value) = serde_json::to_value(&report) else {
-        return report;
-    };
-    redactor.scrub(&mut value);
-    serde_json::from_value(value).unwrap_or(report)
 }
 
 // ───────────────────────────── credentials, before anything else ─────────────────────────────
@@ -1153,6 +1147,28 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         }
     }
 
+    // A read of one item that only a secret names: a token, a password, a member the
+    // configuration redacts. Parity does not move such a value into an address, and a made-up
+    // one would only be answered "not found" by both.
+    if let Some(identity) = &ctx.config.comparison.identity {
+        for binding in &scenario.bindings {
+            if let Some((b, c)) = identity.0.existing_for(&binding.collection, &binding.param) {
+                if withheld_binding(ctx, binding, &b) || withheld_binding(ctx, binding, &c) {
+                    return skeleton(
+                        scenario,
+                        Outcome::Inconclusive,
+                        ReasonCode::PrerequisiteMissing,
+                        format!(
+                            "Not sent: the only value `{}` offers for `{{{}}}` is one that is redacted (by its name, or under `redaction` in the configuration), and a redacted value is never put in an address. This operation is not covered.",
+                            binding.collection, binding.param
+                        ),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+    }
+
     // A read of one item, when the list it belongs to was read and offers no item to ask for.
     if let Some(identity) = &ctx.config.comparison.identity {
         for binding in &scenario.bindings {
@@ -1799,17 +1815,30 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             .identity
             .as_ref()
             .and_then(|identity| identity.0.existing_for(&binding.collection, &binding.param))
-            .map(|(b, c)| if baseline_side { b } else { c });
+            .map(|(b, c)| if baseline_side { b } else { c })
+            // A secret is never what an address is filled with.
+            .filter(|value| !withheld_binding(ctx, binding, value));
         vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
     }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.
     for (name, value) in &scenario.variables {
         let scope = format!("{}\u{1f}vars\u{1f}{name}", scenario.id);
-        let rendered = {
-            let tctx = TemplateContext::new(&vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
-            tctx.render_json(value).unwrap_or_else(|_| value.clone())
+        let (rendered, withheld) = {
+            let tctx = template_context(scenario, &vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
+            let rendered = tctx.render_json_shown(value);
+            for secret in tctx.environment_values() {
+                ctx.redactor.learn_secret(&secret);
+            }
+            match rendered {
+                Ok(rendered) => (rendered.sent.clone(), rendered.shown != rendered.sent),
+                Err(_) => (value.clone(), false),
+            }
         };
         vars.insert(name.clone(), rendered);
+        // A variable made from the process environment, or from a withheld variable, is withheld.
+        if withheld {
+            crate::template::withhold(&mut vars, name);
+        }
     }
     vars
 }
@@ -1907,44 +1936,69 @@ fn build_request<T: Transport>(
     vars: &Vars,
 ) -> Result<Built, TemplateError> {
     let scope = format!("{}\u{1f}{}", scenario.id, step.id);
-    let tctx = TemplateContext::new(vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
+    let tctx = template_context(scenario, vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
     let request = &step.request;
 
     // Where the scenario names a resource by the baseline's identifier, each environment is
     // asked for its own.
     let for_candidate = std::ptr::eq(env, &ctx.config.environments.candidate);
     let identity = ctx.config.comparison.identity.as_ref().map(|shared| shared.0.as_ref());
-    let (resolved_path, resolved_query, resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+    let (resolved_path, resolved_query, mut resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+    // What is said about a resolved identifier never shows a value the address itself withholds.
+    for ((name, written), (_, sent)) in request.query.iter().zip(&resolved_query) {
+        if written != sent && ctx.redactor.is_sensitive_query(name) {
+            for value in [written, sent] {
+                for line in &mut resolved {
+                    *line = crate::redact::without_value(line, &scalar_text(value));
+                }
+            }
+        }
+    }
 
-    let path = tctx.render_text(&resolved_path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+    // Everything is rendered once, in two forms: what is sent, and what is written about it.
+    // They differ only where a value that is withheld was substituted (see `template::withhold`).
+    let encoded = |s: &str| utf8_percent_encode(s, PATH_VALUE).to_string();
+    let path = tctx.render_text_shown(&resolved_path, &encoded)?;
     let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut shown_query = query.clone();
     for (name, value) in &resolved_query {
         // A generated value never replaces a query parameter the environment configures (an API key, for one).
         if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
             continue;
         }
-        match tctx.render_json(value)? {
-            Value::Null => {}
-            Value::Array(items) => {
-                for item in items {
-                    query.push((name.clone(), scalar_text(&item)));
+        let rendered = tctx.render_json_shown(value)?;
+        for (form, out) in [(rendered.sent, &mut query), (rendered.shown, &mut shown_query)] {
+            match form {
+                Value::Null => {}
+                Value::Array(items) => {
+                    for item in items {
+                        out.push((name.clone(), scalar_text(&item)));
+                    }
                 }
+                other => out.push((name.clone(), scalar_text(&other))),
             }
-            other => query.push((name.clone(), scalar_text(&other))),
         }
     }
     // Credentials embedded in the environment URL are sent as Basic auth (unless `auth` is
     // configured) and never left in the request URL, where they would end up in logs.
     let (base_owned, url_credentials) = split_credentials(&env.url);
     let base = base_owned.trim_end_matches('/');
-    let mut url = format!("{base}{path}");
-    if !query.is_empty() {
-        let encoded: String = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(query.iter())
-            .finish();
-        url.push(if url.contains('?') { '&' } else { '?' });
-        url.push_str(&encoded);
-    }
+    let address = |path: &str, query: &[(String, String)]| {
+        let mut url = format!("{base}{path}");
+        if !query.is_empty() {
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query.iter())
+                .finish();
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&encoded);
+        }
+        url
+    };
+    let url = address(&path.sent, &query);
+    // A value that is data (an example of a description, a recorded address, something an
+    // environment returned) must not move the request out of the address the environment's
+    // URL gives it.
+    crate::template::check_destination(base, &path.sent, &path.shown, &url)?;
 
     let mut headers: Vec<(String, String)> = vec![("accept".to_string(), "application/json".to_string())];
     let mut set = |name: &str, value: String| {
@@ -1974,16 +2028,18 @@ fn build_request<T: Transport>(
     let body = match &request.body {
         Body::None => None,
         Body::Json(template) => {
-            let rendered = tctx.render_json(template)?;
+            let rendered = tctx.render_json_shown(template)?;
             set("content-type", "application/json".to_string());
-            let bytes = serde_json::to_vec(&rendered).unwrap_or_default();
-            record_body = Some(ctx.redactor.body(&rendered));
+            let bytes = serde_json::to_vec(&rendered.sent).unwrap_or_default();
+            ctx.redactor.learn_body(&rendered.sent);
+            record_body = Some(ctx.redactor.body(&rendered.shown));
             Some(bytes)
         }
         Body::Text(template) => {
-            let rendered = tctx.render_text(template, &|s| s.to_string())?;
-            record_text = Some(ctx.redactor.text(&rendered));
-            Some(rendered.into_bytes())
+            let rendered = tctx.render_text_shown(template, &|s| s.to_string())?;
+            ctx.redactor.learn_form(&rendered.sent);
+            record_text = Some(ctx.redactor.text(&rendered.shown));
+            Some(rendered.sent.into_bytes())
         }
     };
     // What the environment configures (credentials, fixed headers) is known to be right. A value
@@ -1997,25 +2053,44 @@ fn build_request<T: Transport>(
         None if url_credentials.is_some() => configured.push("authorization".to_string()),
         None => {}
     }
+    // Headers whose written form differs from what is sent.
+    let mut shown_headers: Vec<(String, String)> = Vec::new();
     for (name, value) in &request.headers {
         if generated && configured.contains(&name.to_ascii_lowercase()) {
             continue;
         }
-        let rendered = tctx.render_text(value, &|s| s.to_string())?;
-        set(name, rendered);
+        let rendered = tctx.render_text_shown(value, &|s| s.to_string())?;
+        if rendered.shown != rendered.sent {
+            shown_headers.push((name.to_ascii_lowercase(), rendered.shown));
+        }
+        set(name, rendered.sent);
     }
+    // What this request carries under a credential's name is not written anywhere else either,
+    // nor is anything it read from the process environment.
+    ctx.redactor.learn_query(&query);
+    ctx.redactor.learn_headers(&headers);
+    for value in tctx.environment_values() {
+        ctx.redactor.learn_secret(&value);
+    }
+    let recorded_headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| match shown_headers.iter().rev().find(|(shown, _)| shown == name) {
+            Some((_, shown)) => (name.clone(), shown.clone()),
+            None => (name.clone(), value.clone()),
+        })
+        .collect();
 
     // The address exactly as the scenario wrote it, when what was sent differs.
     let written = if resolved.is_empty() {
         None
     } else {
-        let as_written = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+        let as_written = tctx.render_text_shown(&request.path, &encoded)?.shown;
         Some(ctx.redactor.url(&format!("{base}{as_written}")))
     };
     let record = RequestRecord {
         method: request.method.clone(),
-        url: ctx.redactor.url(&url),
-        headers: ctx.redactor.headers(&headers),
+        url: ctx.redactor.url(&address(&path.shown, &shown_query)),
+        headers: ctx.redactor.headers(&recorded_headers),
         body: record_body,
         body_text: record_text,
         written,
@@ -2031,6 +2106,24 @@ fn build_request<T: Transport>(
         record,
         unresolved,
     })
+}
+
+/// The context a scenario's templates are rendered in. Text that a person wrote for Parity (a
+/// workflow, a request file, parity.yaml) may read the process environment with `$env`. Text
+/// that came from an API description or a collection may not: it is data.
+fn template_context<'a>(scenario: &Scenario, vars: &'a Vars, run: &'a str, seed: u64, now: &'a str, scope: &'a str) -> TemplateContext<'a> {
+    let context = TemplateContext::new(vars, run, seed, now, scope);
+    match scenario.source.kind {
+        crate::scenario::SourceKind::Workflow | crate::scenario::SourceKind::Request => context,
+        crate::scenario::SourceKind::Openapi | crate::scenario::SourceKind::Postman => context.without_process_environment(),
+    }
+}
+
+/// Whether the value an item of a list would give a path parameter is one that is withheld
+/// from everything written: the parameter is named as a secret, or the value was learned at
+/// a redacted place of an answer. Such a value is not put in an address.
+fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::Binding, value: &Value) -> bool {
+    ctx.redactor.is_sensitive_field(&binding.param) || matches!(value, Value::String(text) if ctx.redactor.is_secret(text))
 }
 
 /// Splits `https://user:pass@host` into the bare URL and its credentials.
@@ -2153,9 +2246,9 @@ async fn send<T: Transport>(
     teardown: bool,
 ) -> Result<RawResponse, TransportError> {
     ctx.requests.fetch_add(1, Ordering::SeqCst);
-    if teardown {
+    let result = if teardown {
         // Teardown still runs after cancellation, but is not allowed to hang the exit.
-        return match tokio::time::timeout(
+        match tokio::time::timeout(
             TEARDOWN_GRACE.max(Duration::from_millis(ctx.config.execution.timeout_ms.min(5_000))),
             ctx.transport.send(side, request),
         )
@@ -2163,12 +2256,19 @@ async fn send<T: Transport>(
         {
             Ok(result) => result,
             Err(_) => Err(TransportError::new(TransportErrorKind::Timeout, "teardown request timed out")),
-        };
+        }
+    } else {
+        tokio::select! {
+            result = ctx.transport.send(side, request) => result,
+            _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
+        }
+    };
+    // Every answer, whoever asked for it: what it holds at a redacted place is a value the
+    // report must not carry anywhere else either.
+    if let Ok(raw) = &result {
+        ctx.redactor.learn_response(&raw.headers, &raw.body);
     }
-    tokio::select! {
-        result = ctx.transport.send(side, request) => result,
-        _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
-    }
+    result
 }
 
 fn transport_abort(baseline: Option<&TransportError>, candidate: Option<&TransportError>) -> Abort {
@@ -2368,6 +2468,11 @@ async fn execute_step<T: Transport>(
     // the secret itself, with no member name to mark it. It is withheld like one.
     let secret_text = secret_endpoint(&step.request.path);
     if secret_text {
+        for observed in [&observed_b, &observed_c].into_iter().flatten() {
+            if let ObservedBody::Text(text) = &observed.body {
+                ctx.redactor.learn(text.trim());
+            }
+        }
         for side in [&mut result.baseline, &mut result.candidate] {
             if let Some(text) = side.as_mut().and_then(|e| e.response.as_mut()).and_then(|r| r.body_text.as_mut()) {
                 *text = crate::redact::REDACTED.to_string();
@@ -2516,6 +2621,21 @@ async fn execute_step<T: Transport>(
         for (name, spec) in &step.extract {
             let value_b = extract_value(&spec.from, &observed_b);
             let value_c = extract_value(&spec.from, &observed_c);
+            // Where the value comes from decides whether it may be written: a redacted place
+            // of the answer, a redacted header, an answer that is itself a secret, or a
+            // variable named as one. From here on the variable is withheld wherever it is used.
+            let withheld = |observed: &Observed| {
+                secret_text
+                    || ctx.redactor.is_sensitive_field(name)
+                    || match &spec.from {
+                        ExtractFrom::Body(path) => observed
+                            .json()
+                            .is_some_and(|body| path.first(body) != path.first(&ctx.redactor.body(body))),
+                        ExtractFrom::Header(header) => ctx.redactor.is_sensitive_header(header),
+                        ExtractFrom::Status => false,
+                    }
+            };
+            let withheld = withheld(&observed_b) || withheld(&observed_c);
             if let (Some(b), Some(c)) = (&value_b, &value_c) {
                 if spec.correlate {
                     corr.add(name, b, c);
@@ -2527,7 +2647,11 @@ async fn execute_step<T: Transport>(
             ] {
                 match value {
                     Some(v) => {
-                        let shown = if ctx.redactor.is_sensitive_field(name) {
+                        let shown = if withheld {
+                            if let Value::String(text) = &v {
+                                ctx.redactor.learn(text);
+                            }
+                            crate::template::withhold(vars, name);
                             Value::String(crate::redact::REDACTED.to_string())
                         } else {
                             ctx.redactor.body(&v)

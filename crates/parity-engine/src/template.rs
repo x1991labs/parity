@@ -6,7 +6,7 @@
 use crate::rng::Rng;
 use indexmap::IndexMap;
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 pub type Vars = IndexMap<String, Value>;
 
@@ -16,10 +16,81 @@ pub enum TemplateError {
     Undefined(String),
     #[error("unterminated `{{{{` in `{0}`")]
     Unterminated(String),
-    #[error("unknown built-in `{0}` (available: $run, $seed, $now, $uuid, $unique, $env.NAME)")]
+    #[error("unknown built-in `{0}` (available: $run, $seed, $now, $uuid, $unique, $open, $env.NAME)")]
     UnknownBuiltin(String),
     #[error("environment variable `{0}` referenced by `$env` is not set")]
     MissingEnv(String),
+    /// `$env` in text that a person did not write for Parity: an API description, a collection.
+    #[error("`$env.{0}` is not read here: only parity.yaml, workflow files and request files may read the process environment, never a value that came from an API description or an imported collection")]
+    EnvNotAllowed(String),
+    /// The address would not stay where the environment's URL puts it.
+    #[error("{0}")]
+    Destination(String),
+}
+
+/// The name under which a variable context lists the variables whose values are withheld from
+/// everything that is written. It begins with `$`, so no template can read it and no scenario
+/// can define it.
+const WITHHELD: &str = "$withheld";
+
+/// Marks `name` as holding a value that must not be written anywhere: one an environment
+/// returned at a redacted location, or one read from the process environment. The value is
+/// still sent wherever the scenario uses it; what is recorded shows `[REDACTED]` in its place.
+pub fn withhold(vars: &mut Vars, name: &str) {
+    let entry = vars.entry(WITHHELD.to_string()).or_insert_with(|| Value::Array(Vec::new()));
+    if let Value::Array(names) = entry {
+        if !names.iter().any(|known| known.as_str() == Some(name)) {
+            names.push(Value::String(name.to_string()));
+        }
+    }
+}
+
+/// Whether [`withhold`] was called for `name` in this context.
+pub fn is_withheld(vars: &Vars, name: &str) -> bool {
+    matches!(vars.get(WITHHELD), Some(Value::Array(names)) if names.iter().any(|known| known.as_str() == Some(name)))
+}
+
+/// Writes text that is data so that rendering gives it back unchanged: every `{{` becomes
+/// `{{$open}}`. A value from an API description, a recording or an answer is data. It is never
+/// a template, whatever it contains.
+pub fn literal(text: &str) -> String {
+    if text.contains("{{") {
+        text.replace("{{", "{{$open}}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// What [`literal`] was given: for the places data goes without being rendered at all.
+pub fn unliteral(text: &str) -> String {
+    text.replace("{{$open}}", "{{")
+}
+
+/// [`literal`] for every string inside a JSON document (member names are never rendered).
+pub fn literal_json(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(literal(s)),
+        Value::Array(items) => Value::Array(items.iter().map(literal_json).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), literal_json(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// What a template renders to: what is sent, and what may be written about it. The two differ
+/// only where a withheld variable or the process environment was substituted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rendered<T> {
+    pub sent: T,
+    pub shown: T,
+}
+
+impl<T: Clone> Rendered<T> {
+    fn same(value: T) -> Self {
+        Rendered {
+            shown: value.clone(),
+            sent: value,
+        }
+    }
 }
 
 /// Values shared by both environments for one step of one scenario.
@@ -32,6 +103,10 @@ pub struct TemplateContext<'a> {
     /// Stable label (scenario id + step id) that scopes `$uuid` / `$unique`.
     pub scope: &'a str,
     counter: Cell<u32>,
+    /// Whether `$env.NAME` may be read. Only for text a person wrote for Parity.
+    env_allowed: bool,
+    /// Every value read from the process environment while rendering.
+    env_read: RefCell<Vec<String>>,
 }
 
 impl<'a> TemplateContext<'a> {
@@ -43,7 +118,23 @@ impl<'a> TemplateContext<'a> {
             now,
             scope,
             counter: Cell::new(0),
+            env_allowed: true,
+            env_read: RefCell::new(Vec::new()),
         }
+    }
+
+    /// For scenarios built from text nobody wrote for Parity (an API description, a
+    /// collection): `$env` is refused there, so such text cannot ask for the environment of
+    /// the process and have it sent to an API.
+    pub fn without_process_environment(mut self) -> Self {
+        self.env_allowed = false;
+        self
+    }
+
+    /// The values read from the process environment since the context was made. They are
+    /// secrets by where they are kept, whatever they are sent as.
+    pub fn environment_values(&self) -> Vec<String> {
+        self.env_read.borrow().clone()
     }
 
     fn next_rng(&self) -> Rng {
@@ -52,19 +143,26 @@ impl<'a> TemplateContext<'a> {
         Rng::derive(self.seed, &format!("{}\u{1f}{}\u{1f}{}", self.run, self.scope, n))
     }
 
-    fn resolve(&self, expr: &str) -> Result<Value, TemplateError> {
+    /// The value of one expression, and whether it is withheld from what is written.
+    fn resolve(&self, expr: &str) -> Result<(Value, bool), TemplateError> {
         let expr = expr.trim();
         if let Some(builtin) = expr.strip_prefix('$') {
+            let plain = |value: Value| Ok((value, false));
             return match builtin {
-                "run" => Ok(Value::String(self.run.to_string())),
-                "seed" => Ok(Value::from(self.seed)),
-                "now" => Ok(Value::String(self.now.to_string())),
-                "uuid" => Ok(Value::String(self.next_rng().uuid())),
-                "unique" => Ok(Value::String(self.next_rng().alnum(10))),
+                "run" => plain(Value::String(self.run.to_string())),
+                "seed" => plain(Value::from(self.seed)),
+                "now" => plain(Value::String(self.now.to_string())),
+                "uuid" => plain(Value::String(self.next_rng().uuid())),
+                "unique" => plain(Value::String(self.next_rng().alnum(10))),
+                // A literal `{{`: how data that contains one is written (see [`literal`]).
+                "open" => plain(Value::String("{{".to_string())),
                 other => match other.strip_prefix("env.") {
-                    Some(name) => std::env::var(name)
-                        .map(Value::String)
-                        .map_err(|_| TemplateError::MissingEnv(name.to_string())),
+                    Some(name) if !self.env_allowed => Err(TemplateError::EnvNotAllowed(name.to_string())),
+                    Some(name) => {
+                        let value = std::env::var(name).map_err(|_| TemplateError::MissingEnv(name.to_string()))?;
+                        self.env_read.borrow_mut().push(value.clone());
+                        Ok((Value::String(value), true))
+                    }
                     None => Err(TemplateError::UnknownBuiltin(expr.to_string())),
                 },
             };
@@ -80,66 +178,151 @@ impl<'a> TemplateContext<'a> {
             }
             .ok_or_else(|| TemplateError::Undefined(expr.to_string()))?;
         }
-        Ok(current.clone())
+        Ok((current.clone(), is_withheld(self.vars, root)))
     }
 
     /// Renders a string. A string that is exactly one `{{expr}}` keeps the
     /// variable's JSON type; anything else is interpolated as text.
     pub fn render(&self, input: &str) -> Result<Value, TemplateError> {
-        self.render_with(input, &|s| s.to_string())
+        Ok(self.render_with(input, &|s| s.to_string())?.sent)
     }
 
     /// Like [`render`], but always returns text and passes each substituted value through `encode`.
     pub fn render_text(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<String, TemplateError> {
-        match self.render_with(input, encode)? {
-            Value::String(s) => Ok(s),
-            other => Ok(encode(&other.to_string())),
-        }
+        Ok(self.render_text_shown(input, encode)?.sent)
     }
 
-    fn render_with(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<Value, TemplateError> {
+    /// [`render_text`], with the form that may be written.
+    pub fn render_text_shown(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<Rendered<String>, TemplateError> {
+        let rendered = self.render_with(input, encode)?;
+        let text = |value: Value| match value {
+            Value::String(s) => s,
+            other => encode(&other.to_string()),
+        };
+        Ok(Rendered {
+            sent: text(rendered.sent),
+            shown: text(rendered.shown),
+        })
+    }
+
+    fn render_with(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<Rendered<Value>, TemplateError> {
         if !input.contains("{{") {
-            return Ok(Value::String(input.to_string()));
+            return Ok(Rendered::same(Value::String(input.to_string())));
         }
+        let withheld = || Value::String(crate::redact::REDACTED.to_string());
         let trimmed = input.trim();
-        if trimmed.starts_with("{{") && trimmed.ends_with("}}") && trimmed.matches("{{").count() == 1 {
-            let value = self.resolve(&trimmed[2..trimmed.len() - 2])?;
-            return Ok(match value {
+        // Exactly one expression and nothing else: the string is the variable.
+        if trimmed.starts_with("{{") && trimmed.find("}}") == Some(trimmed.len() - 2) && trimmed.matches("{{").count() == 1 {
+            let (value, hidden) = self.resolve(&trimmed[2..trimmed.len() - 2])?;
+            let sent = match value {
                 Value::String(s) => Value::String(encode(&s)),
                 other => other,
+            };
+            return Ok(Rendered {
+                shown: if hidden { withheld() } else { sent.clone() },
+                sent,
             });
         }
-        let mut out = String::with_capacity(input.len());
+        let mut sent = String::with_capacity(input.len());
+        let mut shown = String::with_capacity(input.len());
         let mut rest = input;
         while let Some(start) = rest.find("{{") {
-            out.push_str(&rest[..start]);
+            sent.push_str(&rest[..start]);
+            shown.push_str(&rest[..start]);
             let after = &rest[start + 2..];
             let end = after.find("}}").ok_or_else(|| TemplateError::Unterminated(input.to_string()))?;
-            match self.resolve(&after[..end])? {
-                Value::String(s) => out.push_str(&encode(&s)),
-                other => out.push_str(&encode(&other.to_string())),
-            }
+            let (value, hidden) = self.resolve(&after[..end])?;
+            let text = match value {
+                Value::String(s) => encode(&s),
+                other => encode(&other.to_string()),
+            };
+            shown.push_str(if hidden { crate::redact::REDACTED } else { &text });
+            sent.push_str(&text);
             rest = &after[end + 2..];
         }
-        out.push_str(rest);
-        Ok(Value::String(out))
+        sent.push_str(rest);
+        shown.push_str(rest);
+        Ok(Rendered {
+            sent: Value::String(sent),
+            shown: Value::String(shown),
+        })
     }
 
     /// Renders every string inside a JSON document (member names are left alone).
     pub fn render_json(&self, value: &Value) -> Result<Value, TemplateError> {
+        Ok(self.render_json_shown(value)?.sent)
+    }
+
+    /// [`render_json`], with the form that may be written.
+    pub fn render_json_shown(&self, value: &Value) -> Result<Rendered<Value>, TemplateError> {
         Ok(match value {
-            Value::String(s) => self.render(s)?,
-            Value::Array(items) => Value::Array(items.iter().map(|v| self.render_json(v)).collect::<Result<_, _>>()?),
-            Value::Object(map) => {
-                let mut out = serde_json::Map::with_capacity(map.len());
-                for (k, v) in map {
-                    out.insert(k.clone(), self.render_json(v)?);
+            Value::String(s) => self.render_with(s, &|s| s.to_string())?,
+            Value::Array(items) => {
+                let (mut sent, mut shown) = (Vec::with_capacity(items.len()), Vec::with_capacity(items.len()));
+                for item in items {
+                    let rendered = self.render_json_shown(item)?;
+                    sent.push(rendered.sent);
+                    shown.push(rendered.shown);
                 }
-                Value::Object(out)
+                Rendered {
+                    sent: Value::Array(sent),
+                    shown: Value::Array(shown),
+                }
             }
-            other => other.clone(),
+            Value::Object(map) => {
+                let (mut sent, mut shown) = (serde_json::Map::with_capacity(map.len()), serde_json::Map::with_capacity(map.len()));
+                for (k, v) in map {
+                    let rendered = self.render_json_shown(v)?;
+                    sent.insert(k.clone(), rendered.sent);
+                    shown.insert(k.clone(), rendered.shown);
+                }
+                Rendered {
+                    sent: Value::Object(sent),
+                    shown: Value::Object(shown),
+                }
+            }
+            other => Rendered::same(other.clone()),
         })
     }
+}
+
+/// Whether a request still goes where its environment's URL says, once its path is rendered.
+///
+/// A path is made of what the scenario wrote and of values: an example from a description, a
+/// recorded address, an identifier an environment returned. A value of `..` (or `%2e%2e`:
+/// clients resolve the encoded form too) would walk out of the path the environment's URL
+/// names, and a value that reads as part of a host would change the host. Neither is sent.
+/// `base` is the environment's URL without credentials, `path` the rendered path, `shown` the
+/// form of it that may be written, `url` the two put together.
+pub fn check_destination(base: &str, path: &str, shown: &str, url: &str) -> Result<(), TemplateError> {
+    let address = path.split(['?', '#']).next().unwrap_or_default();
+    let climbs = address
+        .split(['/', '\\'])
+        .any(|segment| percent_encoding::percent_decode_str(segment).decode_utf8_lossy() == "..");
+    if climbs {
+        return Err(TemplateError::Destination(format!(
+            "the address `{shown}` has a `..` segment, which would lead out of the path the environment's URL names; the request was not sent"
+        )));
+    }
+    let (Ok(base), Ok(full)) = (url::Url::parse(base), url::Url::parse(url)) else {
+        // Not an address any client can use: sending it fails, and that is reported as such.
+        return Ok(());
+    };
+    let same_host = base.scheme() == full.scheme()
+        && base.host_str() == full.host_str()
+        && base.port_or_known_default() == full.port_or_known_default();
+    if !same_host || !full.username().is_empty() || full.password().is_some() {
+        return Err(TemplateError::Destination(format!(
+            "the address `{shown}` would be sent to a host other than the environment's; the request was not sent"
+        )));
+    }
+    let under = base.path().trim_end_matches('/');
+    if !under.is_empty() && full.path() != under && !full.path().starts_with(&format!("{under}/")) {
+        return Err(TemplateError::Destination(format!(
+            "the address `{shown}` would leave `{under}`, the path the environment's URL names; the request was not sent"
+        )));
+    }
+    Ok(())
 }
 
 /// Root variable names referenced by `{{…}}` expressions (built-ins excluded).

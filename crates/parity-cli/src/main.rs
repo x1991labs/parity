@@ -557,12 +557,20 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             return exit::CONFIG;
         }
     };
+    let scenarios: &[Scenario] = &loaded.scenarios;
+
+    let redactor = match parity_engine::redact::Redactor::for_config(&config) {
+        Ok(redactor) => redactor,
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    // From here on nothing this process prints holds a secret the configuration names.
+    ui::guard(redactor.clone());
     for warning in &loaded.warnings {
         style.warn(warning);
     }
-    let scenarios: &[Scenario] = &loaded.scenarios;
-
-    let redactor = parity_engine::redact::Redactor::new(&config.redaction, &config.secrets).expect("validated above");
     let env = &config.environments;
     ui::header(
         &style,
@@ -648,7 +656,13 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         Err(e) => {
             style.clear_progress();
             style.config_error(&e);
-            return exit::CONFIG;
+            // A report that could not be checked for secrets is not written, in any form:
+            // that is a run that failed, not a configuration to correct.
+            return if e.message.starts_with(parity_engine::redact::SEAL_FAILED) {
+                exit::ENVIRONMENT
+            } else {
+                exit::CONFIG
+            };
         }
     };
     style.clear_progress();
