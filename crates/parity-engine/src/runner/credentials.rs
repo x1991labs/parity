@@ -717,7 +717,9 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
             )
         };
         if none_configured {
-            // Nothing identifies the caller anywhere. Only a wall of refusals says anything.
+            // Nothing identifies the caller anywhere. Only a wall of 401s says anything: the
+            // one answer that asks, in so many words, for credentials. (A 403 with nothing
+            // sent may be about something else, and there is no answer to read it beside.)
             let asked: Vec<usize> = (0..count)
                 .filter(|operation| check.heard[*operation].with[side].is_some())
                 .collect();
@@ -730,7 +732,7 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                 && relevant.iter().all(|operation| {
                     matches!(
                         check.heard[*operation].with[side].map(|answer| answer.kind),
-                        Some(AnswerKind::Unauthorized | AnswerKind::Forbidden)
+                        Some(AnswerKind::Unauthorized)
                     )
                 });
             return if refused && (!knows || mostly_protected) {
@@ -792,7 +794,7 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                     CredentialOutcome::Rejected,
                     CredentialReason::RefusedWhereTheOtherAccepts,
                     format!(
-                        "the {name} environment answers its credentials on {} as it answers a caller that has none, where the {other_name} answers its own and refuses a caller without them{}. If the {name}'s credentials are right, the {name} has changed on that operation",
+                        "the {name} environment answers its credentials on {} as a caller without any is answered, where the {other_name} answers its own and refuses a caller without them{}. If the {name}'s credentials are right, the {name} has changed on that operation",
                         said(&[*operation], true),
                         if more.is_empty() {
                             String::new()
@@ -953,9 +955,8 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                     format!("the {name} environment could not be asked anything within six requests")
                 } else {
                     format!(
-                        "{} gave nothing to go by when asked without credentials, so the {name} environment was not asked {} with them",
-                        said(&quiet, false),
-                        if quiet.len() == 1 { "it" } else { "them" }
+                        "{} gave nothing to go by when asked without credentials, so nothing was asked of the {name} environment with them",
+                        said(&quiet, false)
                     )
                 },
             )
