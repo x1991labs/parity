@@ -518,6 +518,8 @@ describe('ingest', () => {
       'a//b@c',
       '\\\\fileserver\\share\\jo@example.test',
       '// ask jo@example.test before changing this',
+      // A word no port can be after two slashes that are not a scheme's: nothing reads on from there.
+      'see //localhost:PORT/docs or ask jo@example.test',
       // An address followed by the punctuation of a sentence, and an `@` later in it.
       'error sending request for url (http://localhost:3000): connection refused; write to ops@example.test',
       'listening on http://127.0.0.1:8080, http://[::1]:8080. Questions: ops@example.test',
@@ -541,6 +543,233 @@ describe('ingest', () => {
     // address can, and has an `@` later on the same line, loses what lies between.
     expect(stripUrlCredentials('use http://localhost:PORT and write to ops@example.test')).toBe('use http://example.test');
     expect(stripUrlCredentials('use http://localhost:PORT\nand write to ops@example.test')).toBe('use http://localhost:PORT\nand write to ops@example.test');
+    // The same after a login that was found: what follows it has to be somewhere a request could go.
+    expect(stripUrlCredentials('use http://ci:pw@localhost:PORT and write to ops@example.test')).toBe('use http://example.test');
+    expect(stripUrlCredentials('use http://ci:pw@localhost:PORT and nothing more')).toBe('use http://localhost:PORT and nothing more');
+    // A list of hosts, as a connection string has them, is no port either. Alone it stays as it is;
+    // with an `@` later on the line it is taken for a login that is still open.
+    expect(stripUrlCredentials('could not reach mongodb://app:hunter2PW@db1.internal:27017,db2.internal:27017/app')).toBe('could not reach mongodb://db1.internal:27017,db2.internal:27017/app');
+    expect(stripUrlCredentials('could not reach mongodb://app:hunter2PW@db1.internal:27017,db2.internal:27017/app (ask ops@example.test)')).toBe('could not reach mongodb://example.test)');
+
+    // A port can be empty, and anything that ends an authority can follow one. So a password that
+    // begins with `/`, `?`, `#` or `\`, or has only digits before one of them, is the same text as
+    // a port and then a path, a query or a fragment with an `@` in it: `http://localhost:8080/@me`.
+    for (const port of ['', '123']) {
+      for (const separator of ['/', '?', '#', '\\']) {
+        for (const given of [`https://user:${port}${separator}hunter2PW@host.example.test/x`, `tried https://user:${port}${separator}hunter2PW@host.example.test/x twice`]) {
+          expect(stripUrlCredentials(given), given).toBe(given);
+        }
+      }
+    }
+    // Likewise where the text of the address ends straight after the colon.
+    expect(stripUrlCredentials('GET https://user: hunter2PW@host.example.test/x failed')).toBe('GET https://user: hunter2PW@host.example.test/x failed');
+    // A password with an `@` in it and a `/` further on is the same text as a shorter login, a
+    // host and a path: the login goes as far as that `@`.
+    expect(stripUrlCredentials('tried https://user:a@b/hunter2PW@host.example.test/x twice')).toBe('tried https://b/hunter2PW@host.example.test/x twice');
+    // Only after a `://` written as itself does a login run on past the authority. In an encoded
+    // address, and in one with no scheme, a password that holds what ends the authority is not found.
+    for (const given of ['next=https%3A%2F%2Fuser%3Aab%2Fhunter2PW%40host.example.test%2Fx', 'see //user:ab/hunter2PW@host.example.test/x']) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
+    // In a query string `&` ends a value, so `user:` and `user:1` there are an address with a port
+    // and the rest is the next parameter. With a word no port can be, it is a login again.
+    for (const given of ['https://a.example.test/cb?u=https://user:&hunter2PW@host.example.test/x', 'https://a.example.test/cb?u=https://user:1&hunter2PW@host.example.test/x', 'https://a.example.test/cb?u=https://us&er:hunter2PW@host.example.test/x']) {
+      expect(stripUrlCredentials(given), given).toBe(given);
+    }
+    expect(stripUrlCredentials('https://a.example.test/cb?u=https://user:hun&hunter2PW@host.example.test/x')).toBe('https://a.example.test/cb?u=https://host.example.test/x');
+    // And the other way round: with no `?` before it, an address followed by `&` and an `@` is read
+    // as the login it is valid as, also when it was the first of two parameters.
+    expect(stripUrlCredentials('redirect=https://app.example.test&email=jo@example.test')).toBe('redirect=https://example.test');
+  });
+
+  // `&` may stand unencoded in a user name and in a password. It ends an address only where it
+  // ends a value: in a query string.
+  test('stripping URL credentials: an `&` in a login is part of the login, unless the address stands in a query string', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      [`failed: https://user:&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:1&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:!&${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://user:${PW}&@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://us&er:${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`failed: https://&:${PW}@host.example.test/x (timeout)`, 'failed: https://host.example.test/x (timeout)'],
+      [`error sending request for url (postgres://app:&${PW}@db.internal:5432/app): connection refused`, 'error sending request for url (postgres://db.internal:5432/app): connection refused'],
+      [`DATABASE_URL=postgres://app:&${PW}@db.internal:5432/app`, 'DATABASE_URL=postgres://db.internal:5432/app'],
+      [`https://https://user:&${PW}@host.example.test/api`, 'https://https://host.example.test/api'],
+      [`redirect to //user:&${PW}@host.example.test/x now`, 'redirect to //host.example.test/x now'],
+      // A query string that came earlier in the text says nothing about a later address.
+      [`GET https://a.example.test/search?q=1&p=2 failed; retried https://user:&${PW}@host.example.test/x`, 'GET https://a.example.test/search?q=1&p=2 failed; retried https://host.example.test/x'],
+      // The address's own query string comes after its login.
+      [`failed: https://user:&${PW}@host.example.test/x?a=1&b=jo@example.test (timeout)`, 'failed: https://host.example.test/x?a=1&b=jo@example.test (timeout)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // In a query string the `&` ends the address, as it did.
+    for (const untouched of [
+      'https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test',
+      'see https://a.example.test/cb?redirect=https://app.example.test&email=jo@example.test for more',
+      'https://a.example.test?redirect=https://app.example.test:8443&email=jo@example.test',
+      'https://a.example.test/cb?a=1&redirect=//app.example.test&email=jo@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // Whatever RFC 3986 lets a user name and a password hold unencoded, a login made of it is a
+  // login to every URL parser. Quoted in a text it has to go, and nothing else with it.
+  test('stripping URL credentials: a login that a URL parser accepts is removed wherever the address is quoted', () => {
+    // A fixed pseudo-random sequence (mulberry32): the same cases on every run.
+    let state = 0x1129;
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const allowed = [..."abcXYZ019-._~!$&'()*+,;="];
+    const word = (longest: number): string => Array.from({ length: Math.floor(next() * (longest + 1)) }, () => pick(allowed)).join('');
+    const PW = 'hunter2PW';
+    const quoted: ((address: string) => string)[] = [
+      (address) => `failed: ${address} (timeout)`,
+      (address) => `GET ${address}`,
+      (address) => `error sending request for url (${address}): connection refused`,
+      (address) => `"${address}"`,
+      (address) => `<${address}>; rel="next"`,
+      (address) => `tried ${address} and ${address}`,
+      (address) => `{"url":"${address}","attempt":2}`,
+      (address) => `DATABASE_URL=${address}`,
+    ];
+    let withAmpersand = 0;
+    for (let i = 0; i < 20_000; i += 1) {
+      const user = next() < 0.15 ? '' : `u${word(3)}`;
+      const password = `${word(3)}${PW}${word(3)}`;
+      const scheme = pick(['https://', 'http://', 'postgres://', 'redis://', 'amqp://']);
+      const rest = `${pick(['host.example.test', 'localhost:8080', '[::1]:8443', '10.0.0.1'])}${pick(['', '/', '/x?y=1&z=2', '/x#f', '/users/@me'])}`;
+      const address = `${scheme}${user}:${password}@${rest}`;
+      // It is a login to the URL parser, and alone it goes through the parser.
+      const parsed = new URL(address);
+      expect(decodeURIComponent(parsed.password), address).toBe(password);
+      expect(stripUrlCredentials(address), address).not.toContain(PW);
+      // Quoted, also behind a second scheme, exactly the login goes.
+      const doubled = next() < 0.2 ? 'https://' : '';
+      const wrap = pick(quoted);
+      const given = wrap(`${doubled}${address}`);
+      expect(stripUrlCredentials(given), given).toBe(wrap(`${doubled}${scheme}${rest}`));
+      if (`${user}:${password}`.includes('&')) withAmpersand += 1;
+    }
+    expect(withAmpersand).toBeGreaterThan(3_000);
+  });
+
+  // Each of the three characters that open an address can be written as itself or percent-encoded,
+  // and encoders differ in which they encode.
+  test('stripping URL credentials: an address whose `://` is encoded in part, as different encoders write it', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // Python's quote() leaves `/` alone.
+      [`next=https%3A//user%3A${PW}%40host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      [`https://a.example.test/login?next=https%3A//user%3A${PW}%40host.example.test/x&from=mail`, 'https://a.example.test/login?next=https%3A//host.example.test/x&from=mail'],
+      [`next=https%3A//user%3A${PW}@host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      [`next=https%3A//user:${PW}@host.example.test/x`, 'next=https%3A//host.example.test/x'],
+      // Go's PathEscape leaves `:` and `@` alone.
+      [`GET https://proxy.example.test/fetch/https:%2F%2Fuser:${PW}@host.example.test%2Fx 502`, 'GET https://proxy.example.test/fetch/https:%2F%2Fhost.example.test%2Fx 502'],
+      [`next=https:%2F%2Fuser:${PW}@host.example.test%2Fx`, 'next=https:%2F%2Fhost.example.test%2Fx'],
+      [`next=https:%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=https:%2F%2Fhost.example.test%2Fx'],
+      [`next=https:%2f%2fuser:${PW}@host.example.test%2fx`, 'next=https:%2f%2fhost.example.test%2fx'],
+      // One slash of the two, either one; backslashes; more slashes than two.
+      [`next=https:/%2Fuser:${PW}@host.example.test/x`, 'next=https:/%2Fhost.example.test/x'],
+      [`next=https:%2F/user:${PW}@host.example.test/x`, 'next=https:%2F/host.example.test/x'],
+      [`next=https%3A%5C%5Cuser%3A${PW}%40host.example.test%2Fx`, 'next=https%3A%5C%5Chost.example.test%2Fx'],
+      [`next=https%3A%2F%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=https%3A%2F%2F%2Fhost.example.test%2Fx'],
+      // No scheme, encoded: where an address can begin.
+      [`next=%2F%2Fuser%3A${PW}%40host.example.test%2Fx`, 'next=%2F%2Fhost.example.test%2Fx'],
+      [`https://a.example.test/login?next=%2F%2Fuser%3A${PW}%40host.example.test%2Fx&from=mail`, 'https://a.example.test/login?next=%2F%2Fhost.example.test%2Fx&from=mail'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    for (const untouched of [
+      // An encoded address ends where its encoded `/` or the next parameter begins.
+      'https://a.example.test/cb?redirect_uri=https%3A//app.example.test/cb&login_hint=jo%40example.test',
+      'https://a.example.test/cb?redirect_uri=https%3A//app.example.test&login_hint=jo%40example.test',
+      'https://a.example.test/cb?u=https:%2F%2Fapp.example.test%2Fusers%2Fjo@example.test',
+      'https://a.example.test/cb?u=https:%2F%2Fapp.example.test&login_hint=jo@example.test',
+      'https://a.example.test/cb?path=%2F%2Fserver%2Fshare%2Fjo%40example.test',
+      'https://a.example.test/cb?path=%2F%2Fserver&owner=jo%40example.test',
+      // A word no port can be, in an encoded address: nothing reads on from there to the next `@`.
+      'https://a.example.test/cb?next=https%3A%2F%2Fapp.example.test%3A{{port}}%2Fcb&login_hint=jo%40example.test',
+      // Two encoded slashes that do not begin an address.
+      'q=a%2F%2Fb%40c',
+      'https://a.example.test/files%2F%2Fjo%40example.test',
+      'at 12%3A30 ask jo@example.test',
+    ]) {
+      expect(stripUrlCredentials(untouched), untouched).toBe(untouched);
+    }
+  });
+
+  // An `@` ends a login only if a host follows it. `user:ab/@/pw@host` and `jo@example.test:pa/ss@host`
+  // each have an `@` inside the login; taking the first for its end left the rest of the password.
+  test('stripping URL credentials: a login goes on while what follows its `@` is not somewhere a request could go', () => {
+    const PW = 'hunter2PW';
+    const cases: [given: string, expected: string][] = [
+      // No host after the `@`: the password holds an `@` and then a character that ends an authority.
+      [`https://user:ab/@/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:ab/@/${PW}@host.example.test/x failed (timeout)`, 'GET https://host.example.test/x failed (timeout)'],
+      [`https://user:ab?@#${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:ab?@#${PW}@host.example.test/x failed (timeout)`, 'GET https://host.example.test/x failed (timeout)'],
+      [`https://user:p@/${PW}@host.example.test/x`, 'https://host.example.test/x'],
+      [`GET https://user:p@?${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user:a/@/@/b@#${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      // A colon straight after the `@` is a port with no host before it, whatever the port.
+      [`GET https://user:a/@:/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user:a/@:8080/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      [`GET https://user@:8080/${PW}@host.example.test/x failed`, 'GET https://host.example.test/x failed'],
+      // A word no port can be after the `@`: the user name is an e-mail address, and the password
+      // holds a character that ends an authority.
+      [`smtp://jo@example.test:pa/${PW}@mail.example.test:587`, 'smtp://mail.example.test:587'],
+      [`could not send: smtp://jo@example.test:pa/${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+      [`could not send: smtp://jo%40example.test:pa?${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+      [`could not send: smtp://jo@example.test:pa ${PW}@mail.example.test:587 (timeout)`, 'could not send: smtp://mail.example.test:587 (timeout)'],
+    ];
+    for (const [given, expected] of cases) expect(stripUrlCredentials(given), given).toBe(expected);
+
+    // With no further `@` on the line there is nothing more to take.
+    expect(stripUrlCredentials('GET https://user:pw@/x failed')).toBe('GET https:///x failed');
+    expect(stripUrlCredentials('https://user:pw@host.example.test:not-a-port/x')).toBe('https://host.example.test:not-a-port/x');
+    expect(stripUrlCredentials('git clone ssh://git@git.example.test:org/repo.git')).toBe('git clone ssh://git.example.test:org/repo.git');
+  });
+
+  // After `://`, whatever stands where a login would: a login that a second pass would find is
+  // one the first pass missed. (The pieces never put two slashes side by side, so the only
+  // addresses in a text are the ones that begin with a scheme.)
+  test('stripping URL credentials: a second pass finds nothing the first one left', () => {
+    let state = 0x4711;
+    const next = (): number => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const pieces = ['user', 'a', '1', '80', ':', ':', '/x', '\\x', '?', '#', '&', '=', '@', '@', '%40', '%3A', '%2Fx', ' ', '"', '<', '(', ')', '[', ']', ',', ';', '.', '!', 'hunter2PW', 'x.test', '{{port}}', '+', "'"];
+    const quoted: ((address: string) => string)[] = [
+      (address) => address,
+      (address) => `failed: ${address} (timeout)`,
+      (address) => `error sending request for url (${address}): connection refused`,
+      (address) => `"${address}"`,
+      (address) => `tried ${address} and ${address}`,
+      (address) => `https://a.example.test/cb?next=${address}&from=mail`,
+    ];
+    let changed = 0;
+    for (let i = 0; i < 40_000; i += 1) {
+      const login = Array.from({ length: 1 + Math.floor(next() * 8) }, () => pick(pieces)).join('');
+      const address = `${pick(['https://', 'postgres://', 'https://https://'])}${login}@${pick(['host.example.test', 'localhost:8080', '[::1]:8443'])}${pick(['', '/x', '/x?y=1&z=2', '/users/@me'])}`;
+      const text = pick(quoted)(address);
+      const once = stripUrlCredentials(text);
+      expect(stripUrlCredentials(once), text).toBe(once);
+      if (once !== text) changed += 1;
+    }
+    // Not vacuous: more than half of these texts hold a login that is found.
+    expect(changed).toBeGreaterThan(20_000);
   });
 
   test('stripping URL credentials stays linear on a text made to be slow', () => {
@@ -554,6 +783,18 @@ describe('ingest', () => {
     const slashes = `${'//'.repeat(200_000)} ${'%3A%2F%2F'.repeat(100_000)} @`;
     expect(stripUrlCredentials(slashes)).toBe(slashes);
     expect(performance.now() - started).toBeLessThan(1_500);
+
+    const again = performance.now();
+    // Openers that are encoded in part, one after another.
+    const mixed = `${'%3A//'.repeat(100_000)} ${':%2F%2F'.repeat(100_000)} ${'=%2F%2F'.repeat(100_000)} @`;
+    expect(stripUrlCredentials(mixed)).toBe(mixed);
+    // Every login is followed by no host, or by a word no port can be, so each runs on into the next.
+    expect(stripUrlCredentials('https://a@/ '.repeat(40_000))).toBe('https:/// ');
+    expect(stripUrlCredentials(`${'https://u:p@h:w/ '.repeat(40_000)}\n@`)).toBe('https://h:w/ \n@');
+    // The same with no `@` left on the line after the first: each address is looked at once.
+    const closed = `tried https://u:p@${'https://h:w/ '.repeat(40_000)}\n@`;
+    expect(stripUrlCredentials(closed)).toBe(closed.replace('u:p@', ''));
+    expect(performance.now() - again).toBeLessThan(1_500);
   });
 
   // One upload, a different password in every place a string can be. A list of places is what

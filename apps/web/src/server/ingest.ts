@@ -50,17 +50,21 @@ function redactHeaders(headers: Record<string, string>): void {
 
 const AT = 0x40;
 const COLON = 0x3a;
+const AMPERSAND = 0x26;
+const QUESTION = 0x3f;
 
 const isSlash = (code: number): boolean => code === 0x2f || code === 0x5c;
 /** Where an address quoted in a text ends, whatever it holds: white space, a control character, a quote, an angle bracket. */
 const endsAddress = (code: number): boolean => code <= 0x20 || code === 0x7f || code === 0x22 || code === 0x3c || code === 0x3e || code === 0x60;
-/** Where its authority ends before that: `/`, `\`, `?`, `#`, and `&` (an address inside a query string). */
-const endsAuthority = (code: number): boolean => isSlash(code) || code === 0x3f || code === 0x23 || code === 0x26;
+/** Where its authority ends before that: `/`, `\`, `?`, `#`. */
+const endsAuthority = (code: number): boolean => isSlash(code) || code === QUESTION || code === 0x23;
 /** Where an address with no scheme can begin: at the start, after white space, a quote, `(`, `<`, `=`, `,`, `[` or `{`. */
 const precedesAddress = (code: number): boolean => endsAddress(code) || code === 0x27 || code === 0x28 || code === 0x3d || code === 0x2c || code === 0x5b || code === 0x7b;
 /** `%XX` at `i`, for one character given as two hex digits. */
 const escapeAt = (text: string, i: number, hex: string): boolean =>
   text.charCodeAt(i) === 0x25 && text.charCodeAt(i + 1) === hex.charCodeAt(0) && (text.charCodeAt(i + 2) | 0x20) === (hex.charCodeAt(1) | 0x20);
+/** How much of the text the slash at `i` takes: 1 as itself, 3 percent-encoded (`%2F`, `%5C`), 0 where there is none. */
+const slashAt = (text: string, i: number): number => (isSlash(text.charCodeAt(i)) ? 1 : escapeAt(text, i, '2F') || escapeAt(text, i, '5C') ? 3 : 0);
 /** What may stand where a port stands: digits or nothing, and then only the punctuation that ends a sentence or closes a bracket. */
 const PORT = /^\d*[)\]}.,;:!?'*]*$/;
 
@@ -68,85 +72,114 @@ const PORT = /^\d*[)\]}.,;:!?'*]*$/;
  * Removes the login from every address in a text, whatever else the text holds and whether or
  * not a URL parser would accept the address. One pass, linear in the length of the text.
  *
- * An address is looked for after `://`, after `//` where an address with no scheme can begin
- * (`//user:pw@host`), and after a percent-encoded `://` (an address inside a query string).
- * Any number of slashes, forward or back, opens it, as it does for a browser.
+ * An address is looked for after `://` and, where an address with no scheme can begin, after
+ * `//` (`//user:pw@host`). Each of those characters may be percent-encoded, alone or with the
+ * others (`%3A%2F%2F`, `%3A//`, `:%2F%2F`): encoders differ in which they encode, and if any
+ * of them is, the address is an encoded one. Any number of slashes, forward or back, opens it,
+ * as it does for a browser.
+ *
+ * The authority runs to the first `/`, `\`, `?` or `#`, or to where the address ends in the
+ * text. In an encoded address their encoded forms end it too, and `%3A` counts as `:`. An `&`
+ * ends it only where an `&` ends a value: in an encoded address, and in one that stands in a
+ * query string (after a `?` in the same word). Anywhere else `&` is a character a user name
+ * and a password may hold, and is read as one.
  *
  *  1. The login is everything up to the last `@` of the authority, so a password with an
- *     unencoded `@` goes too. `%40` counts as `@`; in an encoded address `%3A` and `%2F` count
- *     as `:` and `/`.
- *  2. An authority with no `@` that reads `name:word`, where `word` is not a port, is not an
- *     address anything could be sent to. It is a login whose password holds a character that
- *     ends an authority (`/ ? # \ &`, white space, a quote), and it runs to the next `@` on
- *     the line. This is the only rule that reads past the authority, and only after `://`.
+ *     unencoded `@` goes too. `%40` counts as `@`.
+ *  2. What is left after that has to be somewhere a request could go. It is not if it reads
+ *     `name:word`, where `word` is not a port, or if the `@` has no host after it (nothing, or
+ *     a colon straight away). Then the login is still open: its password holds a character
+ *     that ends an authority, and it runs on to the next `@` on the line, where the same
+ *     question is asked again. This is the only rule that reads past the authority, and only
+ *     after a `://` that is not encoded.
  *
- * What it cannot tell apart it reads as the valid address: `//host:123/a@b` is a port and a
- * path, also when it was a password that begins with digits; `//host/a:b@c` is a path, also
- * when it was a user name with a `/` in it. Rule 2 removes more than a login from a text that
- * says `//host:word` in passing and has an `@` later on the same line.
+ * What it cannot tell apart it reads as the valid address:
+ *
+ *  - `//host:123/a@b` is a port and a path, also when it was a password of digits and then a
+ *    `/`. The same for `?`, `#` and `\`, and for no digits at all: a port may be empty, so a
+ *    password that begins with one of those four, or with what ends the address in the text
+ *    (a space, a quote), is read as `//host:` and what follows it.
+ *  - `//host/a:b@c` is a path and `//host a:b@c` a host and the words after it, also when it
+ *    was a user name with a `/` or a space in it.
+ *  - `//user:a@b/c@d` is the login `user:a` at the host `b`, also when the password was `a@b/c`.
+ *  - In a query string, `//host:1&a@b` is an address with a port and then the next parameter.
+ *
+ * And more than a login goes in two cases. Rule 2 takes everything up to the next `@` from a
+ * text that says `//host:word` in passing (a placeholder where the port goes, a list of further
+ * hosts) and has an `@` later on the same line. And a first parameter with no `?` before it
+ * (`redirect=https://host&email=a@b`) is the same text as the login `host&email=a`, and is
+ * read as that.
  *
  * Not looked for inside a text: `scheme:/x` and `scheme:x`, which a browser reads as addresses
- * (alone, they go through the URL parser, which reads them too), and an address encoded twice.
+ * (alone, they go through the URL parser, which reads them too); `//` after a letter or after
+ * `)`, `;` or `|`; an address encoded twice, or escaped in some other way than with `%`. Rule 2
+ * does not read on in an address that has no scheme, is encoded, or begins with `[`, so there
+ * a password that holds what ends the authority is not found.
  */
 function stripLogins(text: string): string {
   let out = '';
   let copied = 0;
   /** No `@` from the last place rule 2 searched up to here: it need not search that stretch again. */
   let searched = 0;
+  /** A `?` since the last character that ends an address: what stands here is in a query string. */
+  let query = false;
   let i = 0;
   while (i < text.length - 1) {
     const code = text.charCodeAt(i);
-    let start = -1;
-    let encoded = false;
-    let scheme = false;
-    if (isSlash(code) && isSlash(text.charCodeAt(i + 1))) {
-      const before = i === 0 ? 0x20 : text.charCodeAt(i - 1);
-      scheme = before === COLON;
-      if (scheme || precedesAddress(before)) {
-        start = i + 2;
-        while (isSlash(text.charCodeAt(start))) start += 1;
-      }
-    } else if (code === 0x25 && escapeAt(text, i, '3A') && escapeAt(text, i + 3, '2F') && escapeAt(text, i + 6, '2F')) {
-      start = i + 9;
-      encoded = true;
-      scheme = true;
-    }
-    if (start === -1) {
+    if (code === QUESTION) query = true;
+    else if (endsAddress(code)) query = false;
+    const first = slashAt(text, i);
+    const second = first === 0 ? 0 : slashAt(text, i + first);
+    // The colon of a scheme before the two slashes, as itself (1) or encoded (3), or none (0).
+    const colonBefore = second === 0 ? 0 : i > 0 && text.charCodeAt(i - 1) === COLON ? 1 : i > 2 && escapeAt(text, i - 3, '3A') ? 3 : 0;
+    const scheme = colonBefore !== 0;
+    if (second === 0 || (!scheme && !precedesAddress(i === 0 ? 0x20 : text.charCodeAt(i - 1)))) {
       i += 1;
       continue;
     }
+    const encoded = colonBefore === 3 || first === 3 || second === 3;
+    let start = i + first + second;
+    for (let more = slashAt(text, start); more === 1 || (more === 3 && encoded); more = slashAt(text, start)) start += more;
+    const endsAtAmpersand = encoded || query;
 
-    // Rule 1: the authority, the last `@` in it and the first `:`.
+    // Rule 1: the authority, the last `@` in it, and the first `:` after that.
     let end = start;
     let login = -1;
     let colon = -1;
     const authority = (): void => {
       while (end < text.length) {
         const at = text.charCodeAt(end);
-        if (endsAddress(at) || endsAuthority(at)) return;
+        if (endsAddress(at) || endsAuthority(at) || (at === AMPERSAND && endsAtAmpersand)) return;
         if (encoded && (escapeAt(text, end, '2F') || escapeAt(text, end, '5C') || escapeAt(text, end, '3F') || escapeAt(text, end, '23'))) return;
-        if (at === AT) login = end + 1;
-        else if (escapeAt(text, end, '40')) login = end + 3;
-        else if (colon === -1 && (at === COLON || (encoded && escapeAt(text, end, '3A')))) colon = at === COLON ? end + 1 : end + 3;
+        if (at === AT || escapeAt(text, end, '40')) {
+          login = at === AT ? end + 1 : end + 3;
+          colon = -1;
+        } else if (colon === -1 && (at === COLON || (encoded && escapeAt(text, end, '3A')))) {
+          colon = at === COLON ? end + 1 : end + 3;
+        }
         end += 1;
       }
     };
     authority();
 
-    // Rule 2. An address in brackets (`[::1]:8080`) has its colons inside them.
-    if (login === -1 && scheme && !encoded && colon !== -1 && text.charCodeAt(start) !== 0x5b && !PORT.test(text.slice(colon, end)) && end >= searched) {
+    // Rule 2, for as long as it applies. An address in brackets (`[::1]:8080`) has its colons inside them.
+    while (scheme && !encoded) {
+      const host = login === -1 ? start : login;
+      const hostless = login !== -1 && (host === end || text.charCodeAt(host) === COLON);
+      const open = hostless || (colon !== -1 && text.charCodeAt(host) !== 0x5b && !PORT.test(text.slice(colon, end)));
+      if (!open || end < searched) break;
       let next = end;
       while (next < text.length) {
         const at = text.charCodeAt(next);
         if (at === 0x0a || at === 0x0d || at === AT || escapeAt(text, next, '40')) break;
         next += 1;
       }
-      if (next < text.length && text.charCodeAt(next) !== 0x0a && text.charCodeAt(next) !== 0x0d) {
-        end = next;
-        authority();
-      } else {
+      if (next === text.length || text.charCodeAt(next) === 0x0a || text.charCodeAt(next) === 0x0d) {
         searched = next;
+        break;
       }
+      end = next;
+      authority();
     }
 
     if (login !== -1) {
