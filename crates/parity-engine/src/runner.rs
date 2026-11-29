@@ -718,7 +718,7 @@ fn propose_rules(
         for step in &mut scenario.steps {
             let operation = operation_of(&source, step);
             for difference in &mut step.differences {
-                if matches!(difference.unsettled, Some(Unsettled::Clock | Unsettled::NumericTime)) {
+                if difference.location == diff::Location::Body && config.approved.iter().any(|rule| rule.kind == RuleKind::Clock) {
                     // The approved `clock` rule for this operation and location, whatever
                     // identifier it was given: one written by hand need not have the engine's.
                     let at = generalise(&difference.path);
@@ -727,21 +727,28 @@ fn propose_rules(
                         rule.kind == RuleKind::Clock && (rule.id == id || (rule.operation == operation && generalise(&rule.path) == at))
                     };
                     if let Some(rule) = config.approved.iter().find(in_force) {
-                        let id = rule.id.clone();
-                        let why = if difference.unsettled == Some(Unsettled::NumericTime) {
-                            "the location holds a number, and a `clock` rule settles times written as text; a tolerance can be written by hand, as the difference there says".to_string()
-                        } else {
-                            format!(
+                        // Why the rule did not settle what is there.
+                        let why = match difference.unsettled {
+                            Some(Unsettled::NumericTime) if matches!(difference.baseline, Some(Value::Number(_))) => {
+                                "the location holds a number, and a `clock` rule settles times written as text; a tolerance can be written by hand, as the difference there says".to_string()
+                            }
+                            Some(Unsettled::NumericTime) => {
+                                "the location holds a time that is not, by itself, text in a format the engine reads (digits under a member not named as a time, a time inside a longer text, or values withheld), and a `clock` rule settles only that; the difference there says what can be written by hand".to_string()
+                            }
+                            Some(Unsettled::Clock) => format!(
                                 "the times there are not {} written the same way on both sides",
                                 rule.format
                                     .as_deref()
                                     .and_then(diff::TimeFormat::describe)
                                     .unwrap_or("times of one format")
-                            )
+                            ),
+                            _ => "what the location holds is not two times written the same way and no further apart than the rule allows, so the difference there is reported as what it is".to_string(),
                         };
-                        unused.entry(id).or_insert(why);
-                        // A rule with this identifier is in force; it cannot be proposed again.
-                        continue;
+                        unused.entry(rule.id.clone()).or_insert(why);
+                        // A rule for this location is in force; it cannot be proposed again.
+                        if matches!(difference.unsettled, Some(Unsettled::Clock | Unsettled::NumericTime)) {
+                            continue;
+                        }
                     }
                 }
                 let Some(kind) = kind_of(difference) else { continue };

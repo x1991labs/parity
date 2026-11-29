@@ -829,6 +829,41 @@ async fn f03_a_clock_rule_written_by_hand_under_any_identifier_is_told_why_it_se
     assert!(message.contains("mine-created_at"), "{message}");
 }
 
+/// F03, F24 — a `clock` rule at a location that holds a change is not said to name a location
+/// that "may no longer exist": the report says the rule settled nothing because what is there
+/// is not two times it settles, and the difference is the change it is.
+#[tokio::test]
+async fn f24_a_clock_rule_that_meets_a_change_is_told_so_and_not_that_its_location_is_gone() {
+    let recorded = OffsetDateTime::now_utc() - time::Duration::days(2);
+    for (candidate, said) in [
+        (
+            Form::Rfc3339Seconds.write(recorded + time::Duration::minutes(5)),
+            "no further apart than the rule allows",
+        ),
+        (Form::DateTime.write(recorded), "no further apart than the rule allows"),
+        (json!(recorded.unix_timestamp()), "no further apart than the rule allows"),
+    ] {
+        let mut rule = Rule::new(RuleKind::Clock, "GET /thing", "$.updated_at");
+        rule.id = "by-hand".to_string();
+        rule.seconds = Some(60);
+        let mut cfg = config("");
+        cfg.approved = vec![rule];
+        let api = Api::new(DateHeader::Sent, move |asked| {
+            let at = if asked.side == Side::Baseline {
+                Form::Rfc3339Seconds.write(recorded)
+            } else {
+                candidate.clone()
+            };
+            (200, json!({"updated_at": at}))
+        });
+        let report = compare(&cfg, &read("/thing"), &api).await;
+        assert_eq!(verdicts(&report), ["changed"]);
+        let warnings = report.policy.warnings.join(" | ");
+        assert!(warnings.contains("by-hand") && warnings.contains(said), "{warnings}");
+        assert!(!warnings.contains("may no longer exist"), "{warnings}");
+    }
+}
+
 /// F03 — what an accepted `clock` rule still cannot see, stated and pinned: a time written as
 /// text that is wrong by less than the allowance. The evaluation cannot plant it (its value
 /// fault appends a character, which is seen); a person accepting the rule is told so.
