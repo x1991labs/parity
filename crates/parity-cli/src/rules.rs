@@ -63,7 +63,7 @@ fn today() -> String {
 fn context(args: &RulesArgs, style: &Style) -> Result<Context, i32> {
     let config_path = args.config.clone().unwrap_or_else(|| PathBuf::from("parity.yaml"));
     let config = if config_path.exists() {
-        match Config::load(&config_path) {
+        match crate::project::load(&config_path).map(|project| project.config) {
             Ok(config) => config,
             Err(error) => {
                 style.config_error(&error);

@@ -2,6 +2,7 @@
 
 mod import;
 mod init;
+mod project;
 mod propose;
 mod rules;
 mod ui;
@@ -14,6 +15,7 @@ use parity_engine::scenario::Scenario;
 use parity_engine::sources::{self, openapi::glob_match, Loaded};
 use parity_engine::transport::{HttpOptions, HttpTransport};
 use parity_engine::{render, upload};
+use project::Project;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,10 +25,17 @@ use ui::{ColorChoice, Style};
 
 const DEFAULT_API_URL: &str = "https://parity.x1991labs.com";
 
+/// The source tree this binary was built from: a commit, `-modified` after it when what is
+/// compiled differed from that commit, or `unknown` (see `build.rs`).
+const REVISION: &str = env!("PARITY_BUILD_REVISION");
+
+/// What `parity --version` prints after the name: the version and, in brackets, the revision.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PARITY_BUILD_REVISION"), ")");
+
 #[derive(Parser)]
 #[command(
     name = "parity",
-    version,
+    version = VERSION,
     about = "Your code changed. Did its behaviour?",
     long_about = "Parity compares how two versions of an API actually behave and reports the differences.\n\nIt runs entirely on your machine or CI runner. No account is required.",
     after_help = "Exit codes:\n  0  no policy violation\n  1  behavioural changes\n  2  environment errors (nothing can be concluded about behaviour)\n  3  invalid configuration or usage\n  4  inconclusive, or nothing was compared\n  130  cancelled\n\nDocs: https://parity.x1991labs.com/docs"
@@ -43,7 +52,7 @@ struct Cli {
     #[arg(long, global = true)]
     no_color: bool,
 
-    /// Only print the result
+    /// Print only the outcome line of a comparison. Errors are still printed
     #[arg(short, long, global = true)]
     quiet: bool,
 }
@@ -305,6 +314,15 @@ fn main() -> ExitCode {
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             );
             let _ = error.print();
+            // The commands that decide rules live under `parity rules`.
+            if error.kind() == clap::error::ErrorKind::InvalidSubcommand {
+                let word = std::env::args().skip(1).find(|word| !word.starts_with('-')).unwrap_or_default();
+                if ["accept", "reject", "remove"].contains(&word.as_str()) {
+                    eprintln!("\n  tip: rules are decided under `parity rules`: parity rules {word} <ID>");
+                } else if ["review", "show"].contains(&word.as_str()) {
+                    eprintln!("\n  tip: rules are reviewed under `parity rules`: parity rules {word}");
+                }
+            }
             return ExitCode::from(if informational { 0 } else { exit::CONFIG as u8 });
         }
     };
@@ -331,32 +349,54 @@ fn runtime() -> tokio::runtime::Runtime {
 
 // ───────────────────────────── configuration ─────────────────────────────
 
-fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
+/// The configuration file a command reads.
+fn config_file(args: &SourceArgs) -> PathBuf {
+    args.config.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE))
+}
+
+/// Loads the configuration for `command`, with what the command line adds to it.
+///
+/// Variables the configuration refers to do not have to be set: what is not set comes back
+/// in `unset`. A command that sends nothing goes on without them; `compare` stops before its
+/// first request.
+fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError> {
     let explicit = args.config.clone();
-    let path = explicit.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_FILE));
+    let path = config_file(args);
     let has_inline_sources = !(args.openapi.is_empty()
         && args.workflows.is_empty()
         && args.requests.is_empty()
         && args.postman.is_empty()
         && args.har.is_empty()
         && args.curl.is_empty());
-    let mut config = if path.exists() || explicit.is_some() {
-        Config::load(&path)?
+    let Project { mut config, mut unset } = if path.exists() || explicit.is_some() {
+        project::load(&path)?
     } else if has_inline_sources {
         // Config-less use: everything comes from flags. Rules approved in this directory apply.
         let mut config = Config::default();
         config.load_rules()?;
-        config
+        Project { config, unset: Vec::new() }
     } else {
-        return Err(ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(
-            "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml",
-        ));
+        // The way out that is named is one this command takes.
+        return Err(
+            ConfigError::new(format!("no `{DEFAULT_CONFIG_FILE}` in this directory")).hint(match command {
+                "compare" => {
+                    "run `parity init`, or pass sources directly: parity compare --baseline <url> --candidate <url> --openapi openapi.yaml"
+                        .to_string()
+                }
+                other => format!("run `parity init`, or pass sources directly: parity {other} --openapi openapi.yaml"),
+            }),
+        );
     };
-    if let Some(url) = &args.baseline {
-        config.environments.baseline.url = url.clone();
-    }
-    if let Some(url) = &args.candidate {
-        config.environments.candidate.url = url.clone();
+    // An address given on the command line takes the place of the one in the file, and of
+    // the variable the file takes it from.
+    for (name, given, environment) in [
+        ("baseline", &args.baseline, &mut config.environments.baseline),
+        ("candidate", &args.candidate, &mut config.environments.candidate),
+    ] {
+        if let Some(url) = given {
+            environment.url = url.clone();
+            project::address_given(&mut unset, name);
+        }
     }
     // Paths given on the command line are relative to the working directory, not the config file.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -404,8 +444,38 @@ fn load_config(args: &SourceArgs) -> Result<Config, ConfigError> {
     if let Some(max) = args.max_scenarios {
         config.generation.max_scenarios = max;
     }
+    for (name, environment) in [
+        ("baseline", &config.environments.baseline),
+        ("candidate", &config.environments.candidate),
+    ] {
+        project::check_address(name, &environment.url)?;
+    }
     config.validate()?;
-    Ok(config)
+    Ok(Project { config, unset })
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A path as it can be typed after a command.
+pub(crate) fn typed(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-/+:@%,=".contains(c));
+    if plain {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// Whether the file holds the report of a run that compared something: what a plan of what
+/// would be sent, or a run that selected nothing, must not take the place of.
+fn holds_a_run(path: &Path) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Report::from_json(&text).is_ok_and(|earlier| !earlier.run.dry_run && !earlier.scenarios.is_empty()),
+        Err(_) => false,
+    }
 }
 
 fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
@@ -515,13 +585,39 @@ async fn interrupted() {
 
 async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     let style = Style::detect(color, args.ci, quiet, args.json);
-    let mut config = match load_config(&args.source) {
+    let Project { mut config, unset } = match load_config(&args.source, "compare") {
         Ok(c) => c,
         Err(e) => {
             style.config_error(&e);
             return exit::CONFIG;
         }
     };
+    // A variable is needed when a request that carries it is about to be sent, and not before.
+    // A dry run sends nothing, but it says where each request would go: it needs the addresses.
+    if !unset.is_empty() {
+        let is_address = |variable: &project::Unset| ["baseline", "candidate"].iter().any(|name| variable.is_address_of(name));
+        let needed: Vec<project::Unset> = unset
+            .iter()
+            .filter(|variable| !args.dry_run || is_address(variable))
+            .cloned()
+            .collect();
+        if !needed.is_empty() {
+            let error = project::unset_error(&config_file(&args.source), &needed);
+            style.config_error(&if needed.iter().all(is_address) {
+                error.hint(
+                    "export the variable, give it a default with ${NAME:-default}, or pass the address with --baseline or --candidate",
+                )
+            } else {
+                error
+            });
+            return exit::CONFIG;
+        }
+        style.caution(&format!(
+            "{}. A dry run sends nothing and goes on without; a comparison stops until {} set",
+            project::unset_message(&unset),
+            if unset.len() == 1 { "it is" } else { "they are" }
+        ));
+    }
     if let Err(e) = config
         .require_urls()
         .and_then(|_| apply_policy_overrides(&mut config, &args.policy))
@@ -558,7 +654,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
     for warning in &loaded.warnings {
-        style.warn(warning);
+        style.caution(warning);
     }
     let scenarios: &[Scenario] = &loaded.scenarios;
 
@@ -579,7 +675,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         ),
     );
     if env.baseline.url.trim_end_matches('/') == env.candidate.url.trim_end_matches('/') && !args.dry_run {
-        style.warn("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
+        style.caution("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
     }
 
     let transport = match HttpTransport::new(HttpOptions {
@@ -643,7 +739,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         nonce: args.nonce.clone(),
         git: git_info(args.pull_request),
     };
-    let report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
+    let mut report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
         Ok(r) => r,
         Err(e) => {
             style.clear_progress();
@@ -652,11 +748,17 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     };
     style.clear_progress();
+    // Which build produced the report: the same words `parity --version` prints.
+    report.run.tool.revision = Some(REVISION.to_string());
 
     ui::print_report(&style, &report, args.verbose);
 
     // Artefacts.
     let output = args.output.clone().unwrap_or_else(|| config.resolve_path(&config.report.output));
+    // The report of a run is what `parity rules` and `parity report` read. A plan of what
+    // would be sent, or a run that selected nothing, does not take its place unless told
+    // where to write with --output.
+    let kept = args.output.is_none() && (report.run.dry_run || report.scenarios.is_empty()) && holds_a_run(&output);
     let json = serde_json::to_string_pretty(&report).unwrap_or_default();
     let mut written = Vec::new();
     let mut failed = false;
@@ -667,7 +769,9 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             failed = true;
         }
     };
-    save(&output, &json, "report ");
+    if !kept {
+        save(&output, &json, "report ");
+    }
     if let Some(path) = &args.html {
         save(path, &render::html(&report), "html   ");
     }
@@ -702,7 +806,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             s.inconclusive,
             s.skipped,
             report.run.id,
-            output.display()
+            if kept { String::new() } else { output.display().to_string() }
         );
         let result = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| {
             use std::io::Write;
@@ -718,8 +822,25 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         for line in &written {
             style.line(&format!("  {}", style.dim(line)));
         }
-        if args.html.is_none() && !args.ci && !args.dry_run {
-            style.line(&format!("  {}", style.dim("view     parity report --open")));
+        if kept {
+            style.line(&format!(
+                "  {}",
+                style.dim(&format!(
+                    "report   not written: {} holds the report of the last run and was left as it is (--output FILE writes this one)",
+                    output.display().to_string().trim_start_matches("./")
+                ))
+            ));
+        }
+        // What is named here reads the report that was just written, wherever that is.
+        let named = args.output.as_deref().map(|path| format!(" {}", typed(path))).unwrap_or_default();
+        if args.html.is_none() && !args.ci && !args.dry_run && !kept {
+            style.line(&format!("  {}", style.dim(&format!("view     parity report{named} --open"))));
+        }
+        if let Some(path) = args.output.as_deref().filter(|_| !report.suggestions.is_empty()) {
+            style.line(&format!(
+                "  {}",
+                style.dim(&format!("rules    parity rules --report {}", typed(path)))
+            ));
         }
         style.line("");
     }
@@ -764,7 +885,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
 
 fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
     let style = Style::detect(color, false, quiet, args.json);
-    let config = match load_config(&args.source) {
+    let Project { config, unset } = match load_config(&args.source, "validate") {
         Ok(c) => c,
         Err(e) => {
             style.config_error(&e);
@@ -783,6 +904,20 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
         return exit::CONFIG;
     }
     let mut warnings = loaded.warnings.clone();
+    // Checking a configuration sends nothing, so it does not need the values. It says which
+    // are missing, because the comparison will.
+    if !unset.is_empty() {
+        let (it_is, it) = if unset.len() == 1 { ("it is", "it") } else { ("they are", "them") };
+        warnings.push(format!(
+            "{}. `parity compare` stops until {it_is} set{}",
+            project::unset_message(&unset),
+            if unset.iter().any(project::Unset::beyond_environments) {
+                format!("; the fingerprint shown is of the configuration without {it}")
+            } else {
+                String::new()
+            }
+        ));
+    }
     if config.state.is_empty() && loaded.scenarios.iter().any(|s| s.is_mutating()) {
         warnings.push(
             "scenarios change state and no `state` section resets, seeds or verifies it; if the two environments hold different data, differences can come from the data rather than the code"
@@ -791,7 +926,8 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
     }
     let env = &config.environments;
     for (name, e) in [("baseline", &env.baseline), ("candidate", &env.candidate)] {
-        if e.url.trim().is_empty() {
+        // An address taken from a variable that is not set is configured; that was said above.
+        if e.url.trim().is_empty() && !unset.iter().any(|variable| variable.is_address_of(name)) {
             warnings.push(format!(
                 "no URL configured for the {name} environment (pass --{name} when comparing)"
             ));
@@ -805,8 +941,8 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
         .collect();
     if mutating > 0 && !blocked.is_empty() {
         warnings.push(format!(
-            "{mutating} scenario{} send mutating requests, which are not authorised for the {} environment; they will be skipped unless you set `allow_mutations: true` there",
-            if mutating == 1 { "" } else { "s" },
+            "{} mutating requests, which are not authorised for the {} environment; they will be skipped unless you set `allow_mutations: true` there",
+            count(mutating, "scenario sends", "scenarios send"),
             blocked.join(" and ")
         ));
     }
@@ -819,6 +955,7 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             "config_fingerprint": runner::config_fingerprint(&config),
             "sources": loaded.sources.iter().map(|s| serde_json::json!({"kind": s.kind, "label": s.label, "scenarios": s.scenarios})).collect::<Vec<_>>(),
             "warnings": warnings,
+            "unset_variables": unset.iter().map(|variable| serde_json::json!({"name": variable.name, "used_by": variable.used_by})).collect::<Vec<_>>(),
             "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
         });
         println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
@@ -834,13 +971,13 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             style.green("✓"),
             kind,
             source.label,
-            style.dim(&format!("{} scenarios", source.scenarios))
+            style.dim(&count(source.scenarios, "scenario", "scenarios"))
         ));
     }
     style.line("");
     style.line(&format!(
-        "  {} scenarios selected ({} mutating) · seed {} · {}",
-        loaded.scenarios.len(),
+        "  {} selected ({} mutating) · seed {} · {}",
+        count(loaded.scenarios.len(), "scenario", "scenarios"),
         mutating,
         config.generation.seed,
         style.dim(&runner::config_fingerprint(&config).chars().take(19).collect::<String>())
@@ -921,7 +1058,7 @@ fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
                 &format!("{} · seed {} · {}", report.summary.total, env.seed, env.started_at),
             );
             ui::print_report(&style, &report, args.verbose);
-            style.line("");
+            style.say("");
             return done;
         }
         ReportFormat::Markdown => render::markdown(&report),

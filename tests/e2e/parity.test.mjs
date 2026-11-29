@@ -347,9 +347,14 @@ test('malformed configuration fails fast with a location and exit code 3', async
   assert.match(run.stderr, /parity init/);
 
   dir = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: http://localhost:1, auth: { bearer: "${MISSING_TOKEN}" } }\n' });
+  // F95: a variable is needed where a request is about to carry it. Checking the configuration
+  // sends nothing: it names the variable and goes on. The comparison stops before it sends.
   run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 0);
+  assert.match(run.stderr, /warning: .*MISSING_TOKEN/);
+  run = await parity(['compare', '--candidate', 'http://localhost:1'], { cwd: dir });
   assert.equal(run.code, 3);
-  assert.match(run.stderr, /MISSING_TOKEN/);
+  assert.match(run.stderr, /error: .*MISSING_TOKEN.*the baseline environment needs/);
 
   dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - workflows: ./flows\n', });
   run = await parity(['validate'], { cwd: dir });

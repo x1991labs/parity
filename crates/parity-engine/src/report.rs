@@ -297,6 +297,10 @@ impl GitInfo {
 pub struct ToolInfo {
     pub name: String,
     pub version: String,
+    /// The source revision the program was built from, where the program that ran the
+    /// comparison records one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

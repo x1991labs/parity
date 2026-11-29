@@ -108,6 +108,14 @@ impl Style {
         eprintln!("{} {message}", self.paint("33", "warning:"));
     }
 
+    /// A warning about the run itself. Left out when only the outcome was asked for: what it
+    /// says is in the full output and, where it bears on the result, in the report.
+    pub fn caution(&self, message: &str) {
+        if !self.quiet {
+            self.warn(message);
+        }
+    }
+
     pub fn config_error(&self, error: &ConfigError) {
         self.error(&error.to_string(), error.hint.as_deref());
     }
@@ -296,6 +304,16 @@ pub fn summary_line(style: &Style, report: &Report) -> String {
 
 /// The full human-readable result.
 pub fn print_report(style: &Style, report: &Report, verbose: bool) {
+    // Quiet: the outcome line and nothing else. It is the line the full output ends on.
+    if style.quiet {
+        let headline = style.bold(&render::headline(report));
+        style.line(&match (report.run.dry_run, report.policy.verdict) {
+            (true, _) => format!("  {headline}"),
+            (false, Verdict::Pass) => format!("  {} {headline}", style.green("✓")),
+            (false, Verdict::Fail) => format!("  {} {headline}", style.red("✗")),
+        });
+        return;
+    }
     let of = |outcome: Outcome| report.scenarios.iter().filter(move |s| s.outcome == outcome);
 
     if report.run.dry_run {

@@ -14,6 +14,8 @@
 
 import { createServer } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 /** Every seeded difference, individually switchable with --flags. */
 export const CHANGES = {
@@ -37,7 +39,7 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--variant') out.variant = argv[++i];
     else if (arg === '--port') out.port = Number(argv[++i]);
-    else if (arg === '--flags') out.flags = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--flags') out.flags = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--quiet') out.quiet = true;
   }
   if (!['baseline', 'candidate'].includes(out.variant)) throw new Error(`unknown variant: ${out.variant}`);
@@ -317,9 +319,37 @@ export function createShop(options = {}) {
   return { server: createServer(handle), enabled: [...enabled], variant };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const args = parseArgs(process.argv.slice(2));
-  const shop = createShop({ variant: args.variant, flags: args.flags ?? undefined, adminToken: args.adminToken });
+/**
+ * Whether this file is the program being run, rather than a module something else imported.
+ * The path it was started by may go through a symbolic link (`/tmp` on macOS) or hold
+ * characters a URL writes differently (a space), so the two are compared as files.
+ */
+function startedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (startedDirectly()) {
+  // A server that cannot start says why and exits with an error: never silently.
+  const fail = (message) => {
+    console.error(`shop-api: ${message}`);
+    process.exit(1);
+  };
+  let args;
+  let shop;
+  try {
+    args = parseArgs(process.argv.slice(2));
+    shop = createShop({ variant: args.variant, flags: args.flags ?? undefined, adminToken: args.adminToken });
+  } catch (error) {
+    fail(`${error.message} (usage: node server.mjs --variant baseline|candidate --port N [--flags a,b] [--quiet])`);
+  }
+  shop.server.on('error', (error) => {
+    fail(error.code === 'EADDRINUSE' ? `port ${args.port} is already in use; choose another with --port` : `cannot listen on port ${args.port}: ${error.message}`);
+  });
   shop.server.listen(args.port, '127.0.0.1', () => {
     if (!args.quiet) {
       console.log(`shop-api (${args.variant}) listening on http://127.0.0.1:${shop.server.address().port}`);

@@ -100,7 +100,7 @@ fn inside(dir: &Path, root: &Path) -> bool {
 }
 
 pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
-    let config = match crate::load_config(&args.source) {
+    let config = match crate::load_config(&args.source, "propose").map(|project| project.config) {
         Ok(config) => config,
         Err(error) => {
             style.config_error(&error);
