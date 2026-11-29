@@ -1531,6 +1531,8 @@ async fn run_scenario<T: Transport>(
     let unsettled = places(&|d| d.unsettled.is_some() && !d.unresolved_identity && !intermittent(d));
     // Times that are numbers: unsettled like the rest, and nothing is proposed for them.
     let by_hand = places(&|d| d.unsettled == Some(diff::Unsettled::NumericTime));
+    // Of those, the ones that are text: digits, or a time inside a longer text.
+    let by_hand_text = places(&|d| d.unsettled == Some(diff::Unsettled::NumericTime) && matches!(d.baseline, Some(Value::String(_))));
     // Where the candidate, asked again, gave the baseline's answer: it varies, and one of its
     // answers is the baseline's.
     let wavering = places(&intermittent);
@@ -1631,13 +1633,24 @@ async fn run_scenario<T: Transport>(
     } else if !unsettled.is_empty() {
         // What a person can do about it differs: a rule is proposed for a time written as
         // text; for a number that is a time nothing is, and a tolerance is written by hand.
+        let (which, written) = if by_hand_text.is_empty() {
+            (
+                "a number that is a time",
+                "a tolerance for it is written by hand, as each difference says",
+            )
+        } else {
+            (
+                "a time that is a number, or that is digits or part of a longer text",
+                "each difference says what can be written by hand for it",
+            )
+        };
         let remedy = if by_hand.is_empty() {
             "A rule is proposed for each: `parity rules`.".to_string()
         } else if by_hand.len() == unsettled.len() {
-            "No rule is proposed for a number that is a time: a tolerance for it is written by hand, as each difference says.".to_string()
+            format!("No rule is proposed for {which}: {written}.")
         } else {
             format!(
-                "Rules are proposed for the others (`parity rules`); no rule is proposed for a number that is a time ({}): a tolerance for it is written by hand, as each difference says.",
+                "Rules are proposed for the others (`parity rules`); no rule is proposed for {which} ({}): {written}.",
                 by_hand.join(", ")
             )
         };

@@ -920,8 +920,9 @@ impl Walker<'_> {
                     let reading = self.taken_in_run(b, c, key);
                     let message = match reading {
                         Some(reading) => format!(
-                            "`{}` holds, on each side, a time {WITHIN_RUN} ({} / {}, {} apart). {IN_RUN_OR_JUST_BEFORE}{}",
+                            "`{}` holds, on each side, {} {WITHIN_RUN} ({} / {}, {} apart). {IN_RUN_OR_JUST_BEFORE}{}",
                             render(path),
+                            reading.what(),
                             quote(x),
                             quote(y),
                             gap_text(seconds),
@@ -1326,8 +1327,9 @@ impl Walker<'_> {
             (false, _) => self.by_hand(path, b),
         };
         let message = format!(
-            "`{}` holds, on each side, a time {WITHIN_RUN} ({} on both sides this time). {IN_RUN_OR_JUST_BEFORE} If each environment takes its own, the two are equal only when both do so within the same tick of their clocks, so this match is not counted as one.{advice}",
+            "`{}` holds, on each side, {} {WITHIN_RUN} ({} on both sides this time). {IN_RUN_OR_JUST_BEFORE} If each environment takes its own, the two are equal only when both do so within the same tick of their clocks, so this match is not counted as one.{advice}",
             render(path),
+            reading.what(),
             preview(b),
         );
         self.unsettle(path, b, c, if rule { Unsettled::Clock } else { Unsettled::NumericTime }, message);
@@ -2009,6 +2011,15 @@ struct Reading {
 }
 
 impl Reading {
+    /// What the value is, in the words a message begins with.
+    fn what(&self) -> &'static str {
+        if self.within_text {
+            "a text with a time in it"
+        } else {
+            "a time"
+        }
+    }
+
     /// Why no rule is proposed for it, where it is text that is not a time by itself.
     fn no_rule(&self) -> &'static str {
         if self.within_text {
