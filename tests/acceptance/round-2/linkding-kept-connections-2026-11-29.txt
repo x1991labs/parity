@@ -1,0 +1,69 @@
+# Linkding and kept connections, 29 November 2026. Not Parity: the rig's target start(), then fetch.
+# 300 requests (the last line: 600) to GET /api/bookmarks/?limit=100 of one copy, with its token; the uWSGI settings and processes of the container follow.
+ten at a time, connections reused (1) {"200":300} {} 514 ms
+ten at a time, connections reused (2) {"200":298,"failed":2} {"UND_ERR_SOCKET other side closed":2} 543 ms
+ten at a time, connections reused (3) {"200":298,"failed":2} {"UND_ERR_SOCKET other side closed":2} 427 ms
+one at a time, connections reused {"200":300} {} 794 ms
+ten at a time, a new connection each (1) {"200":300} {} 501 ms
+ten at a time, a new connection each (2) {"200":300} {} 481 ms
+thirty at a time, connections reused {"200":597,"failed":3} {"UND_ERR_SOCKET other side closed":3} 989 ms
+[uwsgi]
+module = bookmarks.wsgi:application
+env = DJANGO_SETTINGS_MODULE=bookmarks.settings.prod
+route = ^/static/ addheader:Content-Security-Policy: sandbox
+static-map = /static=static
+static-map = /static=data/favicons
+static-map = /static=data/previews
+static-map = /robots.txt=static/robots.txt
+processes = 2
+threads = 2
+pidfile = /tmp/linkding.pid
+vacuum=True
+stats = 127.0.0.1:9191
+uid = www-data
+gid = www-data
+buffer-size = 8192
+die-on-term = true
+
+if-env = LD_CONTEXT_PATH
+route = ^/%(_)static/ addheader:Content-Security-Policy: sandbox
+static-map = /%(_)static=static
+static-map = /%(_)static=data/favicons
+static-map = /%(_)static=data/previews
+static-map = /%(_)robots.txt=static/robots.txt
+endif =
+
+if-env = LD_REQUEST_TIMEOUT
+http-timeout = %(_)
+socket-timeout = %(_)
+harakiri = %(_)
+PID   USER     TIME  COMMAND
+    1 www-data  0:00 uwsgi --http [::]:9090 uwsgi.ini
+   17 www-data  0:03 uwsgi --http [::]:9090 uwsgi.ini
+   18 www-data  0:03 uwsgi --http [::]:9090 uwsgi.ini
+   20 www-data  0:00 uwsgi --http [::]:9090 uwsgi.ini
+   28 root      0:00 sh -c cat uwsgi.ini 2>/dev/null | head -30; ps aux | head -12
+   36 root      0:00 ps aux
+   37 root      0:00 head -12
+
+
+# The same through the acceptance rig's proxy (scripts/eval/harness.mjs), which stands between Parity and the application. Not Parity: fetch, proxy, application.
+# 502 is the proxy's answer when its own connection to the application fails; the application gave none.
+the proxy as it was (0f70350): 300 requests, ten at a time (1) {"200":300}
+the proxy as it was (0f70350): 300 requests, ten at a time (2) {"200":300}
+the proxy as it was (0f70350): 300 requests, ten at a time (3) {"200":300}
+the proxy as it was (0f70350): 300 requests, ten at a time (4) {"200":300}
+the proxy as it was (0f70350): 300 requests, one at a time {"200":300}
+the proxy as it is: 300 requests, ten at a time (1) {"200":300}
+the proxy as it is: 300 requests, ten at a time (2) {"200":300}
+the proxy as it is: 300 requests, ten at a time (3) {"200":300}
+the proxy as it is: 300 requests, ten at a time (4) {"200":300}
+the proxy as it is: 300 requests, one at a time {"200":300}
+
+# A client that keeps its connection to the proxy and sends each request as soon as the last is answered (node:http, not Parity).
+the proxy as it was (0f70350): 500 requests, one after another {"200":499,"502":1}
+the proxy as it was (0f70350): 500 requests, four in flight {"200":393,"502":107}
+the proxy as it was (0f70350): 500 requests, sixteen in flight {"200":372,"502":128}
+the proxy as it is: 500 requests, one after another {"200":500}
+the proxy as it is: 500 requests, four in flight {"200":500}
+the proxy as it is: 500 requests, sixteen in flight {"200":500}

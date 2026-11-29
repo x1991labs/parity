@@ -2,13 +2,15 @@
 // Checks the acceptance targets WITHOUT Parity: nothing here runs the engine, so running this
 // does not expose an application to it.
 //
-//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--json out.json]
+//   PARITY_TEST_DOCKER_DNS=1.1.1.1 node scripts/eval/verify-targets.mjs [--round 2] [--only mailpit,planka] [--keep] [--dry-onboard] [--pull-missing] [--burst 300] [--json out.json]
 //
 // `--round 1` (the default) checks scripts/eval/targets-acceptance-1.mjs; `--round 2` checks all
 // ten targets of scripts/eval/targets-acceptance-2.mjs, the six selected and the four reserves.
 // `--pull-missing` pulls an image that is not on this machine before its target starts and
 // removes it again afterwards (the Docker VM here cannot hold all ten), after checking that
 // at least `--min-free-gb` (default 1.5) is free; images that were already here are left alone.
+// No target is started with less than `--min-free-start-gb` (default 1.0) free in the Docker VM:
+// the applications write as they start, and a full disk breaks every container on the machine.
 //
 // For each target: `start()` (two copies, seeded), `credentials()`, `reference()`, `truth()`,
 // and then, with plain `fetch`:
@@ -24,6 +26,16 @@
 //     where one is claimed, pairs with different identifiers where pairs are claimed; and the
 //     six selected targets keep every selection rule;
 //   - `secrets` lists every credential handed to Parity;
+//   - with `--burst n`: whether the application limits requests. `n` requests with the
+//     credentials, ten at a time, to the first seeded route of the baseline, then a fifth as
+//     many with wrong credentials, counting the answers by status and noting any rate-limit
+//     header; then one more request with the right credentials, to see that a run of refused
+//     requests has not locked the account out. An answer of 429 fails the check: a limit that
+//     can be raised is raised in the target's `start()`, and one that cannot is recorded.
+//     A request that gets no answer at all is not a limit: the burst is then repeated with a
+//     connection of its own for every request, to tell an application that closes the
+//     connections it had kept (the acceptance rig's proxy replaces those: harness.mjs) from
+//     one that drops requests;
 //   - with `--dry-onboard`: `onboard()` is called on a stand-in `parity.yaml` written here
 //     (the anchors the existing targets rely on, NOT a file Parity wrote) as if `init` had
 //     found no description, to show that it runs and what it would count. The real file is
@@ -34,6 +46,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { docker, removeContainers } from './harness.mjs';
+import { again } from './rig.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
@@ -43,6 +56,8 @@ const set = await import(`./targets-acceptance-${ROUND}.mjs`);
 const { NAMES, NETWORK, TARGETS } = set;
 const PULL_MISSING = args.includes('--pull-missing');
 const MIN_FREE_GB = Number(option('--min-free-gb', '1.5'));
+const MIN_FREE_START_GB = Number(option('--min-free-start-gb', '1.0'));
+const BURST = Number(option('--burst', '0'));
 const ONLY = option('--only', '').split(',').filter(Boolean);
 const KEEP = args.includes('--keep');
 const DRY_ONBOARD = args.includes('--dry-onboard');
@@ -116,7 +131,16 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
   try {
     pulled = pullIfMissing(target);
     if (pulled) console.log(`  note pulled ${pulled}; it is removed again after this target`);
-    const bases = await target.start();
+    const free = freeGb();
+    console.log(`  note ${free.toFixed(1)} GB free in the Docker VM before starting`);
+    row.free_gb_before = Number(free.toFixed(2));
+    if (free < MIN_FREE_START_GB) throw new Error(`${free.toFixed(1)} GB free in the Docker VM, under ${MIN_FREE_START_GB}: not starting ${target.name}`);
+    // As the acceptance run does: an application that does not come up is started once more,
+    // from nothing, and that is said.
+    const bases = await again('start()', () => target.start(), { attempts: 2, before: cleanup, onRetry: (entry) => {
+      (row.start_retries ??= []).push(entry);
+      console.log(`  note start() failed once and is run again from nothing: ${entry.error}`);
+    } });
     const [a, b] = bases;
     check(bases.length === 2 && a !== b, `start(): two copies, ${a} and ${b}, in ${((Date.now() - began) / 1000).toFixed(0)} s`);
     const env = { ...(target.env ?? {}), ...((await target.credentials?.(a, b)) ?? {}) };
@@ -228,6 +252,46 @@ for (const target of TARGETS.filter((t) => ONLY.length === 0 || ONLY.includes(t.
         rmSync(dir, { recursive: true, force: true });
       }
     }
+    // Last, so that a limit or a lock-out it sets off cannot spoil a check above.
+    if (BURST > 0) {
+      const url = `${a}${where(probe, 'baseline')}`;
+      const limitHeaders = new Set();
+      const unanswered = new Set();
+      const burst = async (n, headers, extra = {}) => {
+        const statuses = {};
+        const began = Date.now();
+        const one = async () => {
+          try {
+            const res = await fetch(url, { headers: { ...headers, ...extra }, redirect: 'manual' });
+            await res.arrayBuffer();
+            statuses[res.status] = (statuses[res.status] ?? 0) + 1;
+            for (const [name, value] of res.headers) if (/rate-?limit|retry-after|x-rate/i.test(name)) limitHeaders.add(`${name}: ${value}`);
+          } catch (error) {
+            statuses['no answer'] = (statuses['no answer'] ?? 0) + 1;
+            unanswered.add(String(error?.cause?.message ?? error?.message ?? error));
+          }
+        };
+        for (let i = 0; i < n; i += 10) await Promise.all(Array.from({ length: Math.min(10, n - i) }, one));
+        return { requests: n, seconds: Number(((Date.now() - began) / 1000).toFixed(1)), statuses };
+      };
+      const accepted = await burst(BURST, target.authHeaders(env, 'baseline'));
+      const refusedBurst = await burst(Math.ceil(BURST / 5), target.authHeaders(wrong, 'baseline'));
+      const afterwards = await get(url, target.authHeaders(env, 'baseline'));
+      const limited = (accepted.statuses[429] ?? 0) + (refusedBurst.statuses[429] ?? 0);
+      const text = (b) => `${b.requests} in ${b.seconds} s answered ${Object.entries(b.statuses).map(([status, n]) => `${status} ×${n}`).join(', ')}`;
+      check(limited === 0, `rate limit: ${limited === 0 ? 'none met' : `${limited} requests answered 429`}. With credentials: ${text(accepted)}; with wrong credentials: ${text(refusedBurst)}; rate-limit headers: ${[...limitHeaders].join(', ') || 'none'}`);
+      check(afterwards.status === 200, `after ${refusedBurst.requests} refused requests the right credentials are still accepted (${afterwards.status})`);
+      row.rate_limit = { with_credentials: accepted, with_wrong_credentials: refusedBurst, headers: [...limitHeaders], right_credentials_afterwards: afterwards.status };
+      const dropped = (accepted.statuses['no answer'] ?? 0) + (refusedBurst.statuses['no answer'] ?? 0);
+      if (dropped > 0) {
+        // Over connections of their own, to see whether it is reused connections that go unanswered.
+        const apart = await burst(BURST, target.authHeaders(env, 'baseline'), { connection: 'close' });
+        check(apart.statuses[200] === BURST, `${dropped} requests over reused connections got no answer (${[...unanswered].join('; ')}): the application closes connections it had kept. Over a connection of its own each: ${text(apart)}`);
+        row.rate_limit.unanswered_over_reused_connections = { requests: dropped, why: [...unanswered], over_connections_of_their_own: apart };
+      } else {
+        check(accepted.statuses[200] === BURST, `every request of the burst was answered 200 (${accepted.statuses[200] ?? 0} of ${BURST})`);
+      }
+    }
     if (target.traits) {
       check(Boolean(target.reference) === target.traits.described && Boolean(target.truth) === target.traits.truth, `traits: ${JSON.stringify(target.traits)}`);
       row.traits = target.traits;
@@ -251,7 +315,7 @@ if (set.rulesBroken && ONLY.length === 0) {
   results.push({ name: '(selection rules)', checks: [{ ok, text: ok ? 'every rule kept by the six selected targets' : broken.join('; ') }] });
 }
 
-console.log(`\n${results.length} targets, ${results.reduce((n, r) => n + r.checks.length, 0)} checks, ${failed} failed`);
+console.log(`\n${results.filter((r) => r.name !== '(selection rules)').length} targets, ${results.reduce((n, r) => n + r.checks.length, 0)} checks, ${failed} failed`);
 const out = option('--json', '');
 if (out) writeFileSync(out, `${JSON.stringify({ checked_at: new Date().toISOString(), round: ROUND, parity_run: false, results }, null, 2)}\n`);
 process.exit(failed ? 1 : 0);

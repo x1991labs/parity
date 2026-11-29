@@ -51,6 +51,7 @@
 //
 // Seeding the two installations with the same data is preparing the environments; it is not
 // counted as onboarding effort. Everything a person has to do after that is counted.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -83,7 +84,8 @@ export const IMAGES = {
   healthchecks: 'healthchecks/healthchecks@sha256:5eb96eb72dc63ac24743f1c0fc4469931155329e05c9781a0809320de0ae479c',
   flipt: 'flipt/flipt@sha256:f55635e76ca9e070346acf5529762ac5f402c8afa9cbd589319d739c30f27a43',
   rabbitmq: 'rabbitmq@sha256:675e71f68c51d4b6c6f43272a0eb102202af3d80d0e8feb0589cdbe1a13178b9',
-  postgres: 'postgres:17-alpine',
+  // postgres:17-alpine as it is on the evaluation machine, where other work uses the same image.
+  postgres: 'postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73',
 };
 
 // ───────────────────────────── shared ─────────────────────────────
@@ -611,8 +613,10 @@ async function seedRabbit(base) {
   await until(`${base} queues listed`, async () => (await must(`${base}/api/queues/shop`, { headers: rabbitAuth, attempts: 1 })).length === 5 || null, 30, 1000);
   await sleep(6000);
 }
+// RabbitMQ 4.4 answers two routes without credentials: this health check and /api/version.
+// (/api/auth, which earlier versions served to anyone, is 404 here.)
 const RABBITMQ_CALLS = [
-  'curl "$BASE/api/auth"',
+  'curl "$BASE/api/health/checks/is-in-service"',
   'curl -u "ada:$TOKEN" "$BASE/api/overview"',
   'curl -u "ada:$TOKEN" "$BASE/api/vhosts"',
   'curl -u "ada:$TOKEN" "$BASE/api/vhosts/shop"',
@@ -851,7 +855,8 @@ export const TARGETS = [
     async truth(a, b) {
       const read = async (base, token) => {
         const get = (route) => must(`${base}/api/${route}`, { headers: { authorization: `Bearer ${token}` } });
-        const rows = [{ key: 'user|admin', id: (await get('me')).id }];
+        // The administrator is in the list of users like everyone else.
+        const rows = [];
         for (const user of (await get('admin/users?pageSize=100')).data) rows.push({ key: `user|${user.username}`, id: user.id });
         for (const site of (await get('admin/websites?pageSize=100')).data) rows.push({ key: `website|${site.name}`, id: site.id });
         for (const team of (await get('teams?pageSize=100')).data) {
@@ -1037,7 +1042,7 @@ export const TARGETS = [
     },
     onboard: async (dir, urls) => importCalls(dir, urls, RABBITMQ_CALLS, RABBITMQ_PASSWORD, '{ basic: { username: ada, password: "${RABBITMQ_PASSWORD}" } }', undefined, 'no description is served; twelve curl commands and the account were written by hand'),
     wrongCredentials: () => ({ RABBITMQ_PASSWORD: 'acc2-rabbitmq-pass-0000' }),
-    publicRoutes: ['/api/auth'],
+    publicRoutes: ['/api/health/checks/is-in-service', '/api/version'],
     get secrets() { return [RABBITMQ_PASSWORD, RABBITMQ_SERVICE_PASSWORD]; },
     authHeaders: (env) => ({ authorization: basic('ada', env.RABBITMQ_PASSWORD) }),
     calls: RABBITMQ_CALLS,
@@ -1050,6 +1055,34 @@ export const TARGETS = [
     ],
   },
 ];
+
+/** What a container is doing, in one line: its state and the last thing it wrote. */
+export function containerState(name) {
+  const run = (...argv) => spawnSync('docker', argv, { encoding: 'utf8' });
+  const state = run('inspect', '--format', '{{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, killed for memory{{end}}{{if .State.Error}}, {{.State.Error}}{{end}}', name);
+  if (state.status !== 0) return `${name}: no such container`;
+  const logs = run('logs', '--tail', '3', name);
+  const last = `${logs.stdout ?? ''}\n${logs.stderr ?? ''}`.split('\n').map((line) => line.trim()).filter(Boolean).slice(-3).map((line) => line.slice(0, 160)).join(' / ');
+  return `${name}: ${state.stdout.trim()}; last output: ${last || 'none'}`;
+}
+// InfluxDB once failed to start during preparation (nothing listened on its port for three
+// minutes) and the cause could not be found afterwards: it started every other time. A start
+// that fails therefore says what its containers were doing, so that the next failure explains
+// itself; and the callers (acceptance.mjs, verify-targets.mjs) start an application once
+// more, from nothing, before giving it up.
+for (const target of TARGETS) {
+  const start = target.start;
+  target.start = async () => {
+    try {
+      return await start();
+    } catch (error) {
+      const own = NAMES.filter((name) => name.startsWith(`${PREFIX}${target.name}-`));
+      let state = '';
+      try { state = own.map(containerState).join(' | '); } catch {}
+      throw new Error(`${error?.message ?? error} [${state}]`, { cause: error });
+    }
+  };
+}
 
 export const SELECTED = TARGETS.filter((target) => !target.reserve);
 export const RESERVES = TARGETS.filter((target) => target.reserve).sort((x, y) => x.reserve - y.reserve);

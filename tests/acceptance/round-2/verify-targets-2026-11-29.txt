@@ -1,0 +1,293 @@
+
+jellyfin: Jellyfin (C#/ASP.NET Core, OpenAPI 3 at /api-docs/openapi.json, a first-run wizard and then a token per installation obtained by signing in and sent as Authorization: MediaBrowser Token="…", GUIDs generated per installation). Read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19201 and http://127.0.0.1:19202, in 19 s
+  ok   credentials: JELLYFIN_TOKEN_BASELINE, JELLYFIN_TOKEN_CANDIDATE
+  ok   seeded /Users: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /Library/VirtualFolders: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /Items?Recursive=true&IncludeItemTypes=Playlist: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /Items?Recursive=true&IncludeItemTypes=BoxSet: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /System/Info/Public: baseline 200, candidate 200
+  ok   public /System/Ping: baseline 200, candidate 200
+  ok   public /Branding/Configuration: baseline 200, candidate 200
+  ok   public /api-docs/openapi.json: baseline 200, candidate 200
+  ok   reference(): 3.0.4, 364 operations (204 reads, 160 writes)
+  ok   truth(): 14 pairs, 7 of them with different identifiers (e.g. ["3c4f169ee4054512b72a3d213b8a1e18","b917cb9f77fc4a4bac4a5b54f21e4dd7"])
+  ok   truth(): the rig has 7 pairs of its own that the acceptance run can judge
+  ok   secrets: 3 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (JELLYFIN_TOKEN_BASELINE, JELLYFIN_TOKEN_CANDIDATE)
+  ok   rate limit: none met. With credentials: 300 in 2 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"C#","framework":"ASP.NET Core","described":true,"truth":true,"signIn":true,"writes":false,"ownIdentifiers":true}
+
+komga: Komga (Kotlin/Spring MVC, OpenAPI 3.1 at /v3/api-docs, HTTP Basic with the same account on both copies, identifiers generated per installation for libraries, series, books and users). Read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19211 and http://127.0.0.1:19212, in 25 s
+  ok   credentials: KOMGA_PASSWORD
+  ok   seeded /api/v1/libraries: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/v1/series?size=100: expected 4 (baseline 200: 4; candidate 200: 4)
+  ok   seeded /api/v1/books?size=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/v2/users: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/v1/readlists: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /v3/api-docs: baseline 200, candidate 200
+  ok   public /api/v1/claim: baseline 200, candidate 200
+  ok   public /actuator/health: baseline 200, candidate 200
+  ok   reference(): 3.1.0, 177 operations (106 reads, 71 writes)
+  ok   truth(): 20 pairs, 20 of them with different identifiers (e.g. ["0SCD3N1GHG57D","0SCD3NTR6ZFVB"])
+  ok   truth(): the rig has 20 pairs of its own that the acceptance run can judge
+  ok   secrets: 1 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (KOMGA_PASSWORD)
+  ok   rate limit: none met. With credentials: 300 in 6.7 s answered 200 ×300; with wrong credentials: 60 in 1.2 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Kotlin","framework":"Spring MVC","described":true,"truth":true,"signIn":false,"writes":false,"ownIdentifiers":true}
+
+weaviate: Weaviate (Go/go-swagger, Swagger 2 at /v1/swagger.json, one static key for both copies sent as a bearer token, a UUID generated per installation for every object, objects that refer to each other by an address containing the UUID). Reads and writes, as `parity init` leaves it
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19221 and http://127.0.0.1:19222, in 2 s
+  ok   credentials: WEAVIATE_KEY
+  ok   seeded /v1/objects?class=Article&limit=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /v1/objects?class=Author&limit=100: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /v1/schema: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /v1/objects?class=Article&limit=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /v1/.well-known/ready: baseline 200, candidate 200
+  ok   public /v1/.well-known/live: baseline 200, candidate 200
+  ok   public /v1/swagger.json: baseline 200, candidate 200
+  ok   reference(): 2.0, 131 operations (47 reads, 84 writes)
+  ok   truth(): 9 pairs, 9 of them with different identifiers (e.g. ["286c059d-ce42-4002-8b59-74dc2dc4e90a","c2915b1f-c735-4819-ab5e-fed721a4f2e3"])
+  ok   truth(): the rig has 9 pairs of its own that the acceptance run can judge
+  ok   secrets: 1 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 3 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (WEAVIATE_KEY)
+  ok   rate limit: none met. With credentials: 300 in 0 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Go","framework":"go-swagger","described":true,"truth":true,"signIn":false,"writes":true,"ownIdentifiers":true}
+
+influxdb: InfluxDB 2 (Go/httprouter, OpenAPI 3 at /api/v2/swagger.json, one operator token for both copies, 16-digit hexadecimal identifiers generated per installation and repeated inside `links` addresses). Read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19231 and http://127.0.0.1:19232, in 3 s
+  ok   credentials: INFLUX_TOKEN
+  ok   seeded /api/v2/buckets?limit=100: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/v2/labels: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/v2/buckets?name=weather: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v2/dashboards: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v2/users: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /health: baseline 200, candidate 200
+  ok   public /api/v2: baseline 200, candidate 200
+  ok   public /api/v2/setup: baseline 200, candidate 200
+  ok   public /api/v2/swagger.json: baseline 200, candidate 200
+  ok   reference(): 3.0.0, 219 operations (85 reads, 134 writes)
+  ok   truth(): 18 pairs, 18 of them with different identifiers (e.g. ["b217eb692dd4a3ee","059863deb415417d"])
+  ok   truth(): the rig has 18 pairs of its own that the acceptance run can judge
+  ok   secrets: 2 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 4 lines by hand, no credential written to parity.yaml; files: openapi.json, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (INFLUX_TOKEN)
+  ok   rate limit: none met. With credentials: 300 in 0.1 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Go","framework":"httprouter","described":true,"truth":true,"signIn":false,"writes":false,"ownIdentifiers":true}
+
+umami: Umami (TypeScript/Next.js over PostgreSQL, no description served, a bearer token per installation obtained by signing in, UUIDs generated per installation for users, teams and websites). Twelve requests written by hand as curl commands, with the baseline's identifiers; read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19241 and http://127.0.0.1:19242, in 18 s
+  ok   credentials: UMAMI_TOKEN_BASELINE, UMAMI_TOKEN_CANDIDATE
+  ok   seeded /api/admin/websites?pageSize=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/admin/users?pageSize=100: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   seeded /api/teams: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/teams/{team}/websites: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/teams/{team}/users: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /api/heartbeat: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200
+  ok   truth(): 13 pairs, 12 of them with different identifiers (e.g. ["edea1912-b6bf-4501-b05b-4e225b6307b4","568f1551-0641-4be4-914c-65bd8277eca6"])
+  ok   truth(): the rig has 12 pairs of its own that the acceptance run can judge
+  ok   secrets: 5 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (UMAMI_TOKEN_BASELINE, UMAMI_TOKEN_CANDIDATE)
+  ok   rate limit: none met. With credentials: 300 in 1.4 s answered 200 ×300; with wrong credentials: 60 in 0.2 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"TypeScript","framework":"Next.js","described":false,"truth":true,"signIn":true,"writes":false,"ownIdentifiers":true}
+
+linkding: Linkding (Python/Django REST Framework, no description served, Authorization: Token … with a token per installation, numeric identifiers that are the same on both copies, paged lists). Eleven requests written by hand as curl commands; read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19251 and http://127.0.0.1:19252, in 9 s
+  ok   credentials: LINKDING_TOKEN_BASELINE, LINKDING_TOKEN_CANDIDATE
+  ok   seeded /api/bookmarks/?limit=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/bookmarks/archived/: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/tags/?limit=100: expected 7 (baseline 200: 7; candidate 200: 7)
+  ok   seeded /api/bundles/: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/bookmarks/4/: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /health: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200
+  note identifiers are the same on both copies: truth() is omitted
+  ok   secrets: 3 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (LINKDING_TOKEN_BASELINE, LINKDING_TOKEN_CANDIDATE)
+  ok   rate limit: none met. With credentials: 300 in 0.6 s answered 200 ×299, no answer ×1; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   1 requests over reused connections got no answer (other side closed): the application closes connections it had kept. Over a connection of its own each: 300 in 0.6 s answered 200 ×300
+  ok   traits: {"language":"Python","framework":"Django","described":false,"truth":false,"signIn":false,"writes":false,"ownIdentifiers":false}
+
+shlink: Shlink (PHP/Mezzio, no description served, one key for both copies in the X-Api-Key header, short codes generated per installation). Twelve requests written by hand as curl commands, with the baseline's short codes; read-only
+  note pulled shlinkio/shlink@sha256:248d38c8d7fdba90d9e0c3c7ea9e73ef73ec9f54f7f46faf8f369153cc889aab; it is removed again after this target
+  note 1.8 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19261 and http://127.0.0.1:19262, in 50 s
+  ok   credentials: SHLINK_KEY
+  ok   seeded /rest/v3/short-urls?itemsPerPage=100: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /rest/v3/tags: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /rest/v3/visits: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /rest/v3/short-urls/{winter}/visits: expected 3 (baseline 200: 3; candidate 200: 3)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /rest/health: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200
+  ok   truth(): 6 pairs, 5 of them with different identifiers (e.g. ["3eleM","CsJ8s"])
+  ok   truth(): the rig has 5 pairs of its own that the acceptance run can judge
+  ok   secrets: 1 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (SHLINK_KEY)
+  ok   rate limit: none met. With credentials: 300 in 0.3 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"PHP","framework":"Mezzio","described":false,"truth":true,"signIn":false,"writes":false,"ownIdentifiers":true}
+
+healthchecks: Healthchecks (Python/Django, no description served, a key per installation in the X-Api-Key header, UUIDs generated per installation for checks and integrations). Nine requests written by hand as curl commands, with the baseline's identifiers; read-only
+  note pulled healthchecks/healthchecks@sha256:5eb96eb72dc63ac24743f1c0fc4469931155329e05c9781a0809320de0ae479c; it is removed again after this target
+  note 1.8 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19271 and http://127.0.0.1:19272, in 44 s
+  ok   credentials: HEALTHCHECKS_KEY_BASELINE, HEALTHCHECKS_KEY_CANDIDATE
+  ok   seeded /api/v3/checks/: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/v3/checks/?tag=prod: expected 4 (baseline 200: 4; candidate 200: 4)
+  ok   seeded /api/v3/channels/: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v3/checks/{backup}/pings/: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v3/checks/{exports}: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  ok   wrongCredentials('baseline'): baseline 401, candidate 200
+  ok   wrongCredentials('candidate'): baseline 200, candidate 401
+  ok   public /api/v3/status/: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   9 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200
+  ok   truth(): 8 pairs, 8 of them with different identifiers (e.g. ["95ef6bc2-d3da-462b-a7dc-07a946d0581e","cdc3a3e4-f860-4779-a1cb-f8ae347454c5"])
+  ok   truth(): the rig has 8 pairs of its own that the acceptance run can judge
+  ok   secrets: 4 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 11 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (HEALTHCHECKS_KEY_BASELINE, HEALTHCHECKS_KEY_CANDIDATE)
+  ok   rate limit: none met. With credentials: 300 in 0.3 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Python","framework":"Django","described":false,"truth":true,"signIn":false,"writes":false,"ownIdentifiers":true}
+
+flipt: Flipt 1.59 (Go/chi with gRPC-gateway, no description served, one static bearer token for both copies, UUIDs generated per installation for variants, constraints, rules, distributions and rollouts). Eleven requests written by hand as curl commands, with the baseline's identifiers; read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19281 and http://127.0.0.1:19282, in 4 s
+  ok   credentials: FLIPT_TOKEN
+  ok   seeded /api/v1/namespaces/default/flags: expected 6 (baseline 200: 6; candidate 200: 6)
+  ok   seeded /api/v1/namespaces/default/segments: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v1/namespaces/default/flags/search-ranking/rules: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/v1/namespaces/default/flags/new-checkout/rules/{rule}: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   seeded /api/v1/namespaces: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /health: baseline 200, candidate 200
+  ok   public /auth/v1/method: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   11 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200
+  ok   truth(): 15 pairs, 15 of them with different identifiers (e.g. ["a1badf9a-6f5c-4f49-aa9c-f08bd71bf9fd","c4877b45-68c5-48c3-94ef-d31243ec2d83"])
+  ok   truth(): the rig has 15 pairs of its own that the acceptance run can judge
+  ok   secrets: 1 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 13 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (FLIPT_TOKEN)
+  ok   rate limit: none met. With credentials: 300 in 0.1 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Go","framework":"chi","described":false,"truth":true,"signIn":false,"writes":false,"ownIdentifiers":true}
+
+rabbitmq: RabbitMQ management API (Erlang/Cowboy, no description served, HTTP Basic with the same account on both copies, resources addressed by names the user chose, statistics that move). Twelve requests written by hand as curl commands; read-only
+  note 2.2 GB free in the Docker VM before starting
+  ok   start(): two copies, http://127.0.0.1:19291 and http://127.0.0.1:19292, in 18 s
+  ok   credentials: RABBITMQ_PASSWORD
+  ok   seeded /api/queues/shop: expected 5 (baseline 200: 5; candidate 200: 5)
+  ok   seeded /api/exchanges/shop: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/exchanges/shop/orders/bindings/source: expected 4 (baseline 200: 4; candidate 200: 4)
+  ok   seeded /api/users: expected 2 (baseline 200: 2; candidate 200: 2)
+  ok   seeded /api/policies/shop: expected 1 (baseline 200: 1; candidate 200: 1)
+  ok   wrongCredentials(): same variables, same lengths, different values
+  ok   baseline: no credentials → 401
+  ok   baseline: wrong credentials → 401
+  ok   candidate: no credentials → 401
+  ok   candidate: wrong credentials → 401
+  note one variable serves both environments: a credential cannot be spoiled for one of them only
+  ok   public /api/health/checks/is-in-service: baseline 200, candidate 200
+  ok   public /api/version: baseline 200, candidate 200
+  note no description is served: reference() is omitted
+  ok   12 curl commands, answered by the baseline: 200 200 200 200 200 200 200 200 200 200 200 200
+  note identifiers are the same on both copies: truth() is omitted
+  ok   secrets: 2 literal values, including every credential above
+  ok   onboard() on a stand-in file: 3 commands, 14 lines by hand, no credential written to parity.yaml; files: calls.sh, parity.yaml
+  ok   onboard(): parity.yaml refers to every credential by its variable (RABBITMQ_PASSWORD)
+  ok   rate limit: none met. With credentials: 300 in 0.1 s answered 200 ×300; with wrong credentials: 60 in 0 s answered 401 ×60; rate-limit headers: none
+  ok   after 60 refused requests the right credentials are still accepted (200)
+  ok   every request of the burst was answered 200 (300 of 300)
+  ok   traits: {"language":"Erlang","framework":"Cowboy","described":false,"truth":false,"signIn":false,"writes":false,"ownIdentifiers":false}
+
+ok   the six selected targets keep every selection rule
+
+10 targets, 244 checks, 0 failed
