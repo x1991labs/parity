@@ -2026,7 +2026,15 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                     Ok(built) => built,
                     Err(e) => return Err(ConfigError::new(format!("{context}: {e}"))),
                 };
+                let left = ctx.pace.began.elapsed();
                 let sent = send(ctx, transport_side, &built.prepared, false).await;
+                // What a person lists to reset or seed an environment changes its state
+                // whatever its method says: a reset behind a GET is a reset. (A request whose
+                // method is not a safe one was noted when it was sent.)
+                if phase != "verify" && !mutating {
+                    ctx.pace
+                        .wrote(transport_side, sent.as_ref().ok().and_then(date_of), left, ctx.pace.began.elapsed());
+                }
                 let (shown, ok) = match &sent {
                     Ok(raw) => (raw.status.to_string(), raw.status < 400),
                     Err(e) => (ctx.redactor.text(&e.message), false),
@@ -2510,15 +2518,18 @@ async fn send<T: Transport>(
     // A request that changes state, or may have (one that was not answered may still have
     // been carried out): what the environment holds from now on may have been recorded then.
     if !crate::scenario::is_safe_method(&request.method) {
-        let date = result.as_ref().ok().and_then(|raw| {
-            raw.headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("date"))
-                .map(|(_, value)| value.as_str())
-        });
-        ctx.pace.wrote(side, date, sent, ctx.pace.began.elapsed());
+        ctx.pace
+            .wrote(side, result.as_ref().ok().and_then(date_of), sent, ctx.pace.began.elapsed());
     }
     result
+}
+
+/// The `Date` header of an answer.
+fn date_of(raw: &RawResponse) -> Option<&str> {
+    raw.headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("date"))
+        .map(|(_, value)| value.as_str())
 }
 
 fn transport_abort(baseline: Option<&TransportError>, candidate: Option<&TransportError>) -> Abort {

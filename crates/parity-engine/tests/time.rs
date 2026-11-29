@@ -2621,7 +2621,7 @@ fn reset_that_stamps(form: Form, tick_apart: bool, fixed: bool) -> Arc<Api> {
     Api::new(DateHeader::Sent, move |asked| {
         let side = asked.side == Side::Baseline;
         match (asked.method, asked.path) {
-            ("POST", "/reset") => {
+            ("POST" | "GET", "/reset") => {
                 let at = if fixed {
                     form.write(long_ago)
                 } else {
@@ -2727,6 +2727,23 @@ async fn f02_a_reset_that_restores_recorded_times_leaves_a_read_a_match() {
         assert_eq!(verdicts(&report), ["unchanged"], "{form:?}");
         assert!(report.suggestions.is_empty(), "{form:?}");
     }
+}
+
+/// F02 — what a person lists under `state.reset` changes the environment's state whatever its
+/// method says: an application whose reset is behind a `GET` stamps its records all the same,
+/// and a read of them has the one outcome on either side of a tick.
+#[tokio::test]
+async fn f02_a_reset_behind_a_safe_method_is_a_reset_all_the_same() {
+    let behind_get = "state:\n  reset:\n    - request: GET /reset\n";
+    let mut seen = Vec::new();
+    for tick_apart in [false, true] {
+        let api = reset_that_stamps(Form::Rfc3339Seconds, tick_apart, false);
+        let report = compare(&config(behind_get), &read("/notes/1"), &api).await;
+        assert_eq!(api.times_asked(Side::Baseline, "GET /reset"), 1);
+        seen.push((verdicts(&report), proposals(&report), unsettled(&report)));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0].0, ["inconclusive:rule_needed"]);
 }
 
 // ───────────────────────────── F02: what a settled time is counted as ─────────────────────────────
