@@ -810,11 +810,12 @@ fn build_scenario(
                             var: "existing_id".to_string(),
                             collection: format!("GET {collection}"),
                             param: name.clone(),
-                            fallback: Value::String(param_text(value)),
+                            // A variable's value is substituted, never rendered: as it was written.
+                            fallback: Value::String(crate::template::unliteral(&param_text(value))),
                         });
                         "{{existing_id}}".to_string()
                     }
-                    (None, None) => utf8_percent_encode(&param_text(value), PATH_VALUE).to_string(),
+                    (None, None) => utf8_percent_encode(&crate::template::unliteral(&param_text(value)), PATH_VALUE).to_string(),
                 };
                 path = path.replace(&format!("{{{name}}}"), &rendered);
             }
@@ -1535,6 +1536,11 @@ pub fn generate(
     filter: &Filter,
     extra_tags: &[String],
 ) -> Result<Vec<Scenario>, ConfigError> {
+    // Every value of a description is data. Generated requests are rendered as templates
+    // (the engine writes `{{variables}}` into them), so anything in the description that reads
+    // as a template is written here in the form that renders back to itself.
+    let literal = crate::template::literal_json(root);
+    let root = &literal;
     let version = root.get("openapi").and_then(Value::as_str).unwrap_or_default();
     if !version.starts_with("3.") {
         let hint = if root.get("swagger").is_some() {

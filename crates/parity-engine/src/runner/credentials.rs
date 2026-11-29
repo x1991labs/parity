@@ -253,8 +253,13 @@ impl Identity {
         }
         for name in env.query.keys() {
             // A member name the run treats as a secret (the built-in ones and `redaction.fields`),
-            // or one of the three a key in an address goes by on its own.
-            if ctx.redactor.is_sensitive_field(name) || ["key", "sig", "signature"].iter().any(|known| name.eq_ignore_ascii_case(known)) {
+            // one of the three a key in an address goes by on its own, or a name the importers
+            // leave out of a request file as a credential's (`auth`, `sid`, `access_token`):
+            // that is where an import tells its reader to configure the key it left out.
+            if ctx.redactor.is_sensitive_field(name)
+                || ["key", "sig", "signature"].iter().any(|known| name.eq_ignore_ascii_case(known))
+                || crate::redact::credential_query(name)
+            {
                 identity.query.push(name.clone());
             }
         }

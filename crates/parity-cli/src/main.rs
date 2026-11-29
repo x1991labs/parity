@@ -451,6 +451,9 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
         project::check_address(name, &environment.url)?;
     }
     config.validate()?;
+    // Whatever command loaded this configuration: from here on, nothing it prints holds a
+    // secret the configuration names.
+    ui::guard(parity_engine::redact::Redactor::for_config(&config)?);
     Ok(Project { config, unset })
 }
 
@@ -653,12 +656,20 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             return exit::CONFIG;
         }
     };
+    let scenarios: &[Scenario] = &loaded.scenarios;
+
+    let redactor = match parity_engine::redact::Redactor::for_config(&config) {
+        Ok(redactor) => redactor,
+        Err(e) => {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    };
+    // From here on nothing this process prints holds a secret the configuration names.
+    ui::guard(redactor.clone());
     for warning in &loaded.warnings {
         style.caution(warning);
     }
-    let scenarios: &[Scenario] = &loaded.scenarios;
-
-    let redactor = parity_engine::redact::Redactor::new(&config.redaction, &config.secrets).expect("validated above");
     let env = &config.environments;
     ui::header(
         &style,
@@ -745,7 +756,13 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         Err(e) => {
             style.clear_progress();
             style.config_error(&e);
-            return exit::CONFIG;
+            // A report that could not be checked for secrets is not written, in any form:
+            // that is a run that failed, not a configuration to correct.
+            return if e.message.starts_with(parity_engine::redact::SEAL_FAILED) {
+                exit::ENVIRONMENT
+            } else {
+                exit::CONFIG
+            };
         }
     };
     style.clear_progress();
@@ -959,7 +976,7 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             "unset_variables": unset.iter().map(|variable| serde_json::json!({"name": variable.name, "used_by": variable.used_by})).collect::<Vec<_>>(),
             "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
         });
-        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+        println!("{}", ui::guarded(&serde_json::to_string_pretty(&doc).unwrap_or_default()));
         return exit::PASS;
     }
 

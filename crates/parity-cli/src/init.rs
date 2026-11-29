@@ -419,7 +419,11 @@ async fn ask(baseline: &str, credential: Option<&Credential>, again: &str) -> As
                 Ok(_) => format!("{shown} publishes no API description at the usual addresses"),
                 Err(e) => {
                     unanswered = true;
-                    e.message.replace(baseline, &shown)
+                    // The engine names the address as given, or as it shows one; here it is
+                    // named as everywhere else in what `init` says.
+                    e.message
+                        .replace(baseline, &shown)
+                        .replace(&parity_engine::redact::display_address(baseline), &shown)
                 }
             });
         }
@@ -545,7 +549,51 @@ fn keep(path: &Path) -> std::io::Result<PathBuf> {
     Err(last.unwrap_or_else(|| std::io::Error::other("every name for a copy is taken")))
 }
 
+/// From here on, nothing this command prints holds a credential of these addresses, however
+/// an address is malformed and whatever writes the message. This command only has to say
+/// which address it means, so it prints no value an address carries after its path either:
+/// a key travels in a query under any name (`?code=…`).
+///
+/// What `init` itself says about an address it says through [`project::shown_address`], which
+/// leaves the credentials out. This is for every other line: a message the engine wrote, an
+/// error from the system.
+fn guard_addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) {
+    let carried: Vec<String> = addresses
+        .into_iter()
+        .flat_map(|address| {
+            let mut carried = parity_engine::redact::address_secrets(address);
+            carried.extend(parity_engine::redact::address_values(address));
+            carried
+        })
+        .collect();
+    if let Ok(redactor) = parity_engine::redact::Redactor::new(&Default::default(), &carried) {
+        crate::ui::guard(redactor);
+    }
+}
+
+/// The file was written with the addresses as they were given. What is printed never shows
+/// a password in one; the file does hold it, and the person should know before committing it.
+/// Said of an address given to this command: one the present configuration already had is
+/// written as that file wrote it, with whatever variable it takes a password from.
+///
+/// An address carries one when it is shown without something it holds: by the engine, which
+/// reads it as a URL, or by this command, which takes whatever stands before an `@` for
+/// credentials whether or not a URL parser would (`http://user:8080/pass@host`).
+fn warn_of_a_written_password(style: &Style, args: &InitArgs) {
+    let carries_password = |given: &Option<String>| {
+        given.as_deref().map(str::trim).is_some_and(|raw| {
+            let before_the_query = raw.split(['?', '#']).next().unwrap_or(raw);
+            parity_engine::redact::display_address(raw) != raw || before_the_query.contains('@')
+        })
+    };
+    if carries_password(&args.baseline) || carries_password(&args.candidate) {
+        style.warn("parity.yaml holds the environment URL as you gave it, password included. Before committing the file, put `${NAME}` in the password's place and export NAME where Parity runs");
+    }
+}
+
 pub async fn run(args: InitArgs, style: &Style) -> i32 {
+    // Before anything is printed: the addresses that were given.
+    guard_addresses([&args.baseline, &args.candidate].into_iter().flatten().map(String::as_str));
     let config_path = args.dir.join("parity.yaml");
     let workflow_path = args.dir.join("tests/parity/example.yaml.txt");
     for (name, url) in [("baseline", &args.baseline), ("candidate", &args.candidate)] {
@@ -597,6 +645,13 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     }
     let baseline = Target::of(&args.baseline, present.as_ref().map(|(baseline, _)| baseline), USUAL_BASELINE);
     let candidate = Target::of(&args.candidate, present.as_ref().map(|(_, candidate)| candidate), USUAL_CANDIDATE);
+    // And the addresses the present configuration has, which are the ones used when none is given.
+    guard_addresses(
+        [&baseline, &candidate]
+            .into_iter()
+            .flat_map(|target| [Some(target.written.as_str()), target.reached.as_deref()])
+            .flatten(),
+    );
     for (name, target) in [("baseline", &baseline), ("candidate", &candidate)] {
         if let Err(error) = target.reached.as_deref().map_or(Ok(()), |url| project::check_address(name, url)) {
             style.config_error(&error.in_file(&config_path));
@@ -810,6 +865,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                 style.bold(&project::command(&args.dir, "validate"))
             ));
             style.line("");
+            warn_of_a_written_password(style, &args);
             exit::CONFIG
         }
         Ok(counts) => {
@@ -835,6 +891,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                     (true, true) => First::ImportOrAskAgain(again_with_credential(&args)),
                 },
             );
+            warn_of_a_written_password(style, &args);
             exit::PASS
         }
     }
@@ -875,6 +932,15 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         style.line(&format!("  {shown} is as it was."));
         return exit::CONFIG;
     };
+    // The addresses the configuration has are asked and named from here on, beside the ones given.
+    guard_addresses(
+        [&args.baseline, &args.candidate].into_iter().flatten().map(String::as_str).chain(
+            [&baseline, &candidate]
+                .into_iter()
+                .flat_map(|address| [Some(address.written.as_str()), address.resolved.as_deref()])
+                .flatten(),
+        ),
+    );
     if credential.is_none() && listed.iter().any(|(key, _)| key == "openapi") {
         return already(&format!(
             "it lists an API description, so there is nothing to ask the baseline for. {rest}"

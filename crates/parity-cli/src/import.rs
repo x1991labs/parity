@@ -156,8 +156,17 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         Kind::OpenApi3 | Kind::Swagger2 | Kind::Postman | Kind::Requests | Kind::Workflows
     ) {
         // A description or a collection is a source as it is: copy it beside the configuration.
+        // A collection stores credentials (auth helpers, keys in headers and addresses, saved
+        // responses). The copy that goes into the project, or to standard output, has none.
+        let (text, left_out) = match (kind, serde_json::from_str::<serde_json::Value>(&text)) {
+            (Kind::Postman, Ok(collection)) => {
+                let (copy, left_out) = parity_engine::sources::postman::without_credentials(&collection);
+                (serde_json::to_string_pretty(&copy).unwrap_or(text), left_out)
+            }
+            _ => (text, Vec::new()),
+        };
         if args.stdout {
-            print!("{text}");
+            print!("{}", crate::ui::guarded(&text));
             return exit::PASS;
         }
         let (key, target) = match kind {
@@ -191,6 +200,21 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 if args.file == "-" { "standard input" } else { args.file.as_str() }
             ),
         });
+        if !left_out.is_empty() {
+            // A file that is read where it is is not written again: it still holds them.
+            notes.push(if place.is_some() {
+                format!(
+                    "the collection stores credentials ({}). Parity does not send them, and they are still in {}: it is your file, in your project",
+                    left_out.join(", "),
+                    args.file
+                )
+            } else {
+                format!(
+                    "credentials stored in the collection were left out of the copy ({}); set `auth` for each environment instead",
+                    left_out.join(", ")
+                )
+            });
+        }
         planned.push(Planned {
             listed: format!("./{}", place.as_deref().unwrap_or(&target)),
             write: place.is_none().then_some(target),
@@ -209,7 +233,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         let outcome = import::write(requests, &args.file, found);
         if args.stdout {
             for yaml in [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten() {
-                println!("{yaml}");
+                println!("{}", crate::ui::guarded(yaml));
             }
             return exit::PASS;
         }

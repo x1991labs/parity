@@ -17,6 +17,7 @@ pub mod rng;
 pub mod rules;
 pub mod runner;
 pub mod scenario;
+pub mod seal;
 pub mod sources;
 pub mod template;
 pub mod transport;

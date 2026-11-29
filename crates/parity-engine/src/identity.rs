@@ -446,18 +446,33 @@ impl IdentityMap {
     /// name as the parameter, or the item's identifier when the parameter is named as an
     /// identifier (`id`, `messageId`, `user_id`). A parameter that is neither is not filled.
     pub fn existing_for(&self, source: &str, param: &str) -> Option<(Value, Value)> {
-        let (id_field, items) = self.existing_items.get(source)?;
-        let (b, c) = items.first()?;
-        let same_name: Vec<&String> = b.keys().filter(|key| key.eq_ignore_ascii_case(param)).collect();
-        let member = match same_name.as_slice() {
-            [one] => one.as_str(),
-            [] if identifier_named(param, &self.fields) => id_field.as_str(),
-            // No such member and not an identifier's name, or two members that differ only
-            // in their capitals: nothing says which value the parameter takes.
-            _ => return None,
-        };
+        let member = self.existing_member_for(source, param)?;
+        let (b, c) = self.existing_items.get(source)?.1.first()?;
         let (b, c) = (b.get(member)?, c.get(member)?);
         (scalar(b) && scalar(c)).then(|| (b.clone(), c.clone()))
+    }
+
+    /// The member of a listed item that [`IdentityMap::existing_for`] takes the value from.
+    /// The runner asks, before it uses the value, whether that member sits at a redacted
+    /// place of the list's answer.
+    pub fn existing_member_for(&self, source: &str, param: &str) -> Option<&str> {
+        let (id_field, items) = self.existing_items.get(source)?;
+        let (b, _) = items.first()?;
+        let same_name: Vec<&String> = b.keys().filter(|key| key.eq_ignore_ascii_case(param)).collect();
+        match same_name.as_slice() {
+            [one] => Some(one.as_str()),
+            [] if identifier_named(param, &self.fields) => Some(id_field.as_str()),
+            // No such member and not an identifier's name, or two members that differ only
+            // in their capitals: nothing says which value the parameter takes.
+            _ => None,
+        }
+    }
+
+    /// What every established pair is called, wherever it is quoted: all of them, not only
+    /// the ones a report lists. The pass every report goes through needs them, to write a
+    /// label that quotes a redacted value without it wherever the label was quoted.
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.mappings.iter().map(|mapping| mapping.label.as_str())
     }
 
     /// Whether `source` lists identified resources in both environments and none of them is
