@@ -458,7 +458,7 @@ fn route(path: &str, vocabulary: &Vocabulary, names: bool, positions: &std::coll
     out.join("/")
 }
 
-/// [`route`] for one address on its own, with names allowed: for telling whether a proposed
+/// The route of one address on its own, with names allowed: for telling whether a proposed
 /// request is one of the project's.
 pub fn route_of(path: &str, routes: &std::collections::HashSet<String>) -> String {
     let vocabulary = Vocabulary {

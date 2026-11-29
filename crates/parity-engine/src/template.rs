@@ -187,12 +187,12 @@ impl<'a> TemplateContext<'a> {
         Ok(self.render_with(input, &|s| s.to_string())?.sent)
     }
 
-    /// Like [`render`], but always returns text and passes each substituted value through `encode`.
+    /// Like [`TemplateContext::render`], but always returns text and passes each substituted value through `encode`.
     pub fn render_text(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<String, TemplateError> {
         Ok(self.render_text_shown(input, encode)?.sent)
     }
 
-    /// [`render_text`], with the form that may be written.
+    /// [`TemplateContext::render_text`], with the form that may be written.
     pub fn render_text_shown(&self, input: &str, encode: &dyn Fn(&str) -> String) -> Result<Rendered<String>, TemplateError> {
         let rendered = self.render_with(input, encode)?;
         let text = |value: Value| match value {
@@ -253,7 +253,7 @@ impl<'a> TemplateContext<'a> {
         Ok(self.render_json_shown(value)?.sent)
     }
 
-    /// [`render_json`], with the form that may be written.
+    /// [`TemplateContext::render_json`], with the form that may be written.
     pub fn render_json_shown(&self, value: &Value) -> Result<Rendered<Value>, TemplateError> {
         Ok(match value {
             Value::String(s) => self.render_with(s, &|s| s.to_string())?,

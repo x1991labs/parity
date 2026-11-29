@@ -7,8 +7,10 @@ use crate::diff::Difference;
 use crate::identity::{Ambiguity, Conflict, IdentityReport, Mapping};
 use crate::redact::REDACTED;
 use crate::report::{
-    Disclosure, Exchange, ExchangeError, Report, RequestRecord, ResponseRecord, ScenarioResult, StateReport, StateStep, StepResult,
+    CredentialCheck, Disclosure, Exchange, ExchangeError, PolicyResult, Preflight, PreflightProbe, Report, RequestRecord, ResponseRecord,
+    ScenarioResult, StateReport, StateStep, StepResult,
 };
+use crate::rules::{AppliedRule, Rule, Suggestion};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -18,9 +20,14 @@ use std::time::Duration;
 /// proof that a response holds nothing sensitive. So the default is not to send what was not
 /// needed: the differences are sent, the bodies and headers they were found in are not.
 ///
-/// Below `full`, every structure a report is made of is taken apart field by field, with no
-/// field left unnamed: a field added to one of them does not compile here until someone has
-/// decided whether it leaves the machine.
+/// Below `full`, every structure that can hold something an environment returned or a pair
+/// was made on is taken apart field by field, with no field left unnamed: a scenario, a step,
+/// an exchange, a request, an answer, a difference, the identity report and what is in it,
+/// the state report, a proposed rule and an applied one, the verdict, the credential check
+/// and its probes. A field added to one of them does not compile here until someone has
+/// decided whether it leaves the machine. Three members of a report are passed on whole
+/// because the engine or the configuration wrote every word of them: the run's own record
+/// (`run`), the counts (`summary`) and the comparison settings (`comparison`).
 pub fn disclose(report: &Report, level: Disclosure) -> Report {
     let mut out = report.clone();
     out.run.shared = Some(level);
@@ -34,9 +41,9 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
         run: _,
         summary: _,
         comparison: _,
-        rules: _,
-        preflight: _,
-        credentials: _,
+        rules,
+        preflight,
+        credentials,
         policy,
         identity,
         suggestions,
@@ -47,16 +54,91 @@ pub fn disclose(report: &Report, level: Disclosure) -> Report {
         Some(identity) => reduce_identity(identity),
         None => Labels::default(),
     };
-    if outline {
-        // A proposal's example is the two values of one difference.
-        for suggestion in suggestions.iter_mut() {
-            suggestion.example = None;
+    // A rule names an operation and a place in its answer, in the project's own words.
+    let rule = |rule: &Rule| {
+        let Rule {
+            id: _,
+            kind: _,
+            operation: _,
+            path: _,
+            seconds: _,
+            resource: _,
+            key: _,
+            format: _,
+            evidence: _,
+            decided: _,
+        } = rule;
+    };
+    for applied in rules.iter() {
+        let AppliedRule {
+            id: _,
+            kind: _,
+            operation: _,
+            path: _,
+            applied: _,
+        } = applied;
+    }
+    for suggestion in suggestions.iter_mut() {
+        let Suggestion {
+            rule: proposed,
+            // Sentences the engine wrote about the rule, and counts.
+            semantics: _,
+            caution: _,
+            disregards: _,
+            differences: _,
+            scenarios: _,
+            would_settle: _,
+            example,
+        } = suggestion;
+        rule(proposed);
+        if outline {
+            // A proposal's example is the two values of one difference.
+            *example = None;
         }
     }
+    // The credential check: which operations were asked, and the statuses that answered.
+    let probe = |probe: &PreflightProbe| {
+        let PreflightProbe {
+            request: _,
+            with_credentials: _,
+            secured: _,
+            baseline: _,
+            candidate: _,
+        } = probe;
+    };
+    if let Some(Preflight {
+        rejected: _,
+        message: _,
+        probes,
+    }) = preflight
+    {
+        probes.iter().for_each(probe);
+    }
+    if let Some(CredentialCheck {
+        baseline: _,
+        candidate: _,
+        message: _,
+        probes,
+        requests: _,
+    }) = credentials
+    {
+        probes.iter().for_each(probe);
+    }
+    let PolicyResult {
+        // What the policy is, and what it came to.
+        unexpected_changes: _,
+        environment_errors: _,
+        inconclusive: _,
+        unexpected_errors: _,
+        verdict: _,
+        exit_code: _,
+        violations,
+        warnings,
+    } = policy;
     if let Some(state) = state {
         // The verdict's own sentences quote what preparing the environments said.
         for (printed, reduced) in reduce_state(state, &labels, outline) {
-            for sentence in policy.violations.iter_mut().chain(policy.warnings.iter_mut()) {
+            for sentence in violations.iter_mut().chain(warnings.iter_mut()) {
                 if sentence.contains(printed.as_str()) {
                     *sentence = sentence.replace(printed.as_str(), &reduced);
                 }
@@ -348,6 +430,24 @@ fn written_without_identifiers(written: &str, sent: &str) -> String {
 }
 
 fn reduce_difference(difference: &mut Difference, labels: &Labels, outline: bool) {
+    let Difference {
+        // What kind of difference, where, and what was decided about it.
+        id: _,
+        kind: _,
+        location: _,
+        path: _,
+        nondeterministic: _,
+        candidate_varies: _,
+        unresolved_identity: _,
+        unsettled: _,
+        proposal: _,
+        // The two values and what is said about them: reduced below.
+        baseline: _,
+        candidate: _,
+        message: _,
+        delta: _,
+        redacted: _,
+    } = &*difference;
     if !outline {
         labels.message(difference);
         return;

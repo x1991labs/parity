@@ -15,9 +15,20 @@
 //! Those are applied by whatever code records a value, and code that records a value can
 //! forget to. So the last word is not theirs. Everything the run *learns* to be sensitive (a
 //! value an environment returned at a redacted location, a value a request carried under a
-//! name that marks it as a credential) is kept, and [`Redactor::seal`] removes it, and every
+//! name that marks it as a credential) is kept, and a [`Boundary`] removes it, and every
 //! configured secret, from the finished report whatever code built the string it sits in.
 //! Nothing is written before that pass, and if it cannot be completed nothing is written.
+//!
+//! Two rules keep that pass from deciding or damaging anything:
+//!
+//! * **What is learned is only ever read by the last pass.** What is sent, and how an answer
+//!   is judged, never depends on it: which answer arrived first would then decide a result.
+//!   Where a value must not be *used* (a redacted member that would fill an address), that is
+//!   decided by the place the value sits at, from the configuration and one answer, before
+//!   any scenario runs ([`Redactor::observe_listing`]).
+//! * **Only what could not be there by accident is searched for.** A learned value is held to
+//!   the floor of [`distinctive`], an address keeps its host, and what names a place (a JSON
+//!   path, a member, a rule) is never rewritten by a learned value at all ([`crate::seal`]).
 //!
 //! None of this is proof of absence. A secret with no recognisable shape, under a name that
 //! is not listed, in a value the run never knew, passes through; see `docs/security.md`.
@@ -779,7 +790,7 @@ impl Redactor {
 
     /// Records a value the run found at a place that marks it as sensitive. It is removed
     /// from everything the run writes, wherever it turns up, if it is [`distinctive`]. Of an
-    /// address, the parts are judged one by one ([`parts`]).
+    /// address, the parts are judged one by one (`parts`).
     pub fn learn(&self, value: &str) {
         for part in parts(value) {
             if distinctive(&part) {

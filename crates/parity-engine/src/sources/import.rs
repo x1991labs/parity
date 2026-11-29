@@ -108,7 +108,7 @@ pub struct Imported {
     /// x-auth`, `query parameter api_key`, `body member password`.
     pub left_out: Vec<String>,
     /// The credentials themselves, as recorded. Never written: they are what the rest of the
-    /// recording is searched for (see [`leave_out_everywhere`]).
+    /// recording is searched for (see `leave_out_everywhere`).
     pub withheld: Vec<Withheld>,
 }
 
