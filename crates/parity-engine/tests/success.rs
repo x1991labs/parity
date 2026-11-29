@@ -2324,6 +2324,12 @@ async fn a_status_that_is_named_does_not_rescue_a_run_in_which_requests_meant_to
             "{:?}",
             report.policy.violations
         );
+        // What the summary says of the unchanged scenarios does not call the named redirect
+        // "a successful response" beside a violation that says there was none.
+        assert_eq!(
+            parity_engine::render::matched_breakdown(&report).unwrap(),
+            "0 on a successful response · 1 on a status the step names (a redirect or an answer without content, `expect`) · 3 on a redirect nothing declares (not exercised)"
+        );
     }
 
     // Two working copies. Each status is named by one request and is what both answer; beside

@@ -123,15 +123,30 @@ pub fn headline(report: &Report) -> String {
     }
 }
 
-/// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.
+/// What the unchanged scenarios agreed on, in words. Empty when every one matched on a
+/// substantive success.
 pub fn matched_breakdown(report: &Report) -> Option<String> {
     let m = &report.summary.matched;
+    let named = report.summary.success_on_named_status;
     if report.summary.unchanged == 0
-        || (m.expected_error == 0 && m.unsettled_error == 0 && m.unexpected_error == 0 && m.redirect == 0 && m.status_only == 0)
+        || (m.expected_error == 0
+            && m.unsettled_error == 0
+            && m.unexpected_error == 0
+            && m.redirect == 0
+            && m.status_only == 0
+            && named == 0)
     {
         return None;
     }
-    let mut parts = vec![format!("{} on a successful response", m.success)];
+    let mut parts = vec![format!("{} on a successful response", report.summary.substantive())];
+    // A success only because the step names the status is said apart: it is not what a run
+    // passes on beside requests that failed alike, and "a successful response" beside "no
+    // scenario matched on a successful response" would contradict it.
+    if named > 0 {
+        parts.push(format!(
+            "{named} on a status the step names (a redirect or an answer without content, `expect`)"
+        ));
+    }
     if m.expected_error > 0 {
         parts.push(format!("{} on an expected error", m.expected_error));
     }
