@@ -1517,8 +1517,9 @@ async fn every_way_a_description_says_json_is_a_promise_of_json() {
 
 /// F29 — where the description names no JSON for the answer (no content at all, or any type
 /// with the schema of a string), nothing is promised. The same page from both is still not an
-/// API answer unless the description admits a page; two different pages are a change, as
-/// before: a page that changed in the candidate is not lost.
+/// API answer unless the description names a page, and a media range (`*/*`) names none: it
+/// is what a generator writes when it does not know the type. Two different pages are a
+/// change, as before: a page that changed in the candidate is not lost.
 #[tokio::test]
 async fn where_no_json_is_named_only_equal_pages_are_held_against_the_operation() {
     let config = config(&format!("{VALID_ONLY}execution: {{ nondeterminism_check: off }}\n"));
@@ -1530,13 +1531,24 @@ async fn where_no_json_is_named_only_equal_pages_are_held_against_the_operation(
     let report = execute(&config, &scenarios, &same).await;
     assert_eq!(
         verdicts(&report).into_iter().map(|(_, verdict)| verdict).collect::<Vec<_>>(),
-        vec!["inconclusive:not_the_operation", "unchanged:success", "unchanged:success"]
+        vec![
+            "inconclusive:not_the_operation",
+            "inconclusive:not_the_operation",
+            "unchanged:success"
+        ]
     );
-    let said = report.scenarios[0].reason.clone().unwrap_or_default();
-    assert!(
-        said.contains("the description should name `text/html`"),
-        "the way out is said: {said}"
-    );
+    for scenario in &report.scenarios[..2] {
+        let said = scenario.reason.clone().unwrap_or_default();
+        assert!(
+            said.contains("which the description does not name among this operation's answers")
+                && said.contains("the description should name `text/html`"),
+            "the way out is said: {said}"
+        );
+    }
+    // Content that is not a page is what "any type" admits, and stays a success.
+    let text = Servers::both(|_| reply(200, Some("text/plain"), b"pong"));
+    let report = execute(&config, &scenarios[1..2], &text).await;
+    assert_eq!(verdicts(&report)[0].1, "unchanged:success");
 
     let different = Servers::new(|side, _| {
         reply(

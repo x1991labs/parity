@@ -16,8 +16,9 @@
 //!   and no name in an address is looked at.
 //! * A web page is an operation's answer only where something names a page: an HTML media
 //!   type in the description, in the recording, or first in the request's own `Accept`
-//!   header. A range in that header (`*/*`, `text/*`) names nothing: it is what clients send
-//!   when they state no preference.
+//!   header. A range (`*/*`, `text/*`) names none, wherever it is written: it is what a
+//!   generator writes when it does not know the type, and what clients send when they state
+//!   no preference.
 //! * A status the step's author named with `expect` settles what turns on the status alone
 //!   (a redirect, an answer without content). It says nothing about content: a page under a
 //!   named status is still a page.
@@ -94,9 +95,11 @@ impl Promised {
         })
     }
 
-    /// A web page is among what is named for the answer.
+    /// A web page is named for the answer: an HTML media type, by name. A range (`*/*`,
+    /// `text/*`) names no page: in a description it is what a generator writes when it does
+    /// not know the type, and says nothing about a page being this operation's answer.
     fn names_a_page(&self) -> bool {
-        self.other.iter().any(|named| is_html(named) || named == "*/*" || named == "text/*")
+        self.other.iter().any(|named| is_html(named))
     }
 }
 
@@ -112,7 +115,8 @@ impl Promise {
     /// the kind of answer to expect, never as a value to compare.
     pub fn recorded(status: Option<u16>, content_type: Option<&str>) -> Promise {
         let mut answers = Vec::new();
-        let kind = content_type.map(essence).filter(|kind| !kind.is_empty());
+        // A recording saw one media type; a range in its place says that nothing was seen.
+        let kind = content_type.map(essence).filter(|kind| !kind.is_empty() && !kind.contains('*'));
         match (status, kind) {
             // A recorded redirect: the same redirect is the answer to expect.
             (Some(status), _) if is_redirect(status) => answers.push(Promised::new(Statuses::Code(status))),
@@ -546,6 +550,10 @@ mod tests {
             other: vec!["*/*".to_string()],
             ..Promised::new(Statuses::Code(200))
         }]);
+        let any_text_200 = described(vec![Promised {
+            other: vec!["text/*".to_string()],
+            ..Promised::new(Statuses::Code(200))
+        }]);
         let stream_200 = described(vec![Promised {
             other: vec!["application/x-ndjson".to_string()],
             ..Promised::new(Statuses::Code(200))
@@ -572,6 +580,7 @@ mod tests {
         let recorded_json = Promise::recorded(Some(200), Some("application/json; charset=utf-8"));
         let recorded_page = Promise::recorded(Some(200), Some("text/html"));
         let recorded_redirect = Promise::recorded(Some(302), None);
+        let recorded_anything = Promise::recorded(Some(200), Some("*/*"));
 
         // (what the case is, method, own Accept, headers compared, what is known, status, content type, body, the class)
         // One row a line: it is read as a table.
@@ -593,13 +602,14 @@ mod tests {
             ("CSV, where the description names CSV beside JSON", "GET", None, false, &json_and_csv_200, 200, Some("text/csv"), b"id\n1\n", Answer::Substantive),
             ("a stream of documents is not held to be one", "GET", None, false, &stream_200, 200, Some("application/x-ndjson"), b"{\"id\":1}\n{\"id\":2}\n", Answer::Substantive),
             ("a page, where the description names a page", "GET", None, false, &html_200, 200, Some("text/html"), PAGE, Answer::Substantive),
-            ("a page, where the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the recording saw a page", "GET", None, false, &recorded_page, 200, Some("text/html; charset=utf-8"), PAGE, Answer::Substantive),
             ("a page, where the request itself asks for one", "GET", Some("text/html"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the request asks as a browser asks for a page", "GET", Some("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the request prefers a page to JSON", "GET", Some("text/html, application/json;q=0.9"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the request asks for XHTML", "GET", Some("application/xhtml+xml"), false, &nothing, 200, Some("application/xhtml+xml"), b"<html xmlns=\"http://www.w3.org/1999/xhtml\"></html>", Answer::Substantive),
             ("text, where nothing is known", "GET", None, false, &nothing, 200, Some("text/plain"), b"pong", Answer::Substantive),
+            ("text, where the description names any type", "GET", None, false, &anything_200, 200, Some("text/plain"), b"pong", Answer::Substantive),
+            ("text, where the description names any text", "GET", None, false, &any_text_200, 200, Some("text/csv"), b"id\n1\n", Answer::Substantive),
             ("a document, where nothing is known", "GET", None, false, &nothing, 200, Some("application/json"), br#"{"ok":true}"#, Answer::Substantive),
             ("bytes, where nothing is known", "GET", None, false, &nothing, 200, Some("application/pdf"), &[0xff, 0xfe, 0x00, 0x01], Answer::Substantive),
             ("a redirect the description names", "GET", None, false, &redirect_302, 302, None, b"", Answer::Substantive),
@@ -652,7 +662,11 @@ mod tests {
             ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request itself asks for JSON", "GET", Some("application/json"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request refuses pages", "GET", Some("application/json, text/html;q=0"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
-            // A range names no page: these are what clients send when they state no preference.
+            // A range names no page. In a description it is what a generator writes when it does
+            // not know the type; in a request, what clients send when they state no preference.
+            ("a page, the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the description names any text", "GET", None, false, &any_text_200, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, a recording is said to have seen any type", "GET", None, false, &recorded_anything, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request accepts anything (a browser's script)", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request accepts anything after JSON (an HTTP library)", "GET", Some("application/json, text/plain, */*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request accepts anything, barely", "GET", Some("application/json, text/javascript, */*; q=0.01"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
@@ -801,6 +815,9 @@ mod tests {
         assert!(json.for_status(404).is_none());
         let stream = Promise::recorded(Some(200), Some("application/x-ndjson"));
         assert!(stream.for_status(200).is_some_and(|answer| !answer.json));
+        // A recording saw one media type. A range written in its place says nothing was seen.
+        assert_eq!(Promise::recorded(Some(200), Some("*/*")), Promise::default());
+        assert_eq!(Promise::recorded(Some(200), Some("text/*")), Promise::default());
     }
 
     #[test]

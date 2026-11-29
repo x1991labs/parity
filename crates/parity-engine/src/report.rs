@@ -59,9 +59,11 @@ pub enum ReasonCode {
     StatePreparationFailed,
     /// Identifiers differ between the environments and could not be paired.
     IdentityUnresolved,
-    /// Both environments answered with a success status and something other than what the
+    /// A compared step was answered with a success status and something other than what the
     /// operation gives: a web page where an API answer is expected, no content or content that
-    /// is not JSON where JSON is promised. The request did not reach the operation.
+    /// is not JSON where JSON is promised. By both environments, or by one where the step's
+    /// own `compare` rules leave out what differs. The request did not reach the operation,
+    /// and a status the step names with `expect` does not change that.
     NotTheOperation,
     /// The only differences are of a kind that exists between any two environments (a secret,
     /// a clock, a recorded time), and no approved rule settles them.
@@ -72,9 +74,10 @@ pub enum ReasonCode {
     PrerequisiteMissing,
     /// No step of the scenario is compared, so it says nothing about the two environments.
     NothingCompared,
-    /// One environment gave every request of the run one and the same "not found" or web
-    /// page while the other answered them differently: the address is wrong or the API is
-    /// not served there, and no single difference says anything about its operation.
+    /// One environment answered every request of the run with "not found" or a web page (the
+    /// same bytes or not) while the other told the requests apart: the address is wrong or
+    /// the API is not served there, and no single difference says anything about its
+    /// operation.
     SameAnswerToEverything,
     /// Baseline and candidate are one and the same environment: the answer was compared
     /// with another answer from the same place.

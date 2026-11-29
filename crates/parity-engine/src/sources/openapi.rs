@@ -1258,7 +1258,8 @@ fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
 ///   example. A stream of documents (`application/x-ndjson`) is not one document, and a
 ///   schema of bytes (`format: binary`, Swagger 2's `type: file`) is not a document at all.
 /// * A media range (`*/*`, `application/*`) is such a promise only when its schema is that of
-///   an object or a list, which nothing but a document can be; otherwise it admits anything.
+///   an object or a list, which nothing but a document can be. Otherwise it admits content of
+///   any kind it covers, and names no web page: only `text/html` does.
 /// * A response converted from Swagger 2 carries the operation's `produces` as
 ///   `x-parity-produces`, and those are its media types. One without a schema declares no
 ///   content of its own: the types say what its content is if it has any.
