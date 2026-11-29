@@ -1212,8 +1212,11 @@ async fn an_uploaded_report_does_not_carry_what_resources_were_paired_on() {
 /// found", and that was reported as a change. Now: nothing is sent while nothing establishes
 /// which resource is meant; with a declared key each environment is asked for its own; and
 /// only the identifier itself is touched.
+/// One request as an environment received it: the side, the address and the headers.
+type Sent = (Side, String, Vec<(String, String)>);
+
 struct Boards {
-    log: std::sync::Mutex<Vec<(Side, String, Vec<(String, String)>)>>,
+    log: std::sync::Mutex<Vec<Sent>>,
     /// The candidate has no board called "Launch".
     missing: bool,
     /// The candidate's "Launch" board answers with the other board's list.
@@ -1326,6 +1329,7 @@ async fn a_request_naming_the_baselines_identifier_is_not_blamed_on_the_candidat
         sent.iter()
             .rev()
             .find(|(s, path, _)| *s == side && path.starts_with("/api/boards/"))
+            .unwrap()
             .clone()
     };
     assert!(item(Side::Baseline).1.starts_with(&format!("/api/boards/{}?", BOARD_B[0])));
