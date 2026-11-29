@@ -57,7 +57,9 @@ for (const [index, [title, file, content]] of cases.entries()) {
   const after = readFileSync(join(dir, 'parity.yaml'), 'utf8');
   const said = imported.all.split('\n').find((l) => l.includes('~ parity.yaml')) ?? '(no "~ parity.yaml" line)';
   const validate = await parity(dir, ['validate']);
-  const selected = /(\d+) scenarios selected/.exec(validate.all)?.[1];
+  // `validate` once wrote "1 scenarios selected" and now writes "1 scenario selected": the count
+  // is read in either spelling, or the control below could never hold again.
+  const selected = /(\d+) scenarios? selected/.exec(validate.all)?.[1];
   const compare = await parity(dir, ['compare']);
   const headline = compare.all.split('\n').find((l) => /✗|✓/.test(l))?.trim();
   console.log(`\n[${index + 1}] ${title}`);
