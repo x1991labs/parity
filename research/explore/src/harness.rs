@@ -8,8 +8,8 @@
 use crate::bench::{Api, InProcess, Seen};
 use crate::candidates::Rungs;
 use crate::ledger::{self, Controls, Ledger, Report};
-use crate::model::{ApiModel, Segment};
-use crate::probe::{explore_reads, Env, Exchange, Exploration, Guard, Limits, Meta, Purpose, Refused, ABSENT_NUMBER, ABSENT_TEXT};
+use crate::model::ApiModel;
+use crate::probe::{absent_sibling, explore_reads, Env, Exchange, Exploration, Guard, Limits, Meta, Purpose, Refused};
 use crate::reach::shape;
 use parity_engine::config::{Auth, Config, Environment};
 use parity_engine::sources;
@@ -217,14 +217,13 @@ pub async fn previous_engine(binary: &Path, dir: &Path, environment: &[(String, 
 }
 
 /// What the measuring rig asks, for a report of the previous engine: for each read the report
-/// shows answered with a 2xx, one `GET` per side to an absent sibling of the address that was
-/// sent. Sent through the same guard as the probe, so it is a `GET` inside origin and base path.
+/// shows answered with a 2xx, one `GET` per side to the absent sibling of the address that was
+/// sent, each distinct address once. Sent through the same guard as the probe, so it is a `GET`
+/// inside origin and base path.
 pub async fn controls_for_report<T: Transport>(target: &Target, report: &Report, guard: &Guard<T>) -> Controls {
     let mut controls = Controls::new();
+    let mut asked: std::collections::BTreeMap<(usize, Vec<String>), Option<(u16, String)>> = std::collections::BTreeMap::new();
     for operation in target.model.reads() {
-        if operation.slots.is_empty() && operation.promise.is_strong() {
-            continue;
-        }
         let scenario = report
             .scenarios
             .iter()
@@ -239,40 +238,34 @@ pub async fn controls_for_report<T: Transport>(target: &Target, report: &Report,
                 continue;
             }
             let Ok(url) = url::Url::parse(&request.url) else { continue };
-            let Some(mut segments) = crate::bench::segments_below(url.path(), &guard.env(side).base) else { continue };
-            let own = operation.segments.len();
-            if segments.len() < own {
+            let Some(sent) = crate::bench::segments_below(url.path(), &guard.env(side).base) else { continue };
+            if sent.len() < operation.segments.len() {
                 continue;
             }
-            let offset = segments.len() - own;
-            match operation.slots.len().checked_sub(1).and_then(|last| operation.slot_position(last).map(|p| (last, p))) {
-                Some((last, position)) => {
-                    let absent = if matches!(operation.slots[last].json_type.as_str(), "integer" | "number") {
-                        ABSENT_NUMBER
-                    } else {
-                        ABSENT_TEXT
-                    };
-                    if let Segment::Slot { prefix, suffix, .. } = &operation.segments[position] {
-                        segments[offset + position] = format!("{prefix}{absent}{suffix}");
-                    }
-                }
+            let segments = absent_sibling(operation, &sent);
+            let answer = match asked.get(&(index, segments.clone())) {
+                Some(known) => known.clone(),
                 None => {
-                    segments.pop();
-                    segments.push(ABSENT_TEXT.to_string());
+                    let query: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+                    let meta = Meta {
+                        purpose: Purpose::Control,
+                        operation: operation.id.clone(),
+                        on_behalf: operation.id.clone(),
+                        inputs: Vec::new(),
+                    };
+                    let answer = match guard.get(side, &segments, &query, meta).await {
+                        Ok(seq) => {
+                            let answer = guard.exchange(seq);
+                            answer.status.map(|status| (status, shape(answer.content_type.as_deref(), &answer.body)))
+                        }
+                        Err(_) => None,
+                    };
+                    asked.insert((index, segments), answer.clone());
+                    answer
                 }
-            }
-            let query: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-            let meta = Meta {
-                purpose: Purpose::Control,
-                operation: operation.id.clone(),
-                on_behalf: operation.id.clone(),
-                inputs: Vec::new(),
             };
-            if let Ok(seq) = guard.get(side, &segments, &query, meta).await {
-                let answer = guard.exchange(seq);
-                if let Some(status) = answer.status {
-                    controls.insert((operation.id.clone(), index), (status, shape(answer.content_type.as_deref(), &answer.body)));
-                }
+            if let Some(answer) = answer {
+                controls.insert((operation.id.clone(), index), answer);
             }
         }
     }

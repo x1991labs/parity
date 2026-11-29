@@ -31,6 +31,32 @@ pub const ABSENT_NUMBER: &str = "2147483000";
 /// At most this many requests of an operation's own are tried on the baseline.
 pub const ATTEMPTS: usize = 6;
 
+/// The address that should name nothing beside `sent`, an address of `operation` given as its
+/// segments below the base path: the last path parameter replaced by a value no environment
+/// holds or, where the address has no parameter, its last segment replaced.
+pub fn absent_sibling(operation: &Operation, sent: &[String]) -> Vec<String> {
+    let mut out = sent.to_vec();
+    let Some(offset) = out.len().checked_sub(operation.segments.len()) else { return out };
+    let last = operation.slots.len().checked_sub(1).and_then(|last| operation.slot_position(last).map(|position| (last, position)));
+    match last {
+        Some((last, position)) => {
+            let absent = if matches!(operation.slots[last].json_type.as_str(), "integer" | "number") {
+                ABSENT_NUMBER
+            } else {
+                ABSENT_TEXT
+            };
+            if let Segment::Slot { prefix, suffix, .. } = &operation.segments[position] {
+                out[offset + position] = format!("{prefix}{absent}{suffix}");
+            }
+        }
+        None => {
+            out.pop();
+            out.push(ABSENT_TEXT.to_string());
+        }
+    }
+    out
+}
+
 /// One environment as the probe may address it.
 #[derive(Debug, Clone)]
 pub struct Env {
@@ -962,38 +988,32 @@ impl<'a, T: Transport> Explorer<'a, T> {
         self.selections.insert(operation.id.clone(), selections);
     }
 
-    /// One request per side to an address that should not exist, for every operation that
-    /// answered with substance and either promises too little to be held to or takes an
-    /// identifier. The ledger uses it; the explorer does not.
+    /// One request per side to an address that should name nothing, beside every address that
+    /// answered with substance. Each distinct address is asked once per side: the reads at one
+    /// level share their absent sibling. The ledger uses the answers; the explorer does not.
     async fn controls(&mut self) {
         let wanted: Vec<(String, usize, Vec<InputClaim>)> = self.answered.iter().map(|((id, side), claims)| (id.clone(), *side, claims.clone())).collect();
+        let mut asked: BTreeSet<(usize, Vec<String>)> = BTreeSet::new();
         for (id, side, mut claims) in wanted {
             let Some(operation) = self.model.operation(&id) else { continue };
-            if operation.slots.is_empty() && operation.promise.is_strong() {
-                continue;
-            }
-            let mut segments: Vec<String> = Vec::new();
+            let mut sent: Vec<String> = Vec::new();
             for segment in &operation.segments {
                 match segment {
-                    Segment::Literal(text) => segments.push(text.clone()),
-                    Segment::Slot { index, prefix, suffix } => {
-                        let last = *index + 1 == operation.slots.len();
-                        if last {
-                            let absent = if matches!(operation.slots[*index].json_type.as_str(), "integer" | "number") {
-                                ABSENT_NUMBER
-                            } else {
-                                ABSENT_TEXT
-                            };
-                            claims[*index].value = absent.to_string();
-                            claims[*index].source = Source::Absent;
-                        }
-                        segments.push(format!("{prefix}{}{suffix}", claims[*index].value));
-                    }
+                    Segment::Literal(text) => sent.push(text.clone()),
+                    Segment::Slot { index, prefix, suffix } => sent.push(format!("{prefix}{}{suffix}", claims[*index].value)),
                 }
             }
-            if operation.slots.is_empty() {
-                segments.pop();
-                segments.push(ABSENT_TEXT.to_string());
+            let segments = absent_sibling(operation, &sent);
+            if !asked.insert((side, segments.clone())) {
+                continue;
+            }
+            if let Some(last) = claims.last_mut() {
+                last.value = if matches!(operation.slots[operation.slots.len() - 1].json_type.as_str(), "integer" | "number") {
+                    ABSENT_NUMBER.to_string()
+                } else {
+                    ABSENT_TEXT.to_string()
+                };
+                last.source = Source::Absent;
             }
             let meta = Meta {
                 purpose: Purpose::Control,

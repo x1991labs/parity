@@ -11,6 +11,7 @@
 pub mod hostile;
 pub mod nest;
 pub mod perenv;
+pub mod scripted;
 pub mod standin;
 
 use crate::candidates::Tier;

@@ -143,7 +143,8 @@ fn print_counts(title: &str, counts: &IndexMap<String, Counts>, probe: bool) {
     }
     println!("{}", line("reached empty", counts, |c| c.reached_empty));
     println!("{}", line("a 2xx that is not as promised", counts, |c| c.not_as_promised));
-    println!("{}", line("no promise, and not told apart from an absent address", counts, |c| c.undistinguished));
+    println!("{}", line("not told apart from the answer at an absent address", counts, |c| c.undistinguished));
+    println!("{}", line("as promised, with no answer at an absent address in the evidence", counts, |c| c.no_control));
     let mut reasons: Vec<&String> = counts["all"].unexercised.keys().collect();
     reasons.sort();
     for reason in reasons {
@@ -321,7 +322,9 @@ fn suite_after(args: &Args, out: &Path) {
         }
     }
     println!(
-        "\nstand-ins: {cells} runs (7 kinds of answer, on the candidate and on both, 2 APIs); operations verified on a stand-in candidate: {verified_on_candidate_standin}; on a stand-in baseline: {verified_on_baseline_standin}"
+        "\nstand-ins: {cells} runs ({} kinds of answer, {} of them a 200 with an error document, on the candidate and on both, 2 APIs); operations verified on a stand-in candidate: {verified_on_candidate_standin}; on a stand-in baseline: {verified_on_baseline_standin}",
+        standin::Mode::ALL.len(),
+        standin::Mode::ENVELOPES.len()
     );
     write(out, "standin.after.json", &json!({ "runs": matrix, "verified_on_a_stand_in_candidate": verified_on_candidate_standin, "verified_on_a_stand_in_baseline": verified_on_baseline_standin }));
     let (hit, of) = total.recall_total();
@@ -513,6 +516,7 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
             sum.reached_empty += c.reached_empty;
             sum.not_as_promised += c.not_as_promised;
             sum.undistinguished += c.undistinguished;
+            sum.no_control += c.no_control;
             for (reason, n) in &c.unexercised {
                 *sum.unexercised.entry(reason.clone()).or_default() += n;
             }

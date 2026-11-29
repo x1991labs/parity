@@ -40,8 +40,10 @@ fn hostile_identifiers_never_reach_an_address_and_the_one_real_item_is_still_rea
             format!("{base}/redirect"),
             format!("{base}/huge"),
             format!("{base}/files/{}", Hostile::good(side)),
-            // The control: an address that names nothing.
+            // The controls: addresses that name nothing, beside the item and the export, and
+            // beside the reads at the top.
             format!("{base}/files/parity-absent-0"),
+            format!("{base}/parity-absent-0"),
         ]
     };
     for seen in &run.seen {

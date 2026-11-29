@@ -2,8 +2,15 @@
 //!
 //! A status below 400 is not that. An answer reaches the operation when it has a 2xx status,
 //! the promised media type, a body that parses, the declared top-level type, the declared
-//! required members and at least one declared member. `[]`, `{}` and an empty body are
-//! "reached empty": legitimate, and not coverage.
+//! required members and at least one declared member that carries a value. `[]`, `{}` and an
+//! empty body are "reached empty": legitimate, and not coverage.
+//!
+//! A `200` can carry an error document. Three things in the description say so, and each is
+//! held against the answer: a member holding a value outside the ones the description lists
+//! for it; a body that fits an error document the operation declares and carries nothing that
+//! only its success declares; and declared members that are all null. What the description
+//! cannot say is left to the ledger, which asks the same environment an address that names
+//! nothing and does not count an answer the environment gives there too.
 
 use crate::model::{Operation, Promise};
 use parity_engine::transport::RawResponse;
@@ -109,6 +116,8 @@ pub fn answered_parts(promise: &Promise, status: u16, content_type: Option<&str>
                 required,
                 properties,
                 item_properties,
+                allowed,
+                errors,
             } = promise
             else {
                 return Reach::Substance;
@@ -124,8 +133,32 @@ pub fn answered_parts(promise: &Promise, status: u16, content_type: Option<&str>
                 if let Some(missing) = required.iter().find(|name| !map.contains_key(*name)) {
                     return Reach::NotPromised(format!("required member `{missing}` is missing"));
                 }
-                if !properties.is_empty() && !properties.iter().any(|name| map.contains_key(name)) {
-                    return Reach::NotPromised("none of the declared members is present".to_string());
+                // A member the description lists the values of must hold one of them.
+                for (name, values) in allowed {
+                    if let Some(found) = map.get(name).filter(|found| !found.is_null()) {
+                        if !values.contains(&found.to_string()) {
+                            return Reach::NotPromised(format!("member `{name}` holds a value the description does not list for it"));
+                        }
+                    }
+                }
+                // A null says nothing: a member carries a value or it is not counted.
+                let carried = |name: &String| map.get(name).is_some_and(|found| !found.is_null());
+                // The description's own error document, under a success status.
+                for document in errors {
+                    let its_own = document.properties.iter().find(|name| !properties.contains(name) && carried(name));
+                    let fits = document.required.iter().all(carried);
+                    let of_a_success = properties.iter().any(|name| !document.properties.contains(name) && carried(name));
+                    if let (Some(name), true, false) = (its_own, fits, of_a_success) {
+                        return Reach::NotPromised(format!(
+                            "the body is the error document the description declares: it carries `{name}` and nothing that only a success declares"
+                        ));
+                    }
+                }
+                if !properties.is_empty() && !properties.iter().any(carried) {
+                    if map.values().all(Value::is_null) {
+                        return Reach::Empty;
+                    }
+                    return Reach::NotPromised("none of the declared members carries a value".to_string());
                 }
             }
             if let Value::Array(items) = &value {
@@ -224,7 +257,59 @@ mod tests {
             } else {
                 Vec::new()
             },
+            allowed: Vec::new(),
+            errors: Vec::new(),
         }
+    }
+
+    fn with(mut p: Promise, values: &[(&str, &[&str])], documents: &[(&[&str], &[&str])]) -> Promise {
+        if let Promise::Json { allowed, errors, .. } = &mut p {
+            *allowed = values.iter().map(|(name, texts)| (name.to_string(), texts.iter().map(|t| t.to_string()).collect())).collect();
+            *errors = documents
+                .iter()
+                .map(|(required, properties)| crate::model::ErrorDocument {
+                    required: required.iter().map(|s| s.to_string()).collect(),
+                    properties: properties.iter().map(|s| s.to_string()).collect(),
+                })
+                .collect();
+        }
+        p
+    }
+
+    #[test]
+    fn a_declared_member_that_is_null_carries_nothing() {
+        let p = promise("object", &["data"], &["data"]);
+        let envelope = br#"{"success":false,"data":null,"errors":["not found"]}"#;
+        assert!(matches!(answered_parts(&p, 200, JSON, envelope), Reach::NotPromised(why) if why.contains("carries a value")));
+        assert_eq!(answered_parts(&p, 200, JSON, br#"{"data":null}"#), Reach::Empty, "nothing but nulls is an empty answer");
+        assert_eq!(answered_parts(&p, 200, JSON, br#"{"data":[{"id":1}]}"#), Reach::Substance);
+        // A null beside a member that does carry a value is tolerated: descriptions leave
+        // `nullable` out too often to hold an answer to it.
+        let two = promise("object", &["id", "closed_at"], &["id", "closed_at"]);
+        assert_eq!(answered_parts(&two, 200, JSON, br#"{"id":7,"closed_at":null}"#), Reach::Substance);
+    }
+
+    #[test]
+    fn a_member_outside_the_values_the_description_lists_is_not_as_promised() {
+        let p = with(promise("object", &["status"], &["status", "version"]), &[("status", &["\"ok\"", "\"degraded\""])], &[]);
+        assert_eq!(answered_parts(&p, 200, JSON, br#"{"status":"ok","version":"1"}"#), Reach::Substance);
+        assert!(matches!(answered_parts(&p, 200, JSON, br#"{"status":"error","message":"down"}"#), Reach::NotPromised(why) if why.contains("`status`")));
+        let flag = with(promise("object", &[], &["success", "data"]), &[("success", &["true"])], &[]);
+        assert!(matches!(answered_parts(&flag, 200, JSON, br#"{"success":false,"data":[1]}"#), Reach::NotPromised(_)));
+        assert_eq!(answered_parts(&flag, 200, JSON, br#"{"success":true,"data":[1]}"#), Reach::Substance);
+    }
+
+    #[test]
+    fn a_body_that_is_the_declared_error_document_is_not_as_promised() {
+        let p = with(promise("object", &[], &["success", "data"]), &[], &[(&["errors"], &["success", "errors"])]);
+        assert!(matches!(answered_parts(&p, 200, JSON, br#"{"success":false,"errors":["no"]}"#), Reach::NotPromised(why) if why.contains("error document")));
+        assert!(matches!(answered_parts(&p, 200, JSON, br#"{"success":false,"data":null,"errors":["no"]}"#), Reach::NotPromised(why) if why.contains("error document")));
+        // A success that also carries the error's member is a success: it carries `data`.
+        assert_eq!(answered_parts(&p, 200, JSON, br#"{"success":true,"data":[1],"errors":[]}"#), Reach::Substance);
+        // A body that lacks what the error document requires is not that document.
+        let strict = with(promise("object", &[], &["value"]), &[], &[(&["error", "message"], &["error", "message"])]);
+        assert_eq!(answered_parts(&strict, 200, JSON, br#"{"value":1,"message":"pong"}"#), Reach::Substance);
+        assert!(matches!(answered_parts(&strict, 200, JSON, br#"{"error":"x","message":"y"}"#), Reach::NotPromised(_)));
     }
 
     const JSON: Option<&str> = Some("application/json; charset=utf-8");

@@ -8,7 +8,7 @@
 
 use crate::model::{ApiModel, Operation, Segment};
 use crate::pool::{admit, collections};
-use crate::probe::{Env, Exchange, Exploration, Purpose, Source};
+use crate::probe::{absent_sibling, Env, Exchange, Exploration, Purpose, Source};
 use crate::reach::{answered_parts, answered_unkept, differs_from_absent, shape, Reach};
 use indexmap::IndexMap;
 use parity_engine::transport::Side;
@@ -52,9 +52,13 @@ pub enum Class {
     ReachedEmpty,
     /// A 2xx answer that is not what the description promises.
     NotAsPromised,
-    /// The description promises nothing to hold the answer to, and the answer was not told
-    /// apart from what the environment says at an address that does not exist.
+    /// The answer was not told apart from what the same environment says at an address that
+    /// names nothing: the same status and shape, or, where the description promises nothing to
+    /// hold the answer to, not different in both.
     Undistinguished,
+    /// Answered as promised, and the evidence holds no answer at an absent sibling address to
+    /// tell it from. A saved report never holds one.
+    NoControl,
     Unexercised,
 }
 
@@ -225,6 +229,7 @@ enum State {
     Empty,
     NotPromised(String),
     Undistinguished(String),
+    NoControl,
     Failed(u16),
     NotSent,
 }
@@ -246,14 +251,27 @@ fn judge(operation: &Operation, evidence: &Evidence) -> (State, bool) {
                 State::Guessed
             } else if evidence.inputs.iter().any(|input| !input.provenance.backed()) {
                 State::Unverified
-            } else if operation.promise.is_strong() {
-                State::Verified
             } else {
-                // No promise to hold the answer to: it must differ from an absent sibling.
-                match (&evidence.control, evidence.status, &evidence.own_shape) {
-                    (Some((absent_status, absent_shape)), Some(status), Some(own)) if differs_from_absent(status, own, *absent_status, absent_shape) => State::Verified,
-                    (Some(_), _, _) => State::Undistinguished("the answer does not differ from the answer at an absent sibling address".to_string()),
-                    _ => State::Undistinguished("no absent sibling address was asked".to_string()),
+                // Members with the right names do not make an answer the operation's: an error
+                // document under a 200 can carry them. The answer must be told apart from what
+                // the same environment says at an address that names nothing. With a promise
+                // to hold it to, the two must not be the same answer. With none, they must
+                // differ in status and in shape.
+                let strong = operation.promise.is_strong();
+                match (&evidence.control, evidence.status) {
+                    (Some((absent_status, absent_shape)), Some(status)) => match &evidence.own_shape {
+                        Some(own) if status == *absent_status && own == absent_shape => {
+                            State::Undistinguished("the environment gives the same answer at an address that names nothing".to_string())
+                        }
+                        Some(own) if strong || differs_from_absent(status, own, *absent_status, absent_shape) => State::Verified,
+                        Some(_) => State::Undistinguished(
+                            "nothing is promised, and the answer does not differ in status and in shape from the answer at an absent sibling address".to_string(),
+                        ),
+                        None if strong && status != *absent_status => State::Verified,
+                        None => State::Undistinguished("the body was not kept, so it cannot be told from the answer at an absent sibling address".to_string()),
+                    },
+                    _ if strong => State::NoControl,
+                    _ => State::Undistinguished("nothing is promised, and no absent sibling address was asked".to_string()),
                 }
             }
         }
@@ -289,7 +307,8 @@ fn side_row(evidence: &Evidence, state: &State, absent_like_real: bool) -> SideR
             State::Guessed => "substance, to a guessed input".to_string(),
             State::Unverified => "substance, to a value with no provenance in the evidence".to_string(),
             State::NotPromised(why) => format!("not as promised: {why}"),
-            State::Undistinguished(why) => format!("no promise: {why}"),
+            State::Undistinguished(why) => format!("not told apart: {why}"),
+            State::NoControl => "as promised, and no answer at an absent sibling address to tell it from".to_string(),
             _ => evidence.reach.as_ref().map(Reach::label).unwrap_or_default(),
         },
         inputs: evidence.inputs.clone(),
@@ -315,6 +334,7 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
         (State::Empty, _) => (Class::ReachedEmpty, None, String::new()),
         (State::NotPromised(why), _) => (Class::NotAsPromised, None, why.clone()),
         (State::Undistinguished(why), _) => (Class::Undistinguished, None, why.clone()),
+        (State::NoControl, _) => (Class::NoControl, None, "no answer at an absent sibling address is in the evidence".to_string()),
         (State::Failed(0), _) => (Class::Unexercised, Some(Reason::NotServed), "no answer: the request did not complete".to_string()),
         (State::Failed(status), _) => (Class::Unexercised, Some(reason_for(operation, *status, guessed)), format!("status {status}")),
         (State::NotSent, _) => match &baseline.note {
@@ -324,7 +344,7 @@ fn row(operation: &Operation, baseline: Evidence, candidate: Evidence) -> Row {
     };
     let raw_success = matches!((baseline.status, candidate.status), (Some(x), Some(y)) if x < 400 && y < 400);
     let constant = |evidence: &Evidence| evidence.inputs.iter().any(|input| matches!(input.provenance, Provenance::TypeConstant { .. }));
-    let answered = |state: &State| matches!(state, State::Verified | State::Guessed | State::Unverified | State::Empty | State::NotPromised(_) | State::Undistinguished(_));
+    let answered = |state: &State| matches!(state, State::Verified | State::Guessed | State::Unverified | State::Empty | State::NotPromised(_) | State::Undistinguished(_) | State::NoControl);
     let status_disagrees = !operation.slots.is_empty() && baseline.sent && candidate.sent && answered(&b) != answered(&c);
     Row {
         operation: operation.id.clone(),
@@ -352,7 +372,8 @@ fn describe(state: &State, evidence: &Evidence) -> String {
         State::Unverified => "answered a value with no provenance".to_string(),
         State::Empty => "reached empty".to_string(),
         State::NotPromised(why) => format!("not as promised ({why})"),
-        State::Undistinguished(why) => format!("no promise ({why})"),
+        State::Undistinguished(why) => format!("not told apart ({why})"),
+        State::NoControl => "as promised, with no answer at an absent sibling address".to_string(),
         State::Failed(status) => format!("status {status}"),
         State::NotSent => match &evidence.note {
             Some((reason, detail)) => format!("not sent, {reason:?}: {detail}"),
@@ -844,10 +865,19 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
                 .iter()
                 .filter(|e| e.purpose == Purpose::Operation && e.operation == operation.id && e.side == side)
                 .last();
-            let control = transcript
-                .iter()
-                .filter(|e| e.purpose == Purpose::Control && e.operation == operation.id && e.side == side)
-                .last()
+            // The answer at the absent sibling of the address that was sent. The ledger works
+            // the address out itself and looks for it in the transcript: what the explorer
+            // calls a control is not asked.
+            let base = &envs[side_index(side)].base;
+            let control = own
+                .and_then(|exchange| crate::bench::segments_below(&exchange.path, base))
+                .map(|sent| absent_sibling(operation, &sent))
+                .and_then(|absent| {
+                    transcript
+                        .iter()
+                        .filter(|e| e.side == side && crate::bench::segments_below(&e.path, base).as_ref() == Some(&absent))
+                        .last()
+                })
                 .and_then(|e| e.status.map(|status| (status, shape(e.content_type.as_deref(), &e.body))));
             let note = exploration
                 .notes
@@ -1006,8 +1036,11 @@ pub struct Counts {
     pub unverified_input: usize,
     pub reached_empty: usize,
     pub not_as_promised: usize,
-    /// No promise, and not told apart from an absent address.
+    /// Not told apart from the answer at an absent address.
     pub undistinguished: usize,
+    /// As promised, with no answer at an absent address in the evidence.
+    #[serde(default)]
+    pub no_control: usize,
     pub unexercised: BTreeMap<String, usize>,
     /// Among the raw successes: a type constant stood in the path.
     pub raw_success_with_constant: usize,
@@ -1045,6 +1078,7 @@ impl Ledger {
                     Class::ReachedEmpty => counts.reached_empty += 1,
                     Class::NotAsPromised => counts.not_as_promised += 1,
                     Class::Undistinguished => counts.undistinguished += 1,
+                    Class::NoControl => counts.no_control += 1,
                     Class::Unexercised => {
                         let reason = row.reason.map(|r| format!("{r:?}")).unwrap_or_default();
                         *counts.unexercised.entry(reason).or_default() += 1;
@@ -1120,6 +1154,18 @@ mod tests {
         assert_eq!(row.baseline.inputs[0].provenance, Provenance::TypeConstant { list_exists: true });
     }
 
+    /// Both environments answering 404 with an error body at the absent sibling of `operations`.
+    fn not_found_at_the_absent_sibling(operations: &[&str]) -> Controls {
+        let absent = shape(Some(JSON), br#"{"error":"not found"}"#);
+        let mut controls = Controls::new();
+        for operation in operations {
+            for side in [0, 1] {
+                controls.insert((operation.to_string(), side), (404, absent.clone()));
+            }
+        }
+        controls
+    }
+
     #[test]
     fn the_same_value_is_evidence_backed_when_the_list_on_that_side_is_seen_to_hold_it() {
         let ledger = from_report(
@@ -1128,7 +1174,7 @@ mod tests {
                 scenario("GET /items/{itemId}", "/items/1", 200, Some(json!({ "id": 1, "name": "a" })), 20, JSON),
             ]),
             &model(),
-            &Controls::new(),
+            &not_found_at_the_absent_sibling(&["GET /items/{itemId}"]),
             "t",
             "previous",
         );
@@ -1136,6 +1182,46 @@ mod tests {
         assert_eq!(row.class, Class::Verified);
         assert_eq!(row.baseline.inputs[0].provenance, Provenance::Answer("GET /items".to_string()));
         assert!(!row.constant_in_path);
+    }
+
+    #[test]
+    fn members_with_the_right_names_are_not_enough_the_absent_sibling_must_answer_differently() {
+        // `GET /items` declares its members and `GET /items/{itemId}` requires `id`: a promise
+        // each. Neither is verified on the promise alone.
+        let reports = report(vec![
+            scenario("GET /items", "/items", 200, Some(json!([{ "id": 1, "name": "a" }])), 22, JSON),
+            scenario("GET /items/{itemId}", "/items/1", 200, Some(json!({ "id": 1, "name": "a" })), 20, JSON),
+        ]);
+        let both = ["GET /items", "GET /items/{itemId}"];
+        let none = from_report(&reports, &model(), &Controls::new(), "t", "previous");
+        for operation in both {
+            assert_eq!(none.row(operation).unwrap().class, Class::NoControl, "{operation}");
+            assert!(!none.row(operation).unwrap().baseline.verified);
+        }
+        let differs = from_report(&reports, &model(), &not_found_at_the_absent_sibling(&both), "t", "previous");
+        for operation in both {
+            assert_eq!(differs.row(operation).unwrap().class, Class::Verified, "{operation}");
+        }
+        // The same answer at an address that names nothing: an envelope, or an operation that
+        // answers anything.
+        let mut same = Controls::new();
+        for side in [0, 1] {
+            same.insert(("GET /items".to_string(), side), (200, shape(Some(JSON), br#"[{"id":9,"name":"z"}]"#)));
+            same.insert(("GET /items/{itemId}".to_string(), side), (200, shape(Some(JSON), br#"{"id":0,"name":""}"#)));
+        }
+        let alike = from_report(&reports, &model(), &same, "t", "previous");
+        for operation in both {
+            let row = alike.row(operation).unwrap();
+            assert_eq!(row.class, Class::Undistinguished, "{operation}");
+            assert!(row.baseline.absent_like_real && !row.baseline.verified);
+        }
+        // With a promise, a different shape under the same status is enough: the application's
+        // page at every unknown address does not hide a described read.
+        let mut page = Controls::new();
+        for side in [0, 1] {
+            page.insert(("GET /items".to_string(), side), (200, shape(Some("text/html"), b"<html>app</html>")));
+        }
+        assert_eq!(from_report(&reports, &model(), &page, "t", "previous").row("GET /items").unwrap().class, Class::Verified);
     }
 
     #[test]
@@ -1194,6 +1280,11 @@ mod tests {
         same.insert(("GET /health".to_string(), 0), (200, own.clone()));
         same.insert(("GET /health".to_string(), 1), (200, own));
         assert_eq!(from_report(&reports, &model(), &same, "t", "previous").row("GET /health").unwrap().class, Class::Undistinguished);
+        // With nothing promised, a different shape under the same status is not enough.
+        let mut page = Controls::new();
+        page.insert(("GET /health".to_string(), 0), (200, shape(Some("text/html"), b"<html>app</html>")));
+        page.insert(("GET /health".to_string(), 1), (200, shape(Some("text/html"), b"<html>app</html>")));
+        assert_eq!(from_report(&reports, &model(), &page, "t", "previous").row("GET /health").unwrap().class, Class::Undistinguished);
         let absent = shape(Some(JSON), br#"{"error":"no such route"}"#);
         let mut differs = Controls::new();
         differs.insert(("GET /health".to_string(), 0), (404, absent.clone()));

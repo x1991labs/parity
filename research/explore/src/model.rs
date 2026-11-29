@@ -34,6 +34,14 @@ pub struct Slot {
     pub enumeration: Vec<Value>,
 }
 
+/// The members an error response of an operation declares: what the description says a
+/// failure looks like.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorDocument {
+    pub required: Vec<String>,
+    pub properties: Vec<String>,
+}
+
 /// What the description says a successful answer looks like.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Promise {
@@ -43,6 +51,11 @@ pub enum Promise {
         properties: Vec<String>,
         /// For an array: the members its items declare.
         item_properties: Vec<String>,
+        /// For a top-level member the description lists the values of (`enum`, `const`): those
+        /// values, each as JSON text.
+        allowed: Vec<(String, Vec<String>)>,
+        /// The error documents the same operation declares (`4xx`, `5xx`, `default`).
+        errors: Vec<ErrorDocument>,
     },
     /// Another media type, such as `text/html`.
     Media(String),
@@ -62,6 +75,7 @@ impl Promise {
                 required,
                 properties,
                 item_properties,
+                ..
             } => {
                 if top.as_deref() == Some("array") {
                     !item_properties.is_empty()
@@ -297,11 +311,60 @@ impl<'a> Spec<'a> {
                 self.members(items, &mut item_properties, &mut unused, 0);
             }
         }
+        let mut allowed = Vec::new();
+        self.allowed(schema, &mut allowed, 0);
+        // What the same operation says an error looks like.
+        let mut errors: Vec<ErrorDocument> = Vec::new();
+        for (code, response) in responses {
+            if code.starts_with('2') {
+                continue;
+            }
+            let content = self.deref(response).get("content").and_then(Value::as_object);
+            let schema = content
+                .and_then(|c| c.iter().find(|(media, _)| media.contains("json") || media.as_str() == "*/*"))
+                .and_then(|(_, media)| media.get("schema"));
+            let Some(schema) = schema else { continue };
+            let (mut properties, mut required) = (Vec::new(), Vec::new());
+            self.members(schema, &mut properties, &mut required, 0);
+            let document = ErrorDocument { required, properties };
+            if !document.properties.is_empty() && !errors.contains(&document) {
+                errors.push(document);
+            }
+        }
         Promise::Json {
             top,
             required,
             properties,
             item_properties,
+            allowed,
+            errors,
+        }
+    }
+
+    /// The values the description lists for each top-level member of an object schema, through
+    /// `allOf`: `enum`, or the one value of `const`.
+    fn allowed(&self, schema: &'a Value, out: &mut Vec<(String, Vec<String>)>, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        let schema = self.deref(schema);
+        if let Some(map) = schema.get("properties").and_then(Value::as_object) {
+            for (name, member) in map {
+                let member = self.deref(member);
+                let values: Option<Vec<String>> = match (member.get("enum").and_then(Value::as_array), member.get("const")) {
+                    (Some(values), _) if !values.is_empty() => Some(values.iter().map(Value::to_string).collect()),
+                    (_, Some(value)) => Some(vec![value.to_string()]),
+                    _ => None,
+                };
+                if let Some(values) = values {
+                    if !out.iter().any(|(known, _)| known == name) {
+                        out.push((name.clone(), values));
+                    }
+                }
+            }
+        }
+        for part in schema.get("allOf").and_then(Value::as_array).into_iter().flatten() {
+            self.allowed(part, out, depth + 1);
         }
     }
 
