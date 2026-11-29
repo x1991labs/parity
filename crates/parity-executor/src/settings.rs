@@ -156,11 +156,13 @@ impl Settings {
             max_output_bytes: number(env, "PARITY_EXECUTOR_MAX_OUTPUT_BYTES", 256usize * 1024 * 1024)?,
             run_uid,
             run_gid,
+            max_concurrent_probes: number(env, "PARITY_EXECUTOR_MAX_PROBES", 4usize)?.max(1),
             #[cfg(feature = "test-hooks")]
             test_child_env: [
                 "PARITY_EXECUTOR_TEST_RESOLVE",
                 "PARITY_EXECUTOR_TEST_PUBLIC",
                 "PARITY_EXECUTOR_TEST_ROOT_CA",
+                "PARITY_EXECUTOR_TEST_PLAIN_HTTP",
             ]
             .iter()
             .filter_map(|name| env(name).map(|value| (name.to_string(), value)))

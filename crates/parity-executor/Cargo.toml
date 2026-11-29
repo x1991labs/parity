@@ -35,6 +35,7 @@ reqwest = { version = "0.13.3", default-features = false, features = ["rustls", 
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.10.9"
+subtle = "2.6.1"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "io-std", "process", "signal"] }
 tokio-util = "0.7.19"
 url = "2.5.9"

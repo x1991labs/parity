@@ -33,6 +33,10 @@ pub struct Reply {
     pub body: Vec<u8>,
     /// Wait this long before answering.
     pub delay: Duration,
+    /// Written verbatim instead of the status line, headers and body above.
+    pub raw: Option<Vec<u8>>,
+    /// After writing, keep the connection open and send nothing more.
+    pub hang: bool,
 }
 
 impl Reply {
@@ -42,6 +46,8 @@ impl Reply {
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.as_bytes().to_vec(),
             delay: Duration::ZERO,
+            raw: None,
+            hang: false,
         }
     }
 
@@ -51,6 +57,31 @@ impl Reply {
             headers: vec![("location".to_string(), location.to_string())],
             body: Vec::new(),
             delay: Duration::ZERO,
+            raw: None,
+            hang: false,
+        }
+    }
+
+    /// `status`, a body, and a `Content-Type` only when one is given.
+    pub fn text(status: u16, content_type: Option<&str>, body: impl AsRef<[u8]>) -> Reply {
+        Reply {
+            status,
+            headers: content_type
+                .map(|value| vec![("content-type".to_string(), value.to_string())])
+                .unwrap_or_default(),
+            body: body.as_ref().to_vec(),
+            delay: Duration::ZERO,
+            raw: None,
+            hang: false,
+        }
+    }
+
+    /// These bytes exactly, then (with `hang`) silence on an open connection.
+    pub fn raw(bytes: impl AsRef<[u8]>, hang: bool) -> Reply {
+        Reply {
+            raw: Some(bytes.as_ref().to_vec()),
+            hang,
+            ..Reply::text(200, None, "")
         }
     }
 
@@ -117,18 +148,7 @@ impl Server {
                             tokio::time::sleep(reply.delay).await;
                         }
                         in_flight.fetch_sub(1, Ordering::SeqCst);
-                        let mut head = format!(
-                            "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
-                            reply.status,
-                            reply.body.len()
-                        );
-                        for (name, value) in &reply.headers {
-                            head.push_str(&format!("{name}: {value}\r\n"));
-                        }
-                        head.push_str("\r\n");
-                        let _ = stream.write_all(head.as_bytes()).await;
-                        let _ = stream.write_all(&reply.body).await;
-                        let _ = stream.shutdown().await;
+                        write_reply(&mut stream, &reply).await;
                     });
                 }
             })
@@ -154,6 +174,125 @@ impl Server {
     /// The most requests that were being handled at the same moment.
     pub fn peak(&self) -> usize {
         self.in_flight_peak.load(Ordering::SeqCst)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+}
+
+pub async fn write_reply<S: AsyncWriteExt + Unpin>(stream: &mut S, reply: &Reply) {
+    match &reply.raw {
+        Some(bytes) => {
+            let _ = stream.write_all(bytes).await;
+        }
+        None => {
+            let mut head = format!(
+                "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
+                reply.status,
+                reply.body.len()
+            );
+            for (name, value) in &reply.headers {
+                head.push_str(&format!("{name}: {value}\r\n"));
+            }
+            head.push_str("\r\n");
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&reply.body).await;
+        }
+    }
+    let _ = stream.flush().await;
+    if reply.hang {
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+    let _ = stream.shutdown().await;
+}
+
+/// A TLS server on loopback with a self-signed certificate for the names it is given. Records
+/// the server name of every handshake and every request, and answers one request per
+/// connection like [`Server`].
+pub struct TlsServer {
+    pub addr: SocketAddr,
+    /// The certificate, DER: what a test tells the client to trust, and nothing else.
+    pub certificate: Vec<u8>,
+    connections: Arc<AtomicUsize>,
+    names: Arc<Mutex<Vec<Option<String>>>>,
+    hits: Arc<Mutex<Vec<Hit>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TlsServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl TlsServer {
+    pub async fn start(names: &[&str], handler: Handler) -> TlsServer {
+        Self::serve(TcpListener::bind("127.0.0.1:0").await.unwrap(), names, handler)
+    }
+
+    pub fn serve(listener: TcpListener, certified_names: &[&str], handler: Handler) -> TlsServer {
+        use tokio_rustls::rustls;
+        let certified = rcgen::generate_simple_self_signed(certified_names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
+        let certificate = certified.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let task = {
+            let (connections, names, hits) = (connections.clone(), names.clone(), hits.clone());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, peer)) = listener.accept().await else { break };
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let (acceptor, names, hits, handler) = (acceptor.clone(), names.clone(), hits.clone(), handler.clone());
+                    tokio::spawn(async move {
+                        let Ok(mut stream) = acceptor.accept(stream).await else {
+                            names.lock().unwrap().push(None);
+                            return;
+                        };
+                        names.lock().unwrap().push(stream.get_ref().1.server_name().map(str::to_string));
+                        let Some(hit) = read_request(&mut stream, peer).await else { return };
+                        hits.lock().unwrap().push(hit.clone());
+                        let reply = handler(&hit);
+                        if !reply.delay.is_zero() {
+                            tokio::time::sleep(reply.delay).await;
+                        }
+                        write_reply(&mut stream, &reply).await;
+                    });
+                }
+            })
+        };
+        TlsServer {
+            addr,
+            certificate: certificate.to_vec(),
+            connections,
+            names,
+            hits,
+            task,
+        }
+    }
+
+    /// TCP connections accepted, whether or not a handshake or a request followed.
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// The server name of each completed handshake; `None` for a handshake that failed.
+    pub fn names(&self) -> Vec<Option<String>> {
+        self.names.lock().unwrap().clone()
+    }
+
+    pub fn hits(&self) -> Vec<Hit> {
+        self.hits.lock().unwrap().clone()
     }
 
     pub fn port(&self) -> u16 {

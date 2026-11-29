@@ -84,7 +84,12 @@ fn rig(script: &str, o: RigOptions) -> Rig {
         &format!("{}://{BASELINE}:{}", o.scheme, o.baseline_port),
         &format!("{}://{CANDIDATE}:{}", o.scheme, o.candidate_port),
         &destinations,
-        HostRules::default(),
+        // The plain-http servers of these tests are reachable only because a test build is told so.
+        if o.scheme == "http" {
+            HostRules::default().with_test_plain_http()
+        } else {
+            HostRules::default()
+        },
         NOW,
     )
     .unwrap();
@@ -520,6 +525,28 @@ async fn a_verification_that_expires_during_a_run_stops_requests() {
     );
     assert_eq!(last_refusal(&rig), RefusalCode::VerificationExpired);
     assert_eq!(server.hits().len(), 1);
+    // And it ends the run, with the reason named: not one refused request among many.
+    assert!(rig.cancel.is_cancelled());
+    assert_eq!(rig.budget.tripped(), Some(LimitKind::VerificationExpired));
+    assert!(
+        rig.budget.faulted().is_none(),
+        "an expired verification is not the executor's fault"
+    );
+    assert_eq!(rig.budget.consumption().requests, 1, "the refused request was not counted as sent");
+}
+
+#[tokio::test]
+async fn the_guard_reports_the_peer_address_it_approved() {
+    let server = Server::ok("127.0.0.1:0").await;
+    let port = server.port();
+    let rig = rig(&format!("{BASELINE}=127.0.0.1"), options(port, port));
+    assert_eq!(rig.transport.last_peer(), None, "nothing was connected to yet");
+    rig.transport
+        .send(Side::Baseline, &get(&format!("http://{BASELINE}:{port}/")))
+        .await
+        .unwrap();
+    assert_eq!(rig.transport.last_peer(), Some(server.addr));
+    assert_eq!(server.hits()[0].peer.ip(), server.addr.ip());
 }
 
 #[tokio::test]

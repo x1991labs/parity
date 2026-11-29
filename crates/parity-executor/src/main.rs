@@ -7,6 +7,7 @@
 //!                                write a new key pair: `dispatch` (for the control plane) or
 //!                                `executor` (sealing and signing keys for this executor)
 //! parity-executor run-job        internal: one run, started by `serve`
+//! parity-executor run-probe      internal: one verification probe, started by `serve`
 //! ```
 
 use parity_executor::settings::Settings;
@@ -130,6 +131,13 @@ fn main() -> ExitCode {
             Ok(runtime) => {
                 let code = runtime.block_on(parity_executor::child::main());
                 // Do not wait for the thread blocked reading standard input.
+                std::process::exit(code);
+            }
+            Err(e) => Err(e),
+        },
+        ["run-probe"] => match runtime() {
+            Ok(runtime) => {
+                let code = runtime.block_on(parity_executor::probe::main());
                 std::process::exit(code);
             }
             Err(e) => Err(e),

@@ -3,7 +3,8 @@
 //! Runs the native comparison engine for jobs signed by the control plane. Everything a job
 //! can make this process do on the network goes through [`guard::GuardedTransport`]; every
 //! job is verified by [`job`] before anything else looks at it; every run is a separate
-//! process started by [`supervisor`].
+//! process started by [`supervisor`]. A verification [`probe`] is one request through the same
+//! guard, in a process of its own.
 //!
 //! The design, its trade-offs and the list of what is and is not verified live in
 //! `infra/executor/ARCHITECTURE.md`.
@@ -15,6 +16,7 @@ pub mod job;
 pub mod keys;
 pub mod limits;
 pub mod netpolicy;
+pub mod probe;
 pub mod resolve;
 pub mod settings;
 pub mod supervisor;

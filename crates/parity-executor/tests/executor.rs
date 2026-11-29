@@ -8,12 +8,13 @@ mod world;
 
 use parity_executor::job::JobErrorCode;
 use parity_executor::limits::LimitKind;
-use parity_executor::supervisor::{Fault, Outcome, RunStatus};
+use parity_executor::probe::ProbeFailure;
+use parity_executor::supervisor::{Fault, Outcome, ProbeOutcome, ProbeResult, RunStatus};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use support::{loopback_pair, Reply, Server};
-use world::{config, outcomes, run, World, EXECUTOR};
+use support::{loopback_pair, Reply, Server, TlsServer};
+use world::{config, outcomes, preflight_requests, run, World, CHALLENGE_ID, CHALLENGE_PATH, EXECUTOR};
 
 const A_BASE: &str = "api.acme-shop.com";
 const A_CAND: &str = "staging.acme-shop.com";
@@ -80,8 +81,10 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
     );
     assert_eq!(result.nonce, job.nonce);
     assert!(result.usage.runner_ms > 0);
-    assert_eq!(result.usage.requests, 4);
+    // Two scenarios on two environments, after the mandatory credential preflight read both paths.
+    assert_eq!(result.usage.requests, 4 + preflight_requests(2));
     let report = result.report.expect("a report");
+    assert!(report.get("preflight").is_none(), "the preflight found nothing to stop for");
     assert_eq!(report["schema"], "parity.report/v1");
     assert_eq!(report["run"]["cancelled"], false);
     assert_eq!(
@@ -91,8 +94,8 @@ async fn a_signed_job_runs_in_its_own_process_and_returns_a_report() {
             ("request-1".to_string(), "unchanged".to_string())
         ]
     );
-    assert_eq!(baseline.hits().len(), 2);
-    assert_eq!(candidate.hits().len(), 2);
+    assert_eq!(baseline.hits().len(), 4);
+    assert_eq!(candidate.hits().len(), 4);
     assert_eq!(baseline.hits()[0].header("x-parity-run"), Some("job_e2e"));
     assert!(
         world.work.entries().is_empty(),
@@ -185,10 +188,16 @@ async fn a_redirect_to_the_metadata_address_is_compared_and_never_followed() {
     assert_eq!(outcomes(&report), vec![("request-0".to_string(), "unchanged".to_string())]);
     assert!(report.to_string().contains("\"status\":302"), "the 302 is what was compared");
     assert_eq!(
-        result.usage.requests, 2,
-        "one request per environment and nothing after the redirect"
+        result.usage.requests,
+        2 + preflight_requests(1),
+        "per environment: one read by the preflight, one by the scenario, and nothing after either redirect"
     );
-    assert_eq!(baseline.hits().len() + candidate.hits().len(), 2);
+    assert_eq!(baseline.hits().len() + candidate.hits().len(), 4);
+    assert!(baseline
+        .hits()
+        .iter()
+        .chain(candidate.hits().iter())
+        .all(|hit| hit.path == "/moved"));
 }
 
 #[tokio::test]
@@ -207,9 +216,13 @@ async fn dns_rebinding_through_the_whole_executor_never_reaches_the_private_addr
     assert_eq!(canary.connections(), 0, "the rebound address was never connected to");
     assert_eq!(public.hits().len(), 2, "only the first connection of each environment was made");
     assert!(result.refused_requests.iter().all(|r| r.message.contains("::1")));
-    assert_eq!(result.refused_requests.len(), 4);
+    // The first connection of each environment was the preflight's first read. Everything
+    // after it met the rebound answer: the preflight's other two reads and all three scenarios,
+    // on both environments.
+    assert_eq!(result.refused_requests.len(), 4 + 6);
+    assert_eq!(result.usage.refused_requests, 10);
     let report = result.report.unwrap();
-    assert_eq!(outcomes(&report)[1].1, "error", "{report}");
+    assert!(outcomes(&report).iter().all(|(_, outcome)| outcome == "error"), "{report}");
 }
 
 // ───────────────────────────────── credentials ─────────────────────────────────
@@ -431,7 +444,8 @@ async fn a_verified_host_whose_dns_now_points_at_a_private_address_sends_nothing
     let result = run(&supervisor, &world.sign(&job)).await;
     assert_eq!(result.status, RunStatus::Completed);
     assert_eq!(canary.connections(), 0);
-    assert_eq!(result.usage.refused_requests, 2);
+    // Refused for the preflight's read and for the scenario's, on each environment.
+    assert_eq!(result.usage.refused_requests, 4);
     assert!(result
         .refused_requests
         .iter()
@@ -907,6 +921,559 @@ async fn the_run_process_starts_with_an_empty_environment() {
     assert!(inherited.is_empty(), "inherited variables: {inherited:?}");
 }
 
+// ───────────────────── authorisation expiry, and the mandatory preflight ─────────────────────
+
+#[tokio::test]
+async fn a_verification_that_expires_during_a_run_ends_the_run_promptly_and_bills_the_time_used() {
+    let world = World::new();
+    let (baseline, candidate) = pair(Duration::from_millis(200)).await;
+    let supervisor = world.supervisor(&resolve_all());
+    let paths: Vec<String> = (0..40).map(|i| format!("/slow-{i}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let plan = config((A_BASE, baseline.port()), (A_CAND, candidate.port()), &paths, false);
+    let mut job = world.job(
+        "job_expiring",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[],
+    );
+    // Valid when the job starts; the candidate's authorisation (a shared-platform host name,
+    // say, verified almost eight hours ago) ends within three seconds. The whole plan would
+    // take about nine.
+    let until = parity_executor::unix_now() + 3;
+    job.destinations[1].verified_until = until;
+    let started = Instant::now();
+    let result = run(&supervisor, &world.sign(&job)).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(result.status, RunStatus::LimitExceeded, "{:?}", result.detail);
+    assert_eq!(result.limit, Some(LimitKind::VerificationExpired));
+    let detail = result.detail.clone().unwrap();
+    assert!(detail.contains("verification of a destination expired during the run"), "{detail}");
+    // The customer's to fix (verify again), not the executor's fault; billed for the time used.
+    assert_eq!(result.fault, Fault::None);
+    assert!(result.billable);
+    assert!(elapsed < Duration::from_millis(5_500), "ended promptly: {elapsed:?}");
+    assert!(
+        (1_500..5_500).contains(&result.usage.runner_ms) && result.usage.runner_ms <= elapsed.as_millis() as u64,
+        "runner_ms = {} of {elapsed:?}",
+        result.usage.runner_ms
+    );
+    let report = result.report.expect("a partial report");
+    assert_eq!(report["run"]["cancelled"], true);
+
+    // Nothing was sent to either destination after the moment the authorisation ended, and
+    // nothing is sent later.
+    let sent = baseline.hits().len() + candidate.hits().len();
+    assert!(sent > 0 && sent < 60, "{sent} requests were sent");
+    // Usage counts what was started: what the servers saw, and at most the one request per
+    // environment that was abandoned in flight when the run was stopped.
+    let counted = result.usage.requests as usize;
+    assert!(
+        (sent..=sent + 2).contains(&counted),
+        "{counted} counted, {sent} seen by the servers"
+    );
+    // Whichever notices first ends the run: the guard, refusing the first request after the
+    // moment (one refusal), or the run process's own clock (none). Not one refusal per scenario.
+    assert!(result.usage.refused_requests <= 1, "{:?}", result.refused_requests);
+    assert!(
+        parity_executor::unix_now() >= until,
+        "the run did not end before the authorisation did"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(baseline.hits().len() + candidate.hits().len(), sent);
+    assert!(world.work.entries().is_empty());
+}
+
+#[tokio::test]
+async fn credentials_an_environment_rejects_stop_the_run_after_the_preflight_and_only_that_time_is_billed() {
+    let world = World::new();
+    // The baseline wants its own token; the candidate accepts anything.
+    let guarded: support::Handler = Arc::new(|hit| {
+        if hit.header("authorization") == Some("Bearer tok_base_RIGHT_1234") {
+            Reply::json(200, "{\"ok\":true}")
+        } else {
+            Reply::json(401, "{\"error\":\"unauthorized\"}")
+        }
+    });
+    let baseline = Server::start("127.0.0.1:0", guarded).await;
+    let candidate = Server::ok("127.0.0.1:0").await;
+    let supervisor = world.supervisor(&resolve_all());
+    let paths: Vec<String> = (0..25).map(|i| format!("/orders/{i}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let plan = config((A_BASE, baseline.port()), (A_CAND, candidate.port()), &paths, true);
+    let job = world.job(
+        "job_bad_creds",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[
+            ("BASELINE_TOKEN", "tok_base_WRONG_9876"),
+            ("CANDIDATE_TOKEN", "tok_cand_SECRET_5555"),
+        ],
+    );
+    let result = run(&supervisor, &world.sign(&job)).await;
+
+    // The engine ran, stopped after the preflight, and said why. The process's time is runner
+    // time like any other: billable, with no fault of the executor's.
+    assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
+    assert_eq!(result.fault, Fault::None);
+    assert!(result.billable);
+    assert!(result.usage.runner_ms > 0);
+    // Three reads on each environment, and not one of the twenty-five scenarios.
+    assert_eq!(result.usage.requests, preflight_requests(25));
+    assert_eq!(baseline.hits().len() + candidate.hits().len(), 6);
+    let report = result.report.clone().expect("a report that says what happened");
+    assert_eq!(report["preflight"]["rejected"], serde_json::json!(["baseline"]));
+    let message = report["preflight"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("the baseline environment rejects the credentials (401") && message.contains("No scenario was run"),
+        "{message}"
+    );
+    assert!(outcomes(&report)
+        .iter()
+        .all(|(_, outcome)| outcome != "unchanged" && outcome != "changed"));
+    let serialised = serde_json::to_string(&result).unwrap();
+    assert!(!serialised.contains("tok_base_WRONG_9876") && !serialised.contains("tok_cand_SECRET_5555"));
+}
+
+#[tokio::test]
+async fn a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing() {
+    let world = World::new();
+    let (baseline, candidate) = pair(Duration::ZERO).await;
+    let supervisor = world.supervisor(&resolve_all());
+    let plan = config((A_BASE, baseline.port()), (A_CAND, candidate.port()), &["/orders"], false)
+        .replace("execution:\n", "execution:\n  preflight: false\n");
+    assert!(plan.contains("preflight: false"));
+    let job = world.job(
+        "job_no_preflight",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[],
+    );
+    let result = run(&supervisor, &world.sign(&job)).await;
+    assert_eq!(result.status, RunStatus::Refused);
+    assert_eq!(result.fault, Fault::Job);
+    assert_eq!(result.refusal.as_deref(), Some("preflight_disabled"));
+    assert!(result.detail.unwrap().contains("the credential preflight is mandatory"));
+    assert!(!result.billable);
+    assert_eq!(result.usage.requests, 0);
+    assert_eq!(baseline.connections() + candidate.connections(), 0);
+}
+
+// ───────────────────────────────── verification probes ─────────────────────────────────
+
+const PROBE_HOST: &str = "preview.acme-shop.com";
+const PROBE_TOKEN: &str = "pc1_00112233445566778899aabbccddeeff_0f0e0d0c0b0a09080706050403020100";
+
+fn token_server_handler() -> support::Handler {
+    Arc::new(|hit| {
+        if hit.path == CHALLENGE_PATH {
+            Reply::text(200, Some("text/plain"), format!("{PROBE_TOKEN}\n"))
+        } else {
+            Reply::text(404, Some("text/plain"), "not found")
+        }
+    })
+}
+
+/// Settings for probes against `server`: the name resolves to loopback, loopback counts as
+/// public, and the server's own certificate is the only trusted root.
+fn probe_settings(world: &World, server: &TlsServer, keep: &world::TempDir) -> parity_executor::supervisor::SupervisorSettings {
+    let root = keep.0.join("root.der");
+    std::fs::write(&root, &server.certificate).unwrap();
+    let mut settings = world.settings(&format!("{PROBE_HOST}=127.0.0.1"), "127.0.0.1");
+    settings
+        .test_child_env
+        .push(("PARITY_EXECUTOR_TEST_ROOT_CA".to_string(), root.display().to_string()));
+    settings
+}
+
+async fn run_probe(supervisor: &parity_executor::supervisor::Supervisor, envelope: &parity_executor::job::Envelope) -> ProbeResult {
+    match supervisor.execute_probe(envelope).await {
+        ProbeOutcome::Ran(result) => *result,
+        ProbeOutcome::Rejected(rejection) => panic!("rejected: {rejection:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_signed_probe_runs_in_its_own_process_and_returns_exactly_the_specified_fields() {
+    let world = World::new();
+    let server = TlsServer::start(&[PROBE_HOST], token_server_handler()).await;
+    let keep = world::TempDir::new("probe");
+    let supervisor = world.supervisor_with(probe_settings(&world, &server, &keep));
+    let probe = world.probe("prb_e2e", "ws_acme", PROBE_HOST, server.port(), PROBE_TOKEN);
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+
+    assert!(result.answered && result.matched, "{result:?}");
+    assert_eq!(result.failure, ProbeFailure::None);
+    assert_eq!(result.address, Some(server.addr.ip()));
+    assert_eq!(server.hits().len(), 1);
+    assert_eq!(server.hits()[0].path, CHALLENGE_PATH);
+    assert_eq!(server.names(), vec![Some(PROBE_HOST.to_string())]);
+
+    // The wire form: these twelve fields, in this order, and no other.
+    let value = serde_json::to_value(&result).unwrap();
+    let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "kind",
+            "version",
+            "probe_id",
+            "tenant_id",
+            "executor_id",
+            "nonce",
+            "origin",
+            "challenge_id",
+            "answered",
+            "matched",
+            "address",
+            "failure"
+        ]
+    );
+    assert_eq!(value["kind"], "probe_result");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["probe_id"], "prb_e2e");
+    assert_eq!(value["tenant_id"], "ws_acme");
+    assert_eq!(value["executor_id"], EXECUTOR);
+    assert_eq!(value["nonce"], probe.nonce.as_str());
+    assert_eq!(
+        value["origin"],
+        serde_json::json!({"scheme": "https", "host": PROBE_HOST, "port": server.port()})
+    );
+    assert_eq!(value["challenge_id"], CHALLENGE_ID);
+    assert_eq!(value["address"], "127.0.0.1");
+    assert_eq!(value["failure"], "none");
+    assert!(world.work.entries().is_empty(), "a probe leaves nothing behind");
+
+    // A server that answers something else verifies nothing, and nothing of what it said is
+    // in the result: not the status, not a header, not the body.
+    let marker = "MARKER_e2c1f7_must_not_leave_the_probe_process";
+    let mut reply = Reply::text(418, Some("text/plain"), format!("{marker} body"));
+    reply.headers.push(("x-leak".to_string(), format!("{marker}-header")));
+    reply.headers.push(("set-cookie".to_string(), format!("session={marker}")));
+    let other = TlsServer::start(&[PROBE_HOST], Arc::new(move |_| reply.clone())).await;
+    let supervisor = world.supervisor_with(probe_settings(&world, &other, &keep));
+    let probe = world.probe("prb_wrong", "ws_acme", PROBE_HOST, other.port(), PROBE_TOKEN);
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    assert_eq!(
+        (result.answered, result.matched, result.failure),
+        (true, false, ProbeFailure::HttpStatus)
+    );
+    let serialised = serde_json::to_string(&result).unwrap();
+    assert!(!serialised.contains("MARKER") && !serialised.contains("418"), "{serialised}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&serialised)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        12
+    );
+}
+
+#[tokio::test]
+async fn forged_replayed_expired_and_misdirected_probes_start_nothing() {
+    let world = World::new();
+    let server = TlsServer::start(&[PROBE_HOST], token_server_handler()).await;
+    let keep = world::TempDir::new("probe");
+    let supervisor = world.supervisor_with(probe_settings(&world, &server, &keep));
+    let code = |outcome: ProbeOutcome| match outcome {
+        ProbeOutcome::Rejected(rejection) => rejection.code,
+        ProbeOutcome::Ran(result) => panic!("carried out: {result:?}"),
+    };
+    let probe = world.probe("prb_forged", "ws_acme", PROBE_HOST, server.port(), PROBE_TOKEN);
+
+    // Signed by a key the executor does not trust.
+    let attacker = World::new();
+    assert_eq!(
+        code(supervisor.execute_probe(&attacker.sign_probe(&probe)).await),
+        JobErrorCode::UnknownKey
+    );
+    // Another origin under the original signature.
+    let mut altered = probe.clone();
+    altered.origin.host = "internal.acme-shop.com".to_string();
+    let mut tampered = world.sign_probe(&probe);
+    tampered.payload = parity_executor::keys::b64(&serde_json::to_vec(&altered).unwrap());
+    assert_eq!(code(supervisor.execute_probe(&tampered).await), JobErrorCode::BadSignature);
+    // A probe's bytes signed as a job are not a probe, and a signed probe is not a job.
+    let as_job = parity_executor::job::sign(
+        parity_executor::job::JOB_CONTEXT,
+        &serde_json::to_vec(&probe).unwrap(),
+        &world.control,
+    );
+    assert_eq!(code(supervisor.execute_probe(&as_job).await), JobErrorCode::BadSignature);
+    match supervisor.execute(&world.sign_probe(&probe), &|_, _| {}).await {
+        Outcome::Rejected(rejection) => assert_eq!(rejection.code, JobErrorCode::BadSignature),
+        Outcome::Ran(result) => panic!("a probe ran as a job: {result:?}"),
+    }
+    // For another executor; expired; plain http.
+    let mut elsewhere = probe.clone();
+    elsewhere.executor_id = "exec-other".to_string();
+    assert_eq!(
+        code(supervisor.execute_probe(&world.sign_probe(&elsewhere)).await),
+        JobErrorCode::WrongExecutor
+    );
+    let mut expired = probe.clone();
+    expired.issued_at -= 120;
+    expired.expires_at = expired.issued_at + 60;
+    assert_eq!(
+        code(supervisor.execute_probe(&world.sign_probe(&expired)).await),
+        JobErrorCode::Expired
+    );
+    let mut plain = probe.clone();
+    plain.origin.scheme = "http".to_string();
+    assert_eq!(
+        code(supervisor.execute_probe(&world.sign_probe(&plain)).await),
+        JobErrorCode::Malformed
+    );
+    // With a field a probe does not have.
+    let mut with_credentials = serde_json::to_value(&probe).unwrap();
+    with_credentials["sealed_credentials"] = serde_json::json!("AAAA");
+    let envelope = parity_executor::job::sign(
+        parity_executor::job::PROBE_CONTEXT,
+        &serde_json::to_vec(&with_credentials).unwrap(),
+        &world.control,
+    );
+    assert_eq!(code(supervisor.execute_probe(&envelope).await), JobErrorCode::Malformed);
+    assert_eq!(server.connections(), 0, "none of them sent anything");
+
+    // The genuine one is carried out once; its replay is not.
+    let good = world.sign_probe(&probe);
+    assert!(run_probe(&supervisor, &good).await.matched);
+    assert_eq!(code(supervisor.execute_probe(&good).await), JobErrorCode::Replayed);
+    assert_eq!(server.hits().len(), 1, "the replay sent nothing");
+}
+
+#[tokio::test]
+async fn nothing_a_probe_process_prints_can_change_the_tenant_origin_or_challenge_of_its_result() {
+    let world = World::new();
+    let facts_only = r#"{"answered":true,"matched":false,"address":"93.184.216.34","failure":"token_mismatch"}"#;
+    // (what a compromised probe process prints, what the result's facts are)
+    let cases: Vec<(String, ProbeFailure)> = vec![
+        // Honest output: the facts are taken, the identifiers are the supervisor's.
+        (format!("echo '{facts_only}'"), ProbeFailure::TokenMismatch),
+        // It names another tenant, origin and challenge: not facts at all.
+        (
+            r#"echo '{"answered":true,"matched":true,"address":"93.184.216.34","failure":"none","tenant_id":"ws_globex","probe_id":"prb_other","origin":{"scheme":"https","host":"api.globex-pay.com","port":443},"challenge_id":"ffffffffffffffffffffffffffffffff"}'"#
+                .to_string(),
+            ProbeFailure::Executor,
+        ),
+        // It tries to say something about the response.
+        (
+            r#"echo '{"answered":true,"matched":false,"address":"93.184.216.34","failure":"http_status","status":404,"body":"secret"}'"#.to_string(),
+            ProbeFailure::Executor,
+        ),
+        // A whole result message, as if it could sign for itself.
+        (
+            r#"echo '{"kind":"probe_result","version":1,"probe_id":"prb_other","tenant_id":"ws_globex","answered":true,"matched":true,"address":"93.184.216.34","failure":"none"}'"#
+                .to_string(),
+            ProbeFailure::Executor,
+        ),
+        // Facts that contradict each other: matched, but nothing answered and no address.
+        (
+            r#"echo '{"answered":false,"matched":true,"address":null,"failure":"none"}'"#.to_string(),
+            ProbeFailure::Executor,
+        ),
+        (
+            r#"echo '{"answered":true,"matched":true,"address":"93.184.216.34","failure":"token_mismatch"}'"#.to_string(),
+            ProbeFailure::Executor,
+        ),
+        // Two lines; no line; not JSON; far too much output; an exit without a word.
+        (format!("echo '{facts_only}'; echo '{facts_only}'"), ProbeFailure::Executor),
+        ("echo 'not a result'".to_string(), ProbeFailure::Executor),
+        ("head -c 100000 /dev/zero | tr '\\0' 'x'".to_string(), ProbeFailure::Executor),
+        ("exit 3".to_string(), ProbeFailure::Executor),
+    ];
+    for (index, (script, expected)) in cases.into_iter().enumerate() {
+        let mut settings = world.settings("", "");
+        settings.child_program = fake_child(&script);
+        let supervisor = world.supervisor_with(settings);
+        let probe = world.probe(&format!("prb_mine_{index}"), "ws_acme", PROBE_HOST, 8443, PROBE_TOKEN);
+        let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+        assert_eq!(result.failure, expected, "case {index}: {script}");
+        assert!(!result.matched, "case {index}");
+        if expected == ProbeFailure::Executor {
+            assert_eq!(
+                (result.answered, result.address),
+                (false, None),
+                "case {index}: nothing is said about the response"
+            );
+        }
+        // Whatever was printed, the result is about the probe that was signed.
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["tenant_id"], "ws_acme", "case {index}");
+        assert_eq!(value["probe_id"], format!("prb_mine_{index}"), "case {index}");
+        assert_eq!(value["nonce"], probe.nonce.as_str(), "case {index}");
+        assert_eq!(
+            value["origin"],
+            serde_json::json!({"scheme": "https", "host": PROBE_HOST, "port": 8443}),
+            "case {index}"
+        );
+        assert_eq!(value["challenge_id"], CHALLENGE_ID, "case {index}");
+        assert_eq!(value.as_object().unwrap().len(), 12, "case {index}");
+        let text = value.to_string();
+        assert!(
+            !text.contains("globex") && !text.contains("secret") && !text.contains("404"),
+            "case {index}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_probe_process_that_hangs_is_killed_and_the_failure_is_the_executors() {
+    let world = World::new();
+    let mut settings = world.settings("", "");
+    settings.child_program = fake_child("exec sleep 30");
+    let supervisor = world.supervisor_with(settings);
+    let mut probe = world.probe("prb_stuck", "ws_acme", PROBE_HOST, 443, PROBE_TOKEN);
+    probe.timeout_ms = 300;
+    let started = Instant::now();
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    let took = started.elapsed();
+    assert_eq!(
+        (result.answered, result.matched, result.failure),
+        (false, false, ProbeFailure::Executor)
+    );
+    // Its own timeout plus the five-second margin, not the thirty seconds it wanted.
+    assert!(took >= Duration::from_millis(5_300) && took < Duration::from_secs(9), "{took:?}");
+
+    // A program that cannot be started at all.
+    let mut missing = world.settings("", "");
+    missing.child_program = PathBuf::from("/nonexistent/parity-executor");
+    let supervisor = world.supervisor_with(missing);
+    let probe = world.probe("prb_nospawn", "ws_acme", PROBE_HOST, 443, PROBE_TOKEN);
+    assert_eq!(
+        run_probe(&supervisor, &world.sign_probe(&probe)).await.failure,
+        ProbeFailure::Executor
+    );
+}
+
+#[tokio::test]
+async fn the_probe_process_starts_with_an_empty_environment_and_is_given_no_key() {
+    let world = World::new();
+    std::env::set_var("PARITY_EXECUTOR_SEALING_KEY", "parent-only-secret-value");
+    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:1");
+    let out = world::TempDir::new("env");
+    let dump = out.0.join("env.txt");
+    let input = out.0.join("stdin.txt");
+    let mut settings = world.settings("", "");
+    settings.test_child_env.clear();
+    settings.child_program = fake_child(&format!(
+        "env > '{}'; echo \"args: $*\" >> '{}'; cat > '{}'",
+        dump.display(),
+        dump.display(),
+        input.display()
+    ));
+    let supervisor = world.supervisor_with(settings);
+    let probe = world.probe("prb_env", "ws_acme", PROBE_HOST, 443, PROBE_TOKEN);
+    run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    let seen = std::fs::read_to_string(&dump).unwrap();
+    assert!(!seen.contains("parent-only-secret-value"), "{seen}");
+    assert!(!seen.contains("HTTPS_PROXY"), "{seen}");
+    assert!(seen.contains("args: run-probe"), "{seen}");
+    let inherited: Vec<&str> = seen
+        .lines()
+        .filter(|line| {
+            line.contains('=')
+                && !line.starts_with("PWD=")
+                && !line.starts_with("SHLVL=")
+                && !line.starts_with("_=")
+                && !line.starts_with("OLDPWD=")
+        })
+        .collect();
+    assert!(inherited.is_empty(), "inherited variables: {inherited:?}");
+
+    // What it is handed: the signed probe and public keys. No private key, no credential, and
+    // not the token (the control plane never sends it: only its digest).
+    let handed = std::fs::read_to_string(&input).unwrap();
+    assert!(handed.contains("\"envelope\"") && handed.contains("\"control_keys\""), "{handed}");
+    assert!(!handed.contains(PROBE_TOKEN));
+    for private in [
+        parity_executor::keys::b64(&world.sealing.to_bytes()),
+        parity_executor::keys::b64(&world.signing.to_bytes()),
+        parity_executor::keys::b64(&world.control.to_bytes()),
+    ] {
+        assert!(!handed.contains(&private), "a private key was handed to the probe process");
+    }
+    let fields: serde_json::Value = serde_json::from_str(handed.trim()).unwrap();
+    let mut names: Vec<&str> = fields.as_object().unwrap().keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["control_keys", "denied_cidrs", "denied_host_suffixes", "envelope", "executor_id"]
+    );
+}
+
+#[tokio::test]
+async fn probes_through_the_real_process_refuse_forbidden_addresses_redirects_and_wrong_tokens() {
+    let world = World::new();
+    let keep = world::TempDir::new("probe");
+    // The token is served on IPv6 loopback, which stays forbidden: a canary.
+    let (public, canary) = loopback_pair().await;
+    let public = TlsServer::serve(public, &[PROBE_HOST], token_server_handler());
+    let canary = Server::ok_from(canary);
+    let port = public.port();
+
+    // Resolves to a forbidden address: nothing is sent.
+    let mut settings = probe_settings(&world, &public, &keep);
+    settings.test_child_env[0].1 = format!("{PROBE_HOST}=::1");
+    let supervisor = world.supervisor_with(settings);
+    let probe = world.probe("prb_private", "ws_acme", PROBE_HOST, port, PROBE_TOKEN);
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    assert_eq!(
+        (result.answered, result.matched, result.address, result.failure),
+        (false, false, None, ProbeFailure::AddressNotPublic)
+    );
+    // A public and a forbidden address together: refused whole.
+    let mut settings = probe_settings(&world, &public, &keep);
+    settings.test_child_env[0].1 = format!("{PROBE_HOST}=127.0.0.1,::1");
+    let supervisor = world.supervisor_with(settings);
+    let probe = world.probe("prb_mixed", "ws_acme", PROBE_HOST, port, PROBE_TOKEN);
+    assert_eq!(
+        run_probe(&supervisor, &world.sign_probe(&probe)).await.failure,
+        ProbeFailure::AddressNotPublic
+    );
+    assert_eq!(public.connections() + canary.connections(), 0);
+
+    // A denied name and an address literal: refused before any lookup.
+    let supervisor = world.supervisor_with(probe_settings(&world, &public, &keep));
+    for (index, host) in ["metadata.google.internal", "169.254.169.254", "parity.x1991labs.com", "localhost"]
+        .iter()
+        .enumerate()
+    {
+        let probe = world.probe(&format!("prb_denied_{index}"), "ws_acme", host, port, PROBE_TOKEN);
+        let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+        assert_eq!(result.failure, ProbeFailure::DestinationRefused, "{host}");
+    }
+    assert_eq!(public.connections() + canary.connections(), 0);
+
+    // The right host, the wrong token expected: answered, not matched.
+    let probe = world.probe("prb_token", "ws_acme", PROBE_HOST, port, "pc1_another_workspaces_token");
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    assert_eq!(
+        (result.answered, result.matched, result.failure),
+        (true, false, ProbeFailure::TokenMismatch)
+    );
+
+    // A redirect to the server that holds the token: reported, never followed.
+    let location = format!("https://{PROBE_HOST}:{port}{CHALLENGE_PATH}");
+    let redirecting = TlsServer::start(&[PROBE_HOST], Arc::new(move |_| Reply::redirect(&location))).await;
+    let before = public.connections();
+    let supervisor = world.supervisor_with(probe_settings(&world, &redirecting, &keep));
+    let probe = world.probe("prb_redirect", "ws_acme", PROBE_HOST, redirecting.port(), PROBE_TOKEN);
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    assert_eq!(
+        (result.answered, result.matched, result.failure),
+        (true, false, ProbeFailure::Redirect)
+    );
+    assert_eq!(redirecting.hits().len(), 1);
+    assert_eq!(public.connections(), before, "the redirect was not followed");
+    assert_eq!(canary.connections(), 0);
+}
+
 /// Run on purpose, against a binary built WITHOUT the `test-hooks` feature:
 ///
 /// ```text
@@ -927,14 +1494,43 @@ async fn a_production_build_has_no_test_hooks() {
     let world = World::new();
     let server = Server::ok("127.0.0.1:0").await;
     let port = server.port();
-    // The hooks that would send this name to the loopback server, were they compiled in.
+    // The hooks that would send this name to the loopback server, were they compiled in: the
+    // scripted resolver, loopback as a public address, and plain http.
     let mut settings = world.settings(&format!("{HOST}=127.0.0.1"), "127.0.0.1");
     settings.child_program = binary;
     let supervisor = world.supervisor_with(settings);
+
+    // Plain http is refused outright by a production build, whatever the signed job lists.
     let plan = config((HOST, port), (HOST, port), &["/orders"], false);
-    let job = world.job("job_prod", "ws_acme", [(HOST, port), (HOST, port)], &plan, &[]);
+    let job = world.job("job_prod_http", "ws_acme", [(HOST, port), (HOST, port)], &plan, &[]);
+    let result = run(&supervisor, &world.sign(&job)).await;
+    assert_eq!(result.status, RunStatus::Refused, "{:?}", result.detail);
+    assert_eq!(result.refusal.as_deref(), Some("scheme"));
+    assert!(result.detail.unwrap().contains("plain http is not supported"));
+    assert_eq!(server.connections(), 0);
+
+    // Over https the job runs, and the name goes to the real resolver, where it does not exist.
+    let plan = plan.replace("http://", "https://");
+    let mut job = world.job("job_prod", "ws_acme", [(HOST, port), (HOST, port)], &plan, &[]);
+    for destination in &mut job.destinations {
+        destination.scheme = "https".to_string();
+    }
     let result = run(&supervisor, &world.sign(&job)).await;
     assert_eq!(server.connections(), 0, "the production build did not use the scripted resolver");
     assert_eq!(result.status, RunStatus::Completed, "{:?}", result.detail);
     assert_eq!(outcomes(&result.report.unwrap())[0].1, "error");
+
+    // The same for a probe: `run-probe` ignores the test variables too.
+    let probe = world.probe("prb_prod", "ws_acme", HOST, port, PROBE_TOKEN);
+    let result = run_probe(&supervisor, &world.sign_probe(&probe)).await;
+    assert!(!result.answered && !result.matched, "{result:?}");
+    assert!(
+        matches!(result.failure, ProbeFailure::DnsUnavailable | ProbeFailure::NoAddress),
+        "{result:?}"
+    );
+    assert_eq!(
+        server.connections(),
+        0,
+        "the production build's probe did not use the scripted resolver"
+    );
 }

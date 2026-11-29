@@ -1,7 +1,7 @@
 //! Which URLs a run may send a request to.
 //!
-//! A request is allowed only when its URL is plain HTTP(S) to a host name (never an address
-//! literal), carries no credentials, and its exact scheme, host and port are (1) the origin of
+//! A request is allowed only when its URL is HTTPS to a host name (never an address literal),
+//! carries no credentials, and its exact scheme, host and port are (1) the origin of
 //! the environment the request belongs to and (2) on the signed job's list of destinations the
 //! workspace has verified, with a verification that has not expired.
 //!
@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Destination {
-    /// `https`, or `http` only when the workspace explicitly opted the host in.
+    /// `https`. Plain `http` is not a managed-execution destination: a signed list that names it
+    /// is refused (only a `test-hooks` build can be told to accept it, for loopback servers).
     pub scheme: String,
     /// Lower-case host name. Never an address.
     pub host: String,
@@ -100,6 +101,8 @@ pub struct Target {
 #[derive(Debug, Clone)]
 pub struct HostRules {
     denied_suffixes: Vec<String>,
+    /// Whether `http` URLs are accepted at all. Never in a production build.
+    plain_http: bool,
 }
 
 /// Names that never denote a customer's public API: special-use top-level names, the names
@@ -129,6 +132,7 @@ impl Default for HostRules {
     fn default() -> Self {
         HostRules {
             denied_suffixes: DENIED_HOST_SUFFIXES.iter().map(|s| s.to_string()).collect(),
+            plain_http: false,
         }
     }
 }
@@ -143,6 +147,17 @@ impl HostRules {
             }
         }
         self
+    }
+
+    /// TEST BUILDS ONLY: accept `http` URLs, for servers on loopback that speak no TLS.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_test_plain_http(mut self) -> Self {
+        self.plain_http = true;
+        self
+    }
+
+    pub fn plain_http(&self) -> bool {
+        self.plain_http
     }
 
     pub fn denied_suffixes(&self) -> &[String] {
@@ -200,7 +215,13 @@ pub fn parse_target(raw: &str, hosts: &HostRules) -> Result<Target, Refusal> {
     if scheme != "https" && scheme != "http" {
         return Err(Refusal::new(
             RefusalCode::Scheme,
-            format!("scheme `{scheme}` is refused; only https, or http for a host verified with it"),
+            format!("scheme `{scheme}` is refused; only https"),
+        ));
+    }
+    if scheme == "http" && !hosts.plain_http {
+        return Err(Refusal::new(
+            RefusalCode::Scheme,
+            "plain http is not supported in managed execution: requests and credentials would travel unencrypted; use https",
         ));
     }
     // The parser drops an empty `user:password@`; the `@` is refused on the text as written.
@@ -292,6 +313,20 @@ impl Authorisation {
 
     pub fn hosts(&self) -> &HostRules {
         &self.hosts
+    }
+
+    /// The moment from which this authorisation no longer covers both environments: the earlier
+    /// of the two origins' expiries (for each, the latest `verified_until` among its entries).
+    pub fn authorised_until(&self) -> u64 {
+        let until = |origin: &Origin| {
+            self.destinations
+                .iter()
+                .filter(|d| d.host.eq_ignore_ascii_case(&origin.host) && d.port == origin.port && d.scheme == origin.scheme)
+                .map(|d| d.verified_until)
+                .max()
+                .unwrap_or(0)
+        };
+        until(&self.baseline).min(until(&self.candidate))
     }
 
     /// The host names a resolver may be asked about during this run.
@@ -446,8 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn refuses_non_http_schemes() {
+    fn refuses_every_scheme_but_https() {
         for url in [
+            "http://api.acme-shop.com/",
+            "http://api.acme-shop.com:443/",
+            "HTTP://api.acme-shop.com/orders",
             "ftp://api.acme-shop.com/",
             "file:///etc/passwd",
             "gopher://api.acme-shop.com:70/",
@@ -564,6 +602,32 @@ mod tests {
     }
 
     #[test]
+    fn plain_http_is_refused_even_when_a_signed_job_lists_it() {
+        // The control plane never signs an http destination; if one arrives anyway, nothing runs.
+        for (baseline, candidate) in [
+            ("http://api.acme-shop.com", "https://staging.acme-shop.com"),
+            ("https://api.acme-shop.com", "http://staging.acme-shop.com:8080"),
+        ] {
+            let result = Authorisation::new(
+                baseline,
+                candidate,
+                &[
+                    destination("http", "api.acme-shop.com", 80),
+                    destination("https", "api.acme-shop.com", 443),
+                    destination("http", "staging.acme-shop.com", 8080),
+                    destination("https", "staging.acme-shop.com", 443),
+                ],
+                HostRules::default(),
+                NOW,
+            );
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.code, RefusalCode::Scheme, "{baseline} {candidate}");
+            assert!(refusal.message.contains("plain http is not supported"), "{}", refusal.message);
+        }
+        assert!(!HostRules::default().plain_http());
+    }
+
+    #[test]
     fn ports_and_schemes_are_part_of_the_scope() {
         assert_eq!(
             code(Side::Baseline, "https://api.acme-shop.com:8443/"),
@@ -573,15 +637,9 @@ mod tests {
             code(Side::Baseline, "https://api.acme-shop.com:22/"),
             Err(RefusalCode::PortNotAuthorised)
         );
-        assert_eq!(
-            code(Side::Baseline, "http://api.acme-shop.com/"),
-            Err(RefusalCode::PortNotAuthorised)
-        );
-        assert_eq!(
-            code(Side::Baseline, "http://api.acme-shop.com:443/"),
-            Err(RefusalCode::SchemeNotAuthorised)
-        );
 
+        // With the test hook that lets a loopback server speak plain http, the scheme is still
+        // part of the scope: an origin verified for one is not verified for the other.
         let odd = Authorisation::new(
             "http://api.acme-shop.com:8080",
             "http://api.acme-shop.com:8081",
@@ -589,7 +647,7 @@ mod tests {
                 destination("http", "api.acme-shop.com", 8080),
                 destination("http", "api.acme-shop.com", 8081),
             ],
-            HostRules::default(),
+            HostRules::default().with_test_plain_http(),
             NOW,
         )
         .unwrap();
@@ -601,6 +659,37 @@ mod tests {
         assert_eq!(
             odd.check(Side::Baseline, "https://api.acme-shop.com:8080/x", NOW).unwrap_err().code,
             RefusalCode::SchemeNotAuthorised
+        );
+        assert_eq!(
+            odd.check(Side::Baseline, "http://api.acme-shop.com/x", NOW).unwrap_err().code,
+            RefusalCode::PortNotAuthorised
+        );
+    }
+
+    #[test]
+    fn the_authorisation_ends_with_the_first_destination_to_expire() {
+        let mut soon = destination("https", "staging.acme-shop.com", 443);
+        soon.verified_until = NOW + 90;
+        let mut renewed = destination("https", "staging.acme-shop.com", 443);
+        renewed.verified_until = NOW + 120;
+        let authorisation = Authorisation::new(
+            "https://api.acme-shop.com",
+            "https://staging.acme-shop.com",
+            &[destination("https", "api.acme-shop.com", 443), soon, renewed],
+            HostRules::default(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(authorisation.authorised_until(), NOW + 120);
+        assert!(authorisation
+            .check(Side::Candidate, "https://staging.acme-shop.com/", NOW + 119)
+            .is_ok());
+        assert_eq!(
+            authorisation
+                .check(Side::Candidate, "https://staging.acme-shop.com/", NOW + 120)
+                .unwrap_err()
+                .code,
+            RefusalCode::VerificationExpired
         );
     }
 

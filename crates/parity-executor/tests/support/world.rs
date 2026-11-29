@@ -4,7 +4,8 @@
 use ed25519_dalek::SigningKey;
 use parity_executor::destination::Destination;
 use parity_executor::job::{
-    seal_credentials, sign, Cancel, Envelope, Job, JobVerifier, Plan, SealedCredentials, CANCEL_CONTEXT, JOB_CONTEXT, JOB_VERSION,
+    seal_credentials, sign, Cancel, Envelope, Job, JobVerifier, Plan, Probe, ProbeOrigin, SealedCredentials, CANCEL_CONTEXT, JOB_CONTEXT,
+    JOB_VERSION, PROBE_CONTEXT, PROBE_VERSION,
 };
 use parity_executor::keys;
 use parity_executor::limits::Limits;
@@ -14,6 +15,8 @@ use std::time::Duration;
 
 pub const EXECUTOR: &str = "exec-local-test";
 pub const BIN: &str = env!("CARGO_BIN_EXE_parity-executor");
+pub const CHALLENGE_ID: &str = "0123456789abcdef0123456789abcdef";
+pub const CHALLENGE_PATH: &str = "/.well-known/parity-challenge/0123456789abcdef0123456789abcdef";
 
 /// A directory under the system temporary directory, removed on drop.
 pub struct TempDir(pub PathBuf);
@@ -79,9 +82,13 @@ impl World {
             max_output_bytes: 64 * 1024 * 1024,
             run_uid: None,
             run_gid: None,
+            max_concurrent_probes: 4,
             test_child_env: vec![
                 ("PARITY_EXECUTOR_TEST_RESOLVE".to_string(), resolve.to_string()),
                 ("PARITY_EXECUTOR_TEST_PUBLIC".to_string(), public.to_string()),
+                // The stub APIs of these tests speak plain http on loopback, which only a test
+                // build can be told to accept.
+                ("PARITY_EXECUTOR_TEST_PLAIN_HTTP".to_string(), "1".to_string()),
             ],
         }
     }
@@ -148,6 +155,34 @@ impl World {
         }
     }
 
+    /// An unsigned probe for `https://host:port`, expecting `token` as the body.
+    pub fn probe(&self, id: &str, tenant: &str, host: &str, port: u16, token: &str) -> Probe {
+        use sha2::Digest;
+        let now = parity_executor::unix_now();
+        Probe {
+            version: PROBE_VERSION,
+            probe_id: id.to_string(),
+            tenant_id: tenant.to_string(),
+            executor_id: EXECUTOR.to_string(),
+            issued_at: now,
+            expires_at: now + 60,
+            nonce: keys::random_hex(16).unwrap(),
+            origin: ProbeOrigin {
+                scheme: "https".to_string(),
+                host: host.to_string(),
+                port,
+            },
+            challenge_id: CHALLENGE_ID.to_string(),
+            expected_body_sha256: hex::encode(sha2::Sha256::digest(token.as_bytes())),
+            timeout_ms: 5_000,
+            max_body_bytes: 1_024,
+        }
+    }
+
+    pub fn sign_probe(&self, probe: &Probe) -> Envelope {
+        sign(PROBE_CONTEXT, &serde_json::to_vec(probe).unwrap(), &self.control)
+    }
+
     pub fn sign(&self, job: &Job) -> Envelope {
         sign(JOB_CONTEXT, &serde_json::to_vec(job).unwrap(), &self.control)
     }
@@ -177,13 +212,20 @@ pub fn config(baseline: (&str, u16), candidate: (&str, u16), paths: &[&str], aut
             text.push_str(&format!("    auth:\n      bearer: ${{{token}}}\n"));
         }
     }
-    // Replays and the reads made to establish identity are switched off so that the number of
-    // requests in a test is exactly the number of requests it lists.
-    text.push_str("identity:\n  discover: 0\nexecution:\n  nondeterminism_check: \"off\"\n  preflight: false\n  concurrency: 1\nsources:\n  - requests:\n");
+    // Replays and the reads made to establish identity are switched off. The credential
+    // preflight cannot be: it is mandatory in managed execution, and reads up to three of the
+    // plan's distinct paths on each environment before the scenarios run (`preflight_requests`).
+    text.push_str("identity:\n  discover: 0\nexecution:\n  nondeterminism_check: \"off\"\n  concurrency: 1\nsources:\n  - requests:\n");
     for (index, path) in paths.iter().enumerate() {
         text.push_str(&format!("      - {{name: request-{index}, path: {path}}}\n"));
     }
     text
+}
+
+/// Requests the mandatory credential preflight sends for a plan of `paths` distinct reads:
+/// up to three of them, once to each environment.
+pub fn preflight_requests(paths: usize) -> u64 {
+    2 * paths.min(3) as u64
 }
 
 pub async fn run(supervisor: &Supervisor, envelope: &Envelope) -> RunResult {

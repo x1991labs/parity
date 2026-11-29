@@ -88,6 +88,8 @@ pub enum LimitKind {
     Requests,
     TotalResponseBytes,
     Scenarios,
+    /// Not a quantity: the authorisation to reach a destination ended while the run was going.
+    VerificationExpired,
 }
 
 impl LimitKind {
@@ -100,6 +102,9 @@ impl LimitKind {
                 limits.max_total_response_bytes
             ),
             LimitKind::Scenarios => format!("the plan has more than the limit of {} scenarios", limits.max_scenarios),
+            LimitKind::VerificationExpired => "the verification of a destination expired during the run, so no further request was sent; \
+                                               verify the host again and start a new run"
+                .to_string(),
         }
     }
 }

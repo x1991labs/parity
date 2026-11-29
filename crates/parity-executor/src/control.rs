@@ -12,9 +12,9 @@
 //! * If the control plane cannot be reached for `control_loss`, running jobs are cancelled: an
 //!   executor nobody can stop should not keep sending requests.
 
-use crate::job::{sign, Envelope, REQUEST_CONTEXT, RESULT_CONTEXT};
+use crate::job::{sign, Envelope, PROBE_RESULT_CONTEXT, REQUEST_CONTEXT, RESULT_CONTEXT};
 use crate::settings::Settings;
-use crate::supervisor::{CancelReason, Outcome, Progress, Supervisor};
+use crate::supervisor::{CancelReason, Outcome, ProbeOutcome, ProbeResult, Progress, Supervisor};
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -25,6 +25,9 @@ use tokio_util::sync::CancellationToken;
 pub const POLL_PATH: &str = "/v1/executor/poll";
 pub const RESULT_PATH: &str = "/v1/executor/results";
 pub const PROGRESS_PATH: &str = "/v1/executor/progress";
+pub const PROBE_RESULT_PATH: &str = "/v1/executor/probe-results";
+/// What this executor tells the control plane it can do besides runs.
+pub const PROBE_CAPABILITY: &str = "probe";
 /// Largest poll response read, in bytes.
 const MAX_POLL_RESPONSE: usize = 16 * 1024 * 1024;
 
@@ -39,6 +42,10 @@ pub struct PollRequest {
     /// How long the control plane may hold this request open, in seconds.
     pub wait_s: u64,
     pub version: String,
+    /// What this executor can do besides runs. `probe`: verification probes. The control plane
+    /// hands probes only to a poll that names it.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -47,6 +54,9 @@ pub struct PollResponse {
     pub jobs: Vec<Envelope>,
     #[serde(default)]
     pub cancels: Vec<Envelope>,
+    /// Signed verification probes. Each is verified by [`crate::job`] like a job.
+    #[serde(default)]
+    pub probes: Vec<Envelope>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,6 +162,7 @@ impl ControlClient {
             active,
             wait_s: wait.as_secs(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            capabilities: vec![PROBE_CAPABILITY.to_string()],
         };
         let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         let (status, bytes) = self
@@ -171,6 +182,20 @@ impl ControlClient {
         let envelope = sign(RESULT_CONTEXT, &payload, &self.key);
         let body = serde_json::to_vec(&envelope).map_err(|e| e.to_string())?;
         let (status, _) = self.post(RESULT_PATH, body, Duration::from_secs(30), 64 * 1024).await?;
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(format!("the control plane answered {status}"))
+        }
+    }
+
+    /// Posts a probe's result: signed as a request, and as an envelope under its own context,
+    /// so it can never be presented as a run's result.
+    pub async fn post_probe_result(&self, result: &ProbeResult) -> Result<(), String> {
+        let payload = serde_json::to_vec(result).map_err(|e| e.to_string())?;
+        let envelope = sign(PROBE_RESULT_CONTEXT, &payload, &self.key);
+        let body = serde_json::to_vec(&envelope).map_err(|e| e.to_string())?;
+        let (status, _) = self.post(PROBE_RESULT_PATH, body, Duration::from_secs(30), 64 * 1024).await?;
         if (200..300).contains(&status) {
             Ok(())
         } else {
@@ -206,11 +231,21 @@ fn describe(error: &reqwest::Error) -> String {
 /// A result is retried for this long before it is given up on.
 const RESULT_RETRY_FOR: Duration = Duration::from_secs(15 * 60);
 
-async fn deliver(client: &ControlClient, message: ResultMessage, shutdown: &CancellationToken) {
+/// Something to deliver to the control plane until it acknowledges it.
+enum Delivery {
+    Run(ResultMessage),
+    Probe(Box<ProbeResult>),
+}
+
+async fn deliver(client: &ControlClient, message: Delivery, shutdown: &CancellationToken) {
     let started = Instant::now();
     let mut delay = Duration::from_millis(250);
     loop {
-        match client.post_result(&message).await {
+        let posted = match &message {
+            Delivery::Run(message) => client.post_result(message).await,
+            Delivery::Probe(result) => client.post_probe_result(result).await,
+        };
+        match posted {
             Ok(()) => return,
             Err(error) => {
                 log("result_delivery_failed", &[("error", &error)]);
@@ -331,6 +366,40 @@ pub async fn serve(settings: Settings, shutdown: CancellationToken) -> Result<()
                             Outcome::Rejected(rejection) => {
                                 log("job_rejected", &[("code", &format!("{:?}", rejection.code))]);
                                 ResultMessage::Rejection(rejection)
+                            }
+                        };
+                        deliver(&client, Delivery::Run(message), &shutdown).await;
+                    });
+                }
+                for envelope in response.probes {
+                    let (supervisor, client, shutdown) = (supervisor.clone(), client.clone(), shutdown.clone());
+                    tasks.spawn(async move {
+                        // Logged: who the probe is for, where it goes and its failure class. Never
+                        // the expected digest, and never anything of the response.
+                        let message = match supervisor.execute_probe(&envelope).await {
+                            ProbeOutcome::Ran(result) => {
+                                log(
+                                    "probe_finished",
+                                    &[
+                                        ("probe_id", &result.probe_id),
+                                        ("tenant_id", &result.tenant_id),
+                                        ("host", &result.origin.host),
+                                        ("matched", if result.matched { "true" } else { "false" }),
+                                        (
+                                            "failure",
+                                            serde_json::to_value(result.failure)
+                                                .ok()
+                                                .as_ref()
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("unknown"),
+                                        ),
+                                    ],
+                                );
+                                Delivery::Probe(result)
+                            }
+                            ProbeOutcome::Rejected(rejection) => {
+                                log("probe_rejected", &[("code", &format!("{:?}", rejection.code))]);
+                                Delivery::Run(ResultMessage::Rejection(rejection))
                             }
                         };
                         deliver(&client, message, &shutdown).await;

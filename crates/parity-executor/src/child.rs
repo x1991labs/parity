@@ -200,6 +200,15 @@ pub fn prepare(
         .require_urls()
         .map_err(|e| Box::new(ChildResult::refused("plan", credentials.scrub(&e.to_string()))))?;
 
+    // The credential preflight is part of every managed comparison: a run with credentials an
+    // environment rejects stops after a handful of reads instead of running to its time limit.
+    if !config.execution.preflight {
+        return Err(Box::new(ChildResult::refused(
+            "preflight_disabled",
+            "`execution.preflight: false` is not available in managed execution: the credential preflight is mandatory. Remove the setting",
+        )));
+    }
+
     let commands = [&config.state.reset, &config.state.seed, &config.state.verify]
         .into_iter()
         .flatten()
@@ -302,15 +311,18 @@ fn emit(event: &ChildEvent) {
     }
 }
 
+/// TEST BUILDS ONLY: what the loopback test-suite tells a run or probe process.
 #[cfg(feature = "test-hooks")]
-struct TestEnvironment {
-    lookup: Option<Arc<dyn Lookup>>,
-    public: Vec<std::net::IpAddr>,
-    root: Option<Vec<u8>>,
+pub(crate) struct TestEnvironment {
+    pub(crate) lookup: Option<Arc<dyn Lookup>>,
+    pub(crate) public: Vec<std::net::IpAddr>,
+    pub(crate) root: Option<Vec<u8>>,
+    /// Accept `http` destinations (loopback servers that speak no TLS). Run processes only.
+    pub(crate) plain_http: bool,
 }
 
 #[cfg(feature = "test-hooks")]
-fn test_environment() -> Result<TestEnvironment, String> {
+pub(crate) fn test_environment() -> Result<TestEnvironment, String> {
     let lookup = match std::env::var("PARITY_EXECUTOR_TEST_RESOLVE") {
         Ok(script) => Some(Arc::new(crate::resolve::ScriptedLookup::parse(&script)?) as Arc<dyn Lookup>),
         Err(_) => None,
@@ -325,7 +337,13 @@ fn test_environment() -> Result<TestEnvironment, String> {
         Ok(path) => Some(std::fs::read(&path).map_err(|e| format!("cannot read {path}: {e}"))?),
         Err(_) => None,
     };
-    Ok(TestEnvironment { lookup, public, root })
+    let plain_http = std::env::var("PARITY_EXECUTOR_TEST_PLAIN_HTTP").is_ok_and(|value| value == "1");
+    Ok(TestEnvironment {
+        lookup,
+        public,
+        root,
+        plain_http,
+    })
 }
 
 async fn execute(setup: ChildSetup, credentials: Credentials, cancel: CancellationToken, requested: Arc<AtomicBool>) -> ChildResult {
@@ -355,6 +373,18 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         }
     };
     let hosts = HostRules::default().with_denied_suffixes(setup.denied_host_suffixes.iter().cloned());
+    #[cfg(feature = "test-hooks")]
+    let test = match test_environment() {
+        Ok(test) => test,
+        Err(e) => {
+            return ChildResult {
+                executor_fault: true,
+                ..ChildResult::bare(ChildStatus::Failed, e)
+            }
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    let hosts = if test.plain_http { hosts.with_test_plain_http() } else { hosts };
     let prepared = match prepare(&job, &credentials, &setup.caps, hosts, &dir, crate::unix_now()) {
         Ok(prepared) => prepared,
         Err(result) => return *result,
@@ -376,18 +406,11 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
     let policy = NetPolicy::new().with_denied(blocks);
     let lookup: Arc<dyn Lookup> = Arc::new(crate::resolve::SystemLookup);
     #[cfg(feature = "test-hooks")]
-    let (lookup, policy, test_root_certificate) = match test_environment() {
-        Ok(test) => (test.lookup.unwrap_or(lookup), policy.with_test_public(test.public), test.root),
-        Err(e) => {
-            return ChildResult {
-                executor_fault: true,
-                ..ChildResult::bare(ChildStatus::Failed, e)
-            }
-        }
-    };
+    let (lookup, policy, test_root_certificate) = (test.lookup.unwrap_or(lookup), policy.with_test_public(test.public), test.root);
 
     let budget = Arc::new(Budget::new(limits, cancel.clone()));
     let config = &prepared.config;
+    let authorised_until = prepared.authorisation.authorised_until();
     let transport = match GuardedTransport::new(
         prepared.authorisation,
         lookup,
@@ -424,6 +447,22 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
             budget.trip(LimitKind::Duration);
         })
     };
+    // The guard refuses every request from the moment an authorisation ends. This ends the run
+    // at that moment too, so it does not sit out a pause or a slow response first.
+    let expiry = {
+        let budget = budget.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = crate::unix_now();
+                if now >= authorised_until {
+                    budget.trip(LimitKind::VerificationExpired);
+                    return;
+                }
+                // Re-read the clock at least once a second: the deadline is a wall-clock moment.
+                tokio::time::sleep(Duration::from_millis((authorised_until - now).saturating_mul(1_000).min(1_000))).await;
+            }
+        })
+    };
     let on_event = |event: Event| {
         if let Event::ScenarioFinished { completed, total, .. } = event {
             emit(&ChildEvent::Progress { completed, total });
@@ -431,6 +470,7 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
     };
     let outcome = runner::run(config, &prepared.scenarios, &transport, &RunOptions::default(), &cancel, &on_event).await;
     deadline.abort();
+    expiry.abort();
 
     let refused_requests = transport
         .refusals()
@@ -652,8 +692,45 @@ mod tests {
         let result = refusal(config, &[]);
         assert_eq!(result.status, ChildStatus::Refused);
         assert_eq!(result.refusal.as_deref(), Some("not_authorised"));
-        let literal = "version: 1\nenvironments:\n  baseline:\n    url: https://api.acme-shop.com\n  candidate:\n    url: http://169.254.169.254\nsources:\n  - requests:\n      - {name: health, path: /health}\n";
+        let literal = "version: 1\nenvironments:\n  baseline:\n    url: https://api.acme-shop.com\n  candidate:\n    url: https://169.254.169.254\nsources:\n  - requests:\n      - {name: health, path: /health}\n";
         assert_eq!(refusal(literal, &[]).refusal.as_deref(), Some("address_literal"));
+        // Plain http is refused as such, whatever the host: here the metadata address.
+        let plain = literal.replace("https://169.254.169.254", "http://169.254.169.254");
+        assert_eq!(refusal(&plain, &[]).refusal.as_deref(), Some("scheme"));
+        let plain = literal.replace("https://169.254.169.254", "http://staging.acme-shop.com");
+        assert_eq!(refusal(&plain, &[]).refusal.as_deref(), Some("scheme"));
+    }
+
+    #[test]
+    fn a_plan_that_switches_the_credential_preflight_off_is_refused() {
+        for setting in ["preflight: false", "preflight: False", "\"preflight\": false", "{preflight: false}"] {
+            let execution = if setting.starts_with('{') {
+                format!("execution: {setting}\n")
+            } else {
+                format!("execution:\n  {setting}\n")
+            };
+            let config = format!("{BASE}{execution}sources:\n  - requests:\n      - {{name: health, path: /health}}\n");
+            let result = refusal(&config, &[]);
+            assert_eq!(result.status, ChildStatus::Refused, "{setting}");
+            assert_eq!(result.refusal.as_deref(), Some("preflight_disabled"), "{setting}");
+            assert!(result.detail.unwrap().contains("mandatory"), "{setting}");
+        }
+        // Left alone, or switched on, it is on.
+        for execution in ["", "execution:\n  preflight: true\n"] {
+            let config = format!("{BASE}{execution}sources:\n  - requests:\n      - {{name: health, path: /health}}\n");
+            let prepared = match prepare(
+                &job(&config, &[]),
+                &Credentials::default(),
+                &Limits::default_caps(),
+                HostRules::default(),
+                &std::env::temp_dir(),
+                NOW,
+            ) {
+                Ok(prepared) => prepared,
+                Err(result) => panic!("{result:?}"),
+            };
+            assert!(prepared.config.execution.preflight);
+        }
     }
 
     #[test]

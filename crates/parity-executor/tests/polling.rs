@@ -56,6 +56,8 @@ fn serve(world: &World, control_url: &str, signing: &ed25519_dalek::SigningKey, 
         .env("PARITY_EXECUTOR_CANCEL_GRACE_MS", "3000")
         .env("PARITY_EXECUTOR_TEST_RESOLVE", format!("{BASE}=127.0.0.1;{CAND}=127.0.0.1"))
         .env("PARITY_EXECUTOR_TEST_PUBLIC", "127.0.0.1")
+        // The stub APIs of these tests speak plain http, which only a test build can be told to accept.
+        .env("PARITY_EXECUTOR_TEST_PLAIN_HTTP", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -330,4 +332,177 @@ async fn stopping_the_service_cancels_its_runs_and_reports_them_before_exiting()
         .unwrap();
     assert!(status.success(), "{status}");
     assert!(world.work.entries().is_empty());
+}
+
+// ───────────────────────────────── verification probes ─────────────────────────────────
+
+const PROBE_HOST: &str = "preview.acme-shop.com";
+const PROBE_TOKEN: &str = "pc1_00112233445566778899aabbccddeeff_0f0e0d0c0b0a09080706050403020100";
+const MARKER: &str = "MARKER_9d41c7_must_not_leave_the_probe_process";
+
+/// The service, told to resolve the probed name to loopback and to trust `server`'s certificate.
+fn serve_for_probes(
+    world: &World,
+    control: &ControlPlane,
+    server: &support::TlsServer,
+    keep: &world::TempDir,
+    extra: &[(&str, &str)],
+) -> Service {
+    let root = keep.0.join("root.der");
+    std::fs::write(&root, &server.certificate).unwrap();
+    let resolve = format!("{BASE}=127.0.0.1;{CAND}=127.0.0.1;{PROBE_HOST}=127.0.0.1");
+    let root = root.display().to_string();
+    let mut settings: Vec<(&str, &str)> = vec![
+        ("PARITY_EXECUTOR_TEST_RESOLVE", resolve.as_str()),
+        ("PARITY_EXECUTOR_TEST_ROOT_CA", root.as_str()),
+    ];
+    settings.extend_from_slice(extra);
+    serve(world, &control.url(), &world.signing, &settings)
+}
+
+#[tokio::test]
+async fn a_probe_arrives_in_a_poll_and_its_result_leaves_signed() {
+    let world = World::new();
+    let control = ControlPlane::start(world.signing.verifying_key()).await;
+    // The token at the challenge path; anything else is an answer full of things that must not
+    // travel any further than the probe process.
+    let server = support::TlsServer::start(
+        &[PROBE_HOST],
+        Arc::new(|hit| {
+            if hit.path == world::CHALLENGE_PATH {
+                let mut reply = Reply::text(200, Some("text/plain"), format!("{PROBE_TOKEN}\n"));
+                reply.headers.push(("x-leak".to_string(), format!("{MARKER}-header")));
+                reply
+            } else {
+                Reply::text(404, Some("text/plain"), "not found")
+            }
+        }),
+    )
+    .await;
+    let keep = world::TempDir::new("probe");
+    let service = serve_for_probes(&world, &control, &server, &keep, &[]);
+    control.connected().await;
+
+    // Every poll says what this executor can do.
+    assert!(control
+        .state
+        .polls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|poll| poll.capabilities == vec!["probe".to_string()]));
+
+    let probe = world.probe("prb_polled", "ws_acme", PROBE_HOST, server.port(), PROBE_TOKEN);
+    control.probe(world.sign_probe(&probe));
+    // A second probe expects another token: the same server, a different answer.
+    let wrong = world.probe("prb_wrong", "ws_globex", PROBE_HOST, server.port(), "pc1_not_this_workspaces_token");
+    control.probe(world.sign_probe(&wrong));
+
+    let results = control.probe_results(2, Duration::from_secs(20)).await;
+    let by_id = |id: &str| {
+        results
+            .iter()
+            .find(|r| r["probe_id"] == id)
+            .unwrap_or_else(|| panic!("no result for {id}: {results:?}"))
+    };
+    let good = by_id("prb_polled");
+    assert_eq!(
+        good,
+        &serde_json::json!({
+            "kind": "probe_result",
+            "version": 1,
+            "probe_id": "prb_polled",
+            "tenant_id": "ws_acme",
+            "executor_id": EXECUTOR,
+            "nonce": probe.nonce,
+            "origin": {"scheme": "https", "host": PROBE_HOST, "port": server.port()},
+            "challenge_id": world::CHALLENGE_ID,
+            "answered": true,
+            "matched": true,
+            "address": "127.0.0.1",
+            "failure": "none",
+        }),
+        "exactly the twelve fields"
+    );
+    let bad = by_id("prb_wrong");
+    assert_eq!(bad["tenant_id"], "ws_globex");
+    assert_eq!(
+        (&bad["answered"], &bad["matched"], &bad["failure"]),
+        (&true.into(), &false.into(), &"token_mismatch".into())
+    );
+    assert_eq!(server.hits().len(), 2, "one request per probe");
+
+    // Signed as a probe result (the stand-in accepted them under that context only), by a
+    // request that was itself signed and fresh; nothing went to the run-result endpoint.
+    assert_eq!(control.state.unauthenticated.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(control.state.results.lock().unwrap().is_empty());
+
+    // Nothing of either response is in a result or in the service's log: not the body (the
+    // token itself), not a header, not a status. The log names the probe, its tenant, its host
+    // and the failure class, and never the expected digest.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = service.log.lock().unwrap().clone();
+    let everything = format!("{log}\n{}", serde_json::to_string(&results).unwrap());
+    assert!(!everything.contains("MARKER"), "{everything}");
+    assert!(!everything.contains(PROBE_TOKEN) && !everything.contains("pc1_"), "{everything}");
+    assert!(!everything.contains(&probe.expected_body_sha256) && !everything.contains(&wrong.expected_body_sha256));
+    assert!(!everything.contains("text/plain") && !everything.contains("x-leak"), "{everything}");
+    assert!(
+        log.contains("\"event\":\"probe_finished\"")
+            && log.contains("\"probe_id\":\"prb_polled\"")
+            && log.contains("\"failure\":\"token_mismatch\""),
+        "{log}"
+    );
+
+    // A forged probe is rejected and reported like a forged job, and sends nothing.
+    let attacker = World::new();
+    let forged = world.probe("prb_forged", "ws_acme", PROBE_HOST, server.port(), PROBE_TOKEN);
+    control.probe(attacker.sign_probe(&forged));
+    let rejections = control.results(1, Duration::from_secs(10)).await;
+    assert_eq!(rejections[0]["kind"], "rejection");
+    assert_eq!(rejections[0]["code"], "unknown_key");
+    assert_eq!(server.hits().len(), 2);
+    assert_eq!(control.probe_results(2, Duration::from_secs(1)).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_probe_takes_no_run_slot() {
+    let world = World::new();
+    let control = ControlPlane::start(world.signing.verifying_key()).await;
+    let server = support::TlsServer::start(&[PROBE_HOST], Arc::new(|_| Reply::text(200, Some("text/plain"), PROBE_TOKEN))).await;
+    let keep = world::TempDir::new("probe");
+    // One run slot, and a run that occupies it for several seconds.
+    let (baseline, candidate) = slow_pair(Duration::from_millis(200)).await;
+    let _service = serve_for_probes(&world, &control, &server, &keep, &[("PARITY_EXECUTOR_MAX_CONCURRENT_RUNS", "1")]);
+    control.connected().await;
+    let paths = many(30);
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let plan = config((BASE, baseline.port()), (CAND, candidate.port()), &paths, false);
+    let job = world.job(
+        "job_busy",
+        "ws_acme",
+        [(BASE, baseline.port()), (CAND, candidate.port())],
+        &plan,
+        &[],
+    );
+    control.dispatch(world.sign(&job));
+    control.active("job_busy", Duration::from_secs(10)).await;
+    let busy = control.state.polls.lock().unwrap().last().map(|poll| poll.free_slots);
+    assert_eq!(busy, Some(0), "every run slot is taken");
+
+    // The probe is carried out and answered while the run is still going.
+    let probe = world.probe("prb_during", "ws_acme", PROBE_HOST, server.port(), PROBE_TOKEN);
+    let sent = Instant::now();
+    control.probe(world.sign_probe(&probe));
+    let results = control.probe_results(1, Duration::from_secs(5)).await;
+    assert_eq!(results[0]["matched"], true, "{results:?}");
+    assert!(sent.elapsed() < Duration::from_secs(4), "{:?}", sent.elapsed());
+    assert!(control.state.results.lock().unwrap().is_empty(), "the run had not finished");
+    // The probe did not count as a run either: the slot count is unchanged, and it is not `active`.
+    {
+        let polls = control.state.polls.lock().unwrap();
+        assert!(polls.iter().all(|poll| !poll.active.iter().any(|id| id == "prb_during")));
+    }
+    control.cancel(world.cancel("job_busy"));
+    assert_eq!(control.results(1, Duration::from_secs(15)).await[0]["status"], "cancelled");
 }

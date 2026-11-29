@@ -8,11 +8,16 @@
 //!
 //! The result's tenant id is copied from the signed job. Nothing the run process prints can
 //! change which tenant a result belongs to.
+//!
+//! A verification probe ([`Supervisor::execute_probe`]) is handled the same way, smaller: verify
+//! the envelope, start `parity-executor run-probe` with an empty environment, read four facts,
+//! and build the result from the verified probe and those facts. Probes take no run slot.
 
 use crate::child::{input_line, safe_relative_path, ChildEvent, ChildResult, ChildSetup, ChildStatus, RefusedRecord};
-use crate::job::{Envelope, Job, JobError, JobErrorCode, JobVerifier};
+use crate::job::{Envelope, Job, JobError, JobErrorCode, JobVerifier, Probe, ProbeOrigin, MAX_PROBE_TIMEOUT_MS, PROBE_VERSION};
 use crate::keys::b64;
 use crate::limits::{Consumption, LimitKind, Limits};
+use crate::probe::{ProbeFacts, ProbeFailure, ProbeSetup};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -45,6 +50,8 @@ pub struct SupervisorSettings {
     /// Unix only: start run processes as this user and group (needs CAP_SETUID and CAP_SETGID).
     pub run_uid: Option<u32>,
     pub run_gid: Option<u32>,
+    /// Verification probes carried out at once. They are outside the run slots.
+    pub max_concurrent_probes: usize,
     /// TEST BUILDS ONLY: environment variables passed to the run process.
     #[cfg(feature = "test-hooks")]
     pub test_child_env: Vec<(String, String)>,
@@ -127,6 +134,40 @@ pub enum Outcome {
     Rejected(Rejection),
 }
 
+/// What a verification probe found, as it is signed and delivered. Exactly these twelve fields:
+/// the identifiers are copied from the verified probe by the supervisor, and the rest is four
+/// facts. Nothing of the response is here: no status code, no header, no body, no error text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeResult {
+    /// Always `probe_result`.
+    pub kind: String,
+    pub version: u32,
+    pub probe_id: String,
+    pub tenant_id: String,
+    pub executor_id: String,
+    pub nonce: String,
+    pub origin: ProbeOrigin,
+    pub challenge_id: String,
+    pub answered: bool,
+    pub matched: bool,
+    pub address: Option<std::net::IpAddr>,
+    pub failure: ProbeFailure,
+}
+
+pub const PROBE_RESULT_KIND: &str = "probe_result";
+
+#[derive(Debug, Clone)]
+pub enum ProbeOutcome {
+    Ran(Box<ProbeResult>),
+    Rejected(Rejection),
+}
+
+/// After a probe's own timeout, how long its process has to exit before it is killed.
+const PROBE_KILL_MARGIN: Duration = Duration::from_secs(5);
+/// A probe process prints one short line.
+const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelReason {
     /// The control plane asked, with a signed cancellation.
@@ -152,6 +193,7 @@ pub struct Supervisor {
     settings: SupervisorSettings,
     verifier: JobVerifier,
     slots: Arc<Semaphore>,
+    probe_slots: Semaphore,
     runs: Mutex<HashMap<String, RunHandle>>,
     /// Cancellations that arrived before their job did, with their expiry.
     early_cancels: Mutex<HashMap<String, u64>>,
@@ -183,6 +225,7 @@ impl Supervisor {
     pub fn new(settings: SupervisorSettings, verifier: JobVerifier) -> Supervisor {
         Supervisor {
             slots: Arc::new(Semaphore::new(settings.max_concurrent_runs.max(1))),
+            probe_slots: Semaphore::new(settings.max_concurrent_probes.max(1)),
             settings,
             verifier,
             runs: Mutex::new(HashMap::new()),
@@ -451,6 +494,110 @@ impl Supervisor {
                 }
             },
         }
+    }
+
+    /// Verifies one probe and carries it out in its own process. Takes no run slot.
+    ///
+    /// Everything in the result that says WHOSE probe this was (probe id, tenant, nonce, origin,
+    /// challenge) is copied from the verified probe here. The probe process contributes four
+    /// facts and cannot change any of them.
+    pub async fn execute_probe(&self, envelope: &Envelope) -> ProbeOutcome {
+        let probe = match self.verifier.admit_probe(envelope, crate::unix_now()) {
+            Ok(probe) => probe,
+            Err(error) => {
+                let Outcome::Rejected(rejection) = self.rejection(envelope, error) else {
+                    unreachable!("a rejection is a rejection")
+                };
+                return ProbeOutcome::Rejected(rejection);
+            }
+        };
+        let facts = {
+            let _slot = self.probe_slots.acquire().await.expect("the semaphore is never closed");
+            self.run_probe_process(envelope, &probe).await
+        };
+        // A process that printed facts that contradict each other is broken, not informative.
+        let facts = if facts.consistent() { facts } else { ProbeFacts::executor() };
+        ProbeOutcome::Ran(Box::new(ProbeResult {
+            kind: PROBE_RESULT_KIND.to_string(),
+            version: PROBE_VERSION,
+            probe_id: probe.probe_id,
+            tenant_id: probe.tenant_id,
+            executor_id: self.executor_id().to_string(),
+            nonce: probe.nonce,
+            origin: probe.origin,
+            challenge_id: probe.challenge_id,
+            answered: facts.answered,
+            matched: facts.matched,
+            address: facts.address,
+            failure: facts.failure,
+        }))
+    }
+
+    /// Starts `run-probe` with an empty environment, hands it the probe on standard input and
+    /// reads one line of facts. Anything else that happens is the executor's own failure.
+    async fn run_probe_process(&self, envelope: &Envelope, probe: &Probe) -> ProbeFacts {
+        let setup = ProbeSetup {
+            envelope: envelope.clone(),
+            control_keys: self.verifier.keys().iter().map(|key| b64(key.as_bytes())).collect(),
+            executor_id: self.executor_id().to_string(),
+            denied_cidrs: self.settings.denied_cidrs.clone(),
+            denied_host_suffixes: self.settings.denied_host_suffixes.clone(),
+        };
+        let Ok(mut line) = serde_json::to_string(&setup) else {
+            return ProbeFacts::executor();
+        };
+        line.push('\n');
+        let mut command = tokio::process::Command::new(&self.settings.child_program);
+        command
+            .arg("run-probe")
+            // Nothing is inherited: no proxy settings, no keys, no paths.
+            .env_clear()
+            .current_dir(&self.settings.work_root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            if let Some(gid) = self.settings.run_gid {
+                command.gid(gid);
+            }
+            if let Some(uid) = self.settings.run_uid {
+                command.uid(uid);
+            }
+        }
+        #[cfg(feature = "test-hooks")]
+        for (name, value) in &self.settings.test_child_env {
+            command.env(name, value);
+        }
+        let Ok(mut child) = command.spawn() else {
+            return ProbeFacts::executor();
+        };
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return ProbeFacts::executor();
+        };
+        let exchange = async {
+            stdin.write_all(line.as_bytes()).await.ok()?;
+            stdin.flush().await.ok()?;
+            let mut output = Vec::new();
+            stdout.take(MAX_PROBE_OUTPUT_BYTES as u64 + 1).read_to_end(&mut output).await.ok()?;
+            if output.len() > MAX_PROBE_OUTPUT_BYTES {
+                return None;
+            }
+            // Exactly one line, and exactly the four facts (unknown fields are refused).
+            let text = std::str::from_utf8(&output).ok()?;
+            let text = text.strip_suffix('\n').unwrap_or(text);
+            if text.contains('\n') {
+                return None;
+            }
+            serde_json::from_str::<ProbeFacts>(text).ok()
+        };
+        let limit = Duration::from_millis(probe.timeout_ms.clamp(1, MAX_PROBE_TIMEOUT_MS)) + PROBE_KILL_MARGIN;
+        let facts = tokio::time::timeout(limit, exchange).await.ok().flatten();
+        // Whatever happened, the process does not outlive its probe.
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        facts.unwrap_or_else(ProbeFacts::executor)
     }
 
     /// A new directory that holds this job's plan files, readable by the run process only.

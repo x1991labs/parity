@@ -12,6 +12,7 @@
 //! 4. checks, when response headers arrive, that the peer address of the connection is one the
 //!    resolver validated. A mismatch can only be a defect in this executor, so it is recorded as
 //!    an executor fault and the run stops;
+//!    An authorisation that has expired stops the run, not only the request;
 //! 5. never follows a redirect. A redirect is a response the engine compares. If anything asks
 //!    for the redirect's target, that is a new request and starts again at step 1.
 //!
@@ -56,6 +57,8 @@ pub struct GuardedTransport {
     allow_mutations: bool,
     run_label: String,
     refusals: Mutex<Vec<RefusedRequest>>,
+    /// The peer address of the most recent connection the check below approved.
+    last_peer: Arc<Mutex<Option<std::net::SocketAddr>>>,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -91,6 +94,8 @@ impl GuardedTransport {
 
         let check_resolver = resolver.clone();
         let check_budget = budget.clone();
+        let last_peer = Arc::new(Mutex::new(None));
+        let approved = last_peer.clone();
         let inner = HttpTransport::with_client(client, options.http).with_connection_check(Box::new(move |peer| {
             let verdict = match peer {
                 None => Err("the connection's peer address is unknown".to_string()),
@@ -100,6 +105,7 @@ impl GuardedTransport {
                     } else if !check_resolver.was_validated_for_any(peer.ip()) {
                         Err(format!("connected to {}, which the resolver did not validate", peer.ip()))
                     } else {
+                        *approved.lock().unwrap_or_else(|p| p.into_inner()) = Some(peer);
                         Ok(())
                     }
                 }
@@ -118,6 +124,7 @@ impl GuardedTransport {
             allow_mutations: options.allow_mutations,
             run_label: options.run_label,
             refusals: Mutex::new(Vec::new()),
+            last_peer,
             clock: Box::new(crate::unix_now),
         })
     }
@@ -134,6 +141,12 @@ impl GuardedTransport {
 
     pub fn budget(&self) -> &Arc<Budget> {
         &self.budget
+    }
+
+    /// The peer address of the most recent response's connection, as the connection check saw
+    /// and approved it: an address the resolver validated. `None` until a response arrived.
+    pub fn last_peer(&self) -> Option<std::net::SocketAddr> {
+        *self.last_peer.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The first refusals of the run (at most fifty), in order.
@@ -168,6 +181,10 @@ impl GuardedTransport {
 
     fn refuse(&self, side: Side, refusal: Refusal) -> TransportError {
         self.budget.note_refused();
+        if refusal.code == RefusalCode::VerificationExpired {
+            // Not one refused request among others: the authorisation is over, so the run is.
+            self.budget.trip(LimitKind::VerificationExpired);
+        }
         let mut kept = self.refusals.lock().unwrap_or_else(|p| p.into_inner());
         if kept.len() < KEPT_REFUSALS {
             kept.push(RefusedRequest {

@@ -27,6 +27,11 @@ pub const JOB_CONTEXT: &[u8] = b"parity-executor/job/v1\n";
 pub const CANCEL_CONTEXT: &[u8] = b"parity-executor/cancel/v1\n";
 pub const RESULT_CONTEXT: &[u8] = b"parity-executor/result/v1\n";
 pub const REQUEST_CONTEXT: &[u8] = b"parity-executor/request/v1\n";
+/// A verification probe. Its own context: a signed probe is never a job or a cancellation.
+pub const PROBE_CONTEXT: &[u8] = b"parity-executor/probe/v1\n";
+/// A probe's result. Its own context: it is never a run's result.
+pub const PROBE_RESULT_CONTEXT: &[u8] = b"parity-executor/probe-result/v1\n";
+pub const PROBE_VERSION: u32 = 1;
 
 /// Largest payload accepted, in bytes.
 pub const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -34,6 +39,11 @@ pub const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LIFETIME_S: u64 = 15 * 60;
 /// Tolerated difference between the control plane's clock and this one.
 pub const CLOCK_LEEWAY_S: u64 = 60;
+/// Longest time between a probe being issued and expiring.
+pub const MAX_PROBE_LIFETIME_S: u64 = 300;
+/// The executor's own maximums for a probe, whatever the signed probe asks for.
+pub const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
+pub const MAX_PROBE_BODY_BYTES: u64 = 4_096;
 
 /// A signed message. `payload` is base64 of the exact bytes that were signed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +98,43 @@ pub struct Cancel {
     pub executor_id: String,
     pub issued_at: u64,
     pub expires_at: u64,
+}
+
+/// The exact origin a probe is for. `scheme` is always `https`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+/// A verification probe: one GET of the well-known challenge URL of one origin.
+///
+/// There is no credential, no header, no URL and no path in it, and `deny_unknown_fields`
+/// keeps it that way: the executor builds the URL from the origin and the challenge id. The
+/// probe carries the SHA-256 of the token, never the token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub version: u32,
+    pub probe_id: String,
+    /// The organisation the probe is for. The result carries this value and no other.
+    pub tenant_id: String,
+    pub executor_id: String,
+    /// Unix seconds.
+    pub issued_at: u64,
+    pub expires_at: u64,
+    pub nonce: String,
+    pub origin: ProbeOrigin,
+    /// Exactly 32 lower-case hex digits: the last segment of the URL.
+    pub challenge_id: String,
+    /// Exactly 64 lower-case hex digits: SHA-256 of the token the body must equal.
+    pub expected_body_sha256: String,
+    /// Whole-request timeout. Capped at [`MAX_PROBE_TIMEOUT_MS`].
+    pub timeout_ms: u64,
+    /// Capped at [`MAX_PROBE_BODY_BYTES`].
+    pub max_body_bytes: u64,
 }
 
 /// The plaintext inside the sealed box.
@@ -276,6 +323,54 @@ pub fn open_job(envelope: &Envelope, keys: &[VerifyingKey], executor_id: &str) -
     Ok(job)
 }
 
+fn lower_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Verifies a probe's signature and structure. Says nothing about time or replay; see
+/// [`JobVerifier::admit_probe`].
+pub fn open_probe(envelope: &Envelope, keys: &[VerifyingKey], executor_id: &str) -> Result<Probe, JobError> {
+    let payload = open(PROBE_CONTEXT, envelope, keys)?;
+    let malformed = |why: &str| JobError::new(JobErrorCode::Malformed, format!("the probe is not well formed: {why}"));
+    let probe: Probe = serde_json::from_slice(&payload).map_err(|e| malformed(&e.to_string()))?;
+    if probe.version != PROBE_VERSION {
+        return Err(JobError::new(
+            JobErrorCode::UnsupportedVersion,
+            format!("probe version {} is not supported", probe.version),
+        ));
+    }
+    if !valid_id(&probe.probe_id) || !valid_id(&probe.tenant_id) {
+        return Err(malformed("the probe or tenant id is not a valid identifier"));
+    }
+    if probe.nonce.len() < 16 || probe.nonce.len() > 128 {
+        return Err(malformed("the nonce must be 16 to 128 characters"));
+    }
+    if probe.executor_id != executor_id {
+        return Err(JobError::new(
+            JobErrorCode::WrongExecutor,
+            "the probe is addressed to a different executor",
+        ));
+    }
+    // Plain http is never probed: anyone on the network path could answer for the host.
+    if probe.origin.scheme != "https" {
+        return Err(malformed("the origin is not https"));
+    }
+    if probe.origin.host.is_empty() || probe.origin.host.len() > 253 || probe.origin.port == 0 {
+        return Err(malformed("the origin has no host or no port"));
+    }
+    // Hex digits only, so the last segment of the URL cannot carry a path, a query or a dot.
+    if !lower_hex(&probe.challenge_id, 32) {
+        return Err(malformed("the challenge id is not 32 lower-case hex digits"));
+    }
+    if !lower_hex(&probe.expected_body_sha256, 64) {
+        return Err(malformed("the expected digest is not 64 lower-case hex digits"));
+    }
+    if probe.timeout_ms == 0 || probe.max_body_bytes == 0 {
+        return Err(malformed("a limit is zero"));
+    }
+    Ok(probe)
+}
+
 #[derive(Default)]
 struct Seen {
     job_ids: HashMap<String, u64>,
@@ -347,6 +442,39 @@ impl JobVerifier {
         seen.job_ids.insert(job.job_id.clone(), job.expires_at);
         seen.nonces.insert(job.nonce.clone(), job.expires_at);
         Ok(job)
+    }
+
+    /// Accepts a probe at most once, by the same rules as [`JobVerifier::admit`]. Probe ids and
+    /// nonces share the memory of jobs, so one can never stand in for the other.
+    pub fn admit_probe(&self, envelope: &Envelope, now: u64) -> Result<Probe, JobError> {
+        let probe = open_probe(envelope, &self.keys, &self.executor_id)?;
+        if probe.expires_at <= probe.issued_at || probe.expires_at - probe.issued_at > MAX_PROBE_LIFETIME_S {
+            return Err(JobError::new(
+                JobErrorCode::LifetimeTooLong,
+                format!("a probe must expire within {MAX_PROBE_LIFETIME_S} seconds of being issued"),
+            ));
+        }
+        if probe.issued_at > now + CLOCK_LEEWAY_S {
+            return Err(JobError::new(JobErrorCode::NotYetValid, "the probe is dated in the future"));
+        }
+        if probe.expires_at <= now {
+            return Err(JobError::new(JobErrorCode::Expired, "the probe has expired"));
+        }
+        if probe.issued_at < self.floor {
+            return Err(JobError::new(
+                JobErrorCode::IssuedBeforeStart,
+                "the probe was issued before this executor started; dispatch it again",
+            ));
+        }
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        seen.job_ids.retain(|_, expires| *expires > now);
+        seen.nonces.retain(|_, expires| *expires > now);
+        if seen.job_ids.contains_key(&probe.probe_id) || seen.nonces.contains_key(&probe.nonce) {
+            return Err(JobError::new(JobErrorCode::Replayed, "this probe was already accepted"));
+        }
+        seen.job_ids.insert(probe.probe_id.clone(), probe.expires_at);
+        seen.nonces.insert(probe.nonce.clone(), probe.expires_at);
+        Ok(probe)
     }
 
     /// Verifies a cancellation and returns the job it names.
@@ -679,6 +807,216 @@ mod tests {
         let other = SigningKey::from_bytes(&keys::random_bytes().unwrap());
         let forged = sign(CANCEL_CONTEXT, &serde_json::to_vec(&cancel).unwrap(), &other);
         assert_eq!(f.verifier.cancellation(&forged, NOW).unwrap_err().code, JobErrorCode::UnknownKey);
+    }
+
+    fn probe(id: &str) -> Probe {
+        Probe {
+            version: PROBE_VERSION,
+            probe_id: id.to_string(),
+            tenant_id: "ws_acme".to_string(),
+            executor_id: EXECUTOR.to_string(),
+            issued_at: NOW,
+            expires_at: NOW + 60,
+            nonce: format!("nonce-for-{id}-0123456789"),
+            origin: ProbeOrigin {
+                scheme: "https".to_string(),
+                host: "api.acme-shop.com".to_string(),
+                port: 443,
+            },
+            challenge_id: "0123456789abcdef0123456789abcdef".to_string(),
+            expected_body_sha256: "ab".repeat(32),
+            timeout_ms: 5_000,
+            max_body_bytes: 1_024,
+        }
+    }
+
+    fn signed_probe(probe: &Probe, key: &SigningKey) -> Envelope {
+        sign(PROBE_CONTEXT, &serde_json::to_vec(probe).unwrap(), key)
+    }
+
+    fn probe_code(result: Result<Probe, JobError>) -> JobErrorCode {
+        result.unwrap_err().code
+    }
+
+    #[test]
+    fn a_probe_is_not_a_job() {
+        let f = fixture();
+        // The same bytes are accepted only as what they were signed as.
+        let probe_bytes = serde_json::to_vec(&probe("prb_1")).unwrap();
+        let job_bytes = serde_json::to_vec(&job("job_1")).unwrap();
+        for context in [JOB_CONTEXT, CANCEL_CONTEXT, RESULT_CONTEXT, REQUEST_CONTEXT, PROBE_RESULT_CONTEXT] {
+            let envelope = sign(context, &probe_bytes, &f.control);
+            assert_eq!(probe_code(f.verifier.admit_probe(&envelope, NOW)), JobErrorCode::BadSignature);
+        }
+        let as_probe = sign(PROBE_CONTEXT, &probe_bytes, &f.control);
+        assert_eq!(code(f.verifier.admit(&as_probe, NOW)), JobErrorCode::BadSignature);
+        assert_eq!(
+            f.verifier.cancellation(&as_probe, NOW).unwrap_err().code,
+            JobErrorCode::BadSignature
+        );
+        // A job's bytes signed as a probe verify, and are then not a probe.
+        let job_as_probe = sign(PROBE_CONTEXT, &job_bytes, &f.control);
+        assert_eq!(probe_code(f.verifier.admit_probe(&job_as_probe, NOW)), JobErrorCode::Malformed);
+        // None of the refusals consumed it.
+        assert_eq!(f.verifier.admit_probe(&as_probe, NOW).unwrap().tenant_id, "ws_acme");
+    }
+
+    #[test]
+    fn a_probe_has_no_field_for_a_credential_a_header_or_a_path() {
+        let f = fixture();
+        for (index, (field, value)) in [
+            ("sealed_credentials", serde_json::json!("AAAA")),
+            ("credentials", serde_json::json!({"TOKEN": "x"})),
+            ("headers", serde_json::json!({"authorization": "Bearer x"})),
+            ("path", serde_json::json!("/admin")),
+            ("url", serde_json::json!("https://internal.acme-shop.com/")),
+            ("method", serde_json::json!("POST")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut value_with = serde_json::to_value(probe(&format!("prb_{index}"))).unwrap();
+            value_with[field] = value;
+            let envelope = sign(PROBE_CONTEXT, &serde_json::to_vec(&value_with).unwrap(), &f.control);
+            assert_eq!(
+                probe_code(f.verifier.admit_probe(&envelope, NOW)),
+                JobErrorCode::Malformed,
+                "{field}"
+            );
+        }
+        // Nor can the origin carry one.
+        let mut with_path = serde_json::to_value(probe("prb_origin")).unwrap();
+        with_path["origin"]["path"] = serde_json::json!("/admin");
+        let envelope = sign(PROBE_CONTEXT, &serde_json::to_vec(&with_path).unwrap(), &f.control);
+        assert_eq!(probe_code(f.verifier.admit_probe(&envelope, NOW)), JobErrorCode::Malformed);
+    }
+
+    #[test]
+    fn a_probe_must_be_https_with_a_hex_challenge_and_digest() {
+        let f = fixture();
+        type Change = Box<dyn Fn(&mut Probe)>;
+        let cases: Vec<Change> = vec![
+            Box::new(|p| p.origin.scheme = "http".to_string()),
+            Box::new(|p| p.origin.scheme = "HTTPS".to_string()),
+            Box::new(|p| p.origin.host = String::new()),
+            Box::new(|p| p.origin.port = 0),
+            Box::new(|p| p.challenge_id = "../../../../etc/passwd/0123456789ab".to_string()),
+            Box::new(|p| p.challenge_id = "0123456789abcdef0123456789abcde?".to_string()),
+            Box::new(|p| p.challenge_id = "0123456789ABCDEF0123456789ABCDEF".to_string()),
+            Box::new(|p| p.challenge_id = "0123456789abcdef".to_string()),
+            Box::new(|p| p.expected_body_sha256 = "zz".repeat(32)),
+            Box::new(|p| p.expected_body_sha256 = "ab".repeat(31)),
+            Box::new(|p| p.timeout_ms = 0),
+            Box::new(|p| p.max_body_bytes = 0),
+            Box::new(|p| p.tenant_id = "../ws_other".to_string()),
+            Box::new(|p| p.probe_id = String::new()),
+            Box::new(|p| p.nonce = "short".to_string()),
+        ];
+        for (index, change) in cases.iter().enumerate() {
+            let mut p = probe(&format!("prb_{index}"));
+            change(&mut p);
+            assert_eq!(
+                probe_code(f.verifier.admit_probe(&signed_probe(&p, &f.control), NOW)),
+                JobErrorCode::Malformed,
+                "case {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn forged_expired_future_replayed_and_misaddressed_probes_are_refused() {
+        let f = fixture();
+        let other = SigningKey::from_bytes(&keys::random_bytes().unwrap());
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&probe("prb_1"), &other), NOW)),
+            JobErrorCode::UnknownKey
+        );
+        let mut forged = signed_probe(&probe("prb_1"), &other);
+        forged.key_id = key_id(f.control.verifying_key().as_bytes());
+        assert_eq!(probe_code(f.verifier.admit_probe(&forged, NOW)), JobErrorCode::BadSignature);
+        // Another origin under the original signature.
+        let mut altered = probe("prb_1");
+        altered.origin.host = "internal.acme-shop.com".to_string();
+        let mut tampered = signed_probe(&probe("prb_1"), &f.control);
+        tampered.payload = b64(&serde_json::to_vec(&altered).unwrap());
+        assert_eq!(probe_code(f.verifier.admit_probe(&tampered, NOW)), JobErrorCode::BadSignature);
+
+        let mut expired = probe("prb_2");
+        expired.issued_at = NOW - 5;
+        expired.expires_at = NOW;
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&expired, &f.control), NOW)),
+            JobErrorCode::Expired
+        );
+        let mut future = probe("prb_3");
+        future.issued_at = NOW + CLOCK_LEEWAY_S + 1;
+        future.expires_at = future.issued_at + 60;
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&future, &f.control), NOW)),
+            JobErrorCode::NotYetValid
+        );
+        let mut long = probe("prb_4");
+        long.expires_at = long.issued_at + MAX_PROBE_LIFETIME_S + 1;
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&long, &f.control), NOW)),
+            JobErrorCode::LifetimeTooLong
+        );
+        let mut elsewhere = probe("prb_5");
+        elsewhere.executor_id = "exec-other".to_string();
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&elsewhere, &f.control), NOW)),
+            JobErrorCode::WrongExecutor
+        );
+        let mut newer = probe("prb_6");
+        newer.version = 2;
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&newer, &f.control), NOW)),
+            JobErrorCode::UnsupportedVersion
+        );
+
+        // Accepted once; the same envelope, the same id and the same nonce are replays.
+        let first = probe("prb_7");
+        let envelope = signed_probe(&first, &f.control);
+        assert!(f.verifier.admit_probe(&envelope, NOW).is_ok());
+        assert_eq!(probe_code(f.verifier.admit_probe(&envelope, NOW + 1)), JobErrorCode::Replayed);
+        let mut same_nonce = probe("prb_8");
+        same_nonce.nonce = first.nonce.clone();
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&same_nonce, &f.control), NOW)),
+            JobErrorCode::Replayed
+        );
+        // After a restart the envelope is still inside its validity window, and is refused.
+        let restarted = JobVerifier::new(vec![f.control.verifying_key()], EXECUTOR, None, NOW + 5);
+        assert_eq!(
+            probe_code(restarted.admit_probe(&envelope, NOW + 6)),
+            JobErrorCode::IssuedBeforeStart
+        );
+    }
+
+    #[test]
+    fn probes_and_jobs_share_one_replay_memory() {
+        let f = fixture();
+        // A probe that takes a job's id or nonce is a replay, and the reverse.
+        let first = job("shared_id_1");
+        assert!(f.verifier.admit(&signed(&first, &f.control), NOW).is_ok());
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&probe("shared_id_1"), &f.control), NOW)),
+            JobErrorCode::Replayed
+        );
+        let mut same_nonce = probe("prb_other");
+        same_nonce.nonce = first.nonce.clone();
+        assert_eq!(
+            probe_code(f.verifier.admit_probe(&signed_probe(&same_nonce, &f.control), NOW)),
+            JobErrorCode::Replayed
+        );
+        assert!(f
+            .verifier
+            .admit_probe(&signed_probe(&probe("shared_id_2"), &f.control), NOW)
+            .is_ok());
+        assert_eq!(
+            code(f.verifier.admit(&signed(&job("shared_id_2"), &f.control), NOW)),
+            JobErrorCode::Replayed
+        );
     }
 
     #[test]

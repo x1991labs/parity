@@ -8,9 +8,10 @@
 use crate::support::read_request;
 use ed25519_dalek::VerifyingKey;
 use parity_executor::control::{
-    request_signing_payload, PollRequest, PollResponse, ProgressReport, ResultMessage, POLL_PATH, PROGRESS_PATH, RESULT_PATH,
+    request_signing_payload, PollRequest, PollResponse, ProgressReport, ResultMessage, POLL_PATH, PROBE_CAPABILITY, PROBE_RESULT_PATH,
+    PROGRESS_PATH, RESULT_PATH,
 };
-use parity_executor::job::{open, Envelope, REQUEST_CONTEXT, RESULT_CONTEXT};
+use parity_executor::job::{open, Envelope, PROBE_RESULT_CONTEXT, REQUEST_CONTEXT, RESULT_CONTEXT};
 use parity_executor::keys::b64;
 use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -25,7 +26,10 @@ use tokio::sync::Notify;
 pub struct State {
     pub jobs: Mutex<VecDeque<Envelope>>,
     pub cancels: Mutex<VecDeque<Envelope>>,
+    pub probes: Mutex<VecDeque<Envelope>>,
     pub results: Mutex<Vec<ResultMessage>>,
+    /// Probe results, as the JSON that was signed (parsed strictly by the tests).
+    pub probe_results: Mutex<Vec<serde_json::Value>>,
     pub progress: Mutex<Vec<ProgressReport>>,
     pub polls: Mutex<Vec<PollRequest>>,
     /// Requests refused for a missing, wrong, stale or repeated signature.
@@ -78,6 +82,8 @@ async fn handle(
                 return (401, Vec::new());
             }
             let (wait, free) = (Duration::from_secs(poll.wait_s.min(2)), poll.free_slots);
+            // As the real control plane: probes only for a poll that names the capability.
+            let probes = poll.capabilities.iter().any(|c| c == PROBE_CAPABILITY);
             state.polls.lock().unwrap().push(poll);
             state.arrived.notify_waiters();
             let deadline = Instant::now() + wait;
@@ -90,7 +96,10 @@ async fn handle(
                         response.jobs.push(jobs.pop_front().unwrap());
                     }
                 }
-                if !response.jobs.is_empty() || !response.cancels.is_empty() {
+                if probes {
+                    response.probes.extend(state.probes.lock().unwrap().drain(..));
+                }
+                if !response.jobs.is_empty() || !response.cancels.is_empty() || !response.probes.is_empty() {
                     return (200, serde_json::to_vec(&response).unwrap());
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -112,6 +121,22 @@ async fn handle(
                 return (400, Vec::new());
             };
             state.results.lock().unwrap().push(message);
+            state.arrived.notify_waiters();
+            (200, b"{}".to_vec())
+        }
+        PROBE_RESULT_PATH => {
+            let Ok(envelope) = serde_json::from_slice::<Envelope>(&body) else {
+                return (400, Vec::new());
+            };
+            // Under the probe-result context and no other.
+            let Ok(payload) = open(PROBE_RESULT_CONTEXT, &envelope, &[executor_key]) else {
+                state.unauthenticated.fetch_add(1, Ordering::SeqCst);
+                return (401, Vec::new());
+            };
+            let Ok(message) = serde_json::from_slice::<serde_json::Value>(&payload) else {
+                return (400, Vec::new());
+            };
+            state.probe_results.lock().unwrap().push(message);
             state.arrived.notify_waiters();
             (200, b"{}".to_vec())
         }
@@ -188,6 +213,29 @@ impl ControlPlane {
     pub fn cancel(&self, cancel: Envelope) {
         self.state.cancels.lock().unwrap().push_back(cancel);
         self.state.work.notify_waiters();
+    }
+
+    pub fn probe(&self, probe: Envelope) {
+        self.state.probes.lock().unwrap().push_back(probe);
+        self.state.work.notify_waiters();
+    }
+
+    /// Waits until `count` probe results have arrived.
+    pub async fn probe_results(&self, count: usize, within: Duration) -> Vec<serde_json::Value> {
+        let deadline = Instant::now() + within;
+        loop {
+            {
+                let results = self.state.probe_results.lock().unwrap();
+                if results.len() >= count {
+                    return results.clone();
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{count} probe result(s) did not arrive within {within:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Waits until `count` results have arrived.
