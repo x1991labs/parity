@@ -3,9 +3,10 @@
 //! It decides by difference, never by a status alone. An environment has **accepted** its
 //! credentials when the same request is answered with them and refused without them, by that
 //! environment. It has **rejected** them when it refuses them where it refuses a caller that
-//! has none: on two operations, or on the only one there is, or on an operation where the
-//! other environment's credentials make the difference. Everything else is **not
-//! established**, and says why.
+//! has none, on two operations; or answers 401 to them on the one read the run has, or on
+//! the only operation the run says needs credentials; or refuses them on an operation where
+//! the other environment's credentials make the difference; or answers 401 to them on an
+//! operation it answers without any. Everything else is **not established**, and says why.
 //!
 //! Six requests at most, both environments together. They are spent in a fixed order:
 //!
@@ -13,10 +14,16 @@
 //!   recorded carrying a credential; nothing is known), reads that need a made-up identifier
 //!   last, then by address. That order decides where requests go. It is never evidence.
 //! * The two environments are two copies of one application, so one request without
-//!   credentials, to one of them, says whether an operation answers anyone. Operations that do
-//!   are passed over: their answers prove nothing about credentials.
-//! * A request without credentials carries nothing that identifies the caller: no `auth`, no
-//!   credentials from the address, no credential header, cookie or query parameter.
+//!   credentials, to one of them, says where to look next: operations that answer anyone are
+//!   passed over while anything else is left to ask. It is not that environment's word for
+//!   the other: an acceptance needs the environment's own refusal without credentials, and
+//!   the requests nothing better can use ask the operations that answer anyone with the
+//!   credentials, because that is the request the run will send.
+//! * A request without credentials carries nothing that identifies the caller, and is
+//!   otherwise the same request: what the environment's configuration added as credentials
+//!   is taken off (`auth`, credentials in the address, and the headers and query parameters
+//!   under `environments` that are named as credentials), and nothing the operation itself
+//!   is given.
 //! * An answer counts as an answer only when it has substance. A redirect, a web page, an
 //!   empty body and an error document are not answers, whatever their status.
 
@@ -152,41 +159,77 @@ fn is_error_document(body: &Value) -> bool {
     })
 }
 
-/// Whether a header carries a credential: by its name (the names the report redacts, the
-/// names the importer leaves out, the header `auth` configures) or by a value that is a
-/// known secret or is shaped like one.
-fn header_is_credential<T: Transport>(ctx: &Ctx<'_, T>, env: &Environment, name: &str, value: &str) -> bool {
-    matches!(&env.auth, Some(Auth::Header { name: configured, .. }) if configured.eq_ignore_ascii_case(name))
-        || ctx.redactor.is_sensitive_header(name)
-        || crate::sources::import::is_credential(name)
-        || ctx.redactor.text(value) != value
+/// The headers HTTP itself gives to credentials.
+const HTTP_CREDENTIALS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
+
+/// What an environment's configuration puts on every request to say who is calling, by name:
+/// the header `auth` sets (credentials in the address travel in the same one), and whatever
+/// under `headers` and `query` is named as a credential.
+///
+/// Configured for the environment, and named as one: both. A parameter of a request is never
+/// a credential for being called `key` or `token`. Taking it off would turn "this operation
+/// needs its parameter" into "this operation needs credentials", and the answer to that
+/// request into evidence about credentials it says nothing about.
+#[derive(Default)]
+struct Identity {
+    /// Lower case.
+    headers: Vec<String>,
+    query: Vec<String>,
 }
 
-/// Whether a query parameter carries a credential: whatever the report would not show.
-fn query_is_credential<T: Transport>(ctx: &Ctx<'_, T>, name: &str, value: &str) -> bool {
-    let Ok(shown) = url::Url::parse_with_params("http://parity.invalid/", [(name, value)]) else {
-        return false;
-    };
-    ctx.redactor.url(shown.as_str()) != shown.as_str()
+impl Identity {
+    fn of<T: Transport>(ctx: &Ctx<'_, T>, env: &Environment) -> Identity {
+        let mut identity = Identity::default();
+        match &env.auth {
+            Some(Auth::Header { name, .. }) => identity.headers.push(name.to_ascii_lowercase()),
+            Some(_) => identity.headers.push("authorization".to_string()),
+            None if split_credentials(&env.url).1.is_some() => identity.headers.push("authorization".to_string()),
+            None => {}
+        }
+        for name in env.headers.keys() {
+            let lower = name.to_ascii_lowercase();
+            // HTTP's own; the names the importers leave out of a request file as credentials;
+            // the names the run was told to keep out of its report.
+            if HTTP_CREDENTIALS.contains(&lower.as_str())
+                || crate::sources::import::is_credential(name)
+                || ctx.redactor.is_sensitive_header(name)
+            {
+                identity.headers.push(lower);
+            }
+        }
+        for name in env.query.keys() {
+            // A member name the run treats as a secret (the built-in ones and `redaction.fields`),
+            // or one of the three a key in an address goes by on its own.
+            if ctx.redactor.is_sensitive_field(name) || ["key", "sig", "signature"].iter().any(|known| name.eq_ignore_ascii_case(known)) {
+                identity.query.push(name.clone());
+            }
+        }
+        identity
+    }
+
+    fn is_empty(&self) -> bool {
+        self.headers.is_empty() && self.query.is_empty()
+    }
 }
 
-/// Whether anything configured for an environment identifies the caller.
-fn configures_credentials<T: Transport>(ctx: &Ctx<'_, T>, env: &Environment) -> bool {
-    env.auth.is_some()
-        || split_credentials(&env.url).1.is_some()
-        || env.headers.iter().any(|(name, value)| header_is_credential(ctx, env, name, value))
-        || env.query.iter().any(|(name, value)| query_is_credential(ctx, name, value))
-}
-
-/// The same request with everything that identifies the caller taken off: credential
-/// headers and cookies, credential query parameters. Credentials in the environment's
-/// address never reach a request's address; they travel as a header, which goes too.
-fn without_credentials<T: Transport>(ctx: &Ctx<'_, T>, env: &Environment, full: &PreparedRequest) -> PreparedRequest {
+/// The same request with everything that identifies the caller taken off, and nothing else:
+/// what the environment's configuration added as credentials and, on a request somebody
+/// wrote or recorded, HTTP's own credential headers. (A description's generator makes up a
+/// value for every parameter it finds, a header called `X-Api-Key` or `Cookie` included:
+/// that is nobody's credential, and it stays.) Credentials in the environment's address never reach a
+/// request's address; they travel as a header, which goes too.
+fn without_credentials(identity: &Identity, written: bool, full: &PreparedRequest) -> PreparedRequest {
     let mut bare = full.clone();
-    bare.headers.retain(|(name, value)| !header_is_credential(ctx, env, name, value));
+    bare.headers.retain(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        !(identity.headers.contains(&lower) || (written && HTTP_CREDENTIALS.contains(&lower.as_str())))
+    });
+    if identity.query.is_empty() {
+        return bare;
+    }
     if let Ok(mut parsed) = url::Url::parse(&bare.url) {
         let pairs: Vec<(String, String)> = parsed.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        let kept: Vec<&(String, String)> = pairs.iter().filter(|(k, v)| !query_is_credential(ctx, k, v)).collect();
+        let kept: Vec<&(String, String)> = pairs.iter().filter(|(k, _)| !identity.query.contains(k)).collect();
         // Rewritten only when something goes, so that an address with nothing to take off is
         // sent exactly as the scenario built it.
         if kept.len() != pairs.len() {
@@ -205,7 +248,7 @@ fn without_credentials<T: Transport>(ctx: &Ctx<'_, T>, env: &Environment, full: 
 }
 
 /// The reads of a run that can be asked on their own, in the order they are asked.
-fn operations<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Vec<Operation> {
+fn operations<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario], identities: &[Identity; 2]) -> Vec<Operation> {
     let environments = &ctx.config.environments;
     let mut seen = std::collections::HashSet::new();
     let mut found: Vec<Operation> = scenarios
@@ -231,15 +274,15 @@ fn operations<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Vec<Ope
             if !seen.insert(address.clone()) {
                 return None;
             }
+            let described = scenario.source.kind == SourceKind::Openapi;
             let bare = [
-                without_credentials(ctx, &environments.baseline, &baseline),
-                without_credentials(ctx, &environments.candidate, &candidate),
+                without_credentials(&identities[0], !described, &baseline),
+                without_credentials(&identities[1], !described, &candidate),
             ];
             let carries = [
                 bare[0].headers != baseline.headers || bare[0].url != baseline.url,
                 bare[1].headers != candidate.headers || bare[1].url != candidate.url,
             ];
-            let described = scenario.source.kind == SourceKind::Openapi;
             Some(Operation {
                 label: format!("{} {}", step.request.method, step.request.path),
                 rank: match (scenario.secured, described) {
@@ -289,6 +332,10 @@ impl<T: Transport> Check<'_, '_, T> {
     /// Sends one request: an operation, to one environment, as configured or without
     /// anything that identifies the caller.
     async fn ask(&mut self, operation: usize, side: usize, with_credentials: bool) -> AnswerKind {
+        // The six requests are all there are, whatever the plan above asks for.
+        if self.left == 0 {
+            return AnswerKind::NoAnswer;
+        }
         let op = &self.operations[operation];
         // A request that carries no credential is its own control.
         let plain = !op.carries[side];
@@ -351,6 +398,18 @@ impl<T: Transport> Check<'_, '_, T> {
             .flatten()
             .map(|answer| answer.kind)
             .find(|kind| *kind != AnswerKind::NoAnswer)
+    }
+
+    /// A caller without credentials has been turned away, somewhere, with something other
+    /// than a 401.
+    fn refuses_otherwise(&self) -> bool {
+        self.heard.iter().any(|heard| {
+            heard
+                .without
+                .iter()
+                .flatten()
+                .any(|answer| !matches!(answer.kind, AnswerKind::Answered | AnswerKind::Unauthorized | AnswerKind::NoAnswer))
+        })
     }
 
     /// Something shows that the operation does not answer everyone: a caller without
@@ -442,7 +501,7 @@ impl<T: Transport> Check<'_, '_, T> {
     /// The operations whose refusal counts against this environment's credentials.
     fn refusals(&self, side: usize) -> Vec<usize> {
         let set_aside = self.needing_something_else();
-        let against = self.refused_where_the_other_accepts(side);
+        let against = self.against(side);
         let mut out: Vec<usize> = self
             .readings(side, Reading::Refused)
             .into_iter()
@@ -457,35 +516,114 @@ impl<T: Transport> Check<'_, '_, T> {
         out
     }
 
-    /// The operation this environment is asked next. What has already been shown comes first:
-    /// the operation that accepted the other environment's credentials, then the operations
-    /// that did not answer them (the same request, asked of both, is what lets one be read
-    /// against the other); then an operation known to refuse a caller without credentials that
-    /// nobody has been asked with them. Otherwise the next in order that is not known to
-    /// answer anyone.
+    /// Operations this environment answers with 401 to its credentials although the operation
+    /// is there to be had:
+    ///
+    /// * it answers the operation itself to a caller without credentials: no credential is
+    ///   asked for there, and the one presented is turned away;
+    /// * or, for the candidate, the baseline answers it: to its own credentials, or to anyone.
+    ///   The baseline is the reference. What it serves, the candidate is expected to serve,
+    ///   and a candidate that answers 401 there has turned its credentials away or has
+    ///   changed; the words that go with the rejection say both.
+    ///
+    /// Not the other way round. A candidate that answers what the baseline refuses its
+    /// credentials may have stopped asking who is calling, or be a stand-in that answers
+    /// everything, while the baseline rightly wants a credential the run does not have. Only a
+    /// candidate shown to accept its credentials there counts against the baseline: see
+    /// `refused_where_the_other_accepts`.
+    fn unauthorized_where_answered(&self, side: usize) -> Vec<usize> {
+        let answered = |answer: Option<Answer>| matches!(answer, Some(answer) if answer.kind == AnswerKind::Answered);
+        (0..self.operations.len())
+            .filter(|operation| {
+                let heard = &self.heard[*operation];
+                self.operations[*operation].carries[side]
+                    && matches!(heard.with[side], Some(answer) if answer.kind == AnswerKind::Unauthorized)
+                    && (answered(heard.without[side]) || (side == 1 && (answered(heard.with[0]) || answered(heard.without[0]))))
+            })
+            .collect()
+    }
+
+    /// The operations on which one refusal is evidence by what stands beside it: the other
+    /// environment's acceptance; this environment's own answer to a caller without
+    /// credentials; for the candidate, the baseline's answer.
+    fn against(&self, side: usize) -> Vec<usize> {
+        let mut out = self.refused_where_the_other_accepts(side);
+        for operation in self.unauthorized_where_answered(side) {
+            if !out.contains(&operation) {
+                out.push(operation);
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The operation this environment is asked next, with its credentials.
+    ///
+    /// An environment that has not been sent anything yet, when everything the other was asked
+    /// answers a caller without credentials, starts with one of those operations: nothing
+    /// that refuses anyone has been found, so the one thing a request can still show is
+    /// whether this environment is the same. (It may guard what the other does not, or turn
+    /// away credentials it does not know where it asks for none.)
+    ///
+    /// Otherwise what has already been shown comes first: the operation that accepted the
+    /// other environment's credentials; then one that answered them and is not known to
+    /// answer anyone (the best chance of an acceptance); then the operations that did not
+    /// answer them (the same request, asked of both, is what lets one be read against the
+    /// other); then an operation known to refuse a caller without credentials that nobody
+    /// has been asked with them. Otherwise the next in order that is not known to answer
+    /// anyone.
+    ///
+    /// Last, when nothing else is left to ask: an operation that answers a caller without
+    /// credentials. Its answer to credentials proves nothing when it is an answer. It is asked
+    /// all the same, with the requests nothing better can use, because the request the run
+    /// will send is the one with credentials: an environment may turn away credentials it
+    /// does not know where it asks for none, and one environment may guard what the other
+    /// does not.
     fn next_for(&self, side: usize) -> Option<usize> {
         let other = 1 - side;
         let unasked = |operation: &usize| self.heard[*operation].with[side].is_none();
+        let answered_the_other = |operation: &usize| self.reading(other, *operation) == Reading::Unconfirmed;
         let turned_away = |operation: &usize| matches!(self.reading(other, *operation), Reading::Refused | Reading::Moved | Reading::Same);
         let fresh = |operation: &usize| self.heard[*operation].with[other].is_none() && self.guarded(*operation);
+        let all = || 0..self.operations.len();
+        let touched = |operation: &usize| {
+            let heard = &self.heard[*operation];
+            heard.with.iter().chain(heard.without.iter()).any(Option::is_some)
+        };
+        let untouched_here =
+            all().all(|operation| self.heard[operation].with[side].is_none() && self.heard[operation].without[side].is_none());
+        let only_open_so_far =
+            all().any(|operation| touched(&operation)) && all().all(|operation| !touched(&operation) || self.open(operation));
+        if untouched_here && only_open_so_far {
+            if let Some(operation) = all().find(|operation| self.open(*operation) && self.operations[*operation].carries[side]) {
+                return Some(operation);
+            }
+        }
         self.accepted_on(other)
             .filter(unasked)
-            .or_else(|| (0..self.operations.len()).find(|operation| unasked(operation) && turned_away(operation)))
-            .or_else(|| (0..self.operations.len()).find(|operation| unasked(operation) && fresh(operation)))
+            .or_else(|| all().find(|operation| unasked(operation) && answered_the_other(operation)))
+            .or_else(|| all().find(|operation| unasked(operation) && turned_away(operation)))
+            .or_else(|| all().find(|operation| unasked(operation) && fresh(operation)))
+            .or_else(|| all().find(|operation| unasked(operation) && !self.passed_over[*operation] && !self.open(*operation)))
             .or_else(|| {
-                (0..self.operations.len()).find(|operation| unasked(operation) && !self.passed_over[*operation] && !self.open(*operation))
+                all().find(|operation| {
+                    unasked(operation)
+                        && self.operations[*operation].carries[side]
+                        && !self.passed_over[*operation]
+                        && self.open(*operation)
+                })
             })
     }
 
     /// Nothing more is to be asked of this environment.
     fn settled(&self, side: usize) -> bool {
         let other = 1 - side;
-        let against = self.refused_where_the_other_accepts(side);
+        let against = self.against(side);
         self.accepted_on(side).is_some()
             // It answers without credentials what the other refuses: its answers show nothing.
             || self.accepted_on(other).is_some_and(|operation| self.reading(side, operation) == Reading::Open)
-            // Refused where the other's credentials are accepted, and on a second operation;
-            // or with a single request left, which cannot change what that shows (two can).
+            // One refusal that is evidence by what stands beside it, and a second operation
+            // asked; or a single request left, which cannot change what that shows (two can).
             || (!against.is_empty() && (self.refusals(side).len() >= 2 || self.left < 2))
             || self.next_for(side).is_none()
     }
@@ -494,19 +632,22 @@ impl<T: Transport> Check<'_, '_, T> {
     ///
     /// One environment at a time. The first is asked until its credentials are accepted or
     /// four requests are spent; two are kept for the second, which starts from what the
-    /// first has shown; whatever is left goes to whichever is still open.
+    /// first has shown; whatever is left goes to whichever is still open. An environment
+    /// with nothing configured has two kept for it as well, and is asked last, as it is.
     async fn run(&mut self, has: [bool; 2]) {
         let count = self.operations.len();
         let worst = self.least_known();
         let order: Vec<usize> = (0..2).filter(|side| has[*side]).collect();
+        let plain: Option<usize> = (0..2).find(|side| !has[*side]);
+        let for_plain = if plain.is_some() { 2 } else { 0 };
         let mut spent = [0usize; 2];
-        while self.left > 0 {
+        while self.left > for_plain {
             let open: Vec<usize> = order.iter().copied().filter(|side| !self.settled(*side)).collect();
             let Some(&first) = open.first() else { break };
             // Two requests are kept for the environment that has not had its turn.
             let kept = match order.get(1) {
                 Some(second) if open.contains(second) && *second != first => 2usize.saturating_sub(spent[*second]),
-                _ => 0,
+                _ => for_plain,
             };
             let (side, allowance) = if self.left > kept {
                 (first, self.left - kept)
@@ -519,12 +660,21 @@ impl<T: Transport> Check<'_, '_, T> {
             // to credentials that turned out to prove nothing would cost two. Not where what
             // is known singles the operation out as needing credentials, not when something
             // already shows how it treats a caller without them, not when it is the only
-            // operation there is, and not with a single request left, which is worth more
-            // with credentials (a 401 needs nothing beside it).
+            // operation there is. And not with the last request of the share of an environment
+            // whose credentials have not been asked anything yet: that one is worth more with
+            // them (a 401 needs nothing beside it), unless this application has been seen to
+            // turn a caller without credentials away with something other than a 401, which
+            // is read only beside the answer without credentials.
             let singled_out = self.trusted && self.operations[operation].rank < worst;
-            let shown = self.guarded(operation) || self.controls(operation).next().is_some();
+            // An operation that answered the other environment's credentials is asked with
+            // this one's at once: answered, one more request settles it; refused with a 401,
+            // the request saved goes on a second operation.
+            let answered_the_other = self.reading(1 - side, operation) == Reading::Unconfirmed;
+            let shown = self.guarded(operation) || self.controls(operation).next().is_some() || answered_the_other;
+            let unheard = self.heard.iter().all(|heard| heard.with[side].is_none());
+            let last_of_its_share = allowance < 2 && unheard && !self.refuses_otherwise();
             let mut ask_with = true;
-            if count > 1 && !singled_out && !shown && self.left >= 2 {
+            if count > 1 && !singled_out && !shown && self.left >= 2 && !last_of_its_share {
                 match self.ask(operation, side, false).await {
                     AnswerKind::Answered => ask_with = false,
                     AnswerKind::NoAnswer => {
@@ -549,8 +699,15 @@ impl<T: Transport> Check<'_, '_, T> {
                     // credentials changed anything.
                     kind => self.heard[operation].without[side].is_none() && self.control_for(side, operation) != Some(kind),
                 };
-                if unread && self.left > 0 {
-                    self.ask(operation, side, false).await;
+                // Within this environment's share: what is kept for the other stays kept.
+                if unread && before - self.left < allowance {
+                    // Whose answer without credentials: this environment's own, as a rule. But
+                    // where it was not answered and the other environment was, on this same
+                    // operation, the other's: one request then says both that the other's
+                    // credentials are accepted there and what this one's answer is read beside.
+                    let answered = matches!(self.heard[operation].with[side], Some(answer) if answer.kind == AnswerKind::Answered);
+                    let whom = if !answered && answered_the_other { 1 - side } else { side };
+                    self.ask(operation, whom, false).await;
                 }
             }
             spent[side] += before - self.left;
@@ -558,15 +715,19 @@ impl<T: Transport> Check<'_, '_, T> {
                 self.trusted = false;
             }
         }
-        // An environment with nothing configured, beside one whose credentials are accepted:
-        // asked the operation that accepted them, as it is.
-        for side in 0..2 {
-            let other = 1 - side;
-            if !has[side] && self.left > 0 {
-                if let Some(operation) = self.accepted_on(other) {
-                    if self.heard[operation].with[side].is_none() {
-                        self.ask(operation, side, true).await;
-                    }
+        // An environment with nothing configured, beside one that has credentials: asked as
+        // it is. First the operation that accepted the other's credentials, then the reads in
+        // their order, three at most.
+        if let Some(side) = plain {
+            let first = self.accepted_on(1 - side);
+            let mut asked = 0;
+            for operation in first.into_iter().chain(0..count) {
+                if self.left == 0 || asked == BUDGET / 2 {
+                    break;
+                }
+                if self.heard[operation].with[side].is_none() {
+                    self.ask(operation, side, true).await;
+                    asked += 1;
                 }
             }
         }
@@ -625,24 +786,29 @@ fn join(items: &[String]) -> String {
 /// six requests. Three answers are possible for an environment, and they are kept apart:
 ///
 /// * **rejected**: it turns its credentials away as it turns away a caller that has none (a
-///   401; or a 403 where that is what a caller without credentials gets), on two operations,
-///   or on the only one in the run that refuses such a caller, or on an operation the other
-///   environment answers to its own credentials and refuses without them. The run stops.
+///   401; or a 403 where that is what a caller without credentials gets) on two operations;
+///   or it answers 401 to them on the one read in the run, or on the only operation the run
+///   says needs credentials; or it turns them away on an operation the other environment
+///   answers to its own credentials and refuses without them; or it answers 401 to them on
+///   an operation it answers to a caller without any. The run stops.
 /// * **accepted**: an operation it refuses without the credentials, it answers with them.
 /// * **not established**: neither, with the reason. An operation that answers anyone proves
 ///   nothing; a redirect, a page or an error document with and without the credentials shows
 ///   no difference; one refusal is not a rejection, because some operations need a different
-///   credential. This is never reported as a successful check, and never stops a run.
+///   credential or a caller who is allowed there, and the rest of the run can be compared.
+///   This is never reported as a successful check, and never stops a run.
 ///
 /// With no credentials configured anywhere there is nothing to check; an API that refuses
 /// most of what the run asks is still reported, because the run cannot say anything about it.
+/// The same goes for one environment with nothing configured beside one that has credentials.
 pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Option<CredentialCheck> {
     let environments = &ctx.config.environments;
-    let configured = [
-        configures_credentials(ctx, &environments.baseline),
-        configures_credentials(ctx, &environments.candidate),
+    let identities = [
+        Identity::of(ctx, &environments.baseline),
+        Identity::of(ctx, &environments.candidate),
     ];
-    let operations = operations(ctx, scenarios);
+    let configured = [!identities[0].is_empty(), !identities[1].is_empty()];
+    let operations = operations(ctx, scenarios, &identities);
     if operations.is_empty() {
         // Nothing can be asked without changing something or depending on an earlier step.
         // With credentials configured that is worth saying; without, there is nothing to say.
@@ -716,16 +882,14 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                     .collect::<Vec<_>>(),
             )
         };
-        if none_configured {
-            // Nothing identifies the caller anywhere. Only a wall of 401s says anything: the
-            // one answer that asks, in so many words, for credentials. (A 403 with nothing
-            // sent may be about something else, and there is no answer to read it beside.)
-            let asked: Vec<usize> = (0..count)
+        // With nothing that identifies the caller, only a wall of 401s says anything: the one
+        // answer that asks, in so many words, for credentials. (A 403 with nothing sent may be
+        // about something else, and there is no answer to read it beside.) Where a
+        // description says which operations need credentials, those are the ones that count,
+        // and they must be most of the run.
+        let asks_for_credentials = || -> Option<Vec<usize>> {
+            let relevant: Vec<usize> = (0..count)
                 .filter(|operation| check.heard[*operation].with[side].is_some())
-                .collect();
-            let relevant: Vec<usize> = asked
-                .iter()
-                .copied()
                 .filter(|operation| !knows || check.operations[*operation].rank == DECLARED)
                 .collect();
             let refused = !relevant.is_empty()
@@ -735,28 +899,42 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                         Some(AnswerKind::Unauthorized)
                     )
                 });
-            return if refused && (!knows || mostly_protected) {
-                (
+            (refused && (!knows || mostly_protected)).then_some(relevant)
+        };
+        if none_configured {
+            return match asks_for_credentials() {
+                Some(refused) => (
                     CredentialOutcome::Rejected,
                     CredentialReason::NoneConfiguredAndRefused,
                     format!(
                         "no credentials are configured for the {name} environment, and it refuses {}",
-                        said(&relevant, true)
+                        said(&refused, true)
                     ),
-                )
-            } else {
-                (CredentialOutcome::NotEstablished, CredentialReason::NoneConfigured, String::new())
+                ),
+                None => (CredentialOutcome::NotEstablished, CredentialReason::NoneConfigured, String::new()),
             };
         }
         if !has[side] {
+            // Beside an environment that has credentials: refused where the other's are
+            // accepted, or refused on everything it was asked.
             let against = check.refused_where_the_other_accepts(side);
-            return match against.first() {
-                Some(operation) => (
+            if let Some(operation) = against.first() {
+                return (
                     CredentialOutcome::Rejected,
                     CredentialReason::NoneConfiguredAndRefused,
                     format!(
                         "no credentials are configured for the {name} environment, and it refuses {}, which the {other_name} answers to its credentials",
                         said(&[*operation], true)
+                    ),
+                );
+            }
+            return match asks_for_credentials() {
+                Some(refused) => (
+                    CredentialOutcome::Rejected,
+                    CredentialReason::NoneConfiguredAndRefused,
+                    format!(
+                        "no credentials are configured for the {name} environment, and it refuses {}",
+                        said(&refused, true)
                     ),
                 ),
                 None => (
@@ -804,6 +982,37 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                     ),
                 );
             }
+            if let Some(operation) = check.unauthorized_where_answered(side).first() {
+                let heard = &check.heard[*operation];
+                let answered = |answer: Option<Answer>| matches!(answer, Some(answer) if answer.kind == AnswerKind::Answered);
+                let more: Vec<usize> = refusals.iter().copied().filter(|other| other != operation).collect();
+                let beside = if answered(heard.without[side]) {
+                    "it answers to a caller without any: credentials it does not accept are turned away even where none are asked for"
+                        .to_string()
+                } else {
+                    format!(
+                        "the {other_name} answers to {}. If the {name}'s credentials are right, the {name} has changed on that operation",
+                        if answered(heard.without[1 - side]) {
+                            "a caller without any"
+                        } else {
+                            "its own"
+                        }
+                    )
+                };
+                return (
+                    CredentialOutcome::Rejected,
+                    CredentialReason::UnauthorizedWhereAnswered,
+                    format!(
+                        "the {name} environment answers its credentials with 401 on {}, which {beside}{}",
+                        check.operations[*operation].label,
+                        if more.is_empty() {
+                            String::new()
+                        } else {
+                            format!(". It also turned them away on {}", said(&more, true))
+                        }
+                    ),
+                );
+            }
             if refusals.len() >= 2 {
                 return (
                     CredentialOutcome::Rejected,
@@ -814,16 +1023,26 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                     ),
                 );
             }
-            // One refusal, and nothing else that could refuse: everything else in the run
-            // answers anyone; or the description, or the marks, single this operation out as
-            // the only one that needs credentials, and nothing has contradicted them.
-            let shown = (0..count).all(|operation| refusals.contains(&operation) || check.open(operation));
+            // One refusal. It is a rejection only when it is a 401, which says of the
+            // credentials themselves that they are not valid here, and when the run has
+            // nothing else to ask them: it is the one read there is, or the description, or
+            // the marks, single this operation out as the only one that needs credentials and
+            // nothing has contradicted them. A single 403, and a single refusal found among
+            // operations that answer anyone where nothing says which need credentials, decide
+            // nothing: the caller may not be allowed there, or the operation may want
+            // another credential, and the rest of the run can be compared.
             let said_to_be = check.trusted
                 && refusals.iter().all(|operation| check.operations[*operation].rank < least_known)
                 && (0..count).all(|operation| {
                     refusals.contains(&operation) || check.operations[operation].rank == least_known || check.open(operation)
                 });
-            if refusals.len() == 1 && (shown || said_to_be) {
+            let unauthorized = refusals.iter().all(|operation| {
+                matches!(
+                    check.heard[*operation].with[side].map(|answer| answer.kind),
+                    Some(AnswerKind::Unauthorized)
+                )
+            });
+            if refusals.len() == 1 && unauthorized && (count == 1 || said_to_be) {
                 return (
                     CredentialOutcome::Rejected,
                     CredentialReason::RefusedOnTheOnlyOperation,
@@ -832,8 +1051,6 @@ pub(super) async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios:
                         said(&refusals, true),
                         if count == 1 {
                             "the one read in the run that could be asked"
-                        } else if shown {
-                            "the only operation in the run that refuses a caller without credentials"
                         } else {
                             "the only operation the run says needs credentials"
                         }

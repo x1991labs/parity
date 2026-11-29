@@ -697,8 +697,12 @@ pub enum CredentialReason {
     /// Rejected: refused on an operation the other environment answers to its own credentials
     /// and refuses without them.
     RefusedWhereTheOtherAccepts,
-    /// Rejected: refused on the only operation in the run that refuses a caller without
-    /// credentials.
+    /// Rejected: answered 401 with its credentials on an operation that is there to be had:
+    /// one it answers itself to a caller without any or, for the candidate, one the baseline
+    /// answers.
+    UnauthorizedWhereAnswered,
+    /// Rejected: answered 401 on the one read the run has, or on the only operation the run
+    /// says needs credentials.
     RefusedOnTheOnlyOperation,
     /// Rejected: no credentials are configured for it, and it refuses what was asked.
     NoneConfiguredAndRefused,

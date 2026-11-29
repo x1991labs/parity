@@ -403,6 +403,9 @@ struct App {
     broken: Option<&'static str>,
     /// What a request without credentials gets in place of the application's answer.
     nobody_gets: Option<u16>,
+    /// A credential this copy does not know is turned away with 401 everywhere, also on the
+    /// operations that answer a caller without any.
+    strict: bool,
 }
 
 const SECRET: &str = "s3cr3t-working-credential-0123";
@@ -417,6 +420,7 @@ fn app(ops: &[(&'static str, Op)], refusal: Refusal) -> App {
         stand_in: None,
         broken: None,
         nobody_gets: None,
+        strict: false,
     }
 }
 
@@ -538,7 +542,7 @@ impl Transport for World {
                 return Ok(answer(status, "application/json", "{\"message\":\"try later\"}", None));
             }
         }
-        if app.broken == Some(path.as_str()) {
+        if app.broken == Some(path.as_str()) || (app.strict && caller == Caller::Bad) {
             return Ok(refuse(Refusal::Unauthorized, &path));
         }
         let data = format!("{{\"items\":[{{\"name\":\"first\",\"at\":\"{path}\"}}]}}");
@@ -663,17 +667,54 @@ fn configuration(baseline: &str, candidate: &str, how: Carried, extra: &str) -> 
     Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
 }
 
-async fn go(config: &Config, scenarios: &[Scenario], world: &World) -> Report {
+async fn go<T: Transport>(config: &Config, scenarios: &[Scenario], world: &T) -> Report {
     run(config, scenarios, world, &RunOptions::default(), &CancellationToken::new(), &|_| {})
         .await
         .unwrap()
+}
+
+/// One run, with the check's requests counted where they arrive: everything that had reached
+/// the two environments when the first scenario was started. Never more than six, and the
+/// number the report gives.
+async fn go_counting(config: &Config, scenarios: &[Scenario], world: &World) -> Report {
+    let arrived = AtomicUsize::new(usize::MAX);
+    let report = run(
+        config,
+        scenarios,
+        world,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|event| {
+            if matches!(event, parity_engine::runner::Event::Started { .. }) {
+                arrived.store(world.sent(), Ordering::SeqCst);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let arrived = arrived.load(Ordering::SeqCst);
+    assert!(
+        arrived <= 6,
+        "{arrived} requests reached the environments before the first scenario"
+    );
+    if let Some(check) = &report.credentials {
+        assert_eq!(check.requests, arrived, "the report counts what the check sent: {check:#?}");
+    }
+    report
 }
 
 /// One run: a source over the first application's operations, the credentials given.
 async fn ask(source: Source, world: &World, baseline: &str, candidate: &str) -> Report {
     let config = configuration(baseline, candidate, Carried::Bearer, "");
     let scenarios = scenarios_for(source, &world.apps[0].ops, &config.generation);
-    go(&config, &scenarios, world).await
+    go_counting(&config, &scenarios, world).await
+}
+
+/// The same, where the two environments differ: the source describes the operations given.
+async fn ask_about(source: Source, ops: &[(&'static str, Op)], world: &World, baseline: &str, candidate: &str) -> Report {
+    let config = configuration(baseline, candidate, Carried::Bearer, "");
+    let scenarios = scenarios_for(source, ops, &config.generation);
+    go_counting(&config, &scenarios, world).await
 }
 
 fn outcome(report: &Report) -> (CredentialOutcome, CredentialOutcome) {
@@ -1124,6 +1165,23 @@ async fn a_change_on_one_operation_is_not_rejected_credentials() {
             let report = ask(source, &world, SECRET, SECRET).await;
             assert_ran(&report);
             outcomes.push(outcome(&report));
+            // And the operation that changed is reported as changed: the candidate accepts
+            // these credentials, so its refusal there is not put down to them.
+            let changed: Vec<&str> = report
+                .scenarios
+                .iter()
+                .filter(|s| s.outcome == Outcome::Changed)
+                .map(|s| s.name.as_str())
+                .collect();
+            assert_eq!(changed.len(), 1, "{source:?} {broken}: {changed:?}");
+            assert!(changed[0].contains(broken), "{source:?} {broken}: {changed:?}");
+            assert!(
+                report
+                    .scenarios
+                    .iter()
+                    .all(|s| s.reason_code != Some(ReasonCode::CredentialsRejected)),
+                "{source:?} {broken}: \"credentials rejected\" beside credentials the check showed accepted"
+            );
         }
         assert_eq!(
             outcomes,
@@ -1136,6 +1194,66 @@ async fn a_change_on_one_operation_is_not_rejected_credentials() {
         assert_stopped(&report, &world, &["candidate"]);
         assert_eq!(reasons(&report).1, Some(CredentialReason::RefusedWhereTheOtherAccepts));
     }
+}
+
+// F25 (the repair: what a scenario says once the check has shown the credentials accepted)
+/// A refusal by one environment only is put down to its credentials ("inconclusive:
+/// credentials rejected") unless the check has shown that environment accepting them. Then
+/// it is a difference in what the environment does, and is reported as a change: a candidate
+/// that had changed on one read ended "accepted by both" beside "credentials rejected", and
+/// the run passed.
+#[tokio::test]
+async fn a_refusal_of_credentials_shown_accepted_is_a_change() {
+    let ops = [("/tags", Op::Guarded), ("/devices", Op::Guarded), ("/drivers", Op::Guarded)];
+    // The candidate now answers 401 on one read, to everyone; or 403, to this caller.
+    let unauthorized = {
+        let mut candidate = app(&ops, Refusal::Unauthorized);
+        candidate.broken = Some("/tags");
+        candidate
+    };
+    let forbidden = {
+        let mut candidate = app(&ops, Refusal::Unauthorized);
+        candidate.ops[0] = ("/tags", Op::NotAllowed);
+        candidate
+    };
+    for (status, candidate) in [(401, unauthorized), (403, forbidden)] {
+        let world = pair(app(&ops, Refusal::Unauthorized), candidate.clone());
+        let report = ask(Source::MarkedPrecisely, &world, SECRET, SECRET).await;
+        assert_eq!(outcome(&report), (A, A), "{status}: {:#?}", report.credentials);
+        assert_ran(&report);
+        let tags = report.scenarios.iter().find(|s| s.name.contains("/tags")).unwrap();
+        assert_eq!(tags.outcome, Outcome::Changed, "{status}: {:?} {:?}", tags.reason_code, tags.reason);
+        assert_eq!(report.summary.changed, 1, "{status}");
+        assert_ne!(report.policy.exit_code, 0, "{status}: a change does not pass");
+
+        // With the check switched off nothing has shown the credentials accepted, and the
+        // refusal is put down to them, as before.
+        let world = pair(app(&ops, Refusal::Unauthorized), candidate);
+        let config = configuration(SECRET, SECRET, Carried::Bearer, "execution: { preflight: false }\n");
+        let scenarios = scenarios_for(Source::MarkedPrecisely, &ops, &config.generation);
+        let report = go(&config, &scenarios, &world).await;
+        let tags = report.scenarios.iter().find(|s| s.name.contains("/tags")).unwrap();
+        assert_eq!(tags.outcome, Outcome::Inconclusive, "{status}");
+        assert_eq!(tags.reason_code, Some(ReasonCode::CredentialsRejected), "{status}");
+    }
+    // Where the check did not establish that the refusing environment accepts its
+    // credentials, a refusal by it alone stays what it was: unsettled, and said to be.
+    let open = [
+        ("/a", Op::Open),
+        ("/b", Op::Open),
+        ("/c", Op::Open),
+        ("/d", Op::Open),
+        ("/tags", Op::Guarded),
+        ("/users", Op::Guarded),
+    ];
+    let mut candidate = app(&open, Refusal::Unauthorized);
+    candidate.broken = Some("/tags");
+    let world = pair(app(&open, Refusal::Unauthorized), candidate);
+    let report = ask(Source::Unmarked, &world, SECRET, SECRET).await;
+    assert_ran(&report);
+    assert_ne!(outcome(&report).1, A, "{:#?}", report.credentials);
+    let tags = report.scenarios.iter().find(|s| s.name.contains("/tags")).unwrap();
+    assert_eq!(tags.reason_code, Some(ReasonCode::CredentialsRejected));
 }
 
 // F26
@@ -1295,9 +1413,9 @@ async fn operations_that_answer_anyone_do_not_use_up_the_check() {
 
 // F27
 /// The limit that remains, stated and not hidden: four operations that answer anyone ahead
-/// of the first that does not, and nothing saying which need credentials. Four requests go
-/// on learning that; one refusal each is what the last two can show. Not established, with
-/// the reason and what to do; never "accepted", never a stop on one refusal.
+/// of the first that does not, and nothing saying which need credentials. The six requests
+/// go on learning that. Not established, with the reason and what to do; never "accepted",
+/// never a stop.
 #[tokio::test]
 async fn four_open_operations_first_leave_the_check_unsettled() {
     let ops = [
@@ -1846,6 +1964,595 @@ async fn an_environment_without_credentials_beside_one_with() {
     );
 }
 
+// ───────────────────────────── what a credential is, and what is not one ─────────────────────────────
+
+/// Two environments whose every answer comes from a function of which one is asked, the path,
+/// and the request. Everything sent is kept, in order.
+struct Scripted<F> {
+    answer: F,
+    sent: Mutex<Vec<(usize, PreparedRequest)>>,
+}
+
+fn scripted<F>(answer: F) -> Scripted<F>
+where
+    F: Fn(usize, &str, &PreparedRequest) -> RawResponse + Send + Sync + 'static,
+{
+    Scripted {
+        answer,
+        sent: Mutex::new(Vec::new()),
+    }
+}
+
+fn path_of(request: &PreparedRequest) -> String {
+    let address = request.url.split(['?', '#']).next().unwrap_or_default();
+    address
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.find('/').map(|at| rest[at..].to_string()))
+        .unwrap_or_else(|| "/".to_string())
+}
+
+fn query_of(request: &PreparedRequest, name: &str) -> Option<String> {
+    let query = request.url.split_once('?').map(|(_, query)| query)?;
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == name).then(|| value.to_string())
+    })
+}
+
+fn header_of<'a>(request: &'a PreparedRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+impl<F> Transport for Scripted<F>
+where
+    F: Fn(usize, &str, &PreparedRequest) -> RawResponse + Send + Sync + 'static,
+{
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        let side = usize::from(side == Side::Candidate);
+        self.sent.lock().unwrap().push((side, request.clone()));
+        Ok((self.answer)(side, &path_of(request), request))
+    }
+}
+
+const DATA: &str = "{\"items\":[{\"name\":\"first\",\"total\":3}]}";
+
+fn data() -> RawResponse {
+    answer(200, "application/json", DATA, None)
+}
+
+fn who_are_you() -> RawResponse {
+    answer(401, "application/json", "{\"message\":\"who are you?\"}", None)
+}
+
+fn holds(request: &PreparedRequest, token: &str) -> bool {
+    header_of(request, "authorization") == Some(format!("Bearer {token}").as_str())
+}
+
+/// One operation that answers anyone and requires a parameter of its own, by the name and the
+/// place given; three that need the bearer token.
+fn needs_its_parameter(
+    place: &'static str,
+    name: &'static str,
+) -> impl Fn(usize, &str, &PreparedRequest) -> RawResponse + Send + Sync + 'static {
+    move |_, path, request| match path {
+        "/cfg" => {
+            let present = match place {
+                "query" => query_of(request, name).is_some(),
+                _ => header_of(request, name).is_some(),
+            };
+            if present {
+                answer(200, "application/json", "{\"value\":\"dark\",\"updated\":\"2026-01-01\"}", None)
+            } else {
+                answer(
+                    if name == "pageToken" { 422 } else { 400 },
+                    "application/json",
+                    "{\"message\":\"a parameter is required\"}",
+                    None,
+                )
+            }
+        }
+        "/orders" | "/invoices" | "/customers" => {
+            if holds(request, SECRET) {
+                data()
+            } else {
+                who_are_you()
+            }
+        }
+        _ => answer(404, "application/json", "{\"message\":\"no such route\"}", None),
+    }
+}
+
+/// The same four operations from each kind of source, the open one carrying its parameter.
+fn with_a_parameter(source: Source, place: &str, name: &str, generation: &parity_engine::config::Generation) -> Vec<Scenario> {
+    let guarded = ["/orders", "/invoices", "/customers"];
+    match source {
+        Source::DescribedAtTheRoot | Source::DescribedWithout => {
+            let mut text = String::from("openapi: 3.0.3\ninfo: { title: t, version: '1' }\ncomponents: { securitySchemes: { token: { type: http, scheme: bearer } } }\n");
+            if source == Source::DescribedAtTheRoot {
+                text.push_str("security: [{ token: [] }]\n");
+            }
+            text.push_str(&format!(
+                "paths:\n  /cfg:\n    get:\n      security: []\n      parameters: [{{ name: {name}, in: {place}, required: true, schema: {{ type: string }}, example: theme }}]\n      responses: {{ '200': {{ description: ok }} }}\n"
+            ));
+            for path in guarded {
+                text.push_str(&format!(
+                    "  {path}:\n    get:\n      responses: {{ '200': {{ description: ok }} }}\n"
+                ));
+            }
+            let root: Value = serde_yaml_ng::from_str(&text).unwrap();
+            openapi::generate(&root, "openapi.yaml", generation, &openapi::Filter::default(), &[]).unwrap()
+        }
+        _ => {
+            let mark = if source == Source::MarkedAll { ", credentials: true" } else { "" };
+            let own = match place {
+                "query" => format!("query: {{ {name}: theme }}"),
+                _ => format!("headers: {{ {name}: theme }}"),
+            };
+            let mut text = format!("requests:\n  - {{ name: cfg, path: /cfg, {own}{mark} }}\n");
+            for path in guarded {
+                text.push_str(&format!("  - {{ name: \"GET {path}\", path: {path}{mark} }}\n"));
+            }
+            parity_engine::scenario::parse_requests(&text, Path::new("calls.yaml"), "calls.yaml").unwrap()
+        }
+    }
+}
+
+// F53 (the repair: what the request without credentials leaves off)
+/// A parameter of a request is not a credential, whatever it is called. An operation that
+/// answers anyone and requires `key`, `lookup_key`, `pageToken` or `X-Continuation-Token`
+/// answered "bad request" once that was taken off with the credentials, and "refused without,
+/// answered with" made wrong credentials, and no credentials at all, "accepted".
+#[tokio::test]
+async fn a_parameter_of_the_request_is_not_a_credential_whatever_it_is_called() {
+    let parameters = [
+        ("query", "key"),
+        ("query", "lookup_key"),
+        ("query", "pageToken"),
+        ("query", "signature"),
+        ("header", "X-Continuation-Token"),
+        ("header", "X-Sync-Secret"),
+    ];
+    for (place, name) in parameters {
+        for source in [
+            Source::Unmarked,
+            Source::MarkedAll,
+            Source::DescribedAtTheRoot,
+            Source::DescribedWithout,
+        ] {
+            let cell = format!("{place} {name} {source:?}");
+            let run_with = |baseline: &'static str, candidate: &'static str| {
+                let cell = cell.clone();
+                async move {
+                    let world = scripted(needs_its_parameter(place, name));
+                    let config = configuration(baseline, candidate, Carried::Bearer, "");
+                    let scenarios = with_a_parameter(source, place, name, &config.generation);
+                    let report = go(&config, &scenarios, &world).await;
+                    // Whatever was sent to the open operation, by the check or after it,
+                    // carried the operation's own parameter: only credentials are taken off.
+                    let sent = world.sent.lock().unwrap();
+                    let own = report.credentials.as_ref().map_or(0, |check| check.requests);
+                    assert!(own <= 6, "{cell}: {own} requests");
+                    for (_, request) in sent.iter().filter(|(_, request)| path_of(request) == "/cfg") {
+                        let kept = match place {
+                            "query" => query_of(request, name).is_some(),
+                            _ => header_of(request, name).is_some(),
+                        };
+                        assert!(
+                            kept,
+                            "{cell}: the operation's own parameter was taken off: {} {:?}",
+                            request.url, request.headers
+                        );
+                    }
+                    report
+                }
+            };
+            // Wrong in both: never accepted, and stopped. (Where nothing singles the open
+            // operation out, a request goes on learning that it answers anyone, and one
+            // environment is refused twice and named, the other once.)
+            let report = run_with(WRONG, WRONG).await;
+            let (b, c) = outcome(&report);
+            assert!(b != A && c != A, "{cell}: {:#?}", report.credentials);
+            assert!(report.preflight.is_some(), "{cell}: not stopped: {:#?}", report.credentials);
+            if source == Source::DescribedAtTheRoot {
+                assert_eq!(rejected(&report), ["baseline", "candidate"], "{cell}");
+            }
+            // Wrong in one: that one is named, and the other's are accepted on an operation
+            // that needs them, not on the one that needs its parameter.
+            let report = run_with(SECRET, WRONG).await;
+            assert_eq!(outcome(&report), (A, R), "{cell}: {:#?}", report.credentials);
+            let report = run_with(WRONG, SECRET).await;
+            assert_eq!(outcome(&report), (R, A), "{cell}: {:#?}", report.credentials);
+            // Working: accepted, on an operation that refuses a caller without them.
+            let report = run_with(SECRET, SECRET).await;
+            assert_eq!(outcome(&report), (A, A), "{cell}: {:#?}", report.credentials);
+            let message = &report.credentials.as_ref().unwrap().message;
+            assert!(!message.contains("GET /cfg without the credentials"), "{cell}: {message}");
+            assert_ran(&report);
+            // None configured: nothing is "accepted". Where the description says most of the
+            // run needs credentials, the run is stopped for want of them, as it always was.
+            let report = run_with("", "").await;
+            let (b, c) = outcome(&report);
+            assert!(b != A && c != A, "{cell}: {:#?}", report.credentials);
+            if source == Source::DescribedAtTheRoot {
+                assert_eq!(
+                    reasons(&report),
+                    (
+                        Some(CredentialReason::NoneConfiguredAndRefused),
+                        Some(CredentialReason::NoneConfiguredAndRefused)
+                    ),
+                    "{cell}"
+                );
+            }
+        }
+    }
+}
+
+// F53 (the repair: what counts as credentials being configured)
+/// An API with no authentication at all, and nothing configured that identifies a caller: a
+/// pagination token on one request, or a sort key sent to the whole environment, is not a
+/// credential. No check of credentials is reported, nothing is warned about, and nothing the
+/// environment was told to send is ever taken off.
+#[tokio::test]
+async fn a_parameter_named_like_a_secret_does_not_make_credentials_exist() {
+    let open = |_: usize, path: &str, _: &PreparedRequest| match path {
+        "/events" | "/venues" | "/artists" => data(),
+        _ => answer(404, "application/json", "{\"message\":\"no such route\"}", None),
+    };
+    let cases = [
+        // On one request.
+        (
+            "requests:\n  - { name: events, path: /events, query: { page_token: \"c2Vjb25kLXBhZ2U\" } }\n  - { name: venues, path: /venues }\n  - { name: artists, path: /artists }\n",
+            "",
+        ),
+        (
+            "requests:\n  - { name: events, path: /events, headers: { X-Continuation-Token: p2 } }\n  - { name: venues, path: /venues }\n  - { name: artists, path: /artists }\n",
+            "",
+        ),
+        // On every request to the environment.
+        (
+            "requests:\n  - { name: events, path: /events }\n  - { name: venues, path: /venues }\n  - { name: artists, path: /artists }\n",
+            ", query: { sort_key: name, lookup_key: all }, headers: { X-Tenant: acme, Accept-Language: en }",
+        ),
+    ];
+    for (requests, environment) in cases {
+        let raw = format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\"{environment} }}\n  candidate: {{ url: \"http://candidate.test\"{environment} }}\nidentity: {{ discover: 0 }}\n"
+        );
+        let config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+        let scenarios = parity_engine::scenario::parse_requests(requests, Path::new("calls.yaml"), "calls.yaml").unwrap();
+        let world = scripted(open);
+        let report = go(&config, &scenarios, &world).await;
+        assert!(report.preflight.is_none());
+        assert_eq!(
+            reasons(&report),
+            (Some(CredentialReason::NoneConfigured), Some(CredentialReason::NoneConfigured)),
+            "{requests}{environment}: {:#?}",
+            report.credentials
+        );
+        assert!(
+            report.policy.warnings.iter().all(|w| !w.contains("credentials")),
+            "{:?}",
+            report.policy.warnings
+        );
+        assert!(parity_engine::render::credentials_line(&report).is_none());
+        // Each read was asked once of each environment, as it is: no second request with
+        // something taken off.
+        let check = report.credentials.as_ref().unwrap();
+        assert_eq!(check.requests, 6, "{:?}", check.probes);
+        assert_eq!(check.probes.len(), 3, "{:?}", check.probes);
+        if !environment.is_empty() {
+            let sent = world.sent.lock().unwrap();
+            assert!(
+                sent.iter().all(|(_, request)| request.url.contains("sort_key=name")
+                    && request.url.contains("lookup_key=all")
+                    && header_of(request, "x-tenant") == Some("acme")),
+                "something the environment was told to send was taken off"
+            );
+        }
+    }
+}
+
+// F53 (the repair: a credential a request file writes down for itself)
+/// HTTP's own credential headers are credentials wherever they are written: a request that
+/// carries its own `Authorization` is asked without it. A value a description's generator
+/// made up for a header parameter is nobody's credential, whatever the parameter is called.
+#[tokio::test]
+async fn the_headers_http_gives_to_credentials_are_credentials_wherever_they_are_written() {
+    let api = |_: usize, path: &str, request: &PreparedRequest| match path {
+        "/orders" | "/invoices" => {
+            if holds(request, SECRET) {
+                data()
+            } else {
+                who_are_you()
+            }
+        }
+        _ => answer(404, "application/json", "{\"message\":\"no such route\"}", None),
+    };
+    // Written into the request file, with nothing configured for either environment.
+    let own = format!(
+        "requests:\n  - {{ name: orders, path: /orders, headers: {{ Authorization: \"Bearer {SECRET}\" }} }}\n  - {{ name: invoices, path: /invoices, headers: {{ Authorization: \"Bearer {SECRET}\" }} }}\n"
+    );
+    let config = configuration("", "", Carried::Bearer, "");
+    let scenarios = parity_engine::scenario::parse_requests(&own, Path::new("calls.yaml"), "calls.yaml").unwrap();
+    let world = scripted(api);
+    let report = go(&config, &scenarios, &world).await;
+    assert_eq!(outcome(&report), (A, A), "{:#?}", report.credentials);
+    {
+        let sent = world.sent.lock().unwrap();
+        let check = report.credentials.as_ref().unwrap();
+        let bare = sent
+            .iter()
+            .take(check.requests)
+            .filter(|(_, request)| header_of(request, "authorization").is_none())
+            .count();
+        assert_eq!(bare, 2, "one request without it to each environment");
+    }
+    assert!(!serde_json::to_string(&report).unwrap().contains(SECRET));
+
+    // Made up by the generator for a header parameter the description declares (a key, in
+    // descriptions that list it as a parameter of each operation): not a credential, and no
+    // credentials are configured. The run was told "both environments reject the
+    // credentials", of which there were none.
+    let text = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\npaths:\n  /orders:\n    get:\n      parameters: [{ name: X-Api-Key, in: header, required: true, schema: { type: string } }]\n      responses: { '200': { description: ok } }\n  /invoices:\n    get:\n      parameters: [{ name: X-Api-Key, in: header, required: true, schema: { type: string } }]\n      responses: { '200': { description: ok } }\n";
+    let root: Value = serde_yaml_ng::from_str(text).unwrap();
+    let scenarios = openapi::generate(&root, "openapi.yaml", &config.generation, &openapi::Filter::default(), &[]).unwrap();
+    let world = scripted(api);
+    let report = go(&config, &scenarios, &world).await;
+    let check = report.credentials.as_ref().unwrap();
+    assert!(check.baseline != A && check.candidate != A, "{check:#?}");
+    assert!(
+        !check.message.contains("rejects the credentials"),
+        "no credentials are configured: {}",
+        check.message
+    );
+    // The made-up header was on every request the check sent: it was never taken off as if
+    // it were a credential, and no request was sent a second time without it.
+    let sent = world.sent.lock().unwrap();
+    assert!(sent.len() >= check.requests && check.requests > 0);
+    assert!(
+        sent.iter()
+            .take(check.requests)
+            .all(|(_, request)| header_of(request, "x-api-key").is_some()),
+        "the generated header parameter was taken off"
+    );
+    assert_eq!(check.probes.len(), 2, "each read asked once: {:?}", check.probes);
+}
+
+// F27 (the repair: environments that differ in what they guard)
+/// What one environment answers a caller without credentials says where to ask next. It is
+/// not that environment's word for the other. A candidate that guards what the baseline
+/// leaves open, and turns its credentials away, was never asked anything with them: the run
+/// went ahead on "only operations that answer anyone". It is asked, and named.
+#[tokio::test]
+async fn an_environment_is_asked_for_itself_whatever_the_other_answers() {
+    let open: Vec<(&'static str, Op)> = SHOP.iter().map(|(path, _)| (*path, Op::Open)).collect();
+    for source in SOURCES {
+        // The candidate's credentials are wrong.
+        let world = pair(app(&open, Refusal::Unauthorized), app(&SHOP, Refusal::Unauthorized));
+        let report = ask_about(source, &SHOP, &world, SECRET, WRONG).await;
+        assert_stopped(&report, &world, &["candidate"]);
+        assert_ne!(outcome(&report).0, A, "{source:?}: the baseline answers anyone");
+        // The candidate's credentials are right: it guards what the baseline does not, which
+        // is for the comparison to say. Nothing is rejected, and the baseline, which answers
+        // anyone, is never "accepted".
+        let world = pair(app(&open, Refusal::Unauthorized), app(&SHOP, Refusal::Unauthorized));
+        let report = ask_about(source, &SHOP, &world, SECRET, SECRET).await;
+        assert_ran(&report);
+        let (b, c) = outcome(&report);
+        assert!(b == N && c != R, "{source:?}: {:#?}", report.credentials);
+        // The other way round: the baseline guards and refuses, the candidate answers anyone.
+        // Where the description or the marks say which operations need credentials, the
+        // baseline is asked them one after the other and named. Where nothing does, one
+        // request goes on the operation that answers anyone and the baseline is refused
+        // once: an environment that answers anyone accepts nothing, so there is nothing to
+        // read that one refusal against, and it is said to be unsettled.
+        let world = pair(app(&SHOP, Refusal::Unauthorized), app(&open, Refusal::Unauthorized));
+        let report = ask_about(source, &SHOP, &world, WRONG, SECRET).await;
+        let (b, c) = outcome(&report);
+        assert!(b != A && c != A, "{source:?}: {:#?}", report.credentials);
+        if matches!(
+            source,
+            Source::DescribedPrecisely | Source::DescribedAsOptional | Source::MarkedPrecisely
+        ) {
+            assert_stopped(&report, &world, &["baseline"]);
+        } else {
+            assert_ran(&report);
+            assert_eq!(reasons(&report).0, Some(CredentialReason::RefusedNotDecisive), "{source:?}");
+        }
+    }
+    // The same with nothing left over to ask the candidate a second time: one 401 to its
+    // credentials on an operation the baseline answers is the evidence. The baseline is the
+    // reference; what it serves is there to be had.
+    let fewer = &SHOP[..4];
+    let open_four: Vec<(&'static str, Op)> = fewer.iter().map(|(path, _)| (*path, Op::Open)).collect();
+    for source in SOURCES {
+        let world = pair(app(&open_four, Refusal::Unauthorized), app(fewer, Refusal::Unauthorized));
+        let report = ask_about(source, fewer, &world, SECRET, WRONG).await;
+        assert_stopped(&report, &world, &["candidate"]);
+        let message = &report.preflight.as_ref().unwrap().message;
+        assert!(
+            message.contains("If the candidate's credentials are right, the candidate has changed on that operation")
+                || reasons(&report).1 == Some(CredentialReason::RefusedTwice),
+            "{source:?}: {message}"
+        );
+    }
+    // No credentials configured for the candidate at all, beside a baseline that has them:
+    // it is asked as it is. Where the description says most of the run needs credentials and
+    // it refuses what it is asked, the run stops for want of them.
+    for source in [Source::DescribedPrecisely, Source::DescribedAsOptional] {
+        let world = pair(app(&open, Refusal::Unauthorized), app(&SHOP, Refusal::Unauthorized));
+        let report = ask_about(source, &SHOP, &world, SECRET, "").await;
+        assert_stopped(&report, &world, &["candidate"]);
+        assert_eq!(reasons(&report).1, Some(CredentialReason::NoneConfiguredAndRefused), "{source:?}");
+        let message = &report.preflight.as_ref().unwrap().message;
+        assert!(message.contains("asks for credentials and none are configured for it"), "{message}");
+    }
+    // Where nothing says which operations need credentials, an operation that answers anyone
+    // answering it is enough not to stop.
+    let world = pair(app(&open, Refusal::Unauthorized), app(&SHOP, Refusal::Unauthorized));
+    let report = ask_about(Source::Unmarked, &SHOP, &world, SECRET, "").await;
+    assert_ran(&report);
+    assert_eq!(reasons(&report).1, Some(CredentialReason::NoneConfigured));
+}
+
+// F07 (the repair: what a stand-in must not be taken for)
+/// The reverse is not evidence. A candidate that answers what the baseline refuses its
+/// credentials may be a stand-in that answers everything, or have stopped asking who is
+/// calling, while the baseline rightly wants a credential the run does not have. One refusal
+/// by the baseline beside such a candidate is not a rejection: the run goes ahead, and the
+/// stand-in is compared.
+#[tokio::test]
+async fn a_candidate_that_answers_anyone_is_not_evidence_against_the_baseline() {
+    // The baseline's first operation needs another credential (401 to the working one); the
+    // second is a read of something that does not exist.
+    let ops = [
+        ("/a1", Op::Elsewhere),
+        ("/a2/{id}", Op::Missing),
+        ("/orders", Op::Guarded),
+        ("/invoices", Op::Guarded),
+    ];
+    for kind in ["json", "page"] {
+        for source in SOURCES {
+            let mut candidate = app(&ops, Refusal::Unauthorized);
+            candidate.stand_in = Some(kind);
+            let world = pair(app(&ops, Refusal::Unauthorized), candidate);
+            let report = ask(source, &world, SECRET, SECRET).await;
+            let (b, c) = outcome(&report);
+            assert_ne!(b, R, "{kind} {source:?}: {:#?}", report.credentials);
+            assert_ne!(c, A, "{kind} {source:?}");
+            assert_ran(&report);
+        }
+    }
+    // A candidate that has lost its guard on every operation, and a baseline whose
+    // credentials are right: the same.
+    let open: Vec<(&'static str, Op)> = ops.iter().map(|(path, _)| (*path, Op::Open)).collect();
+    for source in SOURCES {
+        let world = pair(app(&ops, Refusal::Unauthorized), app(&open, Refusal::Unauthorized));
+        let report = ask_about(source, &ops, &world, SECRET, SECRET).await;
+        assert_ne!(outcome(&report).0, R, "{source:?}: {:#?}", report.credentials);
+        assert_ran(&report);
+    }
+}
+
+// F27 (the repair: requests nothing better can use)
+/// An environment may turn away credentials it does not know even where it asks for none.
+/// When everything that was reached answers a caller without credentials, the requests that
+/// are left are spent asking the same operations with them: answered, that proves nothing;
+/// answered with 401, it is the credentials that are refused.
+#[tokio::test]
+async fn credentials_refused_where_none_are_needed_are_rejected() {
+    let ops = [("/a", Op::Open), ("/b", Op::Open), ("/c", Op::Open), ("/d", Op::Open)];
+    let strict = || {
+        let mut copy = app(&ops, Refusal::Unauthorized);
+        copy.strict = true;
+        copy
+    };
+    for source in [
+        Source::Unmarked,
+        Source::DescribedWithout,
+        Source::MarkedAll,
+        Source::DescribedAtTheRoot,
+    ] {
+        let world = twins(strict());
+        let report = ask(source, &world, SECRET, WRONG).await;
+        assert_stopped(&report, &world, &["candidate"]);
+
+        // Wrong in the baseline only, behind three operations it answers without credentials:
+        // its one request with them is refused, and the candidate's last request shows the
+        // candidate answering the same operation to anyone. Nothing says the baseline does
+        // too, so its single refusal stays unsettled. (With fewer operations ahead it is
+        // asked both ways itself: below.)
+        let world = twins(strict());
+        let report = ask(source, &world, WRONG, SECRET).await;
+        assert_ran(&report);
+        assert_eq!(reasons(&report).0, Some(CredentialReason::RefusedNotDecisive), "{source:?}");
+
+        let world = twins(strict());
+        let report = ask(source, &world, WRONG, WRONG).await;
+        assert!(report.preflight.is_some(), "{source:?}: {:#?}", report.credentials);
+        assert!(world.sent() <= 6);
+        let (b, c) = outcome(&report);
+        assert!(b != A && c != A);
+
+        // Working credentials on the same application: nothing is refused, nothing is
+        // established, and the run goes ahead.
+        let world = twins(strict());
+        let report = ask(source, &world, SECRET, SECRET).await;
+        assert_eq!(outcome(&report), (N, N), "{source:?}: {:#?}", report.credentials);
+        assert_ran(&report);
+    }
+    // Said as what it is, where the same environment was asked both ways: it answers the
+    // operation without credentials, and answers 401 to the ones it was given.
+    let two = [("/a", Op::Open), ("/b", Op::Open)];
+    let mut copy = app(&two, Refusal::Unauthorized);
+    copy.strict = true;
+    let world = twins(copy);
+    let report = ask(Source::Unmarked, &world, WRONG, SECRET).await;
+    assert_stopped(&report, &world, &["baseline"]);
+    assert_eq!(reasons(&report).0, Some(CredentialReason::UnauthorizedWhereAnswered));
+    let message = &report.preflight.as_ref().unwrap().message;
+    assert!(
+        message.contains("answers its credentials with 401 on GET /a, which it answers to a caller without any"),
+        "{message}"
+    );
+}
+
+// F27 (the repair: the last request of an environment's share)
+/// Three operations that answer anyone ahead of the first that does not, and nothing saying
+/// which need credentials. The baseline's fourth request went on asking the protected
+/// operation without credentials, and its credentials were never asked: wrong ones were not
+/// noticed, and it was said that no operation refusing such a caller had been reached. The
+/// last request of a share is asked with credentials.
+#[tokio::test]
+async fn the_last_request_of_a_share_is_asked_with_credentials() {
+    let ops = [
+        ("/a", Op::Open),
+        ("/b", Op::Open),
+        ("/c", Op::Open),
+        ("/tickets", Op::Guarded),
+        ("/agents", Op::Guarded),
+    ];
+    for source in [
+        Source::Unmarked,
+        Source::DescribedWithout,
+        Source::MarkedAll,
+        Source::DescribedAtTheRoot,
+    ] {
+        let world = twins(app(&ops, Refusal::Unauthorized));
+        let report = ask(source, &world, WRONG, SECRET).await;
+        assert_stopped(&report, &world, &["baseline"]);
+        assert_eq!(outcome(&report).1, A, "{source:?}: {:#?}", report.credentials);
+
+        let world = twins(app(&ops, Refusal::Unauthorized));
+        let report = ask(source, &world, SECRET, WRONG).await;
+        assert_stopped(&report, &world, &["candidate"]);
+
+        let world = twins(app(&ops, Refusal::Unauthorized));
+        let report = ask(source, &world, WRONG, WRONG).await;
+        assert!(report.preflight.is_some(), "{source:?}: {:#?}", report.credentials);
+        assert!(world.sent() <= 6);
+
+        // Working: not stopped. Six requests do not show both environments accepting them
+        // behind three open operations, and what is said of the one left unsettled is what
+        // was seen: it answered the protected operation with its credentials.
+        let world = twins(app(&ops, Refusal::Unauthorized));
+        let report = ask(source, &world, SECRET, SECRET).await;
+        assert_ran(&report);
+        let (b, c) = outcome(&report);
+        assert!(b != R && c != R && (b == A || c == A), "{source:?}: {:#?}", report.credentials);
+        let message = &report.credentials.as_ref().unwrap().message;
+        assert!(
+            !message.contains("no operation that refuses such a caller was reached"),
+            "{source:?}: {message}"
+        );
+    }
+}
+
 // ───────────────────────────── the decision table ─────────────────────────────
 
 const STYLES: [(&str, Refusal); 5] = [
@@ -1926,11 +2633,14 @@ fn undecidable(source: Source, credentials: &str, open: usize, open_first: bool,
     }
     if !singled_out && open_first && open == 4 {
         return Some(
-            "four operations that answer anyone are asked first, one request each; two requests do not decide what is behind them",
+            "four operations that answer anyone come first, and the six requests go on learning that: three at one request each, the fourth asked with each environment's credentials and then without; what is behind them is not reached",
         );
     }
     if !singled_out && open_first && open == 2 && style == Refusal::Forbidden && credentials == "wrong-both" {
-        return Some("a 403 says nothing without the answer to a caller without credentials beside it: one such pair for each environment is all that is left after the two open operations");
+        // A limit of the plan, not of the six requests: asking two such operations without
+        // credentials and the candidate alone with them would decide the candidate, and
+        // never ask the baseline anything with its own.
+        return Some("a 403 says nothing without the answer to a caller without credentials beside it. After the two open operations each environment's credentials are asked on the first operation that refuses such a caller, and the one request left meets a second 403 with nothing to read it beside");
     }
     None
 }
@@ -2033,5 +2743,160 @@ async fn the_decision_table() {
             path.display(),
             differing.join("\n")
         );
+    }
+}
+
+// ───────────────────────────── credentials that work, and operations they cannot use ─────────────────────────────
+
+/// A name, the operations, and how a caller that is not accepted is turned away.
+type Application = (&'static str, Vec<(&'static str, Op)>, Refusal);
+
+/// Applications in which some operations turn the working credential away: they need a
+/// different one (401 to this one too), or the caller is not allowed there (403). The first
+/// column of the table is the cost of the rules: a run with working credentials that is
+/// stopped. Every such cell is named in `stopped_though_working`, with the rule that stops it.
+fn limited() -> Vec<Application> {
+    let guarded = [("/orders", Op::Guarded), ("/invoices", Op::Guarded)];
+    let with = |first: &[(&'static str, Op)], last: &[(&'static str, Op)]| {
+        let mut ops = first.to_vec();
+        ops.extend(guarded);
+        ops.extend(last.iter().copied());
+        ops
+    };
+    let open = [("/a", Op::Open), ("/b", Op::Open), ("/c", Op::Open)];
+    vec![
+        (
+            "401/two-need-another-first",
+            with(&[("/keys", Op::Elsewhere), ("/audit", Op::Elsewhere)], &[]),
+            Refusal::Unauthorized,
+        ),
+        (
+            "401/two-need-another-first+open",
+            with(
+                &[("/keys", Op::Elsewhere), ("/audit", Op::Elsewhere)],
+                &[("/open-to-everyone", Op::Open)],
+            ),
+            Refusal::Unauthorized,
+        ),
+        (
+            "401/one-needs-another-first",
+            with(&[("/me", Op::Elsewhere)], &[]),
+            Refusal::Unauthorized,
+        ),
+        (
+            "401/two-not-allowed-first",
+            with(&[("/adm/a", Op::NotAllowed), ("/adm/b", Op::NotAllowed)], &[]),
+            Refusal::Unauthorized,
+        ),
+        (
+            "403/two-not-allowed-first",
+            with(&[("/adm/a", Op::NotAllowed), ("/adm/b", Op::NotAllowed)], &[]),
+            Refusal::Forbidden,
+        ),
+        (
+            "403/two-not-allowed-first+open",
+            with(
+                &[("/adm/a", Op::NotAllowed), ("/adm/b", Op::NotAllowed)],
+                &[("/ping-the-server", Op::Open)],
+            ),
+            Refusal::Forbidden,
+        ),
+        (
+            "403/one-not-allowed-first",
+            with(&[("/adm", Op::NotAllowed)], &[]),
+            Refusal::Forbidden,
+        ),
+        (
+            "403/another-and-not-allowed",
+            with(&[("/k", Op::Elsewhere), ("/adm", Op::NotAllowed)], &[]),
+            Refusal::Forbidden,
+        ),
+        (
+            "401/open-but-one-needs-another",
+            [open.as_slice(), &[("/zz/admin", Op::Elsewhere)]].concat(),
+            Refusal::Unauthorized,
+        ),
+        (
+            "403/open-but-one-not-allowed",
+            [open.as_slice(), &[("/zz/admin", Op::NotAllowed)]].concat(),
+            Refusal::Forbidden,
+        ),
+    ]
+}
+
+const LIMITED_TABLE: &str = include_str!("preflight-table-limited.txt");
+
+/// Why a run with working credentials is stopped. `None`: it must not be.
+fn stopped_though_working(name: &str, source: Source) -> Option<&'static str> {
+    let singled_out = matches!(
+        source,
+        Source::DescribedPrecisely | Source::DescribedAsOptional | Source::MarkedPrecisely
+    );
+    match name {
+        // ROUND2_PLAN R5 names this risk: "an API where most operations need a second kind
+        // of credential would be stopped".
+        "401/two-need-another-first" => Some("two operations answer 401 to the credentials, and the first environment's share of the requests is spent before a third is reached: no different from credentials that are wrong"),
+        "401/two-need-another-first+open" if !singled_out => Some("the same; where the description or the marks single the protected operations out they are asked with credentials at once, and a third is reached"),
+        // The rule for 403 decided for this phase (finding F28): the same difference rule as
+        // for 401, on two operations.
+        "403/two-not-allowed-first" | "403/two-not-allowed-first+open" | "403/another-and-not-allowed" => Some("two operations answer the credentials as they answer a caller without any (403, or 401), on an application that says 403 to everyone it turns away: no different from a key it does not know"),
+        // As before this change, and as the documentation says: 401 from the operations
+        // known to need credentials.
+        "401/open-but-one-needs-another" if singled_out => Some("a 401 from the only operation the run says needs credentials"),
+        _ => None,
+    }
+}
+
+/// The decided costs, stated: applications with operations the working credential cannot
+/// use, by source; right in both, wrong in the candidate, wrong in both.
+#[tokio::test]
+async fn working_credentials_and_operations_they_cannot_use() {
+    let letter = |outcome: CredentialOutcome| match outcome {
+        CredentialOutcome::Accepted => 'A',
+        CredentialOutcome::Rejected => 'R',
+        CredentialOutcome::NotEstablished => 'n',
+    };
+    let mut actual = String::new();
+    for (name, ops, style) in limited() {
+        for source in SOURCES {
+            let mut row = format!("{name:<34}{:<20}", format!("{source:?}"));
+            for (state, baseline, candidate) in [
+                ("right", SECRET, SECRET),
+                ("wrong-candidate", SECRET, WRONG),
+                ("wrong-both", WRONG, WRONG),
+            ] {
+                let cell = format!("{name} | {source:?} | {state}");
+                let world = twins(app(&ops, style));
+                let report = ask(source, &world, baseline, candidate).await;
+                let (b, c) = outcome(&report);
+                row.push_str(&format!(" {}{}", letter(b), letter(c)));
+                if report.preflight.is_some() {
+                    assert!(world.sent() <= 6, "{cell}: {} requests", world.sent());
+                    assert_eq!(report.summary.skipped, report.summary.total, "{cell}");
+                } else {
+                    assert_ran(&report);
+                }
+                for (outcome, credential) in [(b, baseline), (c, candidate)] {
+                    assert!(outcome != A || credential == SECRET, "{cell}: accepted with wrong credentials");
+                }
+                // The cost, exactly: working credentials are stopped in the cells named,
+                // and in no other.
+                if state == "right" {
+                    assert_eq!(
+                        report.preflight.is_some(),
+                        stopped_though_working(name, source).is_some(),
+                        "{cell}: {:#?}",
+                        report.credentials
+                    );
+                }
+            }
+            actual.push_str(row.trim_end());
+            actual.push('\n');
+        }
+    }
+    if actual != LIMITED_TABLE {
+        let path = std::env::temp_dir().join("parity-preflight-table-limited.actual.txt");
+        std::fs::write(&path, &actual).unwrap();
+        panic!("the table changed (as it is now: {})", path.display());
     }
 }

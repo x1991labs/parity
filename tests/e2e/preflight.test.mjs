@@ -275,3 +275,102 @@ test('with no credentials configured, an open API is compared without a word abo
   assert.ok(!/credential/i.test(run.stdout), run.stdout);
   assert.ok((readReport(dir).policy.warnings ?? []).every((w) => !/credential/i.test(w)));
 });
+
+// F53 (the repair): only credentials are taken off the request without credentials.
+test('an open read that needs a parameter called `key` never makes wrong or absent credentials "accepted"', async () => {
+  const settings = () => serve((q) => {
+    if (q.path === '/cfg') return q.query.key ? { status: 200, body: { key: q.query.key, value: 'dark', updated: '2026-01-01' } } : { status: 400, body: { message: 'key is required' } };
+    if (!['/orders', '/invoices'].includes(q.path)) return undefined;
+    if (q.headers.authorization !== `Bearer ${GOOD}`) return { status: 401, body: { message: 'who are you?' } };
+    return { status: 200, body: { items: [{ name: 'first', total: 4 }] } };
+  });
+  const [a, b] = [await settings(), await settings()];
+  const operation = (extra = '') => `    get:\n${extra}      responses: { '200': { description: ok, content: { application/json: { schema: { type: object } } } } }\n`;
+  const description = `openapi: 3.0.3\ninfo: { title: t, version: "1" }\ncomponents: { securitySchemes: { token: { type: http, scheme: bearer } } }\nsecurity: [{ token: [] }]\npaths:\n  /cfg:\n${operation('      security: []\n      parameters: [{ name: key, in: query, required: true, schema: { type: string }, example: theme }]\n')}  /orders:\n${operation()}  /invoices:\n${operation()}`;
+  const dir = scratch({ 'openapi.yaml': description });
+  const config = (auth) => `version: 1\n${auth ? environments(a, b) : `environments:\n  baseline: { url: ${a.url} }\n  candidate: { url: ${b.url} }\n`}sources:\n  - openapi: ./openapi.yaml\ngeneration: { variations: [valid], random_valid: 0 }\n`;
+  const compare = async (auth, baseline, candidate) => {
+    a.seen.length = 0;
+    b.seen.length = 0;
+    writeFileSync(path.join(dir, 'parity.yaml'), config(auth));
+    const run = await parity(['compare'], { cwd: dir, env: { TOKEN_BASELINE: baseline, TOKEN_CANDIDATE: candidate } });
+    return { run, report: readReport(dir), seen: [...a.seen, ...b.seen] };
+  };
+  // Wrong in both: stopped, and nothing says "accepted".
+  let out = await compare(true, BAD, BAD);
+  assert.equal(out.run.code, 2, out.run.stdout);
+  assert.deepEqual(out.report.preflight.rejected, ['baseline', 'candidate']);
+  assert.ok(out.seen.length <= 6, `${out.seen.length} requests`);
+  assert.ok(!/credentials: accepted|accepted the credentials/.test(out.run.stdout), out.run.stdout);
+  // Wrong in the candidate: named.
+  out = await compare(true, GOOD, BAD);
+  assert.equal(out.run.code, 2, out.run.stdout);
+  assert.deepEqual(out.report.preflight.rejected, ['candidate']);
+  // None configured: the run is stopped for want of them, as it always was, not "accepted".
+  out = await compare(false, '', '');
+  assert.equal(out.run.code, 2, out.run.stdout);
+  assert.equal(out.report.credentials.baseline_reason, 'none_configured_and_refused');
+  assert.match(out.run.stdout, /ask for credentials and none are configured/);
+  // Working: accepted, and every request to the open read carried its own parameter.
+  out = await compare(true, GOOD, GOOD);
+  assert.equal(out.run.code, 0, out.run.stdout);
+  assert.deepEqual([out.report.credentials.baseline, out.report.credentials.candidate], ['accepted', 'accepted']);
+  assert.ok(out.seen.filter((r) => r.path === '/cfg').every((r) => /key=theme/.test(r.url)), 'the operation\'s own parameter was taken off');
+});
+
+// F53 (the repair): what is not a credential does not make credentials exist.
+test('an API with no authentication: a pagination token and an environment-wide sort key are not credentials', async () => {
+  const open = () => serve((q) => (['/events', '/venues'].includes(q.path) ? { status: 200, body: { items: [{ name: 'first', at: q.path }], next: null } } : undefined));
+  const [a, b] = [await open(), await open()];
+  const dir = scratch({ 'calls.yaml': 'requests:\n  - { name: events, path: /events, query: { page_token: "c2Vjb25kLXBhZ2U" } }\n  - { name: venues, path: /venues }\n' });
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n    query: { sort_key: name }\n  candidate:\n    url: ${b.url}\n    query: { sort_key: name }\nsources:\n  - requests: ./calls.yaml\n`);
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  assert.ok(!/credential/i.test(run.stdout), run.stdout);
+  assert.ok((readReport(dir).policy.warnings ?? []).every((w) => !/credential/i.test(w)));
+  assert.ok([...a.seen, ...b.seen].every((r) => /sort_key=name/.test(r.url)), 'what the environment was told to send is always sent');
+  assert.ok(a.seen.filter((r) => r.path === '/events').every((r) => /page_token=/.test(r.url)));
+});
+
+// F27 (the repair): an environment is asked for itself.
+test('a candidate that guards what the baseline leaves open, and rejects its credentials, is stopped and named', async () => {
+  const paths = ['/ping', '/orders', '/invoices', '/customers'];
+  const a = await api({ open: paths, guarded: [] });
+  const b = await api({ open: ['/ping'], guarded: paths.slice(1) });
+  for (const marked of [true, false]) {
+    const dir = scratch({ 'calls.yaml': `requests:\n${paths.map((p) => `  - { name: "GET ${p}", path: ${p}${marked && p !== '/ping' ? ', credentials: true' : ''} }`).join('\n')}\n` });
+    writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\n${environments(a, b)}sources:\n  - requests: ./calls.yaml\n`);
+    a.seen.length = 0;
+    b.seen.length = 0;
+    const run = await parity(['compare'], { cwd: dir, env: { TOKEN_BASELINE: GOOD, TOKEN_CANDIDATE: BAD } });
+    const report = readReport(dir);
+    assert.equal(run.code, 2, run.stdout);
+    assert.deepEqual(report.preflight.rejected, ['candidate']);
+    assert.ok(a.seen.length + b.seen.length <= 6, `${a.seen.length + b.seen.length} requests`);
+    assert.ok(b.seen.some((r) => r.authorization), 'the candidate was asked with its credentials');
+    assert.notEqual(report.credentials.baseline, 'accepted', 'the baseline answers anyone');
+  }
+});
+
+// F25 (the repair): a refusal of credentials the check showed accepted is a change.
+test('a candidate that has changed on one read is reported as changed, not as "credentials rejected" beside "accepted by both"', async () => {
+  const guarded = ['/tags', '/devices', '/drivers'];
+  const a = await api({ open: [], guarded });
+  const b = await serve((q) => {
+    if (!guarded.includes(q.path)) return undefined;
+    if (q.path === '/tags' || q.headers.authorization !== `Bearer ${GOOD}`) return { status: 401, body: { message: 'who are you?' } };
+    return { status: 200, body: { items: [{ name: 'first', enabled: true }] } };
+  });
+  const dir = scratch({ 'calls.yaml': `requests:\n${guarded.map((p) => `  - { name: "GET ${p}", path: ${p}, credentials: true }`).join('\n')}\n` });
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\n${environments(a, b)}sources:\n  - requests: ./calls.yaml\n`);
+  const run = await parity(['compare'], { cwd: dir, env: { TOKEN_BASELINE: GOOD, TOKEN_CANDIDATE: GOOD } });
+  const report = readReport(dir);
+  assert.deepEqual([report.credentials.baseline, report.credentials.candidate], ['accepted', 'accepted']);
+  assert.ok(report.credentials.requests <= 6);
+  assert.equal(run.code, 1, run.stdout);
+  const tags = report.scenarios.find((s) => s.name === 'GET /tags');
+  assert.equal(tags.outcome, 'changed');
+  assert.ok(report.scenarios.every((s) => s.reason_code !== 'credentials_rejected'));
+  assert.match(run.stdout, /credentials: accepted by both environments/);
+  assert.ok(!/No behavioural changes/.test(run.stdout), run.stdout);
+});
