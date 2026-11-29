@@ -56,3 +56,21 @@ The reason given for an outcome is read from the first report of the block conce
 the report the rig keeps: what the scenarios that make the faulted request were reported as
 between identical copies, and which accepted rules cover their operation. The reports of the
 fault runs themselves are not kept by the rig.
+
+## The three headline figures, per engine
+
+All on applications the engine was developed against. Each is a count over its denominator; the
+table with every other measure is `COMPARISON.md`.
+
+| | Round 1 (`95de69f`) | `781b38c` | `d6f55f4` (four packages) | `36d52d6` (six packages), as the rig counted | `36d52d6`, with the control runs for Grocy and Planka in place of the disturbed blocks |
+|---|---|---|---|---|---|
+| Injected regressions caught: faults detected of faults injected, default configuration | 77 of 116 | 89 of 116 | 92 of 116 | 80 of 98 | 89 of 116 (Mailpit 12 of 23, Grocy 22 of 24, CTFd 22 of 22, Traccar 23 of 23, Planka 10 of 24: fault for fault the outcomes of `781b38c`) |
+| Identical copies reported as changed: scenarios changed in any of 20 runs, of scenarios, no rule accepted | 66 of 819 | 10 of 819 | 11 of 819 | 11 of 819 | 11 of 819 (Planka 3 of 11 as on `781b38c`; Grocy 2 of 282, the second being its external lookup, which varied in that control run) |
+| Onboarding effort: commands and hand-written lines, five applications | 14 and 40 | 14 and 40 | 14 and 40 | 14 and 40 | the same |
+
+The last column is not a run of the rig over the five applications: it puts the control runs
+(`controls/`: Grocy once, Planka four times, every Planka run alike) where the full run on
+`36d52d6` was disturbed by things outside the engine (`36d52d6/README.md`). The fourth column is
+what that full run printed. On `d6f55f4` and in the full run on `36d52d6`, Planka's two copies
+shared an identifier, which no run with `781b38c` or round 1's engine met; the 92 and the two 11s
+that include Planka's fourth changed scenario come from that state.
