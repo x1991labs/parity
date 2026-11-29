@@ -85,7 +85,8 @@ It takes the binary, the repository and its scratch directory from `lib/local.mj
 outside the repository and on nothing another script left behind, and does not pass `CI` on to
 the binary. Inside the repository the scripts use two things besides the binary: the evaluation
 rig's fault proxy (`scripts/eval/harness.mjs`: `proxy`, `leaves`, `rng`, `FAULT_KINDS`,
-`IDENTITY_KINDS`) and the bundled example (`examples/shop-api/server.mjs`, `openapi.yaml`).
+`IDENTITY_KINDS`), used by nine reproductions, and the bundled example as shipped
+(`examples/shop-api/`: `server.mjs`, `openapi.yaml`, `parity.yaml`, `tests/`), used by eight.
 A change to either changes what those scripts do.
 
 ## How a finding gets its verdict
