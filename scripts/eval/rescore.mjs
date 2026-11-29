@@ -13,7 +13,7 @@
 // and to print the report beside the criteria if it could not be made during the run.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { ownerItems, ownerLines } from './reporting.mjs';
+import { metCell, notMeasured, ownerItems, ownerLines } from './reporting.mjs';
 import { criteriaOf, faultDraws, faultTally } from './scoring.mjs';
 
 /** The criteria and tallies of `saved`, computed again, and where they differ from what it holds. */
@@ -62,7 +62,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`Engine: ${saved.engine?.version}; last engine commit ${saved.engine?.last_engine_commit}; binary sha256 ${saved.engine?.binary_sha256 ?? 'not recorded'}\n`);
   console.log('| Criterion | Met | Result |');
   console.log('|---|---|---|');
-  for (const c of criteria) console.log(`| ${c.id} | ${c.met ? 'yes' : '**no**'} | ${c.detail} |`);
+  // A criterion that had nothing to count is printed as not measured, as when the round ran.
+  const unmeasured = notMeasured(saved.applications);
+  for (const c of criteria) console.log(`| ${c.id} | ${metCell(c, unmeasured)} | ${c.detail} |`);
   for (const line of ownerLines(ownerItems({ ...saved, criteria }, round1), saved)) console.log(line);
   console.log('');
   if (disagreements.length === 0) console.log(`The file agrees with its own observations: ${criteria.length} criteria recomputed, ${blocks} blocks of faults tallied again from their trials, ${sequences} sequences of draws made again from the seed.`);

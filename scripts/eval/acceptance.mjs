@@ -27,18 +27,28 @@
 // application the engine failed on. Each row says how far its application got and, if it
 // failed, at which step and whose step that was; and what the proxy between Parity and the
 // application did besides passing requests on is saved with it.
+//
+// Since the owner's amendment of 29 November 2026, 04:48 UTC (ENGINE_QUALITY.md §10): the
+// state.reset configuration an application needs is written into its project as a user would
+// write it, so that Parity returns both environments to their starting state before every
+// comparison, and each of its lines is counted as written by hand (S5); and after everything
+// a criterion reads, the identical runs are made once more with that configuration taken out
+// and nothing restored: the state-drift experiment, reported beside H4 and counted by no
+// criterion (./state.mjs). A criterion that had nothing to count is printed as not measured,
+// never as met (./reporting.mjs, `notMeasured`).
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { FAULTS, ONLY, PARITY, REPEATS, ROOT, SEED, docker, option, parity, proxy, relayRecord, removeContainers, report, sleep, workDir } from './harness.mjs';
-import { describeEngine, sameEngine } from './engine.mjs';
+import { describeEngine, rigDiffers, sameEngine } from './engine.mjs';
 import { blockOf, faultRoutes, faultSeen, identityJudge, onboardingOf, plantedFaults, runOf, secretsIn, standInFigures, wrongRun } from './observing.mjs';
-import { blockDetail, drawRecord, notScoredLines, ownerItems, ownerLines, proxyLine, withEvidence, withoutReportLines, witnesses } from './reporting.mjs';
-import { again } from './rig.mjs';
+import { blockDetail, countBy, drawRecord, driftLines, metCell, notMeasured, notScoredLines, ownerItems, ownerLines, proxyLine, withEvidence, withoutReportLines, witnesses } from './reporting.mjs';
+import { again, requestRetries } from './rig.mjs';
 import { RIG_STEPS, carryOver, fresh, leftBehind, refusal } from './round.mjs';
 import { criteriaOf, drawAgain, faultDraws, faultRequirement, faultTally } from './scoring.mjs';
+import { driftOf, resetOf, whereOf, withoutReset, writeReset } from './state.mjs';
 
 /** A candidate that knows nothing: every request gets the same answer. */
 function standIn(kind) {
@@ -61,9 +71,11 @@ function standIn(kind) {
  * Runs the protocol on `targets`. `substitutions` and `deviations` record applications taken
  * from the reserve list and the selection rules that broke; `earlier` (`{ file, results }`) is
  * an earlier pass of the same round that this one continues, running only what has not run;
- * `evidence` is where the kept files go (tests/acceptance/round-<round>/ by default).
+ * `evidence` is where the kept files go (tests/acceptance/round-<round>/ by default);
+ * `rigMayDiffer` says that the operator allows a continuation on another revision of the rig
+ * than the one the earlier pass ran on (`--although-the-rig-changed`).
  */
-export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`) }) {
+export async function accept({ round, targets, names, network, substitutions = [], deviations = [], earlier = null, evidence = path.join(ROOT, 'tests/acceptance', `round-${round}`), rigMayDiffer = false }) {
   const WORK = workDir(`acceptance-${round}`);
   // Draws go on past the first `--faults` until that many faults were applied and a third of
   // them aimed, up to a fixed cap (ROUND2_PLAN.md, "Rig, not engine"; ./scoring.mjs).
@@ -77,6 +89,14 @@ export async function accept({ round, targets, names, network, substitutions = [
     if (network) try { docker('network', 'rm', network); } catch {}
   };
   // Everything that can refuse the run comes first, before a container or a file is touched.
+  // ENGINE_QUALITY.md §10, from round 2 on: the identical runs are made from an equivalent
+  // state, restored by Parity's own state.reset. An application compared with writes changes
+  // its state with every run; without a reset configuration its runs would be counted
+  // against H4 for what the amendment says is not instability.
+  if (typeof round === 'number' && round >= 2) {
+    const bare = targets.filter((t) => (ONLY.length === 0 || ONLY.includes(t.name)) && t.traits?.writes && !t.stateReset);
+    if (bare.length > 0) throw new Error(`${bare.map((t) => t.name).join(', ')}: compared with writes, and the target declares no state.reset configuration (\`stateReset\`). ENGINE_QUALITY.md §10: from round 2 on both environments are returned to an equivalent state before each identical run through the product's own state.reset, and every line of that configuration is counted. Nothing was started`);
+  }
   if (!existsSync(PARITY)) throw new Error(`${PARITY} does not exist: build it`);
   // A numbered round is one pass. Whatever an earlier pass left in its working directory, a
   // completed pass or one that was stopped, must be accounted for by the pass this one
@@ -98,6 +118,19 @@ export async function accept({ round, targets, names, network, substitutions = [
   if (earlier) {
     const differing = [...sameEngine(earlier.results.engine, engine), ...[['repeats', REPEATS], ['fault_draws', FAULTS], ['seed', SEED]].filter(([member, value]) => earlier.results[member] !== value).map(([member]) => member)];
     if (differing.length > 0) throw new Error(`${earlier.file} was made with another ${differing.join(', ')}: a replacement runs on the same engine and settings as the round it completes`);
+  }
+  // The rows carried over were measured by the rig as it was and are scored again by the rig
+  // as it is. What the earlier pass recorded of its revision is compared: a rig that differs
+  // is refused unless the operator allows it, and then it is in the results and printed.
+  let rigBetweenPasses = null;
+  if (earlier) {
+    const before = earlier.results.engine?.revision ?? null;
+    const files = rigDiffers(ROOT, before, revision);
+    rigBetweenPasses = { earlier_revision: before, revision, files_that_differ: files };
+    if (before && (files === null || files.length > 0)) {
+      if (!rigMayDiffer) throw new Error(`${earlier.file} was made by another revision of the rig (${files === null ? `${before}, which this checkout does not have` : `${files.join(', ')} differ between ${before.slice(0, 12)} and ${revision.slice(0, 12)}`}): its rows would be scored by a rig that did not measure them. To continue all the same, recorded in the results and printed: --although-the-rig-changed`);
+      rigBetweenPasses.allowed_by_the_operator = true;
+    }
   }
   const carried = earlier ? carryOver(earlier.results, substitutions, running.map((t) => t.name)) : { kept: [], lost: [] };
   // Read now: the earlier file may be in the working directory that is set aside below.
@@ -124,6 +157,8 @@ export async function accept({ round, targets, names, network, substitutions = [
     continues,
     // Where the working directory of the pass before this one was put, when there was one.
     working_directory_set_aside: setAside,
+    // The revision of the rig the pass before this one ran on, and what of the rig differs from it.
+    rig_between_passes: rigBetweenPasses,
   };
   // Written whole or not at all: a pass stopped in the middle of a write leaves the file as it was.
   const whole = (file, text) => {
@@ -137,7 +172,11 @@ export async function accept({ round, targets, names, network, substitutions = [
     // `reached`: the step of the protocol the application is at and how often the engine has
     // been run on it, saved at every step. If the rig is stopped, the row says how far it got.
     const row = { name: target.name, what: target.what, started_at: new Date().toISOString(), reached: { step: 'start()', engine_runs: 0 } };
+    // What the selection says of it (the round 2 targets do): reporting only.
+    if (target.traits) row.compared_with_writes = Boolean(target.traits.writes);
     results.push(row);
+    // The requests of the rig's own that are sent again from here on belong to this application.
+    requestRetries();
     // On the record before anything is done to it: if the rig is stopped during this
     // application, the file says that it was started, and it is not run a second time.
     save();
@@ -145,9 +184,18 @@ export async function accept({ round, targets, names, network, substitutions = [
       row.reached.step = step;
       save();
     };
-    const runEngine = (argv, cwd, env) => {
+    const runEngine = async (argv, cwd, env) => {
       row.reached.engine_runs += 1;
-      return parity(argv, cwd, env);
+      // On the record before the engine first meets the application: a rig stopped during
+      // that very run must not leave a row that says the engine never ran on it.
+      if (row.reached.engine_runs === 1) save();
+      try {
+        return await parity(argv, cwd, env);
+      } catch (error) {
+        // The process could not be started (./harness.mjs, `started`): nothing of the engine ran.
+        if (error?.whose === 'rig') row.reached.engine_runs -= 1;
+        throw error;
+      }
     };
     // A failure that is the engine's own: it wrote no report, or refused its own proposals.
     const engineFailed = (message) => Object.assign(new Error(message), { whose: 'engine' });
@@ -220,19 +268,66 @@ export async function accept({ round, targets, names, network, substitutions = [
       if (steps.after) await cli(steps.after);
       at('reference()');
       const referenceText = target.reference ? await again('reference()', () => target.reference(upstreamA, env), { onRetry: retried }) : null;
-      row.onboarding = onboardingOf(steps, init.out, referenceText, Boolean(target.reference));
+      // ── State (ENGINE_QUALITY.md §10) ──
+      // What the application needs to be returned to its starting state, written into the
+      // project as a user would write it. Parity carries it out before every comparison from
+      // here on; the rig restores nothing. Every line of it counts as written by hand (S5).
+      at('state.reset configuration');
+      const reset = resetOf(await target.stateReset?.(dir, urls, env));
+      if (reset) writeReset(dir, reset);
+      row.onboarding = onboardingOf(reset ? { ...steps, lines: steps.lines + reset.lines } : steps, init.out, referenceText, Boolean(target.reference));
+      row.onboarding.state_reset = reset ? { lines: reset.lines, lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, configuration: reset.config, notes: reset.notes } : null;
 
       // ── A block of identical runs ──
       const identical = async (label) => {
         const runs = [];
+        const states = [];
         for (let i = 0; i < REPEATS; i++) {
           const run = await compare();
           const r = reportWritten();
           if (!r) throw engineFailed(`${label}: no report (exit ${run.code}): ${run.out.slice(0, 300)}`);
           runs.push(runOf(run, r));
+          states.push(String(r.state?.status ?? 'not stated'));
           if (i === 0) writeFileSync(path.join(dir, `${label}-1.json`), JSON.stringify(r));
         }
-        return blockOf(runs, JSON.parse(readFileSync(path.join(dir, `${label}-1.json`), 'utf8')));
+        const block = blockOf(runs, JSON.parse(readFileSync(path.join(dir, `${label}-1.json`), 'utf8')));
+        // §10, reporting only: what each report says of the starting state, and how many
+        // scenarios of the first run change something in the application.
+        block.stats.state_by_run = countBy(states);
+        block.stats.mutating_scenarios = block.first.scenarios.filter((s) => s.mutating === true).length;
+        // The runs themselves, for the state-drift experiment to be read against.
+        return Object.assign(block, { runs });
+      };
+
+      // ── The state-drift experiment (ENGINE_QUALITY.md §10) ──
+      // The block of identical runs once more, with nothing restored between them. It begins
+      // where the runs H4 counts begin: its first run is made with the state.reset
+      // configuration still in the project, and before the second the configuration is taken
+      // out, so that every later run meets what the runs before it left behind. (Begun from
+      // whatever the last comparison above left, it could not show what the first unrestored
+      // run changes.) `restored` is the block H4 counts in the same configuration. The
+      // configuration is put back whatever happens.
+      const drifting = async (restored) => {
+        let putBack = null;
+        const runs = [];
+        const places = [];
+        let first = null;
+        try {
+          for (let i = 0; i < REPEATS; i++) {
+            if (i === 1 && reset) putBack = withoutReset(dir, reset);
+            const run = await compare();
+            const r = reportWritten();
+            if (!r) throw new Error(`no report in run ${i + 1} of ${REPEATS} (exit ${run.code}): ${run.out.slice(0, 300)}`);
+            runs.push(runOf(run, r));
+            places.push(whereOf(r));
+            if (i === 0) first = r;
+            // The first and the last report of the experiment are kept beside the others.
+            if (i === 0 || i === REPEATS - 1) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-drift-${i === 0 ? 'first' : 'last'}.json.gz`)), gzipSync(JSON.stringify(r)));
+          }
+        } finally {
+          putBack?.();
+        }
+        return driftOf({ runs, first, places, restored: restored.runs, reset: Boolean(reset) && REPEATS > 1 });
       };
 
       // ── A block of faults ──
@@ -315,10 +410,17 @@ export async function accept({ round, targets, names, network, substitutions = [
       row.stand_in = {};
       for (const kind of ['json', 'html']) {
         const stand = await standIn(kind);
-        await compare(['--candidate', stand.url]);
+        let run;
+        try {
+          run = await compare(['--candidate', stand.url]);
+        } finally {
+          stand.close();
+        }
         const r = reportWritten();
-        row.stand_in[kind] = standInFigures(kind, r, stateA.empty);
-        stand.close();
+        // No report is not "0 of 0 unchanged on success". The figures are what they were, and
+        // the row says that nothing was measured here: H2 is then printed as not measured on
+        // this application (./reporting.mjs, `notMeasured`).
+        row.stand_in[kind] = { ...standInFigures(kind, r, stateA.empty), ...(r ? {} : { no_report: true, exit: run.code }) };
       }
 
       at('accepting the proposed rules');
@@ -366,6 +468,17 @@ export async function accept({ round, targets, names, network, substitutions = [
       mkdirSync(path.join(evidence, 'reports'), { recursive: true });
       // The first report of each block, compressed: the raw evidence behind the figures.
       for (const label of ['default-1', 'with-rules-1']) writeFileSync(fresh(path.join(evidence, 'reports', `${target.name}-${label}.json.gz`)), gzipSync(readFileSync(path.join(dir, `${label}.json`))));
+
+      // ── 6. The state-drift experiment (ENGINE_QUALITY.md §10) ──
+      // After everything a criterion reads, and after the outputs were searched, so that no
+      // figure of the row can depend on it. What goes wrong in it is recorded with it and does
+      // not undo the row.
+      at('state drift, without resets');
+      try {
+        row.state_drift = await drifting(after);
+      } catch (error) {
+        row.state_drift = { error: String(error?.message ?? error).slice(0, 600) };
+      }
     } catch (error) {
       row.error = String(error?.stack ?? error).slice(0, 900);
       // The step it failed at, and whose step that was: the rig's own (its requests to the
@@ -377,6 +490,9 @@ export async function accept({ round, targets, names, network, substitutions = [
     for (const each of proxies) try { each.close(); } catch {}
     // What the proxies did with Parity's requests besides passing them on. Reporting only.
     if (relayed) try { row.proxy = relayed(); } catch {}
+    // The single requests of the rig's own that were sent again while this application was run.
+    const sentAgain = requestRetries();
+    if (sentAgain.length > 0) row.rig_requests_sent_again = sentAgain;
     row.finished_at = new Date().toISOString();
     save();
     console.error(`${target.name}: ${row.error ? `FAILED: ${row.error}` : 'done'}`);
@@ -385,8 +501,11 @@ export async function accept({ round, targets, names, network, substitutions = [
 
   // ── The criteria, against the protocol's denominators ──
   const criteria = criteriaOf(results);
+  // What no criterion could count because there was nothing to count: said beside them, and
+  // in the table, where a criterion that measured nothing is not printed as met.
+  const unmeasured = notMeasured(results);
 
-  const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, applications: results };
+  const out = { protocol: 'ENGINE_QUALITY.md', round, engine, repeats: REPEATS, fault_draws: FAULTS, seed: SEED, ...conduct, criteria, not_measured: unmeasured, applications: results };
   // An earlier file of the same name is another pass: nothing is written over.
   const kept = fresh(path.join(evidence, `results-${revision.slice(0, 7)}.json`));
   mkdirSync(path.dirname(kept), { recursive: true });
@@ -413,7 +532,7 @@ export async function accept({ round, targets, names, network, substitutions = [
   console.log(`Last engine commit ${engine.last_engine_commit}; binary sha256 ${engine.binary_sha256}, checked by ${engine.binary_checked_by}${engine.binary_commit ? ` (${engine.binary_commit})` : ''}. ${REPEATS} identical runs per block; faults drawn until ${requirement.applied} applied and ${requirement.aimed} aimed, at most ${requirement.cap} draws per application; seed ${SEED}.\n`);
   console.log('| Criterion | Met | Result |');
   console.log('|---|---|---|');
-  for (const c of criteria) console.log(`| ${c.id} | ${c.met === null ? 'see below' : c.met ? 'yes' : '**no**'} | ${c.detail} |`);
+  for (const c of criteria) console.log(`| ${c.id} | ${metCell(c, unmeasured)} | ${c.detail} |`);
   for (const r of results) {
     console.log(`\n### ${r.name}\n${r.what ?? ''}`);
     if (r.error) {
@@ -440,6 +559,7 @@ export async function accept({ round, targets, names, network, substitutions = [
     console.log(`- credentials in outputs: ${r.secrets.leaks.length} occurrences of ${r.secrets.planted} in ${r.secrets.outputs_searched} outputs${r.secrets.leaks.length ? ` (${r.secrets.leaks.slice(0, 5).map((l) => l.where).join(', ')})` : ''}`);
     if (r.proxy) console.log(proxyLine(r));
     for (const line of withoutReportLines(r)) console.log(line);
+    for (const line of driftLines(r)) console.log(line);
   }
   if (beside) for (const line of ownerLines(beside, out)) console.log(line);
   console.error(`\nResults: ${kept}`);

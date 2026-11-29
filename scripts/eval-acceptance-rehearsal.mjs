@@ -26,6 +26,11 @@
 //   - "The rig's proxy passed on N requests … Sent again … Not answered …": on applications
 //     that keep their connections both numbers are expected to be 0 or a handful.
 //   - `node scripts/eval/rescore.mjs <results.json>` must say that the file agrees with itself.
+//   - "NOT MEASURED": a criterion that had nothing to count. On an application compared with
+//     writes that has no state.reset configuration, H4 is printed as not measured: the
+//     exposed applications have none, and the rehearsal does not refuse them as the round does.
+//   - "state drift (beside H4, counted by no criterion)": the identical runs once more with
+//     nothing restored (ENGINE_QUALITY.md §10).
 //
 //   --set development     postgrest, httpbin, vikunja, meilisearch, directus (the default;
 //                         scripts/eval/targets-development.mjs)
@@ -47,7 +52,11 @@
 //                         `a` is replaced all the same, and the replacement is recorded and
 //                         printed as a PROTOCOL DEVIATION
 //   --continue <file>     this pass completes that earlier one: it runs only what has no row
-//                         in it, on the same engine and settings
+//                         in it, on the same engine and settings, and on the same revision
+//                         of the rig unless:
+//   --although-the-rig-changed
+//                         the continuation runs on the rig as it is now, and the results say
+//                         which files differ
 //
 //   node scripts/eval-acceptance-rehearsal.mjs --only postgrest,httpbin --fail-start httpbin --repeats 3 --faults 9 > pass-1.txt
 //   node scripts/eval-acceptance-rehearsal.mjs --only postgrest,meilisearch --lose httpbin=meilisearch --continue <results of pass 1> --repeats 3 --faults 9 > pass-2.txt
@@ -105,4 +114,4 @@ if (earlier) {
   targets = targets.filter((t) => !ran.has(t.name));
 }
 
-await accept({ round: 'rehearsal', targets, names: NAMES, network: NETWORK, substitutions, deviations, earlier, evidence: workDir('acceptance-rehearsal-kept') });
+await accept({ round: 'rehearsal', targets, names: NAMES, network: NETWORK, substitutions, deviations, earlier, evidence: workDir('acceptance-rehearsal-kept'), rigMayDiffer: args.includes('--although-the-rig-changed') });

@@ -49,6 +49,15 @@
 //   traits   what the selection rules look at: language, framework, whether a description is
 //            served, whether the rig has pairs of its own, sign-in, writes, own identifiers.
 //            scripts/eval-acceptance-2.mjs uses them to choose a replacement.
+//   stateReset   `(dir, urls, env) => ({ config, files, notes })`: the `state:` section of
+//            `parity.yaml` this application needs to be returned to its starting state before
+//            every comparison, as a user would write it, with the scripts a `command` step
+//            runs (ENGINE_QUALITY.md §10; scripts/eval/state.mjs). The acceptance program
+//            writes it into the project, counts every line of it as written by hand (S5) and
+//            takes it out again for the state-drift experiment. An application compared with
+//            writes (`traits.writes`) must have one: the round refuses to start without it.
+//            NONE OF THE TEN HAS ONE YET. Weaviate, the one compared with writes, needs it
+//            written and verified on the application itself, without Parity, before the round.
 //   connections  `'own'` for an application that ends every connection itself after its answer
 //            (Linkding, behind uWSGI's HTTP front). The acceptance rig's proxy then gives each
 //            of Parity's requests a connection of its own instead of reusing one, so that no

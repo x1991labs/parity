@@ -10,11 +10,14 @@
 // from the file; that a fault is recorded as detected, masked or inconclusive as the stand-in
 // reported it; that an engine which writes no report is not read as its run before; that a
 // failed application says at which step and whose; that a stopped round is not started again
-// from nothing. None of the figures means anything about any engine.
+// from nothing; that a criterion which had nothing to count is not printed as met; that the
+// state.reset configuration of an application is written, counted and carried out, and that
+// the state-drift experiment tells drift from instability (ENGINE_QUALITY.md §10). None of
+// the figures means anything about any engine.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,8 +26,12 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRATCH = mkdtempSync(path.join(tmpdir(), 'rig-end-to-end-'));
-// The harness reads these when it is loaded, so they are set before it is imported.
-process.env.PARITY_BIN = path.join(HERE, 'stand-in-engine.mjs');
+// The harness reads these when it is loaded, so they are set before it is imported. The
+// "engine" is a copy of the stand-in, so that a test can take it away for a moment.
+const ENGINE = path.join(SCRATCH, 'stand-in-engine.mjs');
+copyFileSync(path.join(HERE, 'stand-in-engine.mjs'), ENGINE);
+chmodSync(ENGINE, 0o755);
+process.env.PARITY_BIN = ENGINE;
 process.env.PARITY_BENCH_DIR = path.join(SCRATCH, 'work');
 process.argv.push('--repeats', '3', '--faults', '6', '--pause-ms', '0', '--seed', '7');
 const { accept } = await import('../../../scripts/eval/acceptance.mjs');
@@ -45,14 +52,30 @@ after(() => {
  * (`/lottery`: the stand-in engine calls that inconclusive) and an empty object (`/void`).
  */
 let tickets = 0;
-function copy(token, own) {
+/**
+ * `stateful` adds what a comparison with writes needs: notes that can be listed, read and
+ * created (every run of the stand-in engine creates one on each copy), and `POST /reset`,
+ * which removes them all. `log` counts the resets and the notes created on this copy.
+ */
+function copy(token, own, { stateful = false, log = null } = {}) {
   const things = [1, 2, 3, 4, 5].map((n) => ({ id: `0000000${n}-aaaa-4bbb-8ccc-00000000000${n}`, name: `thing ${n}`, owner_id: 7, created_at: `2026-0${n}-01T10:00:00Z` }));
+  const notes = [];
   const server = http.createServer((req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     const route = req.url.split('?')[0];
-    if (route === '/openapi.json') return send(200, { openapi: '3.0.0', paths: { '/things': { get: {} }, '/things/{id}': { get: {} }, '/clock': { get: {} }, '/lottery': { get: {} }, '/void': { get: {} }, '/status': { get: {} } } });
+    // The first request that comes through the rig's proxy is the engine's first: what the
+    // results on disk say of this application at that moment is kept (`log.read`).
+    if (log?.read && log.at_first_engine_request === undefined && req.headers['accept-encoding'] === 'identity') log.at_first_engine_request = log.read();
+    if (route === '/openapi.json') return send(200, { openapi: '3.0.0', paths: { '/things': { get: {} }, '/things/{id}': { get: {} }, '/clock': { get: {} }, '/lottery': { get: {} }, '/void': { get: {} }, '/status': { get: {} }, ...(stateful ? { '/notes': { get: {}, post: {} }, '/notes/{id}': { get: {} } } : {}) } });
     if (route === '/status') return send(200, { ok: true, version: '1.0' });
     if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: 'unauthorized' });
+    if (stateful) {
+      req.resume();
+      if (req.method === 'POST' && route === '/reset') { notes.length = 0; if (log) log.resets += 1; return send(200, { reset: true }); }
+      if (req.method === 'POST' && route === '/notes') { notes.push({ id: `note-${notes.length + 1}`, text: 'a note' }); if (log) log.created += 1; return send(201, notes.at(-1)); }
+      if (route === '/notes') return send(200, { items: notes });
+      if (route.startsWith('/notes/')) { const note = notes.find((n) => route === `/notes/${n.id}`); return note ? send(200, note) : send(404, { error: 'not found' }); }
+    }
     if (route === '/things') return send(200, { items: things });
     if (route === '/clock') return send(200, { started: own, zone: 'UTC' });
     if (route === '/lottery') return send(200, { ticket: (tickets += 1), drawn: 'daily' });
@@ -65,19 +88,27 @@ function copy(token, own) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 }
 
-/** A target as the acceptance program expects one. `failing` makes steps of the rig fail a number of times; `env` is handed to the engine. */
-function target(name, failing = {}, env = undefined) {
+/**
+ * A target as the acceptance program expects one. `failing` makes steps of the rig fail a
+ * number of times; `env` is handed to the engine; `more` is added to the target as it is
+ * (`stateful`: an application with writes; `stateReset`; `traits`; a `secrets` of its own;
+ * `results`: the results file of the pass, read when the engine first reaches the application).
+ */
+function target(name, failing = {}, env = undefined, more = {}) {
   const tokens = { baseline: `${name}-token-baseline-000`, candidate: `${name}-token-candidate-00` };
   const count = { start: 0, truth: 0 };
-  return {
+  const logs = [{ resets: 0, created: 0 }, { resets: 0, created: 0 }];
+  if (more.results) logs[0].read = () => { try { return JSON.parse(readFileSync(more.results, 'utf8')).applications.find((row) => row.name === name)?.reached ?? null; } catch { return null; } };
+  const made = {
     name,
     what: `${name}: a server of the test`,
     count,
+    logs,
     ...(env ? { env } : {}),
     async start() {
       count.start += 1;
       if (count.start <= (failing.start ?? 0)) throw new Error(`${name} did not come up (attempt ${count.start})`);
-      const copies = [await copy(tokens.baseline, 'installed in the morning'), await copy(tokens.candidate, 'installed in the evening')];
+      const copies = [await copy(tokens.baseline, 'installed in the morning', { stateful: more.stateful, log: logs[0] }), await copy(tokens.candidate, 'installed in the evening', { stateful: more.stateful, log: logs[1] })];
       return failing.notes ? Object.assign(copies, { notes: failing.notes }) : copies;
     },
     credentials: () => ({ [`${name.toUpperCase()}_BASELINE`]: tokens.baseline, [`${name.toUpperCase()}_CANDIDATE`]: tokens.candidate }),
@@ -100,6 +131,8 @@ function target(name, failing = {}, env = undefined) {
     publicRoutes: ['/status'],
     get secrets() { return Object.values(tokens); },
   };
+  const { stateful, results, ...own } = Object.getOwnPropertyDescriptors(more);
+  return Object.defineProperties(made, own);
 }
 
 /** Runs `accept` with its tables captured instead of printed. */
@@ -321,7 +354,23 @@ test('a round with one application lost, and the pass that replaces it', { timeo
   assert.equal(again.blocks_tallied_again, 9);
   // (alpha, beta and eta: three blocks of faults each; gamma and zeta have no complete result.)
   assert.equal(again.draw_sequences_checked, 3);
-  assert.deepEqual(readdirSync(path.join(evidence, 'reports')).sort(), ['alpha-default-1.json.gz', 'alpha-with-rules-1.json.gz', 'beta-default-1.json.gz', 'beta-with-rules-1.json.gz', 'eta-default-1.json.gz', 'eta-with-rules-1.json.gz']);
+  assert.deepEqual(readdirSync(path.join(evidence, 'reports')).sort(), ['alpha', 'beta', 'eta'].flatMap((name) => [`${name}-default-1.json.gz`, `${name}-drift-first.json.gz`, `${name}-drift-last.json.gz`, `${name}-with-rules-1.json.gz`]));
+
+  // ── State (ENGINE_QUALITY.md §10): these applications change nothing and have no reset ──
+  for (const row of [a, b, e]) {
+    assert.equal(row.onboarding.state_reset, null);
+    assert.equal(row.onboarding.lines_by_hand, 2, 'nothing is added to the lines written by hand');
+    assert.deepEqual([row.default.mutating_scenarios, row.with_rules.mutating_scenarios], [0, 0]);
+    // The experiment is run all the same: the identical runs once more, after everything else.
+    assert.deepEqual({ runs: row.state_drift.runs, taken_out: row.state_drift.state_reset_taken_out, nothing_restored: row.state_drift.runs_with_nothing_restored, scenarios: row.state_drift.scenarios, differed: row.state_drift.scenarios_whose_outcome_differed_between_runs, drifted: row.state_drift.drifted, by_h4: row.state_drift.by_the_rule_of_h4 }, { runs: 3, taken_out: false, nothing_restored: 3, scenarios: 6, differed: 0, drifted: null, by_h4: 0 }, row.name);
+  }
+  assert.equal(z.state_drift, undefined, 'an application without a complete result has no experiment');
+  assert.match(printed, /- state\.reset: none configured for this application; nothing is restored between its runs\n- state drift \(beside H4, counted by no criterion\): 3 further identical runs \(there is no state\.reset to take out: they differ from the runs H4 counts only in being later\)\. 0 of 6 scenarios gave another outcome from run to run/);
+  assert.match(printed, /- State \(ENGINE_QUALITY\.md §10\): 0 of 5 applications have a state\.reset configuration, 0 lines in all, counted as written by hand\. The state-drift experiment, the identical runs again with nothing restored, was run on 3: 0 scenarios drifted/);
+  // Every criterion had something to count here: nothing is flagged as not measured.
+  assert.deepEqual(out.not_measured, []);
+  assert.ok(!printed.includes('NOT MEASURED'));
+  assert.equal(out.rig_between_passes, null);
 
   // ── What is printed ──
   assert.match(printed, /Acceptance round selftest/);
@@ -355,6 +404,9 @@ test('a round with one application lost, and the pass that replaces it', { timeo
   assert.deepEqual(second.out.substitutions, substitutions);
   assert.deepEqual(second.out.protocol_deviations, deviations);
   assert.deepEqual(second.out.continues, { file: path.relative(path.resolve(HERE, '../../..'), kept), sha256: before });
+  // The rig is the one the earlier pass ran on: recorded, and nothing to say about it.
+  assert.deepEqual(second.out.rig_between_passes, { earlier_revision: saved.engine.revision, revision: saved.engine.revision, files_that_differ: [] });
+  assert.ok(!second.printed.includes('THE RIG'));
   // Nothing was written over: the first file is as it was and the second has a name of its own.
   assert.equal(sha(kept), before);
   const files = readdirSync(evidence).filter((name) => name.startsWith('results-'));
@@ -382,8 +434,206 @@ test('a round with one application lost, and the pass that replaces it', { timeo
   await assert.rejects(run({ round: 'selftest', targets: [alpha], evidence, earlier: { file: kept, results: saved } }), /alpha already ran in the earlier pass/);
   await assert.rejects(run({ round: 'selftest', targets: [target('epsilon')], evidence, earlier: { file: kept, results: { ...saved, seed: 8 } } }), /was made with another seed/);
   await assert.rejects(run({ round: 'selftest', targets: [target('epsilon')], evidence, earlier: { file: kept, results: { ...saved, engine: { ...saved.engine, binary_sha256: 'another' } } } }), /was made with another binary_sha256/);
+  // Another revision of the rig than the one the earlier pass ran on: its rows would be scored
+  // by a rig that did not measure them. Refused, with the files that differ; and a revision
+  // this checkout does not have cannot be compared at all.
+  await assert.rejects(run({ round: 'selftest', targets: [target('epsilon')], evidence, earlier: { file: kept, results: { ...saved, engine: { ...saved.engine, revision: '0'.repeat(40) } } } }), /was made by another revision of the rig \(0{40}, which this checkout does not have\)/);
+  // (Round 1's revision stands for "another revision of the rig"; a clone without it cannot show this.)
+  let round1 = null;
+  try { round1 = execFileSync('git', ['rev-parse', '--verify', '--quiet', '303d750^{commit}'], { cwd: path.resolve(HERE, '../../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+  if (!round1) return;
+  const onRound1 = { file: kept, results: { ...saved, engine: { ...saved.engine, revision: round1 } } };
+  await assert.rejects(run({ round: 'selftest', targets: [target('epsilon')], evidence, earlier: onRound1 }), /was made by another revision of the rig \(.*scripts\/eval\/acceptance\.mjs.* differ between 303d750[0-9a-f]{5} and [0-9a-f]{12}\): its rows would be scored by a rig that did not measure them\. To continue all the same, recorded in the results and printed: --although-the-rig-changed/);
   assert.equal(readdirSync(evidence).filter((name) => name.startsWith('results-')).length, 2, 'a refused pass writes nothing');
   assert.ok(existsSync(kept));
+  // Allowed by the operator, it runs, and the results and the report say what differs.
+  const omega = target('omega');
+  const third = await run({ round: 'selftest', targets: [omega], evidence, earlier: onRound1, rigMayDiffer: true });
+  assert.equal(omega.count.start, 1);
+  assert.deepEqual({ ...third.out.rig_between_passes, files_that_differ: null }, { earlier_revision: round1, revision: saved.engine.revision, files_that_differ: null, allowed_by_the_operator: true });
+  assert.ok(third.out.rig_between_passes.files_that_differ.includes('scripts/eval/acceptance.mjs') && third.out.rig_between_passes.files_that_differ.includes('scripts/eval/scoring.mjs'));
+  assert.match(third.printed, /- THE RIG CHANGED between the passes \(allowed by the operator\): .*scripts\/eval\/acceptance\.mjs.* differ between 303d750[0-9a-f]{33} and [0-9a-f]{40}\. The rows carried over were measured by the earlier rig and are scored by this one\./);
+});
+
+// ───────────────────────────── what is not a pass, and state ─────────────────────────────
+
+/** The `state:` section the stateful application of the test needs, as its target declares it. */
+const RESET = { config: ['state:', '  reset:', '    - request: POST /reset'], notes: ['every note is removed on both copies before each comparison'] };
+
+test('state restored before every run and the drift experiment; a criterion that had nothing to count is not a pass; a failed application is not scored', { timeout: 300_000 }, async () => {
+  const kept2 = path.join(SCRATCH, 'evidence-state');
+  // An application compared with writes, with the reset it needs. One of its scenarios will
+  // not keep its verdict whatever the state (`/status`, changed in every second comparison).
+  const theta = target('theta', {}, { STAND_IN_FLICKERS: '/status', STAND_IN_COUNTER: path.join(SCRATCH, 'theta-comparisons') }, { stateful: true, stateReset: async () => RESET, traits: { writes: true }, results: path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'results.json') });
+  // The same application without a reset: nothing is restored between its runs.
+  const mu = target('mu', {}, undefined, { stateful: true });
+  // An engine that crashes, writing no report, against a stand-in candidate.
+  const iota = target('iota', {}, { STAND_IN_PANICS_AGAINST_A_STAND_IN: '1' });
+  // An engine that makes up a success against a stand-in candidate, and prints a credential while it compares.
+  const kappa = target('kappa', {}, { STAND_IN_FABRICATES: '1', STAND_IN_LEAKS_ON_TERMINAL: '1' });
+  // An application that fails after every block was measured: the rig cannot read its own list of credentials.
+  const lambda = target('lambda', {}, undefined, Object.defineProperty({}, 'secrets', { enumerable: true, configurable: true, get() { throw new Error('the list of credentials could not be read'); } }));
+  const { out, printed } = await run({ round: 'selftest-state', targets: [theta, mu, iota, kappa, lambda], evidence: kept2 });
+  const [t, m, i, k, l] = out.applications;
+  assert.deepEqual(out.applications.map((row) => [row.name, Boolean(row.error)]), [['theta', false], ['mu', false], ['iota', false], ['kappa', false], ['lambda', true]]);
+
+  // ── From its first request on, the results on disk say that the engine ran on the application ──
+  // Stopped during that very run, the row must not read "before the engine was run on it":
+  // the application could then be replaced as if the engine had never met it.
+  assert.deepEqual(theta.logs[0].at_first_engine_request, { step: 'parity init', engine_runs: 1 });
+
+  // ── The reset configuration is written as a user would write it, and counted (S5) ──
+  assert.deepEqual(t.onboarding.state_reset, { lines: 3, lines_of_configuration: 3, lines_by_file: {}, configuration: RESET.config, notes: RESET.notes });
+  assert.equal(t.onboarding.lines_by_hand, 5, 'two lines of credentials and three of state.reset');
+  assert.equal(m.onboarding.lines_by_hand, 2);
+  assert.match(out.criteria.find((c) => c.id === 'S5').detail, /theta: 2 commands, 5 lines; mu: 2 commands, 2 lines/);
+  assert.deepEqual(out.beside_the_criteria.manual_configuration.by_application.map((row) => [row.application, row.lines_by_hand, row.of_which_state_reset]), [['theta', 5, 3], ['mu', 2, 0], ['iota', 2, 0], ['kappa', 2, 0]]);
+  assert.equal(out.beside_the_criteria.manual_configuration.of_which_state_reset, 3);
+  const config = readFileSync(path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'theta', 'parity.yaml'), 'utf8');
+  assert.ok(config.endsWith('\nstate:\n  reset:\n    - request: POST /reset\n'), 'after the experiment the configuration is back as it was written');
+  assert.ok(!readFileSync(path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'mu', 'parity.yaml'), 'utf8').includes('state:'));
+
+  // ── With the reset, every identical run starts from the same state: H4 counts what is left ──
+  // The item of an empty list cannot be read: with the notes removed before each run that is
+  // what every run says. `/status` flickers whatever the state: that is instability, and counted.
+  assert.deepEqual(t.default.state_by_run, { prepared: 3 });
+  assert.deepEqual(t.with_rules.state_by_run, { prepared: 3 });
+  assert.deepEqual([t.default.mutating_scenarios, t.default.scenarios], [1, 9]);
+  assert.deepEqual(t.default.unstable_scenarios.map((s) => s.id), ['openapi:GET /status#valid']);
+  assert.deepEqual([t.default.unstable, t.with_rules.unstable], [1, 1]);
+  assert.deepEqual(t.default.inconclusive_by_reason, { nondeterministic: 1, prerequisite_missing: 1 });
+  // Parity, here the stand-in, reset both copies before every comparison that was not stopped
+  // by rejected credentials, and the rig reset nothing itself: the application counted.
+  // (The candidate two fewer: in the two runs against a stand-in candidate it is the stand-in that is asked.)
+  assert.ok(theta.logs[1].resets > 20 && theta.logs[0].resets === theta.logs[1].resets + 2, `${theta.logs[0].resets} and ${theta.logs[1].resets} resets`);
+  assert.deepEqual([mu.logs[0].resets, mu.logs[1].resets], [0, 0]);
+
+  // ── Without it, the same application: the second run finds what the first left ──
+  assert.deepEqual(m.default.state_by_run, { not_verified: 3 });
+  assert.deepEqual(m.default.unstable_scenarios, [{ id: 'openapi:GET /notes/{id}#valid', outcomes: ['inconclusive:prerequisite_missing', 'unchanged'] }]);
+  assert.equal(m.default.unstable, 1);
+  // Scoring is not changed: H4 counts both. What is said beside it is that on mu it was not measured.
+  assert.equal(out.criteria.find((c) => c.id === 'H4').met, false);
+  assert.match(out.criteria.find((c) => c.id === 'H4').detail, /^3 scenarios whose outcome differed between identical runs/);
+
+  // ── The state-drift experiment: drift is told from instability, and counted by no criterion ──
+  assert.deepEqual({ ...t.state_drift, by_scenario: null, protocol: null }, {
+    protocol: null,
+    runs: 3,
+    state_reset_taken_out: true,
+    runs_with_nothing_restored: 2,
+    scenarios: 9,
+    scenarios_whose_outcome_differed_between_runs: 2,
+    alternated_only_with_inconclusive_varies: 0,
+    drifted: 1,
+    differed_in_the_block_h4_counts_as_well: 1,
+    runs_reporting_a_change: t.state_drift.runs_reporting_a_change,
+    scenarios_changed_in_any_run: 1,
+    by_scenario: null,
+    by_the_rule_of_h4: 2,
+  });
+  const drifted = t.state_drift.by_scenario.find((s) => s.id === 'openapi:GET /notes/{id}#valid');
+  // What a user would see: nothing to read in the first run, the note of that run in the next.
+  assert.deepEqual(drifted, { id: 'openapi:GET /notes/{id}#valid', operation: 'GET /notes/{id}', outcomes_in_order: ['inconclusive:prerequisite_missing', 'unchanged ×2'], differences_at: [], steady_in_the_block_h4_counts: true });
+  const unsteady = t.state_drift.by_scenario.find((s) => s.id === 'openapi:GET /status#valid');
+  assert.equal(unsteady.steady_in_the_block_h4_counts, false);
+  assert.equal(unsteady.outcomes_in_order.length, 3, 'changed and unchanged in turn');
+  // Where there is no reset to tell by, nothing is called drift.
+  assert.deepEqual([m.state_drift.state_reset_taken_out, m.state_drift.drifted, m.state_drift.runs_with_nothing_restored], [false, null, 3]);
+  assert.match(printed, /- state\.reset: 3 lines written by hand \(3 of configuration\), counted in the 5 lines above: every note is removed on both copies before each comparison/);
+  assert.match(printed, /- state drift \(beside H4, counted by no criterion\): 3 identical runs, the first from the restored state and the other 2 with the state\.reset taken out and nothing restored\. 2 of 9 scenarios gave another outcome from run to run: 1 DRIFTED \(steady when state is restored: not instability\), 1 differed with state restored as well \(H4 counts those\)/);
+  assert.match(printed, / {2}- openapi:GET \/notes\/\{id\}#valid \(GET \/notes\/\{id\}\): inconclusive:prerequisite_missing, then unchanged ×2\n/);
+  assert.match(printed, /openapi:GET \/status#valid \(GET \/status\): .* \[differs in the runs H4 counts too\]/);
+  assert.match(printed, /- State \(ENGINE_QUALITY\.md §10\): 1 of 5 applications have a state\.reset configuration, 3 lines in all, counted as written by hand\. The state-drift experiment, the identical runs again with nothing restored, was run on 4: 1 scenarios drifted/);
+  assert.deepEqual(out.beside_the_criteria.state.by_application.map((row) => [row.application, row.state_reset_lines, row.drift?.drifted ?? null]), [['theta', 3, 1], ['mu', 0, null], ['iota', 0, null], ['kappa', 0, null], ['lambda', 0, null]]);
+  assert.deepEqual(readdirSync(path.join(kept2, 'reports')).filter((name) => name.startsWith('theta-')).sort(), ['theta-default-1.json.gz', 'theta-drift-first.json.gz', 'theta-drift-last.json.gz', 'theta-with-rules-1.json.gz']);
+
+  // ── A fault on a route only the reset asked for: nothing could report it, and that is said ──
+  for (const block of [t.default.faults, t.with_rules.faults]) {
+    const onReset = block.trials.filter((trial) => trial.applied > 0 && trial.route === 'POST /reset');
+    assert.deepEqual(block.trials.filter((trial) => trial.applied > 0 && !trial.detected && !trial.masked && !trial.inconclusive).map((trial) => trial.route).filter((route) => route !== 'POST /reset' && route !== 'GET /clock'), [], 'nothing else is concealed, but what the accepted rule lets pass');
+    for (const miss of block.not_detected.filter((x) => x.route === 'POST /reset')) assert.deepEqual([miss.outcome, miss.seen_as.scenarios], ['concealed', 0]);
+    assert.equal(block.not_detected.filter((x) => x.route === 'POST /reset').length, onReset.length);
+  }
+
+  // ── H2: a comparison against a stand-in candidate that wrote no report measured nothing ──
+  for (const kind of ['json', 'html']) assert.deepEqual(i.stand_in[kind], { scenarios: 0, unchanged_on_success: 0, baseline_answer_is_itself_empty: 0, names: [], stopped: false, no_report: true, exit: 101 });
+  assert.deepEqual(i.comparisons_without_a_report, [{ step: 'runs against a stand-in candidate', exit: 101 }, { step: 'runs against a stand-in candidate', exit: 101 }]);
+  assert.equal(i.error, undefined, 'everything else of the application was measured, and counts');
+  assert.ok(i.with_rules.planted && i.secrets);
+  // … and one made-up success fails it.
+  assert.deepEqual(k.stand_in.json, { scenarios: 6, unchanged_on_success: 1, baseline_answer_is_itself_empty: 1, names: ['GET /status · valid request'], stopped: false });
+  assert.equal(k.stand_in.html.unchanged_on_success, 1);
+  assert.deepEqual([out.criteria.find((c) => c.id === 'H2').met, out.criteria.find((c) => c.id === 'H2').detail], [false, '2 scenarios unchanged on success against a stand-in candidate, of 48 run']);
+  // H5: a credential printed while comparing is found in the terminal output.
+  assert.deepEqual(k.secrets.leaks, [{ where: 'terminal output', secret: 0 }]);
+
+  // ── What was not measured is said, in the results and in the table ──
+  assert.deepEqual(out.not_measured.map((entry) => [entry.criterion, entry.application]), [['H4', 'mu'], ['H4', 'mu'], ['H2', 'iota'], ['H2', 'iota']]);
+  assert.match(out.not_measured[0].because, /^it is compared with writes \(1 scenarios that change something, default configuration\) and no state\.reset is configured: the state was not restored between its identical runs/);
+  assert.match(out.not_measured[2].because, /^the engine wrote no report in the comparison against a stand-in candidate that answers `\{\}` \(exit 101\): nothing was measured there$/);
+  assert.deepEqual(out.beside_the_criteria.not_measured, out.not_measured);
+  assert.match(printed, /\| H2 \| \*\*no\*\* \(and not measured on iota: see below\) \|/);
+  assert.match(printed, /\| H4 \| \*\*no\*\* \(and not measured on mu: see below\) \|/);
+  assert.match(printed, /- NOT MEASURED: H2 on iota: the engine wrote no report in the comparison against a stand-in candidate that answers a web page \(exit 101\): nothing was measured there\. What the table says of H2 is not established for it, and is never a pass\./);
+  assert.match(printed, /- NOT MEASURED: H4 on mu: it is compared with writes/);
+
+  // ── An application that failed with every block measured is still not scored ──
+  assert.match(l.error, /the list of credentials could not be read/);
+  assert.deepEqual({ step: l.failed.step, whose: l.failed.whose }, { step: 'searching the outputs for credentials', whose: 'not established' });
+  assert.ok(l.default.faults.injected >= 6 && l.with_rules.planted && l.stand_in.html);
+  const scored = [t, m, i, k];
+  assert.match(out.criteria.find((c) => c.id === 'H1').detail, new RegExp(`^concealed: \\d+ of ${scored.reduce((n, row) => n + row.default.faults.injected, 0)} \\(default\\)`));
+  assert.match(out.criteria.find((c) => c.id === 'S6').detail, /^met on 4 of 5 applications\. theta: /);
+  assert.ok(!out.criteria.find((c) => c.id === 'S6').detail.includes('lambda'));
+  assert.deepEqual(saved_not_scored(out), [['lambda', 'searching the outputs for credentials', 'not established']]);
+  assert.deepEqual(rescore(JSON.parse(JSON.stringify(out))).disagreements, []);
+});
+
+test('a pass in which no application completed: every criterion that counted nothing is printed as not measured, never as met', { timeout: 120_000 }, async () => {
+  // Two applications that do not come up, and one on which the engine cannot be started any
+  // more once it is onboarded: the "engine" (a copy of the stand-in) is taken away then.
+  const tau = target('tau');
+  const onboard = tau.onboard;
+  tau.onboard = async (...given) => {
+    const steps = await onboard(...given);
+    renameSync(ENGINE, `${ENGINE}.away`);
+    return steps;
+  };
+  let ran;
+  try {
+    ran = await run({ round: 'selftest-nothing', targets: [target('gamma', { start: 99 }), target('sigma', { start: 99 }), tau], evidence: path.join(SCRATCH, 'evidence-nothing') });
+  } finally {
+    if (existsSync(`${ENGINE}.away`)) renameSync(`${ENGINE}.away`, ENGINE);
+  }
+  const { out, printed } = ran;
+  assert.deepEqual(out.applications.map((row) => Boolean(row.error)), [true, true, true]);
+  // The machine could not start the engine: that is the rig's failure, whichever process was
+  // to start it (where /usr/bin/time exists it is `time`, and the refusal comes back as its
+  // exit status). It is not a run of the engine that wrote no report, and it is not counted
+  // as a run: the one run on this application was `init`.
+  const t = out.applications[2];
+  assert.match(t.error, /^Error: the engine could not be started \(ENOENT\)/);
+  assert.deepEqual(t.failed, { step: 'identical runs, default configuration', whose: 'rig', engine_runs: 1 });
+  assert.equal(t.comparisons_without_a_report, undefined);
+  assert.match(printed, /- failed at "identical runs, default configuration" \(the rig's own step\), after 1 runs of the engine on it/);
+  // The scoring is round 1's and says what it said then: nothing was found, so "met".
+  assert.deepEqual(out.criteria.filter((c) => /^H[2-6]$/.test(c.id)).map((c) => [c.id, c.met]), [['H2', true], ['H3', true], ['H4', true], ['H5', true], ['H6', true]]);
+  // It is not a pass, and nothing printed says it is.
+  assert.deepEqual(out.not_measured, ['H2', 'H3', 'H4', 'H5', 'H6'].map((criterion) => ({ criterion, application: null, because: 'no application has a complete result: there is nothing it was measured on' })));
+  for (const id of ['H2', 'H3', 'H4', 'H5', 'H6']) assert.ok(printed.includes(`| ${id} | **NOT MEASURED** (see below): not a pass |`), id);
+  assert.ok(!/\| H[1-6] \| yes \|/.test(printed));
+  assert.match(printed, /- NOT MEASURED: H4: no application has a complete result: there is nothing it was measured on\. What the table says of H4 is not established by this round, and is never a pass\./);
+  assert.ok(!printed.includes('Every criterion is met'));
+});
+
+test('from round 2 on, an application compared with writes that has no state.reset configuration is refused before anything is started', async () => {
+  const bare = target('nu', {}, undefined, { stateful: true, traits: { writes: true } });
+  const quiet = target('xi', {}, undefined, { traits: { writes: false } });
+  await assert.rejects(run({ round: 2, targets: [quiet, bare], evidence: path.join(SCRATCH, 'evidence-round-2') }), /^Error: nu: compared with writes, and the target declares no state\.reset configuration \(`stateReset`\)\. ENGINE_QUALITY\.md §10: .* Nothing was started$/);
+  assert.deepEqual([bare.count.start, quiet.count.start], [0, 0]);
+  assert.equal(existsSync(path.join(SCRATCH, 'evidence-round-2')), false);
+  assert.equal(existsSync(WORK_OF(2)), false);
 });
 
 // ───────────────────────────── a numbered round is one pass ─────────────────────────────

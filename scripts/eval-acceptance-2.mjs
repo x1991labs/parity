@@ -17,7 +17,9 @@
 // modified sources; the binary names no commit and is older than the last engine commit;
 // results of round 2 already exist, or the working directory of round 2
 // (~/.cache/parity-bench/acceptance-2/) holds a pass that was stopped, and `--continue` does
-// not name them; or an application is to be replaced that the engine failed on.
+// not name them; an application is to be replaced that the engine failed on; or an
+// application compared with writes has no state.reset configuration (ENGINE_QUALITY.md §10:
+// the identical runs are made from an equivalent state, restored by Parity itself).
 //
 // IF THE ROUND WAS STOPPED PART-WAY (the process killed, the machine down, the disk full): do
 // not type the command above again. It is refused, because it would run again applications
@@ -43,13 +45,21 @@
 //                                   (scripts/eval/targets-acceptance-2.mjs, `substitute`). May
 //                                   be given several times. A rule that no reserve can keep is
 //                                   recorded in the results and printed as a PROTOCOL DEVIATION.
-//   --reserve umami=flipt           the same, naming the reserve (recorded as the operator's choice)
+//   --reserve umami=flipt           the same, naming the reserve (recorded as the operator's
+//                                   choice, and printed as a PROTOCOL DEVIATION when it is
+//                                   not the reserve the rule above gives)
 //   --continue <results.json>       this pass completes an earlier one: it runs ONLY the
 //                                   applications that have no row in that file (the reserves
 //                                   just named), on the same engine and settings, and writes
 //                                   one set of results with the earlier rows carried over as
 //                                   they were and the lost application's row kept apart.
 //                                   Nothing that already ran is run again.
+//   --although-the-rig-changed      A pass that continues an earlier one is refused when the
+//                                   rig (scripts/eval/, this file) is not the revision that
+//                                   earlier pass ran on: its rows would be scored by a rig
+//                                   that did not measure them. With this option it runs all
+//                                   the same; the two revisions and the files that differ are
+//                                   recorded in the results and printed.
 //   --although-the-engine-ran umami  A reserve replaces an application THE RIG COULD NOT SET
 //                                   UP: one that never started, or on which a step of the
 //                                   rig's own failed (its row says which step failed and
@@ -86,8 +96,12 @@
 // for every criterion that is not met the capability that produced the failures. They also
 // report what no criterion counts and must not go unseen: what an application that failed or
 // was replaced had recorded before that; every comparison in which the engine wrote no report;
-// and, for each application and side, what the rig's proxy did with Parity's requests besides
-// passing them on (requests sent again, requests the application did not answer, by route).
+// for each application and side, what the rig's proxy did with Parity's requests besides
+// passing them on (requests sent again, requests the application did not answer, by route);
+// every criterion that was NOT MEASURED, wholly or on one application (it is printed as that
+// in the table, never as met); the state.reset configuration of each application, counted in
+// its hand-written lines; and the state-drift experiment (ENGINE_QUALITY.md §10): the
+// identical runs once more with nothing restored, reported beside H4 and counted by none.
 // `node scripts/eval/rescore.mjs <results.json>` prints all of it again from the file alone.
 //
 // What is measured and how is in scripts/eval/acceptance.mjs and scripts/eval/scoring.mjs,
@@ -122,4 +136,4 @@ const { targets, substitutions, deviations } = planPass({ lost, earlier: earlier
 for (const entry of substitutions) console.error(`replaced: ${entry.lost} by ${entry.replaced_by} (reserve ${entry.reserve_number})`);
 for (const deviation of deviations) console.error(deviationLine(deviation));
 
-await accept({ round: 2, targets, names: NAMES, network: NETWORK, substitutions, deviations, earlier, evidence });
+await accept({ round: 2, targets, names: NAMES, network: NETWORK, substitutions, deviations, earlier, evidence, rigMayDiffer: args.includes('--although-the-rig-changed') });

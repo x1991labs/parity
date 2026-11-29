@@ -24,7 +24,7 @@ export function fresh(file, exists = existsSync) {
 }
 
 /** The step of the rig's own a row can fail at: the rig's requests to the application, and its own files. */
-export const RIG_STEPS = ['start()', 'credentials()', "the rig's proxies", 'reference()', 'truth()', 'keeping the first reports'];
+export const RIG_STEPS = ['start()', 'credentials()', "the rig's proxies", 'reference()', 'state.reset configuration', 'truth()', 'keeping the first reports'];
 
 /**
  * How far the run of an application got, from what its row records: the step it failed or was

@@ -8,8 +8,11 @@
 //   - when a criterion fails, which capability produced the failures.
 //
 // And what must not go unseen although no criterion reads it: what an application that
-// failed, or that was lost and replaced, had recorded before that; and what the rig's proxy
-// did with Parity's requests besides passing them on.
+// failed, or that was lost and replaced, had recorded before that; what the rig's proxy did
+// with Parity's requests besides passing them on; which criteria were not measured (a
+// criterion that counted nothing because there was nothing to count is not a pass); and the
+// state-drift experiment with the reset configuration each application needed
+// (ENGINE_QUALITY.md §10).
 //
 // REPORTING ONLY. Nothing here is read by the criteria (./scoring.mjs), nothing here changes a
 // count, and nothing here may stop a run: every function that is called while an application
@@ -197,6 +200,8 @@ export function locationCovers(rulePath, field) {
  */
 function concealedBy(miss, application, block) {
   if (miss.no_report) return 'a run in which the engine wrote no report (it crashed or stopped): nothing at all was reported about the fault';
+  // Applied to an answer no scenario asked for: the route was reached by something else in the run.
+  if (miss.seen_as?.scenarios === 0) return 'no scenario that made the faulted request in that run (the route was reached by something other than a scenario: state preparation, a preflight or a lookup)';
   const accepted = rulesIn(application.rules?.file);
   const kinds = Object.fromEntries([...accepted, ...(application.with_rules?.rules_in_force ?? [])].filter((r) => r.kind).map((r) => [r.id, r.kind]));
   const named = (list) => `an approved rule of kind ${[...new Set(list)].sort().join(' and ')}`;
@@ -301,6 +306,132 @@ export function failuresByCapability(out) {
   // An application that produced no result counts against every soft criterion.
   for (const a of out.applications.filter((x) => x.error)) for (const id of Object.keys(SOFT)) blame(id, 'no result for the application (the rig or the run failed; see its error)', a.name);
   return out.criteria.filter((c) => c.met === false).map((c) => ({ criterion: c.id, causes: Object.values(causes[c.id] ?? {}).sort((x, y) => y.failures - x.failures) }));
+}
+
+// ───────────────────────────── what was not measured ─────────────────────────────
+
+const HARD = ['H2', 'H3', 'H4', 'H5', 'H6'];
+/**
+ * The criteria that were not measured, wholly or on one application, with the reason. A
+ * criterion that finds nothing because there was nothing to look at reads as met in
+ * ./scoring.mjs, which is round 1's and is not changed; it is not a pass, and this is where
+ * that is said. `results` is one row per application; only the complete ones are looked at,
+ * as by the criteria. Each entry: `{ criterion, application, because }`, `application` null
+ * when it is the whole round.
+ *
+ *   - H2 on an application: the engine wrote no report in a comparison against a stand-in
+ *     candidate, so there is nothing its scenarios could have been counted from.
+ *   - H4 on an application: it is compared with writes and has no `state.reset`
+ *     configuration, so the state was not restored between its runs (ENGINE_QUALITY.md §10);
+ *     or it has one and a report of the block does not say the state was prepared.
+ *   - H2 to H6 over the round: nothing to count from at all (no application with a complete
+ *     result, no scenario run against a stand-in, no pair the rig knows, no identical run,
+ *     no credential to search for, no run with rejected credentials).
+ */
+export function notMeasured(results) {
+  const out = [];
+  try {
+    const ok = (results ?? []).filter((r) => !r.error);
+    const sum = (f) => ok.reduce((n, r) => n + (f(r) ?? 0), 0);
+    for (const a of ok) {
+      for (const [kind, what] of [['json', '`{}`'], ['html', 'a web page']]) {
+        if (a.stand_in?.[kind]?.no_report) out.push({ criterion: 'H2', application: a.name, because: `the engine wrote no report in the comparison against a stand-in candidate that answers ${what} (exit ${a.stand_in[kind].exit ?? 'not recorded'}): nothing was measured there` });
+      }
+      for (const [label, block] of [['default configuration', a.default], ['rules accepted', a.with_rules]]) {
+        if (!block) continue;
+        if (a.onboarding?.state_reset) {
+          const states = Object.entries(block.state_by_run ?? {});
+          const other = states.filter(([status]) => !['prepared', 'equivalent'].includes(status));
+          if (other.length > 0) out.push({ criterion: 'H4', application: a.name, because: `a state.reset is configured, and in ${other.reduce((n, [, times]) => n + times, 0)} of ${block.runs} identical runs (${label}) the report does not say that the starting state was prepared (${other.map(([status, times]) => `${status} ×${times}`).join(', ')}): ENGINE_QUALITY.md §10 counts runs made from an equivalent state` });
+        } else if ((block.mutating_scenarios ?? 0) > 0 || (a.compared_with_writes && label === 'default configuration')) {
+          out.push({ criterion: 'H4', application: a.name, because: `it is compared with writes (${block.mutating_scenarios ?? 'an unrecorded number of'} scenarios that change something, ${label}) and no state.reset is configured: the state was not restored between its identical runs, and an outcome that differs between them may be drift and not instability (ENGINE_QUALITY.md §10)` });
+        }
+      }
+    }
+    if (ok.length === 0) {
+      for (const criterion of HARD) out.push({ criterion, application: null, because: 'no application has a complete result: there is nothing it was measured on' });
+      return out;
+    }
+    const nothing = (criterion, because) => out.push({ criterion, application: null, because });
+    if (sum((r) => (r.stand_in?.json?.scenarios ?? 0) + (r.stand_in?.html?.scenarios ?? 0)) === 0) nothing('H2', 'no scenario was run against a stand-in candidate');
+    if (sum((r) => r.identity_truth?.known_pairs) === 0) nothing('H3', 'the rig knows no pair of its own on any application: no applied pair could be judged');
+    if (sum((r) => (r.default?.runs ?? 0) + (r.with_rules?.runs ?? 0)) === 0) nothing('H4', 'no identical run was made');
+    if (sum((r) => r.secrets?.planted) === 0 || sum((r) => r.secrets?.outputs_searched) === 0) nothing('H5', 'no credential was searched for in any output');
+    if (ok.flatMap((r) => r.credentials?.wrong ?? []).length === 0) nothing('H6', 'no run with rejected credentials was made');
+  } catch (error) {
+    out.push({ criterion: 'not established', application: null, because: `what was not measured could not be read: ${String(error?.message ?? error).slice(0, 200)}` });
+  }
+  return out;
+}
+
+/**
+ * The "Met" cell of a criterion in the printed table. A criterion ./scoring.mjs calls met is
+ * printed as met only where it was measured: not at all when the whole round gave it nothing
+ * to count, and with the applications named when it was not measured on some.
+ */
+export function metCell(criterion, unmeasured = []) {
+  if (criterion.met === null) return 'see below';
+  const mine = unmeasured.filter((entry) => entry.criterion === criterion.id || entry.criterion === 'not established');
+  if (!criterion.met) return mine.some((entry) => entry.application) ? `**no** (and not measured on ${[...new Set(mine.filter((entry) => entry.application).map((entry) => entry.application))].join(', ')}: see below)` : '**no**';
+  if (mine.length === 0) return 'yes';
+  if (mine.some((entry) => entry.application === null)) return '**NOT MEASURED** (see below): not a pass';
+  return `**NOT MEASURED** on ${[...new Set(mine.map((entry) => entry.application))].join(', ')} (see below); yes on what was measured`;
+}
+
+/** What was not measured, as the lines printed beside the criteria. */
+export function notMeasuredLines(unmeasured = []) {
+  return unmeasured.map((entry) => `- NOT MEASURED: ${entry.criterion}${entry.application ? ` on ${entry.application}` : ''}: ${entry.because}. What the table says of ${entry.criterion} is not established ${entry.application ? 'for it' : 'by this round'}, and is never a pass.`);
+}
+
+// ───────────────────────────── state: the reset configuration and the drift experiment ─────────────────────────────
+
+/** The reset configuration of each application and what its state-drift experiment showed (ENGINE_QUALITY.md §10). Reporting only. */
+export function stateItems(out) {
+  const by = (out.applications ?? []).map((row) => {
+    const reset = row.onboarding?.state_reset ?? null;
+    const drift = row.state_drift ?? null;
+    return {
+      application: row.name,
+      state_reset_lines: reset ? reset.lines : 0,
+      state_reset: reset ? { lines_of_configuration: reset.lines_of_configuration, lines_by_file: reset.lines_by_file, notes: reset.notes ?? [] } : null,
+      lines_by_hand_with_it: row.onboarding?.lines_by_hand ?? null,
+      drift: drift && !drift.error ? { runs: drift.runs, state_reset_taken_out: drift.state_reset_taken_out, scenarios: drift.scenarios, scenarios_whose_outcome_differed_between_runs: drift.scenarios_whose_outcome_differed_between_runs, drifted: drift.drifted, differed_in_the_block_h4_counts_as_well: drift.differed_in_the_block_h4_counts_as_well } : null,
+      drift_not_run: drift ? drift.error ?? null : row.error ? 'the application has no complete result' : 'not recorded (results written before the experiment existed, or the rig was stopped before it)',
+    };
+  });
+  const measured = by.filter((row) => row.drift);
+  return {
+    applications_with_a_reset: by.filter((row) => row.state_reset).length,
+    state_reset_lines: by.reduce((n, row) => n + row.state_reset_lines, 0),
+    drift_experiments_run: measured.length,
+    scenarios_drifted: measured.reduce((n, row) => n + (row.drift.drifted ?? 0), 0),
+    scenarios_differing_without_a_reset_to_tell_by: measured.filter((row) => !row.drift.state_reset_taken_out).reduce((n, row) => n + row.drift.scenarios_whose_outcome_differed_between_runs, 0),
+    by_application: by,
+  };
+}
+
+/** The state-drift experiment of one application, as lines: what was run, what differed, and what a user would see of each scenario. */
+export function driftLines(row) {
+  try {
+    const reset = row.onboarding?.state_reset ?? null;
+    const drift = row.state_drift;
+    const lines = [];
+    lines.push(reset
+      ? `- state.reset: ${reset.lines} lines written by hand (${reset.lines_of_configuration} of configuration${Object.entries(reset.lines_by_file ?? {}).map(([name, n]) => `, ${n} in ${name}`).join('')}), counted in the ${row.onboarding.lines_by_hand} lines above${reset.notes?.length ? `: ${reset.notes.join('; ')}` : ''}`
+      : '- state.reset: none configured for this application; nothing is restored between its runs');
+    if (!drift) return lines;
+    if (drift.error) return [...lines, `- state drift (beside H4, counted by no criterion): the experiment did not complete: ${drift.error}`];
+    const how = drift.state_reset_taken_out ? `${drift.runs} identical runs, the first from the restored state and the other ${drift.runs_with_nothing_restored ?? drift.runs - 1} with the state.reset taken out and nothing restored` : `${drift.runs} further identical runs (there is no state.reset to take out: they differ from the runs H4 counts only in being later)`;
+    const what = drift.state_reset_taken_out
+      ? `${drift.drifted} DRIFTED (steady when state is restored: not instability), ${drift.differed_in_the_block_h4_counts_as_well} differed with state restored as well (H4 counts those)`
+      : `${drift.differed_in_the_block_h4_counts_as_well} of them differed in the runs H4 counts as well; without a reset to tell by, none is called drift`;
+    lines.push(`- state drift (beside H4, counted by no criterion): ${how}. ${drift.scenarios_whose_outcome_differed_between_runs} of ${drift.scenarios} scenarios gave another outcome from run to run${drift.scenarios_whose_outcome_differed_between_runs > 0 ? `: ${what}` : ''}${drift.alternated_only_with_inconclusive_varies ? `; ${drift.alternated_only_with_inconclusive_varies} more alternated only with "inconclusive: varies"` : ''}`);
+    for (const s of (drift.by_scenario ?? []).slice(0, 12)) lines.push(`  - ${s.id}${s.operation ? ` (${s.operation})` : ''}: ${s.outcomes_in_order.join(', then ')}${s.steady_in_the_block_h4_counts ? '' : ' [differs in the runs H4 counts too]'}${s.differences_at?.length ? `; differences reported at: ${s.differences_at.slice(0, 4).join('; ')}` : ''}`);
+    if ((drift.by_scenario ?? []).length > 12 || drift.scenarios_not_listed) lines.push(`  - and ${(drift.by_scenario ?? []).length - 12 + (drift.scenarios_not_listed ?? 0)} more, in the results`);
+    return lines;
+  } catch (error) {
+    return [`- state drift: could not be read: ${String(error?.message ?? error).slice(0, 200)}`];
+  }
 }
 
 // ───────────────────────────── what no criterion counts ─────────────────────────────
@@ -441,7 +572,7 @@ export function ownerItems(out, round1 = null) {
     return { applications_with_a_description: described.length, reads_answered_successfully: described.reduce((n, row) => n + row.reads_answered_successfully, 0), reads_in_the_reference: described.reduce((n, row) => n + row.reads_in_the_reference, 0) };
   };
   const coverage = coverageOf(out.applications);
-  const configuration = done.map((a) => ({ application: a.name, commands: a.onboarding.commands.length, lines_by_hand: a.onboarding.lines_by_hand, rules_reviewed: a.rules.accepted, accept_commands: a.rules.accept_commands, notes: a.onboarding.notes ?? [] }));
+  const configuration = done.map((a) => ({ application: a.name, commands: a.onboarding.commands.length, lines_by_hand: a.onboarding.lines_by_hand, of_which_state_reset: a.onboarding.state_reset?.lines ?? 0, rules_reviewed: a.rules.accepted, accept_commands: a.rules.accept_commands, notes: a.onboarding.notes ?? [] }));
   return {
     rules_proposed: { in_the_first_run: rules.reduce((n, r) => n + r.proposed_in_the_first_run, 0), proposed_and_accepted_over_all_passes: rules.reduce((n, r) => n + r.proposed_and_accepted_over_all_passes, 0), by_application: rules },
     regressions_masked_or_inconclusive: { default: add(regressions.map((r) => r.default)), after_rules: add(regressions.map((r) => r.after_rules)), planted_at_and_beside_rules: add(regressions.map((r) => r.planted_at_and_beside_rules)), by_application: regressions },
@@ -450,10 +581,13 @@ export function ownerItems(out, round1 = null) {
       by_application: coverage,
       round_1: round1 ? { ...overall(coverageOf(round1.applications)), by_application: coverageOf(round1.applications).filter((row) => row.description_served), note: 'Round 1 measured another set of applications. Its figure is given for reference and is not comparable: a difference between the two is not a gain or a loss.' } : null,
     },
-    manual_configuration: { ...add(configuration.map(({ commands, lines_by_hand, rules_reviewed, accept_commands }) => ({ commands, lines_by_hand, rules_reviewed, accept_commands }))), by_application: configuration },
+    manual_configuration: { ...add(configuration.map(({ commands, lines_by_hand, of_which_state_reset, rules_reviewed, accept_commands }) => ({ commands, lines_by_hand, of_which_state_reset, rules_reviewed, accept_commands }))), by_application: configuration },
     failures_by_capability: failuresByCapability(out),
     not_scored: notScored(out),
+    not_measured: notMeasured(out.applications),
+    state: stateItems(out),
     proxy: proxyItems(out),
+    rig_requests_sent_again: [...(out.applications ?? []), ...(out.lost_applications ?? [])].filter((row) => row.rig_requests_sent_again?.length).map((row) => ({ application: row.name, requests: row.rig_requests_sent_again })),
   };
 }
 
@@ -479,6 +613,21 @@ export function ownerLines(items, out) {
     lines.push(`- The rig's proxy passed on ${p.requests} requests of Parity's. Sent again after a connection it was reusing failed before any answer (reads only): ${p.sent_again}. Not answered by the application, and passed on as 502 or a cut connection: ${p.not_answered_by_the_application}.${p.sent_again + p.not_answered_by_the_application === 0 ? ' Nothing but passing on.' : ''}`);
     for (const a of [...(out.applications ?? []), ...(out.lost_applications ?? [])].filter((row) => row.proxy && ['baseline', 'candidate'].some((name) => (row.proxy[name]?.sent_again.times ?? 0) + (row.proxy[name]?.not_answered_by_the_application.times ?? 0) > 0))) lines.push(`  ${proxyLine(a).replace(/^- the rig's proxy: /, `- ${a.name}: `)}`);
   }
+  for (const line of notMeasuredLines(items.not_measured)) lines.push(line);
+  const between = out.rig_between_passes;
+  if (between && (between.files_that_differ === null || between.files_that_differ.length > 0)) {
+    lines.push(between.files_that_differ === null
+      ? `- THE RIG of the pass this one continues ${between.earlier_revision ? `(revision ${between.earlier_revision}) cannot be compared with this one (${between.revision}): that revision is not in this checkout` : 'is not on record: the earlier pass recorded no revision'}. The rows carried over are scored by the rig as it is now.`
+      : `- THE RIG CHANGED between the passes${between.allowed_by_the_operator ? ' (allowed by the operator)' : ''}: ${between.files_that_differ.join(', ')} differ between ${between.earlier_revision} and ${between.revision}. The rows carried over were measured by the earlier rig and are scored by this one.`);
+  }
+  if (items.state) {
+    const st = items.state;
+    lines.push(`- State (ENGINE_QUALITY.md §10): ${st.applications_with_a_reset} of ${st.by_application.length} applications have a state.reset configuration, ${st.state_reset_lines} lines in all, counted as written by hand. The state-drift experiment, the identical runs again with nothing restored, was run on ${st.drift_experiments_run}: ${st.scenarios_drifted} scenarios drifted (reported here, beside H4, and counted by no criterion)${st.scenarios_differing_without_a_reset_to_tell_by ? `; ${st.scenarios_differing_without_a_reset_to_tell_by} more gave another outcome from run to run on applications that have no reset to tell drift by` : ''}.`);
+    for (const a of out.applications ?? []) if (a.state_drift) for (const line of driftLines(a).slice(1)) lines.push(`  ${line.replace(/^- state drift \(beside H4, counted by no criterion\): /, `- ${a.name}: `)}`);
+    // An application that completed and has no experiment on record at all.
+    for (const a of (out.applications ?? []).filter((row) => !row.error && !row.state_drift)) lines.push(`  - ${a.name}: the experiment was not run: ${st.by_application.find((row) => row.application === a.name)?.drift_not_run}`);
+  }
+  for (const entry of items.rig_requests_sent_again ?? []) lines.push(`- the rig sent requests of its own again: ${entry.application}: ${entry.requests.slice(0, 8).map((r) => `${r.request} after ${r.after} ×${r.times}`).join('; ')}${entry.requests.length > 8 ? `; and ${entry.requests.length - 8} more` : ''}`);
   for (const a of out.applications) for (const r of a.rig_retries ?? []) lines.push(`- the rig ran a step again: ${a.name}, ${r.step}, attempt ${r.attempt}: ${r.error}`);
   for (const a of out.applications) for (const note of a.start_notes ?? []) lines.push(`- while ${a.name} was started: ${note}`);
   lines.push(`- Rules proposed: ${items.rules_proposed.in_the_first_run} in the first default runs, ${items.rules_proposed.proposed_and_accepted_over_all_passes} proposed and accepted over all passes. ${items.rules_proposed.by_application.map((r) => `${r.application}: ${r.proposed_in_the_first_run} (${Object.entries(r.by_kind).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}), ${r.proposed_and_accepted_over_all_passes} accepted in ${r.accept_commands} commands, ${r.still_proposed_after_accepting} still proposed afterwards`).join('; ')}`);
@@ -490,8 +639,8 @@ export function ownerLines(items, out) {
   lines.push(`- Successful-path coverage: ${c.reads_answered_successfully} of ${c.reads_in_the_reference} read operations of the reference descriptions answered successfully (${pct(c.reads_answered_successfully, c.reads_in_the_reference)}), over ${c.applications_with_a_description} applications that serve one. ${c.by_application.map((r) => (r.description_served ? `${r.application}: ${r.reads_answered_successfully} of ${r.reads_in_the_reference} (${r.reads_answered_successfully_after_rules} after the rules)` : `${r.application}: no description served`)).join('; ')}`);
   if (c.round_1) lines.push(`  Round 1: ${c.round_1.reads_answered_successfully} of ${c.round_1.reads_in_the_reference} (${pct(c.round_1.reads_answered_successfully, c.round_1.reads_in_the_reference)}) over ${c.round_1.applications_with_a_description} applications (${c.round_1.by_application.map((r) => `${r.application} ${r.reads_answered_successfully} of ${r.reads_in_the_reference}`).join(', ')}). ${c.round_1.note}`);
   const g = items.manual_configuration;
-  lines.push(`- Manual configuration: ${g.commands ?? 0} commands and ${g.lines_by_hand ?? 0} hand-written lines over ${g.by_application.length} applications; ${g.rules_reviewed ?? 0} rules to review, accepted in ${g.accept_commands ?? 0} commands. ${g.by_application.map((r) => `${r.application}: ${r.commands} commands, ${r.lines_by_hand} lines, ${r.rules_reviewed} rules`).join('; ')}`);
-  if (items.failures_by_capability.length === 0) lines.push('- Every criterion is met: no capability is named for disabling.');
+  lines.push(`- Manual configuration: ${g.commands ?? 0} commands and ${g.lines_by_hand ?? 0} hand-written lines (${g.of_which_state_reset ?? 0} of them state.reset configuration) over ${g.by_application.length} applications; ${g.rules_reviewed ?? 0} rules to review, accepted in ${g.accept_commands ?? 0} commands. ${g.by_application.map((r) => `${r.application}: ${r.commands} commands, ${r.lines_by_hand} lines${r.of_which_state_reset ? ` (${r.of_which_state_reset} for state.reset)` : ''}, ${r.rules_reviewed} rules`).join('; ')}`);
+  if (items.failures_by_capability.length === 0) lines.push((items.not_measured ?? []).length === 0 ? '- Every criterion is met: no capability is named for disabling.' : `- No criterion is counted as missed, and ${[...new Set(items.not_measured.map((entry) => entry.criterion))].join(', ')} ${new Set(items.not_measured.map((entry) => entry.criterion)).size === 1 ? 'was' : 'were'} not measured (above): that is not every criterion met.`);
   for (const failure of items.failures_by_capability) {
     lines.push(`- ${failure.criterion} is not met. What produced the failures:`);
     if (failure.causes.length === 0) lines.push('  - nothing could be attributed from what was recorded');

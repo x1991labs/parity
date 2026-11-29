@@ -19,6 +19,22 @@
 //
 // It always reports one applied pair of identifiers (a → b), and a second one (c → x) once a
 // rule is in force: enough for the rig's judging of pairs to have something to judge.
+//
+// State, in the manner of the product's `state.reset`: when `parity.yaml` has a `state:`
+// section with `reset:` and lines `- request: METHOD /path`, each of those requests is sent
+// to the baseline and then to the candidate before any scenario, and the report says
+// `state.status: prepared`; a reset request answered 400 or above stops the run with status 2
+// and no report. An operation the description gives a `post` is one more scenario, made after
+// the reads, that changes something (`mutating: true`); and an item whose list is empty on
+// either side is `inconclusive` (`prerequisite_missing`). So a description with a list, an
+// item and a create gives a scenario whose outcome depends on what earlier runs left behind.
+//
+// More modes, for the tests of what must not read as a pass: STAND_IN_PANICS_AGAINST_A_STAND_IN
+// stops with status 101 and no report whenever `--candidate` names another candidate;
+// STAND_IN_FABRICATES reports `GET /status` as unchanged on success in such a run whatever
+// was answered; STAND_IN_LEAKS_ON_TERMINAL prints the baseline's credential while comparing;
+// STAND_IN_FLICKERS=/route reports the scenario of that route as changed in every second
+// comparison (it needs STAND_IN_COUNTER).
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -75,41 +91,76 @@ if (argv[0] === '--version') {
   };
   const sides = [side('baseline'), side('candidate')];
   if (valueOf('--candidate')) sides[1].url = valueOf('--candidate');
+  if (process.env.STAND_IN_PANICS_AGAINST_A_STAND_IN && valueOf('--candidate')) {
+    console.error("thread 'main' panicked at stand-in-engine.mjs: a crash against a stand-in candidate, for the test of the rig");
+    process.exit(101);
+  }
+  if (process.env.STAND_IN_LEAKS_ON_TERMINAL) console.log(`comparing as Bearer ${sides[0].token}`);
   const rules = readRules();
   const applied = Object.fromEntries(rules.map((rule) => [rule.id, 0]));
-  const operations = Object.keys(JSON.parse(readFileSync('openapi.json', 'utf8')).paths).map((route) => `GET ${route}`);
+  const described = JSON.parse(readFileSync('openapi.json', 'utf8')).paths;
+  const operations = Object.keys(described).map((route) => `GET ${route}`);
+  // The operations that create something, after the reads.
+  const creations = Object.keys(described).filter((route) => described[route].post).map((route) => `POST ${route}`);
   let requests = 0;
-  const get = async (from, route) => {
+  const send = async (from, method, route, body) => {
     requests += 1;
-    const res = await fetch(`${from.url}${route}`, { headers: from.token ? { authorization: `Bearer ${from.token}` } : {} });
+    const res = await fetch(`${from.url}${route}`, { method, headers: { ...(from.token ? { authorization: `Bearer ${from.token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const text = await res.text();
-    let body = text;
-    try { body = JSON.parse(text); } catch {}
-    return { request: { method: 'GET', url: `${from.url}${route}` }, response: { status: res.status, body } };
+    let answer = text;
+    try { answer = JSON.parse(text); } catch {}
+    return { request: { method, url: `${from.url}${route}` }, response: { status: res.status, body: answer } };
   };
+  const get = (from, route) => send(from, 'GET', route);
+  // `state.reset`, as far as the stand-in understands it: `- request: METHOD /path` lines.
+  const stateSection = /^state:\n((?: .*\n?)*)/m.exec(config)?.[1] ?? null;
+  const resets = stateSection === null ? [] : [...stateSection.matchAll(/^ {4}- request: ([A-Z]+) (\S+)$/gm)].map(([, method, route]) => ({ method, route }));
   const report = { schema: 'parity.report/v1', summary: null, identity: { mappings: [], mappings_total: 0 }, rules: [], suggestions: [], scenarios: [] };
   // The credentials, first: an environment that refuses them stops the run.
   const rejected = [];
   for (const from of sides) if ((await get(from, operations.find((o) => !o.includes('{') && !o.endsWith('/status')).slice(4))).response.status === 401) rejected.push(from.name);
   if (numbered('STAND_IN_STOPS_AT') && rejected.length === 0) rejected.push('candidate');
+  // The starting state, before any scenario: the baseline, then the candidate.
+  if (rejected.length === 0 && resets.length > 0) {
+    report.state = { status: 'prepared', steps: [] };
+    for (const from of sides) for (const { method, route } of resets) {
+      const answered = await send(from, method, route);
+      report.state.steps.push({ phase: 'reset', name: `${method} ${route}`, environment: from.name, status: answered.response.status, ok: answered.response.status < 400 });
+      if (answered.response.status >= 400) {
+        console.error(`state.reset: ${method} ${route} answered ${answered.response.status} on the ${from.name}. No scenario was sent.`);
+        process.exit(2);
+      }
+    }
+  } else if (stateSection === null && creations.length > 0) {
+    report.state = { status: 'not_verified' };
+  }
   const scenarios = [];
   for (const operation of operations) {
     const id = `openapi:${operation}#valid`;
     if (rejected.length > 0) { scenarios.push({ id, name: id, outcome: 'skipped', source: { kind: 'openapi', operation }, steps: [] }); continue; }
     // An item is read by the identifier its own environment lists first.
     const answers = [];
+    let missing = false;
     for (const from of sides) {
       let route = operation.slice(4);
-      if (route.includes('{')) route = route.replace(/\{[^}]+\}/, (await get(from, route.split('/{')[0])).response.body?.items?.[0]?.id ?? 'none');
+      if (route.includes('{')) {
+        const listed = (await get(from, route.split('/{')[0])).response.body?.items;
+        // A list with nothing in it: there is no item to read, on this side at least.
+        if (Array.isArray(listed) && listed.length === 0) { missing = true; break; }
+        route = route.replace(/\{[^}]+\}/, listed?.[0]?.id ?? 'none');
+      }
       answers.push(await get(from, route));
     }
+    if (missing) { scenarios.push({ id, name: `${operation} · valid request`, outcome: 'inconclusive', reason_code: 'prerequisite_missing', mutating: false, source: { kind: 'openapi', operation }, steps: [] }); continue; }
     const [a, b] = answers;
     const differences = [];
     const normalized = { approved: {} };
     if (a.response.status !== b.response.status) differences.push({ kind: 'status_changed', location: 'status', path: '' });
     const [left, right] = [scalars(a.response.body), scalars(b.response.body)];
+    let scalarsDiffer = false;
     for (const location of new Set([...left.keys(), ...right.keys()])) {
       if (JSON.stringify(left.get(location)) === JSON.stringify(right.get(location)) && left.has(location) === right.has(location)) continue;
+      scalarsDiffer = true;
       const rule = rules.find((r) => r.operation === operation && r.path === general(location));
       const sameType = left.has(location) && right.has(location) && typeof left.get(location) === typeof right.get(location) && left.get(location) !== null && right.get(location) !== null;
       if (rule && sameType) { applied[rule.id] += 1; normalized.approved[rule.id] = (normalized.approved[rule.id] ?? 0) + 1; continue; }
@@ -123,6 +174,8 @@ if (argv[0] === '--version') {
       }
       differences.push(difference);
     }
+    // Two answers without a differing scalar can still differ: an empty list against nothing at all.
+    if (!scalarsDiffer && JSON.stringify(a.response.body) !== JSON.stringify(b.response.body)) differences.push({ kind: 'value_changed', location: 'body', path: '$' });
     const success = a.response.status >= 200 && a.response.status < 300;
     // Does the baseline agree with itself where the two differ?
     let varies = false;
@@ -134,7 +187,19 @@ if (argv[0] === '--version') {
       scenarios.push({ id, name: `${operation} · valid request`, outcome: 'inconclusive', reason_code: 'nondeterministic', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
       continue;
     }
-    scenarios.push({ id, name: `${operation} · valid request`, outcome: differences.length > 0 ? 'changed' : 'unchanged', matched: differences.length > 0 ? undefined : success ? 'success' : 'expected_error', equivalence: Object.keys(normalized.approved).length > 0 ? 'approved' : 'observed', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
+    // Modes of the tests: a success made up against a stand-in candidate, and a verdict that will not stay.
+    const fabricated = Boolean(process.env.STAND_IN_FABRICATES) && Boolean(valueOf('--candidate')) && operation === 'GET /status';
+    const flickers = process.env.STAND_IN_FLICKERS === operation.slice(4) && nth % 2 === 0;
+    const changed = fabricated ? false : flickers || differences.length > 0;
+    scenarios.push({ id, name: `${operation} · valid request`, outcome: changed ? 'changed' : 'unchanged', matched: changed ? undefined : fabricated || success ? 'success' : 'expected_error', equivalence: Object.keys(normalized.approved).length > 0 ? 'approved' : 'observed', source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences, normalized }] });
+  }
+  // What creates something, once per run and on both sides: what the next run will find there.
+  for (const operation of creations) {
+    const id = `openapi:${operation}#valid`;
+    if (rejected.length > 0) { scenarios.push({ id, name: id, outcome: 'skipped', mutating: true, source: { kind: 'openapi', operation }, steps: [] }); continue; }
+    const [a, b] = [await send(sides[0], 'POST', operation.slice(5), { text: 'a note of the stand-in' }), await send(sides[1], 'POST', operation.slice(5), { text: 'a note of the stand-in' })];
+    const same = a.response.status === b.response.status && JSON.stringify(a.response.body) === JSON.stringify(b.response.body);
+    scenarios.push({ id, name: `${operation} · valid request`, outcome: same ? 'unchanged' : 'changed', matched: same ? (a.response.status < 300 ? 'success' : 'expected_error') : undefined, equivalence: 'observed', mutating: true, source: { kind: 'openapi', operation }, steps: [{ compared: true, baseline: a, candidate: b, differences: same ? [] : [{ kind: 'value_changed', location: 'body', path: '$' }], normalized: { approved: {} } }] });
   }
   const of = (outcome) => scenarios.filter((s) => s.outcome === outcome).length;
   report.scenarios = scenarios;
