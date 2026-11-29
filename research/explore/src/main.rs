@@ -7,6 +7,7 @@
 //!     explore before --dir D --name N --bin B    the previous engine on a target directory
 //!     explore after --dir D --name N             the probe on a target directory
 //!     explore summary                    before and after, side by side, from the saved ledgers
+//!     explore twenty-five                round 1's 25 failing reads, from the ledgers of a live run
 //!
 //! Every subcommand takes `--out DIR` (default `results`) and writes JSON there.
 
@@ -112,6 +113,39 @@ fn log_counts(seen: &[Seen]) -> Value {
         "requests_seen": { "baseline": count("baseline"), "candidate": count("candidate") },
         "non_get_seen": seen.iter().filter(|s| s.method != "GET").count(),
         "outside_seen": seen.iter().filter(|s| !s.inside).count(),
+    })
+}
+
+/// How many of `ledgers` are the same: first with the side-effect lines left out, then with
+/// them. Each is the size of the largest group of identical ledgers, so that one odd run
+/// counts as one and not as every other run differing from it.
+fn repeatability(ledgers: &[Ledger]) -> (usize, usize) {
+    let largest = |texts: Vec<String>| {
+        let mut groups: BTreeMap<String, usize> = BTreeMap::new();
+        for text in texts {
+            *groups.entry(text).or_default() += 1;
+        }
+        groups.values().copied().max().unwrap_or(0)
+    };
+    (
+        largest(ledgers.iter().map(Ledger::identity).collect()),
+        largest(ledgers.iter().map(|ledger| serde_json::to_string(ledger).expect("JSON")).collect()),
+    )
+}
+
+fn score_json(score: &Score) -> Value {
+    let (hit, of) = score.recall_total();
+    json!({
+        "recall": format!("{hit} of {of}"),
+        "recall_by_depth": score.recall,
+        "verified_on_a_binding_nothing_corroborates_counted_apart": score.apart_total(),
+        "apart_by_depth": score.apart,
+        "precision_by_tier": score.precision,
+        "wrong": score.wrong,
+        "wrong_in_tiers_a_and_b": score.wrong_in_tiers_a_and_b(),
+        "fabricated": score.fabricated,
+        "uncorroborated_on_an_unreachable_read": score.uncorroborated_unreachable,
+        "missed": score.missed,
     })
 }
 
@@ -239,12 +273,17 @@ fn suite_after(args: &Args, out: &Path) {
     let rungs = Rungs::parse(&args.one("rungs").unwrap_or_else(|| "abcd".to_string()));
     let repeats: u64 = args.one("repeats").and_then(|n| n.parse().ok()).unwrap_or(20);
     let mut total = Score::default();
+    // The three APIs EX-1 was first measured on, kept apart so that figure can be followed.
+    let mut first_three = Score::default();
     for (name, api) in synthetic(0) {
         let (run, score) = api.after(rungs, Limits::default());
         print_counts(&format!("## {name}: the probe (rungs {})", rungs.label()), &run.ledger.counts(true), true);
         println!("\nrequests: baseline {}, candidate {}, by purpose {:?}; wall {} ms", run.ledger.requests.baseline, run.ledger.requests.candidate, run.ledger.requests.by_purpose, run.wall.as_millis());
         println!("safety: {:?}; server log: {}", run.ledger.safety, log_counts(&run.seen));
-        println!("recall by depth {:?}; precision by tier {:?}; wrong {:?}; fabricated {:?}", score.recall, score.precision, score.wrong, score.fabricated);
+        println!(
+            "recall by depth {:?}; verified on a binding nothing corroborates, counted apart, by depth {:?}; precision by tier {:?}; wrong {:?}; fabricated {:?}; uncorroborated on an unreachable read {:?}",
+            score.recall, score.apart, score.precision, score.wrong, score.fabricated, score.uncorroborated_unreachable
+        );
         for missed in &score.missed {
             println!("missed: {missed}");
         }
@@ -256,10 +295,11 @@ fn suite_after(args: &Args, out: &Path) {
         let mut ladder = Vec::new();
         for label in ["a", "ab", "abc", "abcd"] {
             let (step, step_score) = api.after(Rungs::parse(label), Limits::default());
-            let verified = step.ledger.rows.iter().filter(|r| r.class == Class::Verified).count();
+            let counts = step.ledger.counts(true);
             ladder.push(json!({
                 "rungs": label,
-                "verified_in_both": verified,
+                "verified_in_both": counts["all"].verified,
+                "verified_uncorroborated": counts["all"].verified_uncorroborated,
                 "of": step.ledger.rows.len(),
                 "requests": { "baseline": step.ledger.requests.baseline, "candidate": step.ledger.requests.candidate },
                 "wrong_bindings": step_score.wrong,
@@ -268,31 +308,37 @@ fn suite_after(args: &Args, out: &Path) {
         println!("gain per rung: {}", serde_json::to_string(&ladder).unwrap());
 
         // Repeats with the lists reordered differently each time: the ledger must not move.
-        let reference = serde_json::to_string(&run.ledger).unwrap();
-        let mut identical = 1;
+        let mut ledgers = vec![run.ledger.clone()];
         let mut disagreeing: BTreeMap<String, u64> = BTreeMap::new();
         for seed in 1..repeats {
             let (_, fresh) = synthetic(seed).into_iter().find(|(n, _)| *n == name).expect("the same API");
             let (again, _) = fresh.after(rungs, Limits::default());
-            if serde_json::to_string(&again.ledger).unwrap() == reference {
-                identical += 1;
-            }
             for row in again.ledger.rows.iter().filter(|r| r.status_disagrees) {
                 *disagreeing.entry(row.operation.clone()).or_default() += 1;
             }
+            ledgers.push(again.ledger);
         }
         for row in run.ledger.rows.iter().filter(|r| r.status_disagrees) {
             *disagreeing.entry(row.operation.clone()).or_default() += 1;
         }
-        println!("determinism: {identical} of {repeats} ledgers byte-identical; own-item status disagrees: {disagreeing:?}");
+        let (stable, whole) = repeatability(&ledgers);
+        println!("determinism: {stable} of {repeats} ledgers identical with the side-effect lines left out; {whole} of {repeats} identical with them; own-item status disagrees: {disagreeing:?}");
         after_output(
             out,
             &format!("{name}.after.json"),
             &run,
             Some(&score),
-            Some(json!({ "gain_per_rung": ladder, "byte_identical_ledgers": format!("{identical} of {repeats}"), "own_item_status_disagrees_in_repeats": disagreeing })),
+            Some(json!({
+                "gain_per_rung": ladder,
+                "identical_ledgers_side_effect_lines_left_out": format!("{stable} of {repeats}"),
+                "identical_ledgers_side_effect_lines_included": format!("{whole} of {repeats}"),
+                "own_item_status_disagrees_in_repeats": disagreeing,
+            })),
         );
         total.add(&score);
+        if name != "collide" {
+            first_three.add(&score);
+        }
     }
 
     // Stand-ins: nothing may be verified against one.
@@ -326,15 +372,28 @@ fn suite_after(args: &Args, out: &Path) {
         standin::Mode::ENVELOPES.len()
     );
     write(out, "standin.after.json", &json!({ "runs": matrix, "verified_on_a_stand_in_candidate": verified_on_candidate_standin, "verified_on_a_stand_in_baseline": verified_on_baseline_standin }));
-    let (hit, of) = total.recall_total();
-    println!("\nsynthetic suite, all three APIs: recall {hit} of {of} reachable reads; by depth {:?}; precision by tier {:?}; wrong in tiers A and B: {}; fabricated: {}", total.recall, total.precision, total.wrong_in_tiers_a_and_b(), total.fabricated.len());
-    write(out, "suite.after.json", &json!({ "recall_by_depth": total.recall, "precision_by_tier": total.precision, "wrong": total.wrong, "fabricated": total.fabricated, "missed": total.missed }));
+    println!("\nRecall is counted as the specification's benchmark defines it: a read verified on a binding nothing corroborates is left out of the numerator and counted apart.");
+    for (label, score) in [("nest, perenv and hostile, the suite EX-1 was first measured on", &first_three), ("the same with collide", &total)] {
+        let (hit, of) = score.recall_total();
+        println!(
+            "synthetic suite, {label}: recall {hit} of {of} reachable reads; by depth {:?}; counted apart: {} (by depth {:?}); precision by tier {:?}; wrong in tiers A and B: {}; fabricated: {}; uncorroborated on an unreachable read: {}",
+            score.recall,
+            score.apart_total(),
+            score.apart,
+            score.precision,
+            score.wrong_in_tiers_a_and_b(),
+            score.fabricated.len(),
+            score.uncorroborated_unreachable.len()
+        );
+    }
+    write(out, "suite.after.json", &json!({ "nest_perenv_hostile": score_json(&first_three), "with_collide": score_json(&total) }));
 }
 
 async fn suite_before(args: &Args, out: &Path) -> Result<(), String> {
     let binary = args.path("bin", "../../target/release/parity");
     let engine = format!("previous engine, sha256 {}", harness::sha256_of(&binary)?);
     let mut total = Score::default();
+    let mut first_three = Score::default();
     for (name, api) in synthetic(0) {
         let (ledger, score, wall, log) = api.before(&binary, &engine).await?;
         print_counts(&format!("## {name}: the previous engine"), &ledger.counts(true), false);
@@ -342,7 +401,7 @@ async fn suite_before(args: &Args, out: &Path) -> Result<(), String> {
             "\nrequests: {} by the engine's own count over both environments ({} baseline and {} candidate inside scenarios); the installations received {}; wall {wall} ms",
             ledger.requests.engine_total, ledger.requests.baseline, ledger.requests.candidate, log["requests_seen"]
         );
-        println!("recall by depth {:?}; fabricated {:?}", score.recall, score.fabricated);
+        println!("recall by depth {:?}; verified on a binding nothing corroborates, counted apart, by depth {:?}; fabricated {:?}", score.recall, score.apart, score.fabricated);
         write(
             out,
             &format!("{name}.before.json"),
@@ -359,10 +418,20 @@ async fn suite_before(args: &Args, out: &Path) -> Result<(), String> {
             },
         );
         total.add(&score);
+        if name != "collide" {
+            first_three.add(&score);
+        }
     }
-    let (hit, of) = total.recall_total();
-    println!("\nsynthetic suite, previous engine: recall {hit} of {of} reachable reads; by depth {:?}; fabricated: {}", total.recall, total.fabricated.len());
-    write(out, "suite.before.json", &json!({ "recall_by_depth": total.recall, "fabricated": total.fabricated, "missed": total.missed }));
+    for (label, score) in [("nest, perenv and hostile", &first_three), ("the same with collide", &total)] {
+        let (hit, of) = score.recall_total();
+        println!(
+            "\nsynthetic suite, previous engine, {label}: recall {hit} of {of} reachable reads; by depth {:?}; counted apart: {}; fabricated: {}",
+            score.recall,
+            score.apart_total(),
+            score.fabricated.len()
+        );
+    }
+    write(out, "suite.before.json", &json!({ "nest_perenv_hostile": score_json(&first_three), "with_collide": score_json(&total) }));
     Ok(())
 }
 
@@ -422,29 +491,29 @@ async fn dir_after(args: &Args, out: &Path) -> Result<(), String> {
     }
     // Repeats against the same pair: does an own-item read reach one side and not the other,
     // and does the ledger stay the same?
-    let reference = serde_json::to_string(&run.ledger).unwrap();
-    let mut identical = 1;
+    let mut ledgers = vec![run.ledger.clone()];
     let mut disagreeing: BTreeMap<String, usize> = BTreeMap::new();
     for row in run.ledger.rows.iter().filter(|r| r.status_disagrees) {
         *disagreeing.entry(row.operation.clone()).or_default() += 1;
     }
     for _ in 1..repeats {
         let (again, _) = harness::explore(&target, harness::http()?, rungs, limits).await;
-        if serde_json::to_string(&again.ledger).unwrap() == reference {
-            identical += 1;
-        }
         for row in again.ledger.rows.iter().filter(|r| r.status_disagrees) {
             *disagreeing.entry(row.operation.clone()).or_default() += 1;
         }
+        ledgers.push(again.ledger);
     }
-    println!("repeats: {identical} of {repeats} ledgers byte-identical; own-item status disagrees: {disagreeing:?}");
+    let (stable, whole) = repeatability(&ledgers);
+    println!("repeats: {stable} of {repeats} ledgers identical with the side-effect lines left out; {whole} of {repeats} identical with them; own-item status disagrees: {disagreeing:?}");
     let mut ladder = Vec::new();
     if args.has("ladder") {
         for label in ["a", "ab", "abc", "abcd"] {
             let (step, _) = harness::explore(&target, harness::http()?, Rungs::parse(label), limits).await;
+            let counts = step.ledger.counts(true);
             ladder.push(json!({
                 "rungs": label,
-                "verified_in_both": step.ledger.rows.iter().filter(|r| r.class == Class::Verified).count(),
+                "verified_in_both": counts["all"].verified,
+                "verified_uncorroborated": counts["all"].verified_uncorroborated,
                 "of": step.ledger.rows.len(),
                 "requests": { "baseline": step.ledger.requests.baseline, "candidate": step.ledger.requests.candidate },
             }));
@@ -456,7 +525,13 @@ async fn dir_after(args: &Args, out: &Path) -> Result<(), String> {
         &format!("{name}.after.json"),
         &run,
         None,
-        Some(json!({ "gain_per_rung": ladder, "byte_identical_ledgers": format!("{identical} of {repeats}"), "own_item_status_disagrees_in_repeats": disagreeing, "warnings": target.warnings })),
+        Some(json!({
+            "gain_per_rung": ladder,
+            "identical_ledgers_side_effect_lines_left_out": format!("{stable} of {repeats}"),
+            "identical_ledgers_side_effect_lines_included": format!("{whole} of {repeats}"),
+            "own_item_status_disagrees_in_repeats": disagreeing,
+            "warnings": target.warnings,
+        })),
     );
     Ok(())
 }
@@ -470,6 +545,9 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
     let mut total: IndexMap<String, Counts> = IndexMap::new();
     let mut restated = Vec::new();
     let mut listing: Vec<String> = Vec::new();
+    // Over the applications: as promised without control; of those writes, declared-empty
+    // writes, unkept bodies, small unkept reads, corroborated and uncorroborated bindings.
+    let mut composition = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for app in ["mailpit", "grocy", "ctfd", "unleash"] {
         let committed = reports.join(format!("{app}-default-1.json.gz"));
         let file = if committed.exists() { committed } else { cache.join(app).join("default-1.json") };
@@ -485,9 +563,35 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
         ledger.rows.retain(|row| report.scenarios.iter().any(|s| s.source.operation.as_deref() == Some(row.operation.as_str()) && s.source.variation.as_deref() == Some("valid")));
         let counts = ledger.counts(false);
         print_counts(&format!("## {app}: round 1 restated ({} operations with a valid scenario; report {})", ledger.rows.len(), file.display()), &counts, false);
-        let unkept = ledger.rows.iter().filter(|r| r.class == Class::Verified && (r.baseline.body_not_kept || r.candidate.body_not_kept)).count();
-        let verified = ledger.rows.iter().filter(|r| r.class == Class::Verified).count();
-        println!("\nof the {verified} verified, {unkept} rest on status, media type and size alone: the report did not keep the body.");
+        // A saved report holds no answer at an absent address, so nothing in it can be
+        // verified. What it can show is the class below "verified": answered as promised to
+        // inputs with a provenance, with no control in the evidence.
+        let promised: Vec<&ledger::Row> = ledger.rows.iter().filter(|r| r.class == Class::NoControl).collect();
+        let unkept = promised.iter().filter(|r| r.baseline.body_not_kept || r.candidate.body_not_kept).count();
+        let writes = promised.iter().filter(|r| !r.read).count();
+        let declared_empty = promised
+            .iter()
+            .filter(|r| !r.read && model.operation(&r.operation).is_some_and(|operation| operation.promise == parity_explore::model::Promise::Empty))
+            .count();
+        let small = promised
+            .iter()
+            .filter(|r| r.read && r.baseline.body_not_kept && r.baseline.bytes.is_some_and(|bytes| bytes <= 34))
+            .count();
+        let bound = |tier: &str| promised.iter().filter(|r| r.path_params > 0 && r.tier.as_deref() == Some(tier)).count();
+        println!(
+            "\nof the {} answered as promised with no control in the evidence: {} are reads and {writes} are writes, whose bodies are not checked for provenance; {declared_empty} of the writes have an answer declared empty, where any 2xx counts; {unkept} rest on status, media type and size alone because the report did not keep the body, and {small} of those reads answered at most 34 bytes; of the ones with a path value, {} have every value declared, created by a step of the scenario or corroborated by a kept item answer, and {} have a value read from a list that nothing in the report corroborates.",
+            promised.len(),
+            promised.len() - writes,
+            bound("A") + bound("B"),
+            bound("C"),
+        );
+        composition.0 += promised.len();
+        composition.1 += writes;
+        composition.2 += declared_empty;
+        composition.3 += unkept;
+        composition.4 += small;
+        composition.5 += bound("A") + bound("B");
+        composition.6 += bound("C");
         for row in ledger.rows.iter().filter(|r| r.raw_success && r.path_params > 0) {
             let inputs: Vec<String> = row
                 .baseline
@@ -521,7 +625,7 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
                 *sum.unexercised.entry(reason.clone()).or_default() += n;
             }
         }
-        restated.push(json!({ "application": app, "report": file.display().to_string(), "operations_with_a_valid_scenario": ledger.rows.len(), "counts": counts, "verified_without_a_kept_body": unkept, "rows": ledger.rows }));
+        restated.push(json!({ "application": app, "report": file.display().to_string(), "operations_with_a_valid_scenario": ledger.rows.len(), "counts": counts, "as_promised_without_a_kept_body": unkept, "rows": ledger.rows }));
     }
     print_counts("## Round 1, the four applications that serve a description (Unleash over all methods, the others reads)", &total, false);
     let parameterised_raw = total["1"].raw_success + total["2+"].raw_success;
@@ -539,12 +643,50 @@ fn table(args: &Args, out: &Path) -> Result<(), String> {
     println!("\nThe panel's figure: 52 of 78 parameterised operations counted successful were sent with a type constant.");
     println!("This ledger: {parameterised_constant} of {parameterised_raw} parameterised raw successes had a type constant in the path with no step before it.");
     println!("Of those {parameterised_constant}, {with_list} are one-parameter reads with a list at the collection path: round 1's engine asked that list first, and the value may have been read from it. The report does not hold the list's answer, so the ledger cannot tell. The other {} were sent blind for certain.", parameterised_constant - with_list);
-    println!("Two or more path parameters: {} of {} verified with evidence-backed inputs (raw count {}).", total["2+"].verified, total["2+"].total, total["2+"].raw_success);
+    println!(
+        "Two or more path parameters: {} of {} answered as promised to inputs with a provenance (raw count {}).",
+        total["2+"].no_control + total["2+"].verified + total["2+"].verified_uncorroborated,
+        total["2+"].total,
+        total["2+"].raw_success
+    );
+    println!(
+        "\nVerified: {} of {}. A saved report holds no answer at an absent sibling address, and without one an answer cannot be told from an error document that carries the promised members. The row to read is \"as promised, with no answer at an absent address in the evidence\": {} of {}.",
+        total["all"].verified + total["all"].verified_uncorroborated,
+        total["all"].total,
+        total["all"].no_control,
+        total["all"].total
+    );
+    println!(
+        "Of those {}: {} are reads and {} are writes, whose bodies are not checked for provenance; {} of the writes have an answer declared empty, where any 2xx counts; {} rest on status, media type and size alone, and {} of those are reads that answered at most 34 bytes, the size of a wrapper around an empty list; of the ones with a path value, {} have every value declared, created by a step of the scenario or corroborated by a kept item answer, and {} have a value read from a list that nothing in the report corroborates.",
+        composition.0,
+        composition.0 - composition.1,
+        composition.1,
+        composition.2,
+        composition.3,
+        composition.4,
+        composition.5,
+        composition.6
+    );
+    println!("\nThe raw count is not ENGINE_QUALITY.md section 8's S4. The denominators are the same. The raw count takes the operation's valid scenario with both statuses below 400; S4 (scripts/eval/acceptance.mjs) takes any scenario of the operation that ended unchanged on a success. Over reads the raw count is higher, and the two must not be set side by side.");
     println!("\nParameterised operations the previous engine counted as successful, one per line:");
     for item in &listing {
         println!("{item}");
     }
-    write(out, "round1-restated.json", &json!({ "total": total, "parameterised_raw_successes": parameterised_raw, "of_those_with_a_type_constant_in_the_path": parameterised_constant, "of_those_with_a_list_at_the_collection_path": with_list, "applications": restated }));
+    write(
+        out,
+        "round1-restated.json",
+        &json!({
+            "total": total,
+            "parameterised_raw_successes": parameterised_raw,
+            "of_those_with_a_type_constant_in_the_path": parameterised_constant,
+            "of_those_with_a_list_at_the_collection_path": with_list,
+            "as_promised_with_no_control": {
+                "all": composition.0, "writes": composition.1, "writes_with_an_answer_declared_empty": composition.2, "body_not_kept": composition.3,
+                "reads_of_at_most_34_bytes_with_no_kept_body": composition.4, "with_every_binding_corroborated": composition.5, "with_a_binding_nothing_corroborates": composition.6,
+            },
+            "applications": restated,
+        }),
+    );
     Ok(())
 }
 
@@ -658,6 +800,73 @@ fn nominate(args: &Args, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Number 2 of the specification, from the ledgers a live run saved in `out`: of round 1's 25
+/// failing parameterised reads, how many each engine verified in both environments, how many
+/// only on a binding nothing corroborates, how many in the baseline only, and the rest by
+/// reason. An application whose ledgers are not there is named as not run.
+fn twenty_five(out: &Path) -> Result<(), String> {
+    let read = |file: &Path| -> Option<Ledger> {
+        let value: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        serde_json::from_value(value.get("ledger")?.clone()).ok()
+    };
+    let mut rows = Vec::new();
+    let mut totals: BTreeMap<&str, [usize; 2]> = BTreeMap::new();
+    let mut outside_the_message_list = 0;
+    let mut not_run = Vec::new();
+    println!("| Application | Operation | Before | After | After: tier | After: binding of each path value |");
+    println!("|---|---|---|---|---|---|");
+    for app in ["mailpit", "grocy", "ctfd"] {
+        let (Some(before), Some(after)) = (read(&out.join(format!("{app}.before.json"))), read(&out.join(format!("{app}.after.json")))) else {
+            not_run.push(app);
+            continue;
+        };
+        for (_, id) in FAILING_25.iter().filter(|(a, _)| *a == app) {
+            let label = |ledger: &Ledger| -> (&'static str, String) {
+                match ledger.row(id) {
+                    None => ("not in the description as read", String::new()),
+                    Some(row) => match (row.class, row.tier.as_deref()) {
+                        (Class::Verified, Some("C")) => ("verified in both on a binding nothing corroborates (apart)", String::new()),
+                        (Class::Verified, _) => ("verified in both", String::new()),
+                        (Class::BaselineOnly, _) => ("baseline only", row.detail.clone()),
+                        (class, _) => ("unmet", format!("{class:?} {} {}", row.reason.map(|r| format!("{r:?}")).unwrap_or_default(), row.detail)),
+                    },
+                }
+            };
+            let (was, was_why) = label(&before);
+            let (now, now_why) = label(&after);
+            totals.entry(was).or_default()[0] += 1;
+            totals.entry(now).or_default()[1] += 1;
+            let row = after.row(id);
+            // Mailpit's message list: the reads bound through `GET /api/v1/messages` alone.
+            let through_messages = row.is_some_and(|row| !row.bindings.is_empty() && row.bindings.iter().all(|binding| binding.source.starts_with("GET /api/v1/messages#")));
+            if now == "verified in both" && !(app == "mailpit" && through_messages) {
+                outside_the_message_list += 1;
+            }
+            let bindings = row.map(|row| row.bindings.iter().map(|b| format!("`{}` from {} ({})", b.slot, b.source, b.tier)).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+            println!(
+                "| {app} | {id} | {was}{} | {now}{} | {} | {bindings} |",
+                if was_why.is_empty() { String::new() } else { format!(": {was_why}") },
+                if now_why.is_empty() { String::new() } else { format!(": {now_why}") },
+                row.and_then(|row| row.tier.clone()).unwrap_or_default()
+            );
+            rows.push(json!({ "application": app, "operation": id, "before": was, "before_detail": was_why, "after": now, "after_detail": now_why, "after_row": row }));
+        }
+    }
+    println!("\n| Of the 25 | Before | After |");
+    println!("|---|---|---|");
+    for (label, [was, now]) in &totals {
+        println!("| {label} | {was} | {now} |");
+    }
+    let verified = totals.get("verified in both").map(|counts| counts[1]).unwrap_or(0);
+    println!("\nNumber 2: {verified} of 25 verified in both environments with every binding declared or corroborated; {outside_the_message_list} of them bound through something other than Mailpit's message list alone.");
+    println!("The hypothesis asks at least 9, with at least 4 outside Mailpit's message list. A read verified on a binding nothing corroborates is not in that number.");
+    if !not_run.is_empty() {
+        println!("Not run, and so not in any count above: {}. Their reads are missing from the 25, not unmet.", not_run.join(", "));
+    }
+    write(out, "the-25-live.json", &json!({ "verified_in_both": verified, "of_those_outside_the_message_list": outside_the_message_list, "by_outcome_before_and_after": totals, "applications_not_run": not_run, "operations": rows }));
+    Ok(())
+}
+
 /// Before and after, from the ledgers saved in `out`.
 fn summary(out: &Path) -> Result<(), String> {
     let read = |file: &Path| -> Option<Ledger> {
@@ -693,20 +902,24 @@ fn summary(out: &Path) -> Result<(), String> {
             );
         }
     }
-    println!("\n| Target | Newly verified reads | Of those: no identifier in the request | same identifier on both sides | need a key | created subject only | Requests, previous engine (both environments) | Requests per environment (probe) | Probe requests per environment per newly verified read | Wall, before | Wall, after |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    // A read counts as verified where every binding is declared or corroborated. One verified
+    // on a binding nothing corroborates is counted apart and is not "newly verified".
+    let stands = |row: &ledger::Row| row.class == Class::Verified && row.tier.as_deref() != Some("C");
+    println!("\n| Target | Newly verified reads | Of those: no identifier in the request | same identifier on both sides | need a key | created subject only | Newly verified on a binding nothing corroborates (apart) | Requests, previous engine (both environments) | Requests per environment (probe) | Probe requests per environment per newly verified read | Wall, before | Wall, after |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     for name in &names {
         let (Some(before), Some(after)) = (read(&out.join(format!("{name}.before.json"))), read(&out.join(format!("{name}.after.json")))) else { continue };
-        let new: Vec<_> = after
+        let new: Vec<_> = after.rows.iter().filter(|row| stands(row) && before.row(&row.operation).is_none_or(|b| !stands(b))).collect();
+        let apart = after
             .rows
             .iter()
-            .filter(|row| row.class == Class::Verified && before.row(&row.operation).is_none_or(|b| b.class != Class::Verified))
-            .collect();
+            .filter(|row| row.class == Class::Verified && !stands(row) && before.row(&row.operation).is_none_or(|b| b.class != Class::Verified))
+            .count();
         let count = |prefix: &str| new.iter().filter(|row| row.correspondence.as_deref().is_some_and(|c| c.starts_with(prefix))).count();
         let per_env = after.requests.baseline.max(after.requests.candidate);
         let ratio = if new.is_empty() { "n/a".to_string() } else { format!("{:.1}", per_env as f64 / new.len() as f64) };
         println!(
-            "| {name} | {} | {} | {} | {} | {} | {} | {} baseline, {} candidate | {ratio} | {} ms | {} ms |",
+            "| {name} | {} | {} | {} | {} | {} | {apart} | {} | {} baseline, {} candidate | {ratio} | {} ms | {} ms |",
             new.len(),
             count("none"),
             count("same"),
@@ -730,6 +943,7 @@ fn main() {
         "table" => table(&args, &out),
         "nominate" => nominate(&args, &out),
         "summary" => summary(&out),
+        "twenty-five" => twenty_five(&out),
         "after" if args.has("suite") => {
             suite_after(&args, &out);
             Ok(())
@@ -738,7 +952,7 @@ fn main() {
         "after" => runtime.block_on(dir_after(&args, &out)),
         "before" => runtime.block_on(dir_before(&args, &out)),
         _ => {
-            println!("usage: explore table | before (--suite | --dir DIR --name NAME) --bin PARITY | after (--suite | --dir DIR --name NAME) | summary   [--out DIR] [--env NAME=VALUE]");
+            println!("usage: explore table | nominate | before (--suite | --dir DIR --name NAME) --bin PARITY | after (--suite | --dir DIR --name NAME) | summary | twenty-five   [--out DIR] [--env NAME=VALUE]");
             Ok(())
         }
     };

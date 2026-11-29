@@ -271,9 +271,14 @@ pub fn document(title: &str, server: &str, paths: Vec<(&str, Value)>) -> Value {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Score {
-    /// By number of path parameters: reads verified in both environments over reads the truth
-    /// says are reachable.
+    /// Recall as the specification's benchmark counts it, by number of path parameters: reads
+    /// verified in both environments with every binding declared or corroborated, over reads
+    /// the truth says are reachable. A read verified on a binding nothing corroborates is in
+    /// no numerator.
     pub recall: BTreeMap<usize, (usize, usize)>,
+    /// Reachable reads verified in both environments on a binding nothing corroborates, by
+    /// number of path parameters. Counted apart.
+    pub apart: BTreeMap<usize, usize>,
     /// Operations verified in tiers A and B although the truth says they cannot be reached.
     /// Must be empty.
     pub fabricated: Vec<String>,
@@ -297,11 +302,19 @@ impl Score {
         self.recall.values().fold((0, 0), |sum, (hit, of)| (sum.0 + hit, sum.1 + of))
     }
 
+    /// Reachable reads verified on a binding nothing corroborates: outside the recall.
+    pub fn apart_total(&self) -> usize {
+        self.apart.values().sum()
+    }
+
     pub fn add(&mut self, other: &Score) {
         for (depth, (hit, of)) in &other.recall {
             let entry = self.recall.entry(*depth).or_default();
             entry.0 += hit;
             entry.1 += of;
+        }
+        for (depth, count) in &other.apart {
+            *self.apart.entry(*depth).or_default() += count;
         }
         for (tier, (right, of)) in &other.precision {
             let entry = self.precision.entry(tier.clone()).or_default();
@@ -327,8 +340,11 @@ pub fn score(truth: &[Truth], ledger: &Ledger) -> Score {
         if fact.reachable {
             let entry = out.recall.entry(depth).or_default();
             entry.1 += 1;
-            if verified {
+            if verified && !apart {
                 entry.0 += 1;
+            } else if verified {
+                *out.apart.entry(depth).or_default() += 1;
+                out.missed.push(format!("{}: verified in both on a binding nothing corroborates, counted apart", fact.operation));
             } else {
                 let class = row.map(|row| format!("{:?} {:?} {}", row.class, row.reason, row.detail)).unwrap_or_default();
                 out.missed.push(format!("{}: {class}", fact.operation));

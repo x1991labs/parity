@@ -148,6 +148,10 @@ pub struct SideRow {
     pub body_not_kept: bool,
     /// The environment answered an absent sibling address with the same status and shape.
     pub absent_like_real: bool,
+    /// The size of the answer in bytes, for a row read from a report: where the report kept
+    /// no body, the size is all that is known of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +252,7 @@ struct Evidence {
     note: Option<(Reason, String)>,
     /// The item's answer says it is another item than the one the binding names.
     refused: Option<String>,
+    bytes: Option<usize>,
     /// How the operation's other requests to this environment were answered, in order.
     others: Vec<String>,
 }
@@ -351,6 +356,7 @@ fn side_row(evidence: &Evidence, state: &State, absent_like_real: bool) -> SideR
         verified: *state == State::Verified,
         body_not_kept: evidence.body_not_kept,
         absent_like_real,
+        bytes: evidence.bytes,
     }
 }
 
@@ -708,6 +714,7 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
                 control: controls.get(&(operation.id.clone(), index)).cloned(),
                 note: None,
                 refused: None,
+                bytes: None,
                 others: Vec::new(),
             };
             let exchange = scenario.zip(step_index).and_then(|(s, i)| exchange_of(&s.steps[i], side));
@@ -731,6 +738,7 @@ pub fn from_report(report: &Report, model: &ApiModel, controls: &Controls, targe
             };
             evidence.sent = true;
             evidence.status = Some(response.status);
+            evidence.bytes = Some(response.body_bytes);
             let content_type = response.content_type();
             match response.kept() {
                 Some(body) => {
@@ -1210,6 +1218,9 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
                             Some(Corroboration::Contradicted(why)) => Some(why.clone()),
                             _ => None,
                         },
+                        // Not written for a probe's row: a target that varies the length of
+                        // an answer would move the ledger from run to run.
+                        bytes: None,
                         others: own
                             .iter()
                             .filter(|other| **other != at)
@@ -1230,6 +1241,7 @@ pub fn from_transcript(model: &ApiModel, transcript: &[Arc<Exchange>], explorati
                     control: None,
                     note,
                     refused: None,
+                    bytes: None,
                     others: Vec::new(),
                 },
             };
@@ -1430,6 +1442,16 @@ impl Ledger {
 
     pub fn row(&self, operation: &str) -> Option<&Row> {
         self.rows.iter().find(|row| row.operation == operation)
+    }
+
+    /// What must not move from one run to the next: the ledger without its side-effect lines.
+    /// Those lines name the members that changed between two reads of one address, which is
+    /// the target's doing and not the ledger's: a target that answers its uptime changes them
+    /// from run to run. They are compared separately and reported beside this.
+    pub fn identity(&self) -> String {
+        let mut stable = self.clone();
+        stable.side_effects.clear();
+        serde_json::to_string(&stable).expect("a ledger is JSON")
     }
 }
 

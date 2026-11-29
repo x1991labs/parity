@@ -1,6 +1,6 @@
 //! The synthetic suite, scored against its ground truth, and the stand-ins.
 
-use parity_explore::bench::{hostile::Hostile, nest::Nest, perenv::PerEnv, score, standin, Api, Score};
+use parity_explore::bench::{collide::Collide, hostile::Hostile, nest::Nest, perenv::PerEnv, score, standin, Api, Score};
 use parity_explore::candidates::Rungs;
 use parity_explore::harness::{run_in_process, Run};
 use parity_explore::ledger::Class;
@@ -13,20 +13,32 @@ fn scored<A: Api>(api: A) -> (Run, Score) {
     (run, score)
 }
 
+/// Recall is counted as the specification's benchmark defines it: a read verified on a binding
+/// nothing corroborates is left out of the numerator. The hypothesis asks nine in ten, which
+/// on the 39 reachable reads of the first three APIs is 36. The probe is at 34. The figures are
+/// pinned exactly so that any move is seen; this test does not say the hypothesis is met.
 #[test]
-fn nine_in_ten_reachable_reads_are_verified_with_no_wrong_binding_in_tiers_a_and_b() {
-    let mut total = Score::default();
+fn recall_as_the_specification_counts_it_is_pinned_and_no_binding_in_tiers_a_and_b_is_wrong() {
+    let mut first_three = Score::default();
     for score in [scored(Nest::new(0)).1, scored(PerEnv::new(0)).1, scored(Hostile::new()).1] {
-        total.add(&score);
+        first_three.add(&score);
     }
-    let (hit, of) = total.recall_total();
-    assert!(hit * 10 >= of * 9, "recall {hit} of {of}; missed {:?}", total.missed);
-    assert_eq!(total.wrong_in_tiers_a_and_b(), 0, "{:?}", total.wrong);
-    assert!(total.fabricated.is_empty(), "verified although unreachable: {:?}", total.fabricated);
-    for depth in [2, 3] {
-        let (hit, of) = total.recall[&depth];
-        assert_eq!(hit, of, "depth {depth}: {:?}", total.missed);
-    }
+    assert_eq!(first_three.recall_total(), (34, 39), "missed {:#?}", first_three.missed);
+    assert_eq!(first_three.apart_total(), 4, "verified on a binding nothing corroborates, counted apart: {:#?}", first_three.missed);
+    let by_depth: Vec<(usize, (usize, usize))> = first_three.recall.iter().map(|(depth, counts)| (*depth, *counts)).collect();
+    assert_eq!(by_depth, vec![(0, (15, 15)), (1, (15, 19)), (2, (3, 4)), (3, (1, 1))]);
+    let (hit, of) = first_three.recall_total();
+    assert!(hit * 10 < of * 9, "the hypothesis's nine in ten is now met: say so in the record and pin the new figure");
+
+    let mut all = first_three.clone();
+    all.add(&scored(Collide::new(0)).1);
+    assert_eq!(all.recall_total(), (53, 62), "missed {:#?}", all.missed);
+    assert_eq!(all.apart_total(), 8);
+    assert_eq!(all.wrong_in_tiers_a_and_b(), 0, "{:?}", all.wrong);
+    assert!(all.fabricated.is_empty(), "verified in tiers A and B although unreachable: {:?}", all.fabricated);
+    // The three decoys of `collide` are answered on a binding nothing corroborates. They are
+    // in no numerator, and they are named.
+    assert_eq!(all.uncorroborated_unreachable, vec!["GET /orders/{orderId}", "GET /parcels/{parcelId}", "GET /vouchers/{voucherId}"]);
 }
 
 #[test]
