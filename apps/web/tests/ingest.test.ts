@@ -9,7 +9,8 @@ import { flushBackground } from '../src/server/background.ts';
 import { dataKey, decryptJson, encryptJson } from '../src/server/crypto.ts';
 import { query } from '../src/server/db.ts';
 import { config } from '../src/server/env.ts';
-import { canonicalJson, scrubCredentialShapes, stripUrlCredentials } from '../src/server/ingest.ts';
+import { canonicalJson, ingestReport, scrubCredentialShapes, stripUrlCredentials } from '../src/server/ingest.ts';
+import { authenticateToken } from '../src/server/tokens.ts';
 import {
   actor,
   auditActions,
@@ -553,6 +554,188 @@ describe('ingest', () => {
     const slashes = `${'//'.repeat(200_000)} ${'%3A%2F%2F'.repeat(100_000)} @`;
     expect(stripUrlCredentials(slashes)).toBe(slashes);
     expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
+  // One upload, a different password in every place a string can be. A list of places is what
+  // left `request.written` out, so this goes through the whole report: the head, every scenario,
+  // step, exchange and difference, members this server has never heard of, the names of
+  // members, and what is nested deep.
+  test('URL credentials are stripped from every string of a report outside the bodies it carries', async () => {
+    const { admin, token } = await workspace();
+    const expected = { gone: [] as string[], kept: [] as string[] };
+    const login = (place: string, kept = false): string => {
+      const password = `pw-${place}-${expected.gone.length + expected.kept.length}`;
+      (kept ? expected.kept : expected.gone).push(password);
+      return `https://someone:${password}@${place.replace(/[^a-z0-9]/gi, '-').toLowerCase()}.example.test/x`;
+    };
+    const nest = (levels: number, leaf: unknown): unknown => {
+      let value = leaf;
+      for (let i = 0; i < levels; i += 1) value = i % 2 === 0 ? { in: value } : [value];
+      return value;
+    };
+
+    const leaky = step('get', [
+      difference('d-header', { location: 'header', path: 'location', baseline: login('difference header baseline'), candidate: login('difference header candidate'), message: `Header \`location\` changed from "${login('difference header message')}" to something else.` }),
+      difference('d-status', { location: 'status', path: login('difference path'), baseline: 200, candidate: 500, message: `status changed (${login('difference status message')})` }),
+      // Taken from a body, and shown beside that body: treated as the body is.
+      difference('d-body', { location: 'body', path: '$.callback', baseline: login('difference body baseline', true), candidate: login('difference body candidate', true), message: `\`$.callback\` changed from "${login('difference body message', true)}".` }),
+    ]) as unknown as Record<string, any>;
+    leaky.id = `step ${login('step id')}`;
+    leaky.name = `GET ${login('step name')}`;
+    leaky.reason = `skipped: ${login('step reason')}`;
+    leaky.note = { seen: [login('step unknown member')] };
+    leaky.extracted = { baseline: { next: login('extracted baseline') }, candidate: { next: { href: login('extracted candidate') }, [login('extracted name')]: 1 } };
+    Object.assign(leaky.candidate.request, {
+      url: login('request url'),
+      written: login('request written'),
+      resolved: [`listed at ${login('resolved text')}`, { [login('resolved member name')]: login('resolved member') }, nest(70, login('resolved seventy levels down'))],
+      headers: { referer: login('request header'), [login('request header name')]: 'x' },
+      forwarded_from: login('request unknown member'),
+      body: { callback: login('request body', true) },
+      body_text: `callback=${login('request body text', true)}`,
+    });
+    Object.assign(leaky.candidate.response, { headers: { location: login('response header') }, body: { callback: login('response body', true) }, body_text: login('response body text', true), via: login('response unknown member') });
+    Object.assign(leaky.baseline, { error: { kind: 'connect', message: `error sending request for url (${login('error message')})` }, retried_at: [login('exchange unknown member')] });
+
+    const report = makeReport({
+      scenarios: [
+        scenario(`request:GET ${login('scenario id')}`, [leaky as never], {
+          name: `Reads ${login('scenario name')}`,
+          description: `Checks ${login('scenario description')} twice.`,
+          source: { kind: 'request', file: login('scenario source file'), operation: `GET ${login('scenario source operation')}`, variation: login('scenario source variation') },
+          tags: ['orders', login('scenario tag').slice(0, 100)],
+          reason: `changed at ${login('scenario reason')}`,
+          ...({ notes: [{ [login('scenario unknown member name')]: login('scenario unknown member') }] } as object),
+        }),
+      ],
+    }) as unknown as Record<string, any>;
+    Object.assign(report.run.baseline, { url: login('baseline url'), revision: login('baseline revision') });
+    report.run.candidate.url = login('candidate url');
+    report.run.nonce = login('run nonce');
+    report.run.git = { repository: login('git repository'), ref: login('git ref'), pull_request: 7, workflow_run_url: login('git workflow run url'), actor: login('git unknown member') };
+    report.policy.violations = [`1 scenario changed at ${login('policy violation')}`];
+    report.policy.warnings = [login('policy unknown member')];
+    report.state = { status: 'differs', message: `state differs at ${login('state message')}` };
+    report.comparison.ignore = ['$.request_id', `$['${login('comparison ignore')}']`];
+    report.comparison.array_rules = [{ path: login('comparison unknown member'), order: 'ordered' }];
+    report.notes = { [login('report unknown member name')]: login('report unknown member') };
+
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    expect(detail.status).toBe(200);
+    const rows = JSON.stringify([
+      await query('SELECT to_jsonb(r) AS row FROM parity.runs r'),
+      await query('SELECT to_jsonb(s) AS row FROM parity.scenarios s'),
+      await query('SELECT to_jsonb(d) AS row FROM parity.run_differences d'),
+    ]);
+    const everywhere = `${run.text}\n${detail.text}\n${rows}`;
+    expect(expected.gone.length).toBeGreaterThan(45);
+    expect(expected.gone.filter((password) => everywhere.includes(password))).toEqual([]);
+    // What is kept is the content of the exchange and what a difference quotes from it, and only that.
+    expect(expected.kept.filter((password) => !detail.text.includes(password))).toEqual([]);
+    expect(expected.kept).toHaveLength(7);
+    // None of it is in a plain column or in the list of a run: no login of any kind is.
+    expect(`${run.text}\n${rows}`).not.toContain('someone:');
+
+    // Stripped, not dropped: each place still says where it pointed.
+    expect(run.body.run).toMatchObject({ baseline: { url: 'https://baseline-url.example.test/x', revision: 'https://baseline-revision.example.test/x' }, candidate: { url: 'https://candidate-url.example.test/x' } });
+    expect(rows).toContain('https://git-workflow-run-url.example.test/x');
+    expect(rows).toContain('1 scenario changed at https://policy-violation.example.test/x');
+    const stored = detail.body.result;
+    expect(stored).toMatchObject({ id: 'request:GET https://scenario-id.example.test/x', name: 'Reads https://scenario-name.example.test/x', tags: ['orders', 'https://scenario-tag.example.test/x'] });
+    expect(stored.steps[0]).toMatchObject({ name: 'GET https://step-name.example.test/x', extracted: { baseline: { next: 'https://extracted-baseline.example.test/x' }, candidate: { next: { href: 'https://extracted-candidate.example.test/x' }, 'https://extracted-name.example.test/x': 1 } } });
+    expect(stored.steps[0].candidate.request.resolved[1]).toEqual({ 'https://resolved-member-name.example.test/x': 'https://resolved-member.example.test/x' });
+    expect(JSON.stringify(stored.steps[0].candidate.request.resolved[2])).toBe(JSON.stringify(nest(70, 'https://resolved-seventy-levels-down.example.test/x')));
+    expect(stored.steps[0].differences[0]).toMatchObject({ baseline: 'https://difference-header-baseline.example.test/x', candidate: 'https://difference-header-candidate.example.test/x', message: 'Header `location` changed from "https://difference-header-message.example.test/x" to something else.' });
+  });
+
+  test('sanitising a report does not change the report its sender holds, so sending the same one again is still a duplicate', async () => {
+    const { token } = await workspace();
+    const auth = (await authenticateToken(token.secret))!;
+    const leaky = step('get', [difference('d1')]) as unknown as Record<string, any>;
+    leaky.candidate.request.url = 'https://someone:hunter2hunter2@candidate.example.test/api';
+    leaky.candidate.retried_at = ['https://someone:hunter2hunter2@candidate.example.test/api', { via: ['https://someone:hunter2hunter2@proxy.example.test/'] }];
+    leaky.note = { seen: ['https://someone:hunter2hunter2@candidate.example.test/api'] };
+    const report = makeReport({ scenarios: [scenario('leaky', [leaky as never])] }) as unknown as Record<string, any>;
+    report.policy.warnings = ['see https://someone:hunter2hunter2@candidate.example.test/api'];
+    report.notes = { seen: ['https://someone:hunter2hunter2@candidate.example.test/api'] };
+    const before = structuredClone(report);
+
+    const first = await ingestReport(auth, report, { origin: 'https://parity.example.test' });
+    expect(first.status).toBe(201);
+    expect(report).toEqual(before);
+    const second = await ingestReport(auth, report, { origin: 'https://parity.example.test' });
+    expect(second).toMatchObject({ status: 200, body: { duplicate: true, run: { id: first.body.run.id } } });
+  });
+
+  test('nothing is too deep to be sanitised: what the sanitiser will not follow is refused, not stored as it came', async () => {
+    const { admin, token } = await workspace();
+    const nest = (levels: number, leaf: unknown): unknown => {
+      let value = leaf;
+      for (let i = 0; i < levels; i += 1) value = { in: value };
+      return value;
+    };
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+    // Deeper than any real response, and well within what is followed.
+    const deep = step('get', [difference('d1', { baseline: nest(70, { password: 'hunter2-in-a-difference' }) as never, candidate: 12 })]);
+    deep.baseline!.response!.body = nest(70, { password: 'hunter2-deep-member', note: 'Authorization: Bearer abcdefghijklmnop0123456789', [jwt]: true }) as never;
+    const res = await ingest(token.secret, makeReport({ scenarios: [scenario('deep', [deep])] }));
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const detail = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}/scenarios/${run.body.scenarios[0].id}`, { cookie: admin.cookie });
+    for (const leaked of ['hunter2-deep-member', 'hunter2-in-a-difference', 'abcdefghijklmnop0123456789', 'eyJhbGci']) expect(detail.text, leaked).not.toContain(leaked);
+    let leaf = detail.body.result.steps[0].baseline.response.body;
+    for (let i = 0; i < 70; i += 1) leaf = leaf.in;
+    // A credential is recognised by its shape as a member's name too, as the engine does.
+    expect(leaf).toEqual({ password: '[REDACTED]', note: 'Authorization: Bearer [REDACTED]', '[REDACTED]': true });
+
+    // Deeper than the engine can write a report at all: refused, wherever the depth is.
+    const runs = await count('parity.runs');
+    for (const place of ['body', 'difference', 'member', 'head'] as const) {
+      const tooDeep = step('get', [difference('d1', place === 'difference' ? { baseline: nest(600, 1) as never } : {})]) as unknown as Record<string, any>;
+      if (place === 'body') tooDeep.baseline.response.body = nest(600, 1);
+      if (place === 'member') tooDeep.candidate.request.resolved = [nest(600, 'x')];
+      const report = makeReport({ scenarios: [scenario('too-deep', [tooDeep as never])] }) as unknown as Record<string, any>;
+      if (place === 'head') report.notes = nest(600, 'x');
+      const refused = await ingest(token.secret, report);
+      expect(refused.status, place).toBe(400);
+      expect(refused.body.error, place).toMatchObject({ code: 'invalid_request', message: 'Invalid report: it is nested too deeply' });
+    }
+    expect(await count('parity.runs')).toBe(runs);
+  });
+
+  test('credential-shaped values in the head of a report are redacted as they are in a scenario', async () => {
+    const { admin, token } = await workspace();
+    const key = 'ghp_0123456789abcdefghijABCDEFGHIJ012345';
+    const report = makeReport() as unknown as Record<string, any>;
+    report.policy.violations = ['1 scenario changed (sent with Authorization: Bearer abcdefghijklmnop0123456789)'];
+    report.policy.warnings = [`rotate ${key}`];
+    report.run.git.ref = `refs/heads/${key}`;
+    report.comparison.ignore = [`$['${key}']`];
+    report.notes = { [key]: key };
+    const res = await ingest(token.secret, report);
+    expect(res.status).toBe(201);
+    const run = await call('GET', `/api/orgs/${admin.orgId}/runs/${res.body.run.id}`, { cookie: admin.cookie });
+    const rows = JSON.stringify(await query('SELECT to_jsonb(r) AS row FROM parity.runs r'));
+    for (const leaked of [key, 'abcdefghijklmnop0123456789']) expect(`${run.text}\n${rows}`, leaked).not.toContain(leaked);
+    expect(rows).toContain('1 scenario changed (sent with Authorization: Bearer [REDACTED])');
+    expect(rows).toContain('refs/heads/[REDACTED]');
+    // An ordinary report's head is stored exactly as it was sent.
+    const plain = makeReport();
+    const stored = await ingest(token.secret, plain);
+    const row = (await query<{ policy: unknown; comparison: unknown; repository: string; ref: string }>('SELECT policy, comparison, repository, ref FROM parity.runs WHERE id = $1', [stored.body.run.id]))[0]!;
+    expect(row).toEqual({ policy: plain.policy, comparison: plain.comparison, repository: plain.run.git!.repository, ref: plain.run.git!.ref });
+  });
+
+  test('two scenarios whose identifiers are the same once sanitised are refused as duplicates, not stored as a conflict', async () => {
+    const { token } = await workspace();
+    const twins = [scenario('request:GET https://someone:one@host.example.test/x', [step('a')]), scenario('request:GET https://someone:two@host.example.test/x', [step('b')])];
+    const res = await ingest(token.secret, makeReport({ scenarios: twins }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'invalid_request', message: 'Invalid report: scenario ids must be unique within a run' });
+    expect(await count('parity.runs')).toBe(0);
   });
 
   test('an over-limit scenario has its bodies stripped and is marked truncated', async () => {

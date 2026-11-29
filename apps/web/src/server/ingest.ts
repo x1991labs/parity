@@ -179,17 +179,46 @@ export function stripUrlCredentials(value: string): string {
   return stripLogins(out);
 }
 
-/** `stripUrlCredentials` on every string inside a JSON value, in place. */
-function stripUrlCredentialsDeep(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return stripUrlCredentials(value);
-  if (depth > 64 || value === null || typeof value !== 'object') return value;
+/**
+ * How deep a report may nest. The engine cannot write one deeper than about 130 levels (its
+ * JSON library stops at 128), so anything near this is not a report. Every pass below follows
+ * a value this far and refuses the report beyond it: nothing is stored that was not looked at.
+ */
+const MAX_NESTING = 512;
+
+const nestedTooDeeply = (): HttpError => badRequest('Invalid report: it is nested too deeply');
+
+/**
+ * `change` applied to every string of a JSON value: the values, and the names of members.
+ * Nothing is changed in place. A value in which nothing changed is returned as it was, so
+ * `result !== value` says whether anything did, and the sender's own object is never touched.
+ * `keep(holder, name)` names members that are left exactly as they are.
+ */
+function mapStrings(value: unknown, change: (text: string) => string, keep?: (holder: object, name: string) => boolean, depth = 0): unknown {
+  if (typeof value === 'string') return change(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > MAX_NESTING) throw nestedTooDeeply();
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) value[i] = stripUrlCredentialsDeep(value[i], depth + 1);
-    return value;
+    let items: unknown[] | null = null;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = mapStrings(value[i], change, keep, depth + 1);
+      if (item !== value[i]) (items ??= value.slice())[i] = item;
+    }
+    return items ?? value;
   }
   const object = value as Record<string, unknown>;
-  for (const key of Object.keys(object)) object[key] = stripUrlCredentialsDeep(object[key], depth + 1);
-  return value;
+  const names = Object.keys(object);
+  let members: [string, unknown][] | null = null;
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i]!;
+    const kept = keep?.(object, name) === true;
+    const renamed = kept ? name : change(name);
+    const member = kept ? object[name] : mapStrings(object[name], change, keep, depth + 1);
+    if (members === null && (renamed !== name || member !== object[name])) members = names.slice(0, i).map((earlier) => [earlier, object[earlier]]);
+    members?.push([renamed, member]);
+  }
+  // Own members whatever their names: a member called `__proto__` stays a member.
+  return members ? Object.fromEntries(members) : value;
 }
 
 /**
@@ -206,7 +235,8 @@ function isSensitiveField(name: string): boolean {
 
 /** Replaces every sensitive member inside a JSON value. Returns whether anything changed. */
 function redactMembers(value: unknown, depth = 0): { value: unknown; changed: boolean } {
-  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
+  if (value === null || typeof value !== 'object') return { value, changed: false };
+  if (depth > MAX_NESTING) throw nestedTooDeeply();
   let changed = false;
   if (Array.isArray(value)) {
     const out = value.map((item) => {
@@ -259,35 +289,6 @@ export function scrubCredentialShapes(text: string): string {
   return out;
 }
 
-/** Scrubs credential-shaped text from every string of a JSON value. Returns whether anything changed. */
-function scrubShapes(value: unknown, depth = 0): { value: unknown; changed: boolean } {
-  if (typeof value === 'string') {
-    const scrubbed = scrubCredentialShapes(value);
-    return { value: scrubbed, changed: scrubbed !== value };
-  }
-  if (depth > 64 || value === null || typeof value !== 'object') return { value, changed: false };
-  let changed = false;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      const result = scrubShapes(value[i], depth + 1);
-      if (result.changed) {
-        value[i] = result.value;
-        changed = true;
-      }
-    }
-    return { value, changed };
-  }
-  const object = value as Record<string, unknown>;
-  for (const key of Object.keys(object)) {
-    const result = scrubShapes(object[key], depth + 1);
-    if (result.changed) {
-      object[key] = result.value;
-      changed = true;
-    }
-  }
-  return { value, changed };
-}
-
 /** The last member name of a JSONPath such as `$.account.api_key` or `$['api key']`. */
 function lastMember(path: string): string | undefined {
   const match = /(?:\.([A-Za-z_][\w-]*)|\['((?:[^'\\]|\\.)*)'\])(?:\[\d+\])*$/.exec(path);
@@ -296,6 +297,8 @@ function lastMember(path: string): string | undefined {
 
 /** The content of an exchange, as opposed to the record of where it went. */
 const BODY_MEMBERS = new Set(['body', 'body_text']);
+/** What a difference quotes from that content. */
+const QUOTED_MEMBERS = new Set(['baseline', 'candidate', 'message']);
 
 function sanitizeExchange(exchange: Exchange | undefined): void {
   if (!exchange) return;
@@ -307,35 +310,28 @@ function sanitizeExchange(exchange: Exchange | undefined): void {
     redactHeaders(exchange.response.headers);
     if (exchange.response.body !== undefined) exchange.response.body = redactMembers(exchange.response.body).value as never;
   }
-  // Every address the exchange records, by one rule: the request's URL, the address as the
-  // scenario wrote it and what it was resolved through (`written`, `resolved`), a redirect or a
-  // referrer among the headers, an error that quotes the address, and any member a newer
-  // sender adds. The schema lets unknown members through, so this goes by what a member is
-  // not (a body) and never by a list of names: a list is what left `written` out.
-  const parts = exchange as Record<string, unknown>;
-  for (const name of Object.keys(parts)) {
-    const part = parts[name];
-    if ((name === 'request' || name === 'response') && part !== null && typeof part === 'object' && !Array.isArray(part)) {
-      const record = part as Record<string, unknown>;
-      for (const member of Object.keys(record)) {
-        if (!BODY_MEMBERS.has(member)) record[member] = stripUrlCredentialsDeep(record[member]);
-      }
-    } else {
-      parts[name] = stripUrlCredentialsDeep(part);
-    }
-  }
 }
 
 /**
  * Defence in depth: the CLI redacts already, the server does it again. A
  * report can come from an older CLI or from anything that holds a project
  * token, so nothing here relies on the sender having done it.
+ *
+ * Returns the scenario to store. It is the one given unless a string in it changed.
  */
-function sanitizeScenario(scenario: Scenario): void {
+function sanitizeScenario(scenario: Scenario): Scenario {
+  /** The requests and responses of the exchanges, and the differences found in a body. */
+  const parts = new Set<object>();
+  const fromBody = new Set<object>();
   for (const step of scenario.steps) {
     sanitizeExchange(step.baseline);
     sanitizeExchange(step.candidate);
+    for (const exchange of [step.baseline, step.candidate]) {
+      if (exchange?.request) parts.add(exchange.request);
+      if (exchange?.response) parts.add(exchange.response);
+    }
     for (const difference of step.differences) {
+      if (difference.location === 'body') fromBody.add(difference);
       const sensitive =
         (difference.location === 'header' && SENSITIVE_HEADERS.has(difference.path.toLowerCase())) ||
         (difference.location === 'body' && isSensitiveField(lastMember(difference.path) ?? ''));
@@ -358,9 +354,9 @@ function sanitizeScenario(scenario: Scenario): void {
       }
       for (const side of ['baseline', 'candidate'] as const) {
         if (!(side in difference)) continue;
-        const result = scrubShapes(difference[side]);
-        if (result.changed) {
-          difference[side] = result.value as never;
+        const scrubbed = mapStrings(difference[side], scrubCredentialShapes);
+        if (scrubbed !== difference[side]) {
+          difference[side] = scrubbed as never;
           changed = true;
         }
       }
@@ -376,8 +372,18 @@ function sanitizeScenario(scenario: Scenario): void {
       }
     }
   }
-  // Last, every remaining string of the scenario: names, URLs, bodies, notes, messages.
-  scrubShapes(scenario);
+  // Then every string of the scenario, by two rules that go by what a string is not and never
+  // by a list of places: a list is what left `request.written` out.
+  //
+  // A login in an address is removed from everything except content: the bodies of the
+  // exchanges, and what a difference found in a body quotes from one (its two values and its
+  // message; they are shown beside that body and are treated as it is). That covers names,
+  // descriptions, sources, tags, reasons, identifiers, addresses as sent, as written and as
+  // resolved, headers, extracted values, errors, the other differences, the names of members,
+  // and any member a newer sender adds, at any depth.
+  const located = mapStrings(scenario, stripUrlCredentials, (holder, name) => (parts.has(holder) && BODY_MEMBERS.has(name)) || (fromBody.has(holder) && QUOTED_MEMBERS.has(name)));
+  // A credential that is one by its shape is removed from every string there is, content included.
+  return mapStrings(located, scrubCredentialShapes) as Scenario;
 }
 
 function stripBodies(exchange: Exchange | undefined): void {
@@ -589,7 +595,12 @@ export interface ReportHead {
   bodyHash: string;
 }
 
-/** CPU only. Validates everything except the scenarios and hashes the report as it was sent. */
+/**
+ * CPU only. Validates everything except the scenarios and hashes the report as it was sent.
+ * The head it returns is sanitised as a scenario is: every string of it, the names of members
+ * and members this server does not know included, has lost any login in an address and
+ * anything that is a credential by its shape. Much of the head is stored in plain columns.
+ */
 export function readReportHead(raw: unknown): ReportHead {
   const rawObject = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   const rawScenarios = rawObject && Array.isArray(rawObject.scenarios) ? (rawObject.scenarios as unknown[]) : null;
@@ -597,10 +608,12 @@ export function readReportHead(raw: unknown): ReportHead {
     throw tooLarge(`A report may contain at most ${config.limits.ingestScenarios} scenarios`);
   }
   // Everything except the scenarios (a shallow copy: the scenarios are validated one by one later).
-  const report = parse(reportHeadSchema, rawObject && rawScenarios ? { ...rawObject, scenarios: [] } : raw, 'Invalid report');
+  const parsed = parse(reportHeadSchema, rawObject && rawScenarios ? { ...rawObject, scenarios: [] } : raw, 'Invalid report');
   if (!rawObject || !rawScenarios) throw badRequest('Invalid report'); // unreachable: the schema rejects these shapes
   // Hash of what was sent (before sanitising), so a byte-different resend of the same report matches.
-  return { report, rawScenarios, bodyHash: reportBodyHash(rawObject, rawScenarios) };
+  const bodyHash = reportBodyHash(rawObject, rawScenarios);
+  const report = mapStrings(parsed, (text) => scrubCredentialShapes(stripUrlCredentials(text))) as ParsedReportHead;
+  return { report, rawScenarios, bodyHash };
 }
 
 export interface PreparedScenarios {
@@ -625,13 +638,14 @@ export async function prepareScenarios(rawScenarios: unknown[], target: { runId:
   const packer = new ArtifactPacker(target.prefix, config.limits.chunkBytes);
   const scenarioLimit = config.limits.scenarioBytes;
   for (let position = 0; position < rawScenarios.length; position++) {
-    const scenario = parseScenario(rawScenarios[position], position);
+    const parsed = parseScenario(rawScenarios[position], position);
     if (target.consume) rawScenarios[position] = null;
+    const scenario = sanitizeScenario(parsed);
+    // By the identifier that is stored: two that differ only in what sanitising removes are one.
     if (seen.has(scenario.id)) {
       throw new HttpError(400, 'invalid_request', 'Invalid report: scenario ids must be unique within a run');
     }
     seen.add(scenario.id);
-    sanitizeScenario(scenario);
     const stored = serialiseScenario(scenario, scenarioLimit);
     await packer.add(stored.json, stored.bytes);
 
@@ -771,9 +785,9 @@ async function ingestParsedReport(auth: IngestAuth, raw: unknown, options: Inges
         summary.differences,
         summary.requests,
         String(run.seed),
-        stripUrlCredentials(run.baseline.url),
+        run.baseline.url,
         run.baseline.revision ?? '',
-        stripUrlCredentials(run.candidate.url),
+        run.candidate.url,
         run.candidate.revision ?? '',
         run.git?.pull_request ?? null,
         run.git?.repository ?? null,
