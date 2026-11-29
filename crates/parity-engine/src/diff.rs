@@ -684,14 +684,17 @@ impl Walker<'_> {
             return;
         }
         let secret_named = matches!(path.last(), Some(PathElem::Key(key)) if crate::redact::is_default_sensitive_field(key));
+        // The member this value is under (for an element of a list, the list's member).
+        let key: Option<&str> = path.iter().rev().find_map(|elem| match elem {
+            PathElem::Key(key) => Some(key.as_str()),
+            PathElem::Index(_) => None,
+        });
+        let key = key.map(str::to_string);
+        let key = key.as_deref();
         let comparable = !b.is_null() && !c.is_null() && type_name(b) == type_name(c);
         // A rule a person approved for this operation and this location.
         if let Some((id, kind, seconds)) = self.rules.approved_at(path) {
             use crate::rules::RuleKind;
-            let moment = |v: &Value| {
-                v.as_str()
-                    .and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-            };
             // A rule about a value settles two scalars. Applied to an object or a list (an
             // operation that answers differently for other input) it settles nothing.
             let scalars = !b.is_object() && !b.is_array() && !c.is_object() && !c.is_array();
@@ -705,10 +708,10 @@ impl Walker<'_> {
                             })
                     }
                     RuleKind::Secret => comparable,
-                    RuleKind::Clock => {
-                        matches!((moment(b), moment(c)), (Some(x), Some(y)) if (x - y).as_seconds_f64().abs() <= seconds as f64)
-                    }
-                    RuleKind::RecordedTime => moment(b).is_some() && moment(c).is_some(),
+                    // The same JSON type as well as the same format: digits in a string are not a number.
+                    RuleKind::Clock => comparable && apart(b, c, key).is_some_and(|gap| gap <= seconds as f64),
+                    // Two times written the same way; how far apart is not compared.
+                    RuleKind::RecordedTime => comparable && apart(b, c, key).is_some(),
                     RuleKind::Unordered | RuleKind::NaturalKey => false,
                 };
             if settled {
@@ -762,12 +765,12 @@ impl Walker<'_> {
                     if !self.probe {
                         tally(|t| t.address += 1);
                     }
-                } else if self.separate > 0 && self.rules.resource_times && both_past(x, y) {
+                } else if self.separate > 0 && self.rules.resource_times && both_past(b, c, key) {
                     // `normalize: [resource_times]` in the configuration.
                     if !self.probe {
                         tally(|t| t.resource_times += 1);
                     }
-                } else if let Some(seconds) = apart(x, y).filter(|s| *s <= 60.0) {
+                } else if let Some(seconds) = apart(b, c, key).filter(|s| *s <= 60.0) {
                     let message = format!(
                         "`{}` holds two timestamps {seconds:.0} s apart ({} / {}). Two servers stamping the same request with their own clocks look like this, and so does a timestamp that is slightly wrong.",
                         render(path),
@@ -775,7 +778,7 @@ impl Walker<'_> {
                         quote(y)
                     );
                     self.unsettle(path, b, c, Unsettled::Clock, message);
-                } else if self.separate > 0 && both_past(x, y) {
+                } else if self.separate > 0 && both_past(b, c, key) {
                     let message = format!(
                         "`{}` holds a different past time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here.",
                         render(path),
@@ -848,6 +851,20 @@ impl Walker<'_> {
             return;
         }
         if self.corr.scalars_paired(b, c) {
+            return;
+        }
+        // Two numbers under a member named as a time, both plausible as seconds (or both as
+        // milliseconds) since 1970, a moment apart: two clocks, or a time that is slightly wrong.
+        let key = path.iter().rev().find_map(|elem| match elem {
+            PathElem::Key(key) => Some(key.as_str()),
+            PathElem::Index(_) => None,
+        });
+        if let Some(seconds) = apart(b, c, key).filter(|s| *s <= 60.0) {
+            let message = format!(
+                "`{}` holds two times {seconds:.0} s apart ({x} / {y}, since 1970). Two servers stamping the same request with their own clocks look like this, and so does a time that is slightly wrong.",
+                render(path)
+            );
+            self.unsettle(path, b, c, Unsettled::Clock, message);
             return;
         }
         if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
@@ -939,11 +956,7 @@ impl Walker<'_> {
     /// that are both valid and no further apart than the configured skew are the same moment.
     fn same_moment(&self, x: &str, y: &str) -> bool {
         let Some(skew) = self.rules.clock_skew else { return false };
-        let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
-        match (parse(x), parse(y)) {
-            (Some(a), Some(b)) => (a - b).as_seconds_f64().abs() <= skew,
-            _ => false,
-        }
+        apart(&Value::String(x.to_string()), &Value::String(y.to_string()), None).is_some_and(|gap| gap <= skew)
     }
 
     /// What is established about two objects whose identifiers differ: the same resource, made
@@ -1447,17 +1460,104 @@ impl Walker<'_> {
     }
 }
 
-/// How many seconds apart two RFC 3339 timestamps are. `None` unless both are timestamps.
-fn apart(x: &str, y: &str) -> Option<f64> {
-    let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
-    Some((parse(x)? - parse(y)?).as_seconds_f64().abs())
+/// The formats a point in time is written in. Two values are compared as times only when
+/// both are written the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeFormat {
+    /// `2026-11-28T23:22:26Z`, `2026-11-28T23:22:26.123+02:00`
+    Rfc3339,
+    /// `2026-11-28 23:22:26` or `2026-11-28T23:22:26`: a date and a time with no zone.
+    DateTime,
+    /// `Sat, 28 Nov 2026 23:22:26 +0000`
+    Rfc2822,
+    /// Whole seconds since 1970, as a number or as digits in a string.
+    EpochSeconds,
+    /// Milliseconds since 1970.
+    EpochMillis,
 }
 
-/// Two valid timestamps, both before now.
-fn both_past(x: &str, y: &str) -> bool {
-    let parse = |s: &str| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok();
+/// Whether a member's name says its value is a time. Needed only for bare numbers: `1795951736`
+/// under `created` is a time, under `total` it is a number.
+fn named_as_a_time(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(['_', '-', '.']).filter(|w| !w.is_empty()).collect();
+    let last = words.last().copied().unwrap_or_default();
+    matches!(last, "at" | "time" | "timestamp" | "ts" | "date" | "created" | "updated" | "modified" | "expires" | "expiry" | "since" | "until")
+        || ["time", "timestamp", "date"].iter().any(|w| last.ends_with(w))
+        // createdAt, expiresAt, lastSeenAt
+        || (key.ends_with("At") && key.len() > 2 && key.as_bytes()[key.len() - 3].is_ascii_lowercase())
+}
+
+/// Reads a value as a point in time. Recognition is for saying what a difference is and for
+/// proposing a rule; nothing is ever made equal by it. A bare number is read as a time only
+/// under a member named as one (`key`), and only in the range of plausible dates, where
+/// seconds and milliseconds cannot be confused.
+pub fn moment(value: &Value, key: Option<&str>) -> Option<(time::OffsetDateTime, TimeFormat)> {
+    use time::format_description::well_known::{Rfc2822, Rfc3339};
+    let epoch = |n: i128| -> Option<(time::OffsetDateTime, TimeFormat)> {
+        // 2000-01-01 to 2100-01-01.
+        const SECONDS: std::ops::RangeInclusive<i128> = 946_684_800..=4_102_444_800;
+        if !key.is_some_and(named_as_a_time) {
+            return None;
+        }
+        if SECONDS.contains(&n) {
+            return time::OffsetDateTime::from_unix_timestamp(n as i64)
+                .ok()
+                .map(|t| (t, TimeFormat::EpochSeconds));
+        }
+        if SECONDS.contains(&(n / 1000)) {
+            return time::OffsetDateTime::from_unix_timestamp_nanos(n * 1_000_000)
+                .ok()
+                .map(|t| (t, TimeFormat::EpochMillis));
+        }
+        None
+    };
+    match value {
+        Value::Number(n) => epoch(n.as_i64()? as i128),
+        Value::String(text) => {
+            let text = text.trim();
+            if text.len() < 10 {
+                return None;
+            }
+            if let Ok(t) = time::OffsetDateTime::parse(text, &Rfc3339) {
+                return Some((t, TimeFormat::Rfc3339));
+            }
+            if text.bytes().all(|c| c.is_ascii_digit()) {
+                return epoch(text.parse::<i128>().ok()?);
+            }
+            // `2026-11-28 23:22:26` and `2026-11-28T23:22:26`, with or without a fraction.
+            let bytes = text.as_bytes();
+            if bytes.len() >= 19 && bytes[4] == b'-' && bytes[7] == b'-' && (bytes[10] == b' ' || bytes[10] == b'T') && bytes[13] == b':' {
+                let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<u32>().ok();
+                let fraction_ok = text[19..].is_empty()
+                    || (text[19..].starts_with('.') && text[20..].bytes().all(|c| c.is_ascii_digit()) && text.len() > 20);
+                if fraction_ok {
+                    let date = time::Date::from_calendar_date(
+                        number(0..4)? as i32,
+                        time::Month::try_from(number(5..7)? as u8).ok()?,
+                        number(8..10)? as u8,
+                    )
+                    .ok()?;
+                    let clock = time::Time::from_hms(number(11..13)? as u8, number(14..16)? as u8, number(17..19)? as u8).ok()?;
+                    return Some((time::PrimitiveDateTime::new(date, clock).assume_utc(), TimeFormat::DateTime));
+                }
+            }
+            time::OffsetDateTime::parse(text, &Rfc2822).ok().map(|t| (t, TimeFormat::Rfc2822))
+        }
+        _ => None,
+    }
+}
+
+/// How many seconds apart two values are, when both are times written the same way.
+fn apart(x: &Value, y: &Value, key: Option<&str>) -> Option<f64> {
+    let ((a, fa), (b, fb)) = (moment(x, key)?, moment(y, key)?);
+    (fa == fb).then(|| (a - b).as_seconds_f64().abs())
+}
+
+/// Two times written the same way, both before now.
+fn both_past(x: &Value, y: &Value, key: Option<&str>) -> bool {
     let now = time::OffsetDateTime::now_utc();
-    matches!((parse(x), parse(y)), (Some(a), Some(b)) if a <= now && b <= now)
+    matches!((moment(x, key), moment(y, key)), (Some((a, fa)), Some((b, fb))) if fa == fb && a <= now && b <= now)
 }
 
 // ───────────────────────────── wording helpers ─────────────────────────────

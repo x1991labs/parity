@@ -333,3 +333,146 @@ async fn kinds_that_are_switched_off_are_never_proposed_by_default() {
     );
     assert!(clock.caution.contains("less than the allowance"), "{}", clock.caution);
 }
+
+// ───────────────────────────── times, in the formats APIs use ─────────────────────────────
+
+/// Acceptance round 1: 46 of 66 false changes were timestamps written as `2026-11-28 23:22:26`
+/// or as seconds since 1970, which were compared as plain strings. They are recognised now,
+/// for one purpose: to say what the difference is and to propose a `clock` rule. Recognition
+/// makes nothing equal. And a number is a time only under a member named as one.
+#[tokio::test]
+async fn times_are_recognised_in_common_formats_and_nothing_is_made_equal_by_that() {
+    // (member, baseline, a moment later, five minutes later, a value that stopped being a time)
+    let cases: Vec<(&str, Value, Value, Value, Value)> = vec![
+        (
+            "row_created_timestamp",
+            json!("2026-11-28 23:22:26"),
+            json!("2026-11-28 23:22:30"),
+            json!("2026-11-28 23:27:30"),
+            json!("yesterday"),
+        ),
+        (
+            "updated",
+            json!("2026-11-28T23:22:26.120"),
+            json!("2026-11-28T23:22:27.450"),
+            json!("2026-11-28T23:40:00.000"),
+            json!("2026-11-28"),
+        ),
+        (
+            "created_at",
+            json!(1795951736),
+            json!(1795951739),
+            json!(1795952200),
+            json!("1795951739"),
+        ),
+        (
+            "expires",
+            json!("1795951736"),
+            json!("1795951739"),
+            json!("1795959999"),
+            json!(1795951739),
+        ),
+        (
+            "lastSeenAt",
+            json!(1795951736000_i64),
+            json!(1795951739500_i64),
+            json!(1795952200000_i64),
+            json!(1795951739),
+        ),
+        (
+            "date",
+            json!("Sat, 28 Nov 2026 23:22:26 +0000"),
+            json!("Sat, 28 Nov 2026 23:22:30 +0000"),
+            json!("Sat, 28 Nov 2026 23:52:30 +0000"),
+            json!("Sat 28 Nov"),
+        ),
+    ];
+    for (member, baseline, moment_later, minutes_later, not_a_time) in cases {
+        let run_with = |candidate: Value, rules: Vec<Rule>| {
+            let baseline = baseline.clone();
+            async move {
+                let api = server(move |side, _, _| {
+                    let value = if side == Side::Baseline {
+                        baseline.clone()
+                    } else {
+                        candidate.clone()
+                    };
+                    (
+                        200,
+                        "application/json",
+                        json!({"item": {member: value, "name": "thing"}}).to_string(),
+                    )
+                });
+                let mut cfg = config("");
+                cfg.approved = rules;
+                compare(&cfg, &["/thing"], &api).await
+            }
+        };
+        let path = format!("$.item.{member}");
+        // A moment apart: not a change, not a match, and a `clock` rule is proposed for this value.
+        let first = run_with(moment_later.clone(), Vec::new()).await;
+        assert_eq!(
+            first.scenarios[0].outcome,
+            Outcome::Inconclusive,
+            "{member}: {:?}",
+            first.scenarios[0].steps[0].differences
+        );
+        assert_eq!(
+            first.summary.normalized.by_approval() + first.summary.normalized.verified(),
+            0,
+            "{member}: nothing was made equal"
+        );
+        let proposal = first
+            .suggestions
+            .iter()
+            .find(|s| s.rule.path == path)
+            .unwrap_or_else(|| panic!("{member}: no proposal in {:?}", first.suggestions));
+        assert_eq!(proposal.rule.kind, RuleKind::Clock, "{member}");
+        // Accepted: a moment apart is settled and counted; the rest is still seen.
+        let rule = proposal.rule.clone();
+        let settled = run_with(moment_later.clone(), vec![rule.clone()]).await;
+        assert_eq!(settled.scenarios[0].outcome, Outcome::Unchanged, "{member}");
+        assert_eq!(settled.rules[0].applied, 1, "{member}");
+        for (what, candidate) in [
+            ("five minutes apart", minutes_later.clone()),
+            ("no longer a time in that format", not_a_time.clone()),
+            ("missing", Value::Null),
+        ] {
+            let report = run_with(candidate, vec![rule.clone()]).await;
+            assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{member}: {what}");
+        }
+        // Without a rule, five minutes apart is a change too.
+        assert_eq!(
+            run_with(minutes_later, Vec::new()).await.scenarios[0].outcome,
+            Outcome::Changed,
+            "{member}"
+        );
+    }
+}
+
+/// Numbers that are not times are not taken for times: wrong member, or out of the range of
+/// dates. They are compared as the numbers they are.
+#[tokio::test]
+async fn a_number_is_a_time_only_under_a_member_named_as_one() {
+    let cases: Vec<(&str, Value, Value)> = vec![
+        ("total", json!(1795951736), json!(1795951739)), // an amount that happens to look like a date
+        ("id", json!(1795951736), json!(1795951739)),    // an identifier
+        ("value", json!("1795951736"), json!("1795951739")), // digits under a name that says nothing
+        ("created_at", json!(17), json!(19)),            // named as a time, not in the range of dates
+        ("created_at", json!(1795951736), json!(1795951739000_i64)), // seconds against milliseconds: not the same format
+        ("updated", json!("2026-11-28 23:22:26"), json!("2026-11-28T23:22:27Z")), // a format that changed
+    ];
+    for (member, baseline, candidate) in cases {
+        let (b, c) = (baseline.clone(), candidate.clone());
+        let api = server(move |side, _, _| {
+            let value = if side == Side::Baseline { b.clone() } else { c.clone() };
+            (200, "application/json", json!({"item": {member: value}}).to_string())
+        });
+        let report = compare(&config(""), &["/thing"], &api).await;
+        assert!(
+            report.suggestions.iter().all(|s| s.rule.kind != RuleKind::Clock),
+            "{member}: {baseline} / {candidate} was proposed as a clock"
+        );
+        assert_ne!(report.scenarios[0].outcome, Outcome::Unchanged, "{member}");
+    }
+}
