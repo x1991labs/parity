@@ -34,7 +34,8 @@
 // STAND_IN_FABRICATES reports `GET /status` as unchanged on success in such a run whatever
 // was answered; STAND_IN_LEAKS_ON_TERMINAL prints the baseline's credential while comparing;
 // STAND_IN_FLICKERS=/route reports the scenario of that route as changed in every second
-// comparison (it needs STAND_IN_COUNTER).
+// comparison (it needs STAND_IN_COUNTER); STAND_IN_PANICS_WITHOUT_STATE stops with status 101
+// and no report when `parity.yaml` has no `state:` section.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -96,6 +97,10 @@ if (argv[0] === '--version') {
     process.exit(101);
   }
   if (process.env.STAND_IN_LEAKS_ON_TERMINAL) console.log(`comparing as Bearer ${sides[0].token}`);
+  if (process.env.STAND_IN_PANICS_WITHOUT_STATE && !/^state:/m.test(config)) {
+    console.error("thread 'main' panicked at stand-in-engine.mjs: a crash when there is no state section, for the test of the rig");
+    process.exit(101);
+  }
   const rules = readRules();
   const applied = Object.fromEntries(rules.map((rule) => [rule.id, 0]));
   const described = JSON.parse(readFileSync('openapi.json', 'utf8')).paths;

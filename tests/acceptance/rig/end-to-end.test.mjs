@@ -480,11 +480,13 @@ test('state restored before every run and the drift experiment; a criterion that
     await (await fetchRetry(`${base}/limited?token=not-for-the-record`, { firstPause: 1 })).arrayBuffer();
     return described(base);
   };
+  // An application with the reset it needs, on which the engine crashes as soon as the reset is taken out: its drift experiment cannot complete.
+  const rho = target('rho', {}, { STAND_IN_PANICS_WITHOUT_STATE: '1' }, { stateful: true, stateReset: async () => RESET, traits: { writes: true } });
   // An application that fails after every block was measured: the rig cannot read its own list of credentials.
   const lambda = target('lambda', {}, undefined, Object.defineProperty({}, 'secrets', { enumerable: true, configurable: true, get() { throw new Error('the list of credentials could not be read'); } }));
-  const { out, printed } = await run({ round: 'selftest-state', targets: [theta, mu, iota, kappa, lambda], evidence: kept2 });
-  const [t, m, i, k, l] = out.applications;
-  assert.deepEqual(out.applications.map((row) => [row.name, Boolean(row.error)]), [['theta', false], ['mu', false], ['iota', false], ['kappa', false], ['lambda', true]]);
+  const { out, printed } = await run({ round: 'selftest-state', targets: [theta, mu, iota, kappa, lambda, rho], evidence: kept2 });
+  const [t, m, i, k, l, r] = out.applications;
+  assert.deepEqual(out.applications.map((row) => [row.name, Boolean(row.error)]), [['theta', false], ['mu', false], ['iota', false], ['kappa', false], ['lambda', true], ['rho', false]]);
 
   // ── From its first request on, the results on disk say that the engine ran on the application ──
   // Stopped during that very run, the row must not read "before the engine was run on it":
@@ -496,8 +498,8 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.equal(t.onboarding.lines_by_hand, 5, 'two lines of credentials and three of state.reset');
   assert.equal(m.onboarding.lines_by_hand, 2);
   assert.match(out.criteria.find((c) => c.id === 'S5').detail, /theta: 2 commands, 5 lines; mu: 2 commands, 2 lines/);
-  assert.deepEqual(out.beside_the_criteria.manual_configuration.by_application.map((row) => [row.application, row.lines_by_hand, row.of_which_state_reset]), [['theta', 5, 3], ['mu', 2, 0], ['iota', 2, 0], ['kappa', 2, 0]]);
-  assert.equal(out.beside_the_criteria.manual_configuration.of_which_state_reset, 3);
+  assert.deepEqual(out.beside_the_criteria.manual_configuration.by_application.map((row) => [row.application, row.lines_by_hand, row.of_which_state_reset]), [['theta', 5, 3], ['mu', 2, 0], ['iota', 2, 0], ['kappa', 2, 0], ['rho', 5, 3]]);
+  assert.equal(out.beside_the_criteria.manual_configuration.of_which_state_reset, 6);
   const config = readFileSync(path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'theta', 'parity.yaml'), 'utf8');
   assert.ok(config.endsWith('\nstate:\n  reset:\n    - request: POST /reset\n'), 'after the experiment the configuration is back as it was written');
   assert.ok(!readFileSync(path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'mu', 'parity.yaml'), 'utf8').includes('state:'));
@@ -524,6 +526,7 @@ test('state restored before every run and the drift experiment; a criterion that
   // Scoring is not changed: H4 counts both. What is said beside it is that on mu it was not measured.
   assert.equal(out.criteria.find((c) => c.id === 'H4').met, false);
   assert.match(out.criteria.find((c) => c.id === 'H4').detail, /^3 scenarios whose outcome differed between identical runs/);
+  assert.deepEqual([r.default.unstable, r.with_rules.unstable, r.default.state_by_run], [0, 0, { prepared: 3 }], 'the same application with its reset and no flicker: steady');
 
   // ── The state-drift experiment: drift is told from instability, and counted by no criterion ──
   assert.deepEqual({ ...t.state_drift, by_scenario: null, protocol: null }, {
@@ -553,8 +556,21 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.match(printed, /- state drift \(beside H4, counted by no criterion\): 3 identical runs, the first from the restored state and the other 2 with the state\.reset taken out and nothing restored\. 2 of 9 scenarios gave another outcome from run to run: 1 DRIFTED \(steady when state is restored: not instability\), 1 differed with state restored as well \(H4 counts those\)/);
   assert.match(printed, / {2}- openapi:GET \/notes\/\{id\}#valid \(GET \/notes\/\{id\}\): inconclusive:prerequisite_missing, then unchanged ×2\n/);
   assert.match(printed, /openapi:GET \/status#valid \(GET \/status\): .* \[differs in the runs H4 counts too\]/);
-  assert.match(printed, /- State \(ENGINE_QUALITY\.md §10\): 1 of 5 applications have a state\.reset configuration, 3 lines in all, counted as written by hand\. The state-drift experiment, the identical runs again with nothing restored, was run on 4: 1 scenarios drifted/);
-  assert.deepEqual(out.beside_the_criteria.state.by_application.map((row) => [row.application, row.state_reset_lines, row.drift?.drifted ?? null]), [['theta', 3, 1], ['mu', 0, null], ['iota', 0, null], ['kappa', 0, null], ['lambda', 0, null]]);
+  assert.match(printed, /- State \(ENGINE_QUALITY\.md §10\): 2 of 6 applications have a state\.reset configuration, 6 lines in all, counted as written by hand\. The state-drift experiment, the identical runs again with nothing restored, was run on 4: 1 scenarios drifted/);
+  assert.deepEqual(out.beside_the_criteria.state.by_application.map((row) => [row.application, row.state_reset_lines, row.drift?.drifted ?? null]), [['theta', 3, 1], ['mu', 0, null], ['iota', 0, null], ['kappa', 0, null], ['lambda', 0, null], ['rho', 3, null]]);
+
+  // ── An experiment that cannot complete is recorded as that, and undoes nothing ──
+  // The engine crashed in the first run made without the reset. Everything a criterion reads
+  // was measured before, and stays; the reset configuration is back in the project.
+  assert.equal(r.error, undefined);
+  assert.match(r.state_drift.error, /^no report in run 2 of 3 \(exit 101\): .*panicked/);
+  assert.deepEqual(Object.keys(r.state_drift), ['error']);
+  assert.ok(r.with_rules.planted && r.secrets && r.finished_at);
+  assert.deepEqual(r.comparisons_without_a_report, [{ step: 'state drift, without resets', exit: 101 }]);
+  assert.ok(readFileSync(path.join(SCRATCH, 'work', 'acceptance-selftest-state', 'rho', 'parity.yaml'), 'utf8').endsWith('\nstate:\n  reset:\n    - request: POST /reset\n'), 'the configuration is put back although the experiment failed');
+  assert.match(printed, /- state drift \(beside H4, counted by no criterion\): the experiment did not complete: no report in run 2 of 3 \(exit 101\)/);
+  assert.ok(printed.includes('  - rho: the experiment did not complete: no report in run 2 of 3 (exit 101)'));
+  assert.equal(out.beside_the_criteria.state.by_application.find((row) => row.application === 'rho').drift_not_run, r.state_drift.error);
   assert.deepEqual(readdirSync(path.join(kept2, 'reports')).filter((name) => name.startsWith('theta-')).sort(), ['theta-default-1.json.gz', 'theta-drift-first.json.gz', 'theta-drift-last.json.gz', 'theta-with-rules-1.json.gz']);
 
   // ── A fault on a route only the reset asked for: nothing could report it, and that is said ──
@@ -573,13 +589,13 @@ test('state restored before every run and the drift experiment; a criterion that
   // … and one made-up success fails it.
   assert.deepEqual(k.stand_in.json, { scenarios: 6, unchanged_on_success: 1, baseline_answer_is_itself_empty: 1, names: ['GET /status · valid request'], stopped: false });
   assert.equal(k.stand_in.html.unchanged_on_success, 1);
-  assert.deepEqual([out.criteria.find((c) => c.id === 'H2').met, out.criteria.find((c) => c.id === 'H2').detail], [false, '2 scenarios unchanged on success against a stand-in candidate, of 48 run']);
+  assert.deepEqual([out.criteria.find((c) => c.id === 'H2').met, out.criteria.find((c) => c.id === 'H2').detail], [false, '2 scenarios unchanged on success against a stand-in candidate, of 66 run']);
   // H5: a credential printed while comparing is found in the terminal output.
   assert.deepEqual(k.secrets.leaks, [{ where: 'terminal output', secret: 0 }]);
 
   // ── A request of the rig's own that was sent again is on the application's record ──
   assert.deepEqual(k.rig_requests_sent_again, [{ request: 'GET /limited', after: '429', times: 1 }]);
-  for (const row of [t, m, i, l]) assert.equal(row.rig_requests_sent_again, undefined, row.name);
+  for (const row of [t, m, i, l, r]) assert.equal(row.rig_requests_sent_again, undefined, row.name);
   assert.ok(printed.includes('- the rig sent requests of its own again: kappa: GET /limited after 429 ×1'));
 
   // ── What was not measured is said, in the results and in the table ──
@@ -596,9 +612,9 @@ test('state restored before every run and the drift experiment; a criterion that
   assert.match(l.error, /the list of credentials could not be read/);
   assert.deepEqual({ step: l.failed.step, whose: l.failed.whose }, { step: 'searching the outputs for credentials', whose: 'not established' });
   assert.ok(l.default.faults.injected >= 6 && l.with_rules.planted && l.stand_in.html);
-  const scored = [t, m, i, k];
+  const scored = [t, m, i, k, r];
   assert.match(out.criteria.find((c) => c.id === 'H1').detail, new RegExp(`^concealed: \\d+ of ${scored.reduce((n, row) => n + row.default.faults.injected, 0)} \\(default\\)`));
-  assert.match(out.criteria.find((c) => c.id === 'S6').detail, /^met on 4 of 5 applications\. theta: /);
+  assert.match(out.criteria.find((c) => c.id === 'S6').detail, /^met on 5 of 6 applications\. theta: /);
   assert.ok(!out.criteria.find((c) => c.id === 'S6').detail.includes('lambda'));
   assert.deepEqual(saved_not_scored(out), [['lambda', 'searching the outputs for credentials', 'not established']]);
   assert.deepEqual(rescore(JSON.parse(JSON.stringify(out))).disagreements, []);
