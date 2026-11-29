@@ -59,13 +59,29 @@ const scalars = (value, at = '$', out = new Map()) => {
   return out;
 };
 const general = (location) => location.replace(/\[\d+\]/g, '[*]');
+/**
+ * `fetch`, made again when the machine has no local port to give at that moment
+ * (EADDRNOTAVAIL: a machine that runs many tests at once runs out of them for seconds at a
+ * time). Nothing was sent, so nothing is sent twice; any other failure is the stand-in's own
+ * and ends it, as before.
+ */
+const reach = async (url, init) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (error?.cause?.code !== 'EADDRNOTAVAIL' || attempt >= 10) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+    }
+  }
+};
 
 if (argv[0] === '--version') {
   console.log('parity-stand-in 0.0.0 (not Parity: a stand-in for testing the rig)');
 } else if (argv[0] === 'init') {
   const [baseline, candidate] = [valueOf('--baseline'), valueOf('--candidate')];
   writeFileSync('parity.yaml', `version: 1\n\nenvironments:\n  baseline:\n    url: ${baseline}\n  candidate:\n    url: ${candidate}\n\nsources:\n  - workflows: ./tests/parity/\n\ngeneration:\n  seed: 42\n`);
-  const description = await fetch(`${baseline}/openapi.json`).then((res) => (res.ok ? res.json() : null)).catch(() => null);
+  const description = await reach(`${baseline}/openapi.json`).then((res) => (res.ok ? res.json() : null)).catch(() => null);
   if (description) {
     writeFileSync('openapi.json', JSON.stringify(description));
     console.log(`Found the OpenAPI 3 description at ${baseline}/openapi.json (${Object.keys(description.paths).length} operations)`);
@@ -110,7 +126,7 @@ if (argv[0] === '--version') {
   let requests = 0;
   const send = async (from, method, route, body) => {
     requests += 1;
-    const res = await fetch(`${from.url}${route}`, { method, headers: { ...(from.token ? { authorization: `Bearer ${from.token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await reach(`${from.url}${route}`, { method, headers: { ...(from.token ? { authorization: `Bearer ${from.token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const text = await res.text();
     let answer = text;
     try { answer = JSON.parse(text); } catch {}
