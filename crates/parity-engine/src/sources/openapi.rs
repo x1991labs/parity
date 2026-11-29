@@ -1261,8 +1261,9 @@ fn chain_for(plans: &Plans, method: &str, path: &str) -> Option<Chain> {
 ///
 /// This is what lets an answer under another identifier than the one the request named be
 /// called a change: of one kind of resource, no new row has the identifier of a row that
-/// exists. Where the description spells the members out instead of naming a schema, or the
-/// request names two resources of that kind, nothing is said.
+/// exists. Where the description spells the members out instead of naming a schema, nothing
+/// is said: two kinds of resource may well have the same members. (A description that uses
+/// one named schema for two kinds of resource says more than is true, and is believed.)
 fn answered_with(plans: &Plans, own: &OperationPlan, chain: &Chain) -> Option<String> {
     let component = own.component.as_ref()?;
     let names_it = |var: &&String| {
@@ -1271,14 +1272,14 @@ fn answered_with(plans: &Plans, own: &OperationPlan, chain: &Chain) -> Option<St
             .and_then(|(collection, param)| plan_at(plans, "GET", &format!("{collection}/{{{param}}}")))
             .is_some_and(|item| item.component.as_ref() == Some(component))
     };
-    let mut named = chain
+    // One variable holds the resource of one kind, so at most one can name it.
+    chain
         .path_var
         .iter()
         .map(|(_, var)| var)
         .chain(chain.body_vars.iter().map(|(_, var)| var))
-        .filter(names_it);
-    let first = named.next()?;
-    named.all(|other| other == first).then(|| first.clone())
+        .find(names_it)
+        .cloned()
 }
 
 /// The JSON schema of the first success response an operation declares, as it is written.
@@ -2273,6 +2274,81 @@ paths:
             assert_eq!(email, "parity-{{$unique}}@example.test", "{}", scenario.id);
         }
         assert!(seen > 3, "expected several variations, saw {seen}");
+    }
+
+    /// F71: where a description names one schema for the answer of an operation and for the
+    /// read of the resource its request names, the generated request says which variable
+    /// names the resource it is answered with. Where the description spells the members out
+    /// or names another schema, or the request creates the resource, nothing is said.
+    #[test]
+    fn a_description_says_which_resource_an_operation_is_answered_with() {
+        let document = |publish: &str, votes: &str| -> Value {
+            serde_yaml_ng::from_str(&format!(
+                r##"
+openapi: 3.0.3
+info: {{ title: Things, version: "1" }}
+paths:
+  /things:
+    post:
+      requestBody: {{ required: true, content: {{ application/json: {{ schema: {{ type: object, required: [name], properties: {{ name: {{ type: string, example: widget }} }} }} }} }} }}
+      responses: {{ "201": {{ description: created, content: {{ application/json: {{ schema: {{ $ref: "#/components/schemas/Thing" }} }} }} }} }}
+  /things/{{id}}:
+    parameters: [ {{ name: id, in: path, required: true, schema: {{ type: integer }} }} ]
+    get:
+      responses: {{ "200": {{ description: ok, content: {{ application/json: {{ schema: {{ $ref: "#/components/schemas/Thing" }} }} }} }} }}
+  /things/{{id}}/publish:
+    parameters: [ {{ name: id, in: path, required: true, schema: {{ type: integer }} }} ]
+    post:
+      responses: {{ "201": {{ description: published, content: {{ application/json: {{ schema: {publish} }} }} }} }}
+  /things/{{id}}/votes:
+    parameters: [ {{ name: id, in: path, required: true, schema: {{ type: integer }} }} ]
+    post:
+      responses: {{ "201": {{ description: counted, content: {{ application/json: {{ schema: {votes} }} }} }} }}
+  /merges:
+    post:
+      requestBody: {{ required: true, content: {{ application/json: {{ schema: {{ type: object, required: [thing_id], properties: {{ thing_id: {{ type: integer }} }} }} }} }} }}
+      responses: {{ "201": {{ description: merged, content: {{ application/json: {{ schema: {{ $ref: "#/components/schemas/Thing" }} }} }} }} }}
+components:
+  schemas:
+    Thing: {{ type: object, properties: {{ id: {{ type: integer }}, name: {{ type: string }} }} }}
+    Vote: {{ type: object, properties: {{ id: {{ type: integer }}, name: {{ type: string }} }} }}
+"##
+            ))
+            .unwrap()
+        };
+        let named = r##"{ $ref: "#/components/schemas/Thing" }"##;
+        let other = r##"{ $ref: "#/components/schemas/Vote" }"##;
+        let spelt = "{ type: object, properties: { id: { type: integer }, name: { type: string } } }";
+        let answered = |spec: &Value, id: &str| -> Option<String> {
+            let scenarios = gen(spec, &Generation::default());
+            let scenario = scenarios.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("no scenario {id}"));
+            scenario.steps[0].promise.resource.clone()
+        };
+        let spec = document(named, other);
+        // The action is answered with a thing, as the read of a thing is: the thing its
+        // address names.
+        assert_eq!(
+            answered(&spec, "openapi:POST /things/{id}/publish#valid"),
+            Some("thing_id".to_string())
+        );
+        // And so is a request that names the thing in its body.
+        assert_eq!(answered(&spec, "openapi:POST /merges#valid"), Some("thing_id".to_string()));
+        // A vote is another schema, although its members are the same.
+        assert_eq!(answered(&spec, "openapi:POST /things/{id}/votes#valid"), None);
+        // The request that creates the thing is answered with a new one, and the read of
+        // the thing is addressed to it: nothing needs saying.
+        assert_eq!(answered(&spec, "openapi:POST /things#valid"), None);
+        // Members spelt out name no schema, whatever they are.
+        let spec = document(spelt, spelt);
+        assert_eq!(answered(&spec, "openapi:POST /things/{id}/publish#valid"), None);
+        assert_eq!(answered(&spec, "openapi:POST /things/{id}/votes#valid"), None);
+        // Every other step of a scenario says nothing.
+        let spec = document(named, other);
+        for scenario in gen(&spec, &Generation::default()) {
+            for step in scenario.setup.iter().chain(scenario.steps.iter().skip(1)).chain(&scenario.teardown) {
+                assert_eq!(step.promise.resource, None, "{} {}", scenario.id, step.id);
+            }
+        }
     }
 
     /// Nothing is inferred where the description does not say how a resource comes to exist.
