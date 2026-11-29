@@ -1,0 +1,47 @@
+{
+  "binary": "e5aaa6e184f9c33a0484c5118c385bd9ae9dd8a1fe78ab1dddfd882224feb635",
+  "protocol": "a401a6d5b531cfe2c08272c863426e29f9d4b12da67e05af87044b44c44d4311",
+  "nomination": "4e1c47f317236a65a2956c928495770c928abc38455ecc8f1f4b57ba461e1699",
+  "summary": {
+    "default": {
+      "cases": 6,
+      "compiled": 4,
+      "eligibleControls": 24,
+      "exercisedControls": 16,
+      "verifiedQuietControls": 16,
+      "cleanAlerts": 0,
+      "quietIncompleteControls": 0,
+      "eligibleFaults": 8,
+      "planted": 6,
+      "greenDespiteDamage": 3,
+      "qualified": 3
+    },
+    "model": {
+      "cases": 6,
+      "compiled": 6,
+      "eligibleControls": 24,
+      "exercisedControls": 24,
+      "verifiedQuietControls": 24,
+      "cleanAlerts": 0,
+      "quietIncompleteControls": 0,
+      "eligibleFaults": 8,
+      "planted": 8,
+      "greenDespiteDamage": 0,
+      "qualified": 8
+    }
+  },
+  "negativeControls": [
+    {
+      "case": "A",
+      "input": "absent",
+      "exit": 4,
+      "message": "A nominated field must be a present, changed, non-sensitive business scalar on both item reads."
+    },
+    {
+      "case": "E",
+      "input": "unstable",
+      "exit": 4,
+      "message": "Baseline step 2. The nominated fields or subject changed on a neutral repeat read."
+    }
+  ]
+}

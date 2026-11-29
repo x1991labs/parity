@@ -1,0 +1,217 @@
+{
+  "datasette": [
+    {
+      "method": "GET",
+      "path": "/lab/samples/208.json?_shape=array",
+      "request": null,
+      "status": 404,
+      "response": {
+        "ok": false,
+        "error": "Row not found",
+        "status": 404,
+        "title": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/lab/samples.json?_shape=objects&_size=1",
+      "request": null,
+      "status": 200,
+      "response": {
+        "ok": true,
+        "next": null,
+        "rows": [
+          {
+            "id": 207,
+            "label": "QF-reference-decoy",
+            "disposition": "reserved"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/lab/samples/-/insert",
+      "request": {
+        "row": {
+          "id": 619,
+          "label": "fixture-selected",
+          "disposition": "pending"
+        },
+        "return": true
+      },
+      "status": 201,
+      "response": {
+        "ok": true,
+        "rows": [
+          {
+            "id": 619,
+            "label": "fixture-selected",
+            "disposition": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/lab/samples/-/insert",
+      "request": {
+        "row": {
+          "id": 619,
+          "label": "duplicate",
+          "disposition": "pending"
+        },
+        "return": true
+      },
+      "status": 400,
+      "response": {
+        "ok": false,
+        "errors": [
+          "UNIQUE constraint failed: samples.id"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/lab/samples.json?_shape=objects&_size=1",
+      "request": null,
+      "status": 200,
+      "response": {
+        "ok": true,
+        "next": "207",
+        "rows": [
+          {
+            "id": 207,
+            "label": "QF-reference-decoy",
+            "disposition": "reserved"
+          }
+        ],
+        "truncated": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/lab/samples.json?_shape=objects&_size=max",
+      "request": null,
+      "status": 200,
+      "response": {
+        "ok": true,
+        "next": null,
+        "rows": [
+          {
+            "id": 207,
+            "label": "QF-reference-decoy",
+            "disposition": "reserved"
+          },
+          {
+            "id": 619,
+            "label": "fixture-selected",
+            "disposition": "pending"
+          }
+        ],
+        "truncated": false
+      }
+    }
+  ],
+  "mlflow": [
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/experiments/get?experiment_id=208",
+      "request": null,
+      "status": 404,
+      "response": {
+        "error_code": "RESOURCE_DOES_NOT_EXIST",
+        "message": "No Experiment with id=208 exists"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/experiments/list",
+      "request": null,
+      "status": 404,
+      "response": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/search",
+      "request": {
+        "max_results": 1
+      },
+      "status": 200,
+      "response": {
+        "experiments": [
+          {
+            "experiment_id": "0",
+            "name": "Default",
+            "artifact_location": "/private/var/folders/p_/hyhfpvqj1vs09qcb0_3d6gnh0000gp/T/tmps_pwbxs3/mlflow/artifacts/0",
+            "lifecycle_stage": "active",
+            "last_update_time": 1795990858483,
+            "creation_time": 1795990858483
+          }
+        ],
+        "next_page_token": "eyJvZmZzZXQiOiAxfQ=="
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/create",
+      "request": {
+        "experiment_id": "619",
+        "name": "fixture-selected"
+      },
+      "status": 200,
+      "response": {
+        "experiment_id": "208"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/create",
+      "request": {
+        "name": "fixture-selected"
+      },
+      "status": 400,
+      "response": {
+        "error_code": "RESOURCE_ALREADY_EXISTS",
+        "message": "Experiment(name=fixture-selected) already exists. Error: (raised as a result of Query-invoked autoflush; consider using a session.no_autoflush block if this flush is occurring prematurely)\n(sqlite3.IntegrityError) UNIQUE constraint failed: experiments.name\n[SQL: INSERT INTO experiments (name, artifact_location, lifecycle_stage, creation_time, last_update_time) VALUES (?, ?, ?, ?, ?)]\n[parameters: ('fixture-selected', '', 'active', 1795990858524, 1795990858524)]\n(Background on this error at: https://sqlalche.me/e/20/gkpj)"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/search",
+      "request": {
+        "max_results": 1000
+      },
+      "status": 200,
+      "response": {
+        "experiments": [
+          {
+            "experiment_id": "208",
+            "name": "fixture-selected",
+            "artifact_location": "/private/var/folders/p_/hyhfpvqj1vs09qcb0_3d6gnh0000gp/T/tmps_pwbxs3/mlflow/artifacts/208",
+            "lifecycle_stage": "active",
+            "last_update_time": 1795990858518,
+            "creation_time": 1795990858518
+          },
+          {
+            "experiment_id": "0",
+            "name": "Default",
+            "artifact_location": "/private/var/folders/p_/hyhfpvqj1vs09qcb0_3d6gnh0000gp/T/tmps_pwbxs3/mlflow/artifacts/0",
+            "lifecycle_stage": "active",
+            "last_update_time": 1795990858483,
+            "creation_time": 1795990858483
+          },
+          {
+            "experiment_id": "207",
+            "name": "QF-reference-decoy",
+            "artifact_location": "file:///qualification-artifacts/decoy",
+            "lifecycle_stage": "active",
+            "last_update_time": 1,
+            "creation_time": 1
+          }
+        ]
+      }
+    }
+  ]
+}

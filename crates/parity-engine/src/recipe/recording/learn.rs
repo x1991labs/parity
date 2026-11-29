@@ -2,9 +2,10 @@ use super::*;
 use url::Url;
 
 pub(super) struct Exchange {
+    recorded_step: Option<usize>,
     pub(super) method: String,
     pub(super) path: Vec<String>,
-    query: Vec<(String, String)>,
+    pub(super) query: Vec<(String, String)>,
     pub(super) input: Option<Value>,
     pub(super) output: Value,
     status: u16,
@@ -21,7 +22,7 @@ fn header(obj: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn parse(bytes: &[u8], redactor: &Redactor) -> Result<Vec<Exchange>, &'static str> {
+pub(super) fn parse(bytes: &[u8], redactor: &Redactor) -> Result<Vec<Exchange>, &'static str> {
     let har: Value = serde_json::from_slice(bytes).map_err(|_| "Supply a HAR saved with response content.")?;
     let entries = har
         .pointer("/log/entries")
@@ -89,6 +90,7 @@ fn parse(bytes: &[u8], redactor: &Redactor) -> Result<Vec<Exchange>, &'static st
             return Err("The recording contains an unsupported conditional request. Its precondition cannot be dropped.");
         }
         trace.push(Exchange {
+            recorded_step: Some(trace.len() + 1),
             method,
             path,
             query: url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect(),
@@ -109,11 +111,14 @@ pub(super) struct Entity {
     pub(super) address: Vec<String>,
     creation_id: Option<Source>,
     pub(super) identity_pointer: String,
-    key: String,
+    pub(super) key: String,
+    pub(super) locator: Locator,
+    pub(super) read_query: Vec<(String, String)>,
+    pub(super) namespace: Vec<String>,
     fixed: bool,
 }
 
-fn same_target(a: &Exchange, b: &Exchange) -> bool {
+pub(super) fn same_target(a: &Exchange, b: &Exchange) -> bool {
     a.path == b.path && a.query == b.query
 }
 
@@ -123,37 +128,77 @@ fn unique_pointer(body: &Value, key: &str) -> Result<Option<String>, &'static st
         .filter(|(_, v)| as_segment(v).as_deref() == Some(key))
         .map(|(p, _)| p)
         .collect();
-    // First prefer a unique immediate scalar in a resource representation.
-    let mut direct = candidates.iter().filter(|s| s.matches('/').count() == 1);
-    if let Some(first) = direct.next() {
-        return Ok(direct.next().is_none().then(|| first.clone()));
-    }
     Ok((candidates.len() == 1).then(|| candidates[0].clone()))
 }
 
-fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> {
+pub(super) fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> {
     let mut entities = vec![];
     for (birth, op) in trace
         .iter()
         .enumerate()
         .filter(|(_, s)| matches!(s.method.as_str(), "POST" | "PUT"))
     {
-        let Some((read, item)) = trace.iter().enumerate().skip(birth + 1).find(|(_, s)| {
-            s.method == "GET"
-                && ((s.path.starts_with(&op.path) && s.path.len() == op.path.len() + 1) || (s.path == op.path && op.method == "PUT"))
-        }) else {
-            continue;
-        };
-        if entities.iter().any(|e: &Entity| e.address == item.path)
-            || trace[..birth].iter().any(|s| s.method == "GET" && same_target(s, item))
-        {
-            continue;
+        let mut found = None;
+        let ack = leaves(&op.output)?;
+        let submitted = op.input.as_ref().map(leaves).transpose()?.unwrap_or_default();
+        for (read, item) in trace.iter().enumerate().skip(birth + 1).filter(|(_, op)| op.method == "GET") {
+            if entities.iter().any(|e: &Entity| e.item(item)) || trace[..birth].iter().any(|s| s.method == "GET" && same_target(s, item)) {
+                continue;
+            }
+            let mut matches = vec![];
+            let canonical =
+                (item.path.starts_with(&op.path) && item.path.len() == op.path.len() + 1) || (item.path == op.path && op.method == "PUT");
+            let mut keys = std::collections::BTreeSet::new();
+            if canonical {
+                if let Some(k) = item.path.last() {
+                    keys.insert(k.clone());
+                }
+            } else {
+                keys.extend(ack.values().filter_map(as_segment));
+            }
+            for key in keys {
+                let Some(identity_pointer) = unique_pointer(&item.output, &key)? else {
+                    continue;
+                };
+                let Some(response_pointer) = unique_pointer(&op.output, &key)? else {
+                    if canonical && op.path == item.path {
+                        let slot = Locator::Path {
+                            index: item.path.len() - 1,
+                            suffix: String::new(),
+                        };
+                        matches.push((key, identity_pointer, None, slot));
+                    }
+                    continue;
+                };
+                let carriers = Locator::candidates(item, &key);
+                if let [locator] = carriers.as_slice() {
+                    if !canonical && submitted.values().any(|v| as_segment(v).as_ref() == Some(&key)) {
+                        continue;
+                    }
+                    matches.push((key, identity_pointer, Some(response_pointer), locator.clone()));
+                }
+            }
+            if matches.len() > 1 {
+                return Err("More than one recorded value could select this subject. Supply unambiguous item addressing.");
+            }
+            if let Some((key, id, response, locator)) = matches.pop() {
+                found = Some((read, item, key, id, response, locator));
+                break;
+            }
+            if trace[birth + 1..read].iter().any(|op| op.method == "POST") {
+                break;
+            }
         }
-        let key = item.path.last().ok_or("Missing item locator.")?;
-        let Some(identity_pointer) = unique_pointer(&item.output, key)? else {
+        let Some((read, item, key, identity_pointer, response_pointer, locator)) = found else {
             continue;
         };
-        let response_pointer = unique_pointer(&op.output, key)?;
+        let namespace = op
+            .path
+            .iter()
+            .zip(&item.path)
+            .take_while(|(a, b)| a == b)
+            .map(|(s, _)| s.clone())
+            .collect();
         let fixed = op.path == item.path
             || op
                 .input
@@ -161,7 +206,7 @@ fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> {
                 .and_then(|v| v.pointer(&identity_pointer))
                 .and_then(as_segment)
                 .as_ref()
-                == Some(key);
+                == Some(&key);
         let creation_id = response_pointer.map(|p| Source { step: birth, pointer: p });
         if !fixed && creation_id.is_none() {
             continue;
@@ -170,7 +215,10 @@ fn entities(trace: &[Exchange]) -> Result<Vec<Entity>, &'static str> {
             birth,
             read,
             address: item.path.clone(),
-            key: key.clone(),
+            key,
+            locator,
+            read_query: item.query.clone(),
+            namespace,
             creation_id,
             identity_pointer,
             fixed,
@@ -187,7 +235,7 @@ fn insert_missing_reads(trace: &mut Vec<Exchange>) -> Result<(), &'static str> {
     for e in entities.iter().rev() {
         if !trace[e.birth + 1..e.read]
             .iter()
-            .any(|op| op.method != "GET" && op.path.starts_with(&e.address))
+            .any(|op| op.method != "GET" && e.target(op).is_some())
         {
             continue;
         }
@@ -207,6 +255,7 @@ fn insert_missing_reads(trace: &mut Vec<Exchange>) -> Result<(), &'static str> {
         projection[field.replace("~1", "/").replace("~0", "~")] =
             terminal.output.pointer(&e.identity_pointer).cloned().unwrap_or(Value::Null);
         let read = Exchange {
+            recorded_step: None,
             method: "GET".into(),
             path: terminal.path.clone(),
             query: terminal.query.clone(),
@@ -224,7 +273,7 @@ fn insert_missing_reads(trace: &mut Vec<Exchange>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn owns_write(index: usize, trace: &[Exchange], entity: &Entity, entities: &[Entity]) -> bool {
+pub(super) fn owns_write(index: usize, trace: &[Exchange], entity: &Entity, entities: &[Entity]) -> bool {
     if let Some(birth) = entities.iter().find(|e| e.birth == index) {
         return birth.birth == entity.birth;
     }
@@ -232,7 +281,7 @@ fn owns_write(index: usize, trace: &[Exchange], entity: &Entity, entities: &[Ent
     op.method != "GET"
         && entities
             .iter()
-            .filter(|e| e.birth < index && op.path.starts_with(&e.address))
+            .filter(|e| e.birth < index && e.target(op).is_some())
             .max_by_key(|e| e.address.len())
             .is_some_and(|e| e.birth == entity.birth)
 }
@@ -246,18 +295,29 @@ fn safe_values(v: &Value, redactor: &Redactor) -> Result<BTreeMap<String, Value>
 }
 
 fn supplied(fields: &BTreeMap<String, Value>, p: &str, v: &Value) -> bool {
-    fields
-        .iter()
-        .any(|(source, x)| x == v && (p == source || p.ends_with(source) || source.ends_with(p)))
+    fields.iter().any(|(source, x)| {
+        x == v && (p == source || p.ends_with(source) || source.ends_with(p) || p.rsplit('/').next() == source.rsplit('/').next())
+    })
 }
 
 pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Result<Proposal, &'static str> {
+    propose_with_hypotheses(bytes, context, None, redactor)
+}
+
+pub fn propose_with_hypotheses(
+    bytes: &[u8],
+    context: Option<&[u8]>,
+    input: Option<&[u8]>,
+    redactor: &Redactor,
+) -> Result<Proposal, &'static str> {
+    let mut pending = hypotheses::parse(input, redactor)?;
     let mut trace = parse(bytes, redactor)?;
     insert_missing_reads(&mut trace)?;
     let entities = entities(&trace)?;
     let mut plan = Proposal {
         steps: vec![],
         guards: vec![],
+        hypotheses_sha256: input.map(digest),
     };
     let mut justified = std::collections::BTreeSet::new();
     for (i, op) in trace.iter().enumerate() {
@@ -265,6 +325,8 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
             method: op.method.clone(),
             path: op.path.iter().cloned().map(Segment::Text).collect(),
             query: op.query.clone(),
+            query_bindings: BTreeMap::new(),
+            subject: None,
             body: op.input.clone(),
             bindings: BTreeMap::new(),
             if_match: None,
@@ -272,12 +334,33 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
             status: op.status,
             witness: None,
         };
-        for entity in entities.iter().filter(|e| e.birth < i && op.path.starts_with(&e.address)) {
-            if let Some(source) = &entity.creation_id {
-                step.path[entity.address.len() - 1] = Segment::From(source.clone());
+        for entity in entities.iter().filter(|e| e.birth < i) {
+            if let Some(target) = entity.target(op) {
+                if let Some(source) = &entity.creation_id {
+                    match target {
+                        super::locator::Target::Url(slot) => slot.bind(&mut step, source),
+                        super::locator::Target::Body(ptr) => {
+                            step.bindings.insert(
+                                ptr.clone(),
+                                Source {
+                                    step: entity.read,
+                                    pointer: entity.identity_pointer.clone(),
+                                },
+                            );
+                            *step
+                                .body
+                                .as_mut()
+                                .and_then(|v| v.pointer_mut(&ptr))
+                                .ok_or("Missing recorded selector.")? = Value::Null;
+                        }
+                    }
+                }
+                if step.subject.replace(entity.birth).is_some() && !entities.iter().any(|e| e.birth == i) {
+                    return Err("Two resource identities could address the same operation.");
+                }
             }
         }
-        if let Some(entity) = entities.iter().find(|e| e.birth < i && e.address == op.path && op.method == "GET") {
+        if let Some(entity) = entities.iter().find(|e| e.birth < i && e.item(op) && op.method == "GET") {
             let id = entity
                 .creation_id
                 .clone()
@@ -316,7 +399,25 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
                 }
             }
             let is_final = previous.is_some() && since == 1;
+            let mut nominated = vec![];
             if is_final {
+                // A rename/action can submit a differently named value. Bind
+                // only the unique independently observed changed business field;
+                // this is a literal outcome, never an identity correspondence.
+                if let Some(last) = inputs.last() {
+                    for v in last.values().filter(|v| v.is_string()) {
+                        let mut candidates = observed.iter().filter(|(p, after)| {
+                            p.as_str() != entity.identity_pointer
+                                && *after == v
+                                && initial.pointer(p).is_some_and(|before| before != *after)
+                        });
+                        if let Some((p, after)) = candidates.next() {
+                            if candidates.next().is_none() {
+                                fields.insert(p.clone(), Expected::Literal(value_hash(after)));
+                            }
+                        }
+                    }
+                }
                 // An action with no target value in its request can still have an
                 // observable effect. Require an independently read categorical transition.
                 if !fields.keys().any(|p| initial.pointer(p) != op.output.pointer(p)) {
@@ -337,6 +438,29 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
                         }
                     }
                 }
+                if let Some(paths) = op.recorded_step.and_then(|n| pending.remove(&n)) {
+                    let pre = previous.ok_or("A nominated transition needs a preceding item read.")?;
+                    if trace[pre].recorded_step.is_none() {
+                        return Err("Include a recorded independent item read before the nominated transition.");
+                    }
+                    let prior = plan.steps[pre]
+                        .witness
+                        .as_mut()
+                        .ok_or("A nominated transition lacks a proven subject.")?;
+                    let changes = hypotheses::Changes::new(initial, &op.output, redactor);
+                    for p in paths {
+                        let (a, b) = changes
+                            .observation(&p, redactor)
+                            .filter(|_| p != entity.identity_pointer)
+                            .ok_or("A nominated field must be a present, changed, non-sensitive business scalar on both item reads.")?;
+                        prior.fields.insert(p.clone(), Expected::Literal(value_hash(a)));
+                        fields.insert(p.clone(), Expected::Literal(value_hash(b)));
+                        if !prior.nominated.contains(&p) {
+                            prior.nominated.push(p.clone());
+                        }
+                        nominated.push(p);
+                    }
+                }
                 if fields.keys().all(|p| initial.pointer(p) == op.output.pointer(p)) {
                     return Err("The recording does not demonstrate a changed business field on independent reads.");
                 }
@@ -351,6 +475,7 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
                 identity,
                 fields,
                 after_mutation: is_final,
+                nominated,
             });
         }
         if op.method != "GET" {
@@ -406,6 +531,7 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
             item_read: e.read,
             fixed: e.fixed,
             recorded_key: e.key.clone(),
+            locator: e.locator.clone(),
             key_pointer: e.identity_pointer.clone(),
             numeric_value: trace[e.read].output.pointer(&e.identity_pointer).is_some_and(Value::is_number),
             acknowledgement: e.creation_id.clone(),
@@ -414,6 +540,9 @@ pub fn propose(bytes: &[u8], context: Option<&[u8]>, redactor: &Redactor) -> Res
     }
     if trace.iter().enumerate().any(|(i, s)| s.method != "GET" && !justified.contains(&i)) {
         return Err("A recorded write has no independently witnessed subject and effect. Include item GETs before and after the change.");
+    }
+    if !pending.is_empty() {
+        return Err("A nomination must address an observed GET after a same-subject mutation.");
     }
     super::relations::bind(&mut plan, &trace, &entities, context)?;
     plan.validate(redactor)?;

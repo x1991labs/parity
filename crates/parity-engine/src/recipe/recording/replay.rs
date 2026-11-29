@@ -13,6 +13,8 @@ pub(super) struct Observation {
     status: u16,
     identity_verified: bool,
     checked_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) repeated_fields: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -20,6 +22,10 @@ struct Difference {
     step: usize,
     field: String,
     reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_value: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate_value: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,8 +48,17 @@ struct Evidence {
     differences: Vec<Difference>,
     stopped: Option<Stop>,
     rejected_stale_requests: Vec<usize>,
-    proven_creations: Vec<usize>,
+    creation_evidence: Vec<CreationEvidence>,
+    #[serde(skip)]
+    displayed: BTreeMap<(usize, String), Value>,
 }
+#[derive(Debug, Serialize)]
+struct CreationEvidence {
+    step: usize,
+    proof: &'static str,
+    client_key_added: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     schema: &'static str,
@@ -72,6 +87,9 @@ impl fmt::Display for Report {
         }
         for d in &self.differences {
             writeln!(f, "Candidate step {} field {}. {}", d.step, d.field, d.reason)?;
+            if let (Some(a), Some(b)) = (&d.baseline_value, &d.candidate_value) {
+                writeln!(f, "  Baseline {a}, candidate {b}.")?;
+            }
         }
         write!(f, "{}", self.scope)
     }
@@ -113,7 +131,7 @@ struct Run<'a, T> {
     plan: &'a Proposal,
 }
 impl<T: Transport> Run<'_, T> {
-    fn request(&self, op: &Operation, history: &[Reply], i: usize, override_id: Option<(usize, &str)>) -> Result<PreparedRequest, Stop> {
+    fn request(&self, op: &Operation, history: &[Reply], i: usize, override_id: Option<(&Locator, &str)>) -> Result<PreparedRequest, Stop> {
         let err = || stop(Outcome::Inconclusive, i, "A side-local input has no corroborated, usable value.");
         let (base, creds) = split_credentials(&self.env.url);
         let mut url = Url::parse(&base).map_err(|_| err())?;
@@ -122,13 +140,15 @@ impl<T: Transport> Run<'_, T> {
             let mut segments = url.path_segments_mut().map_err(|_| err())?;
             segments.pop_if_empty();
             for (pos, p) in op.path.iter().enumerate() {
-                let value = if let Some((_, key)) = override_id.filter(|(n, _)| *n == pos) {
-                    key.to_owned()
-                } else {
-                    match p {
+                let value = match override_id {
+                    Some((Locator::Path { index, suffix }, key)) if *index == pos => format!("{key}{suffix}"),
+                    _ => match p {
                         Segment::Text(t) => t.clone(),
-                        Segment::From(b) => get(b, history).and_then(as_segment).ok_or_else(err)?,
-                    }
+                        Segment::From(source) => get(source, history).and_then(as_segment).ok_or_else(err)?,
+                        Segment::Decorated { source, suffix } => {
+                            format!("{}{suffix}", get(source, history).and_then(as_segment).ok_or_else(err)?)
+                        }
+                    },
                 };
                 if !safe_segment(&value) {
                     return Err(err());
@@ -137,7 +157,17 @@ impl<T: Transport> Run<'_, T> {
             }
         }
         if !op.query.is_empty() {
-            url.query_pairs_mut().extend_pairs(&self.env.query).extend_pairs(&op.query);
+            let mut pairs = url.query_pairs_mut();
+            for (j, (k, v)) in op.query.iter().enumerate() {
+                let value = match override_id {
+                    Some((Locator::Query { index }, key)) if *index == j => key.to_owned(),
+                    _ => match op.query_bindings.get(&j) {
+                        Some(b) => get(b, history).and_then(as_segment).ok_or_else(err)?,
+                        None => v.clone(),
+                    },
+                };
+                pairs.append_pair(k, &value);
+            }
         }
         let mut headers = environment_headers(self.env, &creds);
         if let Some(j) = op.if_match {
@@ -196,7 +226,32 @@ impl<T: Transport> Run<'_, T> {
         let mut req = req.clone();
         req.method = "GET".into();
         req.body = None;
+        if let Some(inv) = &view.request {
+            let mut url = Url::parse(&req.url).map_err(|_| stop(Outcome::Inconclusive, i, "Invalid inventory address."))?;
+            url.set_path(&inv.path);
+            url.set_query(None);
+            if !inv.query.is_empty() {
+                url.query_pairs_mut().extend_pairs(&inv.query);
+            }
+            req.url = url.into();
+            req.method = inv.method.clone();
+            req.body = inv.body.as_ref().map(|v| serde_json::to_vec(v).unwrap());
+            if req.body.is_some() {
+                set_header(&mut req.headers, "content-type", "application/json".into());
+            }
+        }
         let reply = self.send(&req, i).await?;
+        let complete = view.completion.iter().all(|c| match &c.expect {
+            CompletionValue::Equals(v) => reply.body.pointer(&c.pointer) == Some(v),
+            CompletionValue::Absent(yes) => *yes && reply.body.pointer(&c.pointer).is_none(),
+        });
+        if !complete {
+            return Err(stop(
+                Outcome::Inconclusive,
+                i,
+                "The declared inventory did not demonstrate a complete page. No membership assertion was made.",
+            ));
+        }
         (reply.status == 200)
             .then(|| projected_keys(&reply.body, view))
             .flatten()
@@ -249,7 +304,6 @@ impl<T: Transport> Run<'_, T> {
             return self.view_keys(req, view, i).await.map(BeforeCreation::Complete);
         }
         let item = &self.plan.steps[guard.item_read];
-        let last = item.path.len() - 1;
         let mut possibilities = vec![guard.recorded_key.clone()];
         if !guard.fixed {
             let mut list = req.clone();
@@ -279,7 +333,7 @@ impl<T: Transport> Run<'_, T> {
                     Side::Candidate => Side::Baseline,
                 },
             );
-            let probe = self.request(item, history, i, Some((last, &peer)))?;
+            let probe = self.request(item, history, i, Some((&guard.locator, &peer)))?;
             let other = self.send(&probe, i).await?;
             if !(matches!(other.status, 404 | 410) || (other.status == 200 && !self.has_fixture_values(guard, &other.body))) {
                 return Err(stop(
@@ -288,7 +342,7 @@ impl<T: Transport> Run<'_, T> {
                     "The peer fixture address is occupied or its state cannot be checked. Restore independent copies.",
                 ));
             }
-            let reserved = self.request(item, history, i, Some((last, &own)))?;
+            let reserved = self.request(item, history, i, Some((&guard.locator, &own)))?;
             if !matches!(self.send(&reserved, i).await?.status, 404 | 410) {
                 return Err(stop(
                     Outcome::PreconditionFailed,
@@ -321,7 +375,7 @@ impl<T: Transport> Run<'_, T> {
         possibilities.dedup();
         let mut vacant = Vec::new();
         for key in possibilities {
-            let probe = self.request(item, history, i, Some((last, &key)))?;
+            let probe = self.request(item, history, i, Some((&guard.locator, &key)))?;
             if matches!(self.send(&probe, i).await?.status, 404 | 410) {
                 vacant.push(key);
             }
@@ -345,6 +399,17 @@ impl<T: Transport> Run<'_, T> {
     }
 
     async fn observe(&self, e: &mut Evidence) -> Result<(), Stop> {
+        let redact = Redactor::new(&self.config.redaction, &self.config.secrets)
+            .map_err(|_| stop(Outcome::Inconclusive, 0, "Invalid redaction configuration."))?;
+        let known_strings: std::collections::BTreeSet<String> = self
+            .plan
+            .steps
+            .iter()
+            .filter_map(|o| o.body.as_ref())
+            .filter_map(|b| leaves(b).ok())
+            .flat_map(|m| m.into_values())
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
         let mut history: Vec<Reply> = vec![];
         let mut conditional = vec![];
         for (i, op) in self.plan.steps.iter().enumerate() {
@@ -381,6 +446,8 @@ impl<T: Transport> Run<'_, T> {
                     if !matches!(rejection.status, 409 | 412) {
                         if (200..300).contains(&rejection.status) {
                             e.differences.push(Difference {
+                                baseline_value: None,
+                                candidate_value: None,
                                 step: i + 1,
                                 field: field.cloned().unwrap_or_else(|| "If-Match".into()),
                                 reason: "The service accepted a write with an invalid condition.",
@@ -422,7 +489,24 @@ impl<T: Transport> Run<'_, T> {
                     if !fresh {
                         return Err(stop(Outcome::Inconclusive,i,"The creation acknowledgment did not match a proven vacant address or a single new member of the declared complete view. Further writes withheld."));
                     }
-                    e.proven_creations.push(i + 1);
+                    e.creation_evidence.push(CreationEvidence {
+                        step: i + 1,
+                        proof: if g.complete_view.is_some() {
+                            "complete membership before and after"
+                        } else {
+                            "vacancy at the acknowledged address"
+                        },
+                        client_key_added: !g.fixed
+                            && g.complete_view.is_none()
+                            && req
+                                .body
+                                .as_deref()
+                                .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                                .is_some_and(|b| {
+                                    b.pointer(&g.key_pointer).is_some()
+                                        && op.body.as_ref().and_then(|v| v.pointer(&g.key_pointer)).is_none()
+                                }),
+                    });
                 }
             }
             let mut observation = Observation {
@@ -430,6 +514,7 @@ impl<T: Transport> Run<'_, T> {
                 status: reply.status,
                 identity_verified: false,
                 checked_fields: vec![],
+                repeated_fields: vec![],
             };
             if reply.status != op.status {
                 e.observations.push(observation);
@@ -458,10 +543,44 @@ impl<T: Transport> Run<'_, T> {
                     ));
                 }
                 observation.identity_verified = true;
+                if !w.nominated.is_empty() {
+                    let repeated = self.send(&req, i).await?;
+                    if repeated.status != reply.status
+                        || !w
+                            .identity
+                            .keys()
+                            .chain(&w.nominated)
+                            .all(|p| repeated.body.pointer(p) == reply.body.pointer(p))
+                    {
+                        e.observations.push(observation);
+                        return Err(stop(
+                            Outcome::Inconclusive,
+                            i,
+                            "The nominated fields or subject changed on a neutral repeat read.",
+                        ));
+                    }
+                    observation.repeated_fields = w.nominated.clone();
+                }
+                let display = redact.body(&reply.body);
                 for (ptr, expected) in &w.fields {
+                    if matches!(expected, Expected::Literal(_)) {
+                        if let Some(value) = display.pointer(ptr) {
+                            let sample = match value {
+                                Value::Number(_) | Value::Bool(_) | Value::Null => Some(value.clone()),
+                                Value::String(s) if s.len() <= 100 && known_strings.contains(s) => Some(value.clone()),
+                                Value::String(_) => Some(Value::String("[value withheld]".into())),
+                                _ => None,
+                            };
+                            if let Some(sample) = sample {
+                                e.displayed.insert((i + 1, ptr.clone()), sample);
+                            }
+                        }
+                    }
                     observation.checked_fields.push(ptr.clone());
                     if !agrees(ptr, expected) {
                         e.differences.push(Difference {
+                            baseline_value: None,
+                            candidate_value: None,
                             step: i + 1,
                             field: ptr.clone(),
                             reason: "Independent read differs from the frozen observable value.",
@@ -482,7 +601,7 @@ impl<T: Transport> Run<'_, T> {
                     let identity = w.identity.keys().next().unwrap();
                     let current = reply.body.pointer(identity).and_then(as_segment).unwrap_or_default();
                     let sibling = neighbor(&current);
-                    let other = self.request(op, &history, i, Some((op.path.len() - 1, &sibling)))?;
+                    let other = self.request(op, &history, i, Some((&g.locator, &sibling)))?;
                     let other = self.send(&other, i).await?;
                     let distinguishable = matches!(other.status, 404 | 410)
                         || (other.status == 200 && other.body.pointer(identity).and_then(as_segment).as_ref() == Some(&sibling));
@@ -520,6 +639,8 @@ impl<T: Transport> Run<'_, T> {
                     if !matches!(retry.status, 409 | 412) {
                         if (200..300).contains(&retry.status) {
                             e.differences.push(Difference {
+                                baseline_value: None,
+                                candidate_value: None,
                                 step: at + 1,
                                 field: protected.conditional_fields.first().cloned().unwrap_or_else(|| "If-Match".into()),
                                 reason: "The service accepted a stale write that the baseline rejected.",
@@ -649,6 +770,16 @@ fn environments(config: &Config, plan: &Proposal, paired: bool) -> Result<(), &'
     if paired && urls[0] == urls[1] {
         return Err("Use two distinct disposable copies.");
     }
+    if let Some(methods) = &config.generation.methods {
+        if plan
+            .guards
+            .iter()
+            .filter_map(|g| g.complete_view.as_ref()?.request.as_ref())
+            .any(|r| !methods.iter().any(|m| m.eq_ignore_ascii_case(&r.method)))
+        {
+            return Err("The project method allowlist excludes an authorized inventory request.");
+        }
+    }
     if config
         .generation
         .methods
@@ -667,7 +798,18 @@ pub async fn learn<T: Transport>(
     context: Option<&[u8]>,
     redactor: &Redactor,
 ) -> Result<Frozen, (i32, String)> {
-    let plan = propose(bytes, context, redactor).map_err(|s| (exit::INCONCLUSIVE, s.into()))?;
+    learn_with_hypotheses(config, tx, bytes, context, None, redactor).await
+}
+
+pub async fn learn_with_hypotheses<T: Transport>(
+    config: &Config,
+    tx: &T,
+    bytes: &[u8],
+    context: Option<&[u8]>,
+    hypotheses: Option<&[u8]>,
+    redactor: &Redactor,
+) -> Result<Frozen, (i32, String)> {
+    let plan = propose_with_hypotheses(bytes, context, hypotheses, redactor).map_err(|s| (exit::INCONCLUSIVE, s.into()))?;
     environments(config, &plan, false).map_err(|s| (exit::CONFIG, s.into()))?;
     let run = Run {
         env: &config.environments.baseline,
@@ -729,7 +871,7 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
         schema: "parity.recipe-report/v1",
         recipe_sha256: f.sha256.clone(),
         outcome: Outcome::Unexercised,
-        scope: "Creation covers a previously vacant item address. Generated subjects may use client-selected fixture keys. Automatic allocation and unlisted fields are outside this contract. Restore disposable copies before replay.",
+        scope: "Each creation receipt records its absence proof and whether a client key was added. Only the listed transitions and observations were checked. Restore disposable copies before replay.",
         baseline: Evidence::default(),
         candidate: None,
         differences: vec![],
@@ -785,6 +927,11 @@ pub async fn compare<T: Transport>(config: &Config, tx: &T, f: &Frozen) -> Resul
             report.outcome = Outcome::Changed;
             report.differences = std::mem::take(&mut c.differences);
         }
+    }
+    for d in &mut report.differences {
+        let key = (d.step, d.field.clone());
+        d.baseline_value = report.baseline.displayed.remove(&key);
+        d.candidate_value = c.displayed.remove(&key);
     }
     report.candidate = Some(c);
     Ok(report)

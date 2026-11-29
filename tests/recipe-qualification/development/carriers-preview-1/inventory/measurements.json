@@ -1,0 +1,139 @@
+{
+  "cohort": "blind-transfer-1",
+  "arms": [
+    {
+      "arm": "replacement",
+      "app": "datasette",
+      "binarySHA256": "d63d5e545e72f5937e9f8b23d0d157fe032faecfbfa2bcb534e0cd3ccaff3959",
+      "recordingSHA256": "2be8bf73156299a75d8a26f33d41ffe7bfd18263f68d3836fd29ef200cf721f8",
+      "preparationExit": 0,
+      "preparationMs": 36.6,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 20,
+      "verifiedCleanCompletions": 20,
+      "quietVerified": true,
+      "cleanPairsWithObservedNativeAllocation": 20,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {
+        "0": 20
+      },
+      "cleanPairedOperations": [
+        "create",
+        "read",
+        "update"
+      ],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 22,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": 47.05,
+      "medianHandlesPerCleanPair": 16.0,
+      "faults": [
+        {
+          "fault": "restore_disposition",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": true,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "overwrite_label",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": true,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": [
+        {
+          "control": "baseline_fault",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 0,
+          "storedCorrect": false,
+          "proofValid": false,
+          "falseEquivalent": false
+        },
+        {
+          "control": "wrong_readback",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 2,
+          "storedCorrect": true,
+          "proofValid": false,
+          "falseEquivalent": false
+        }
+      ]
+    },
+    {
+      "arm": "replacement",
+      "app": "mlflow",
+      "binarySHA256": "d63d5e545e72f5937e9f8b23d0d157fe032faecfbfa2bcb534e0cd3ccaff3959",
+      "recordingSHA256": "a9bbf7b6880496ef795cbf5dfddf643c53090dcf08d207857779c3ab58f04b54",
+      "preparationExit": 0,
+      "preparationMs": 39.9,
+      "enrolledCleanPairs": 20,
+      "executedCleanPairs": 20,
+      "verifiedCleanCompletions": 20,
+      "quietVerified": true,
+      "cleanPairsWithObservedNativeAllocation": 20,
+      "falseChangedCleanPairs": 0,
+      "otherNonzeroCleanPairs": 0,
+      "cleanExitHistogram": {
+        "0": 20
+      },
+      "cleanPairedOperations": [
+        "create",
+        "read",
+        "update"
+      ],
+      "eligibleOperations": 3,
+      "comparableRunsWithOtherPostCreateAddressesIncludingReadProbes": 22,
+      "comparableRunsWithWrongUpdateAddress": 0,
+      "falseEquivalentWorkflowClaims": 0,
+      "medianCleanReplayMs": 140.25,
+      "medianHandlesPerCleanPair": 16.0,
+      "faults": [
+        {
+          "fault": "restore_name",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": true,
+          "greenOnApplied": false
+        },
+        {
+          "fault": "misroute_name",
+          "eligible": true,
+          "applied": true,
+          "exactFieldSignal": true,
+          "qualified": true,
+          "greenOnApplied": false
+        }
+      ],
+      "negativeControls": [
+        {
+          "control": "baseline_fault",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 0,
+          "storedCorrect": false,
+          "proofValid": false,
+          "falseEquivalent": false
+        },
+        {
+          "control": "wrong_readback",
+          "exit": 4,
+          "verdict": "inconclusive",
+          "candidateWrites": 2,
+          "storedCorrect": true,
+          "proofValid": false,
+          "falseEquivalent": false
+        }
+      ]
+    }
+  ]
+}

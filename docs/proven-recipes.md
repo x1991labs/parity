@@ -1,5 +1,44 @@
 # Learn and replay a PocketBase transition
 
+
+## From a recorded journey
+
+Export one normal successful session as a single-origin HAR with JSON response bodies and synthetic fixture inputs. The recording may contain create, read, update and nested business operations. The CLI reads credentials from the project configuration. Supply a baseline with mutation permission and your application's usual fixture reset.
+
+```sh
+parity recipe inspect --recording journey.har
+parity recipe learn --recording journey.har --recipe journey.recipe.json
+# Restore the baseline and start an independent candidate from the same fixture.
+parity recipe compare --recipe journey.recipe.json --json
+```
+
+Inspection is offline. It lists the proposed writes, their binding sources and the fields to check. Learning contacts the baseline, issues the authorized operations and checks separate item reads. It can add a missing pre-transition read when the recording supplies both the address and a proposed starting state. Each replay leaves its fixture records available for inspection. A mismatch identifies the step and JSON pointer. The report displays safe comparable scalar values where available and records how each created subject was established.
+
+If a service accepts a supplied key, the engine can select an unused address for its fixture. The receipt records whether a client key was added. To exercise native allocation on a service that issues unpredictable identifiers, supply a complete item inventory contract with `--context inventory.json` when learning. The data owner must establish that the declared request reads all items in the same resource collection. Use `completion` for pagination or truncation indicators. A nonterminal page, duplicate identity or inconsistent membership prevents verification. A read-only RPC may use POST when explicitly declared. The context uses the configured environment origin and credentials.
+
+```json
+{
+  "complete_item_views": [{
+    "collection_path": "/orders/create",
+    "request": {
+      "method": "GET",
+      "path": "/orders",
+      "query": [["limit", "100"]]
+    },
+    "items_pointer": "/orders",
+    "identity_pointer": "/id",
+    "completion": [{"pointer": "/next", "equals": null}]
+  }]
+}
+```
+
+For a multi-resource workflow, a native collection export with declared references or a table export with foreign keys can serve as context. References bind only to independently read parents on the same side. Conditional writes can use a prior item ETag or a corroborated opaque version. The recipe must observe rejection of invalid and stale values and verify retained state.
+
+A local application expert or model may propose additional observable fields. Supply `--hypotheses nominations.json` at learning time. Steps refer to the original HAR, starting at one. For example, `{"observations":[{"step":4,"fields":["/shippingCredit"]}]}` asks the learner to check a derived value on the fourth exchange. Each proposed field needs a before and after observation, with neutral repeat reads confirming stability. Existing verified fields remain part of the contract. Replay requires no inference. The supported recipe format for recordings is version 2. The CLI also verifies exact-vacancy receipts from the preceding version. Early preview recipes that lack evidence of creation require fresh baseline learning.
+
+## From a PocketBase schema and business goal
+
+
 The experimental `parity recipe` command takes a collection export and a small business goal. It derives a sequence of reads and writes, exercises it on a disposable baseline and saves the recipe after verifying the result. Commit that file alongside your project and replay it against restored baseline and candidate copies in CI.
 
 For an equipment checkout, the goal in `goal.json` identifies the collection, desired state and equipment.

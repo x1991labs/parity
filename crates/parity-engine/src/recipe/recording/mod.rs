@@ -1,6 +1,10 @@
 //! One recorded journey provides both an operation vocabulary and examples of
 //! observational goals. Only baseline replay can promote them to a recipe.
+mod hypotheses;
 mod learn;
+mod legacy;
+mod locator;
+use locator::Locator;
 mod relations;
 mod replay;
 
@@ -10,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub use learn::propose;
-pub use replay::{compare, learn, Report};
+pub use hypotheses::candidates as objective_candidates;
+pub use learn::{propose, propose_with_hypotheses};
+pub use replay::{compare, learn, learn_with_hypotheses, Report};
 
-pub const VERSION: &str = "parity.recorded-transition/v1";
+pub const VERSION: &str = "parity.recorded-transition/v2";
 const MAX_STEPS: usize = 48;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,6 +33,7 @@ struct Source {
 enum Segment {
     Text(String),
     From(Source),
+    Decorated { source: Source, suffix: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +42,9 @@ struct Operation {
     method: String,
     path: Vec<Segment>,
     query: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    query_bindings: BTreeMap<usize, Source>,
+    subject: Option<usize>,
     body: Option<Value>,
     bindings: BTreeMap<String, Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +71,8 @@ struct Witness {
     /// Portable business values, each tied to the recording and a separate read.
     fields: BTreeMap<String, Expected>,
     after_mutation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nominated: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +83,7 @@ struct CreateGuard {
     /// True when the recorded write specifies its own address or primary key.
     fixed: bool,
     recorded_key: String,
+    locator: Locator,
     key_pointer: String,
     numeric_value: bool,
     acknowledgement: Option<Source>,
@@ -85,6 +97,59 @@ struct ItemView {
     collection_path: String,
     items_pointer: String,
     identity_pointer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<InventoryRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    completion: Vec<Completion>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryRequest {
+    method: String,
+    path: String,
+    #[serde(default)]
+    query: Vec<(String, String)>,
+    #[serde(default)]
+    body: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    pointer: String,
+    #[serde(flatten)]
+    expect: CompletionValue,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CompletionValue {
+    Equals(Value),
+    Absent(bool),
+}
+
+impl ItemView {
+    fn valid(&self, redactor: &Redactor) -> bool {
+        let pointer =
+            |p: &str| p.len() < 512 && (p.is_empty() || p.starts_with('/')) && !p.chars().any(char::is_control) && redactor.text(p) == p;
+        pointer(&self.items_pointer)
+            && !self.identity_pointer.is_empty()
+            && pointer(&self.identity_pointer)
+            && self.completion.len() <= 16
+            && self
+                .completion
+                .iter()
+                .all(|c| pointer(&c.pointer) && !matches!(&c.expect, CompletionValue::Absent(false)))
+            && self.request.as_ref().map_or(true, |r| {
+                matches!(r.method.as_str(), "GET" | "POST")
+                    && r.path.starts_with('/')
+                    && r.path[1..].split('/').all(|s| safe_segment(s) && redactor.text(s) == s)
+                    && r.query.iter().all(|(k, v)| {
+                        safe_segment(k) && !redactor.is_sensitive_field(k) && redactor.text(v) == *v && !v.chars().any(char::is_control)
+                    })
+                    && r.body.as_ref().map_or(true, |b| r.method == "POST" && redactor.body(b) == *b)
+            })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,6 +157,8 @@ struct ItemView {
 pub struct Proposal {
     steps: Vec<Operation>,
     guards: Vec<CreateGuard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hypotheses_sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -174,11 +241,28 @@ impl Frozen {
         )
     }
     pub fn open(bytes: &[u8], redactor: &Redactor) -> Result<Self, &'static str> {
-        let f: Self = serde_json::from_slice(bytes).map_err(|_| "Invalid recorded recipe.")?;
-        if f.version != VERSION || f.checksum() != f.sha256 || f.baseline_observations.len() != f.plan.steps.len() {
-            return Err("Recipe version, digest or proof is invalid. Learn it again on a disposable baseline.");
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid recorded recipe JSON.")?;
+        let f = match raw["version"].as_str() {
+            Some("parity.recorded-transition/v1") => legacy::open(raw)?,
+            Some(VERSION) => {
+                let result: Self = serde_json::from_value(raw).map_err(|_| "Invalid recorded recipe.")?;
+                if result.checksum() != result.sha256 {
+                    return Err("Recipe digest is invalid. Relearn it on a restored baseline.");
+                }
+                result
+            }
+            _ => return Err("Unknown recorded recipe version."),
+        };
+        if f.baseline_observations.len() != f.plan.steps.len() {
+            return Err("Incomplete baseline receipts.");
         }
         f.plan.validate(redactor)?;
+        for (step, proof) in f.plan.steps.iter().zip(&f.baseline_observations) {
+            let nominated = step.witness.as_ref().map(|w| w.nominated.as_slice()).unwrap_or_default();
+            if proof.repeated_fields != nominated {
+                return Err("The nominated fields lack baseline repeat-read evidence.");
+            }
+        }
         Ok(f)
     }
 }
@@ -201,7 +285,9 @@ impl Proposal {
                 || s.path.iter().any(|p| match p {
                     Segment::Text(t) => !safe_segment(t) || redactor.text(t) != *t,
                     Segment::From(b) => b.step >= i,
+                    Segment::Decorated { source, suffix } => source.step >= i || !suffix.starts_with('.') || !safe_segment(suffix),
                 })
+                || s.query_bindings.iter().any(|(j, b)| *j >= s.query.len() || b.step >= i)
                 || s.bindings.values().any(|b| b.step >= i)
                 || s.if_match
                     .is_some_and(|j| j >= i || self.steps[j].witness.is_none() || self.steps[j].path != s.path)
@@ -225,6 +311,7 @@ impl Proposal {
             if let Some(w) = &s.witness {
                 if s.method != "GET"
                     || w.identity.is_empty()
+                    || !hypotheses::valid_witness(self, i, w, redactor)
                     || w.identity
                         .values()
                         .chain(w.fields.values())
@@ -245,6 +332,7 @@ impl Proposal {
                         .witness
                         .as_ref()
                         .is_some_and(|w| w.identity.contains_key(&g.key_pointer))
+                    || g.complete_view.as_ref().is_some_and(|v| !v.valid(redactor))
                     || g.acknowledgement.as_ref().is_some_and(|s| s.step != g.write)
                     || (!g.fixed && g.acknowledgement.is_none())
             })
@@ -258,12 +346,12 @@ impl Proposal {
             let subject = self
                 .guards
                 .iter()
-                .filter(|g| g.item_read < i && op.path.starts_with(&self.steps[g.item_read].path))
+                .filter(|g| g.item_read < i && op.subject == Some(g.write))
                 .max_by_key(|g| self.steps[g.item_read].path.len())
                 .ok_or("A write has no previously witnessed subject.")?;
             if !self.steps[i + 1..]
                 .iter()
-                .any(|read| read.path == self.steps[subject.item_read].path && read.witness.as_ref().is_some_and(|w| w.after_mutation))
+                .any(|read| read.subject == Some(subject.write) && read.witness.as_ref().is_some_and(|w| w.after_mutation))
             {
                 return Err("A recorded change requires an independent postcondition on its own subject.");
             }
@@ -296,6 +384,14 @@ impl Proposal {
                     w.identity.keys().cloned().collect::<Vec<_>>().join(", "),
                     w.fields.keys().cloned().collect::<Vec<_>>().join(", ")
                 ));
+            }
+            if let Some(w) = &op.witness {
+                if !w.nominated.is_empty() {
+                    lines.push(format!(
+                        "   Require a stable repeat read for nominated fields {}.",
+                        w.nominated.join(", ")
+                    ));
+                }
             }
             for (ptr, b) in &op.bindings {
                 lines.push(format!(

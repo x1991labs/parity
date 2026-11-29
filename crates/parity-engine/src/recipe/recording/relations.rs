@@ -83,10 +83,7 @@ pub(super) fn bind(plan: &mut Proposal, trace: &[Exchange], entities: &[Entity],
                 && plan.steps[guard.write].query.is_empty()
                 && format!("/{}", write.path.join("/")) == view.collection_path
             {
-                if (!view.items_pointer.is_empty() && !view.items_pointer.starts_with('/'))
-                    || guard.key_pointer != view.identity_pointer
-                    || guard.complete_view.is_some()
-                {
+                if (!view.items_pointer.is_empty() && !view.items_pointer.starts_with('/')) || guard.complete_view.is_some() {
                     return Err("A complete item view must name a unique item identity in the same collection.");
                 }
                 guard.complete_view = Some(view.clone());

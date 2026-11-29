@@ -1,0 +1,9 @@
+{
+  "complete_item_views": [{
+    "collection_path": "/api/2.0/mlflow/experiments/create",
+    "request": {"method": "POST", "path": "/api/2.0/mlflow/experiments/search", "query": [], "body": {"view_type": "ALL", "max_results": 1000}},
+    "items_pointer": "/experiments",
+    "identity_pointer": "/experiment_id",
+    "completion": [{"pointer": "/next_page_token", "absent": true}]
+  }]
+}

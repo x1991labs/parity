@@ -32,6 +32,9 @@ enum Action {
         /// Native collection metadata or an exported table/foreign-key catalog for cross-resource bindings
         #[arg(long, requires = "recording")]
         context: Option<PathBuf>,
+        /// Local JSON nominations of extra business fields on recorded GETs. Learning requires stable independent readbacks.
+        #[arg(long, requires = "recording")]
+        hypotheses: Option<PathBuf>,
         /// New recipe file. Learning leaves a test record on the baseline.
         #[arg(long)]
         recipe: PathBuf,
@@ -42,6 +45,12 @@ enum Action {
         recording: PathBuf,
         #[arg(long)]
         context: Option<PathBuf>,
+        /// Local JSON file of proposed additional observable fields.
+        #[arg(long)]
+        hypotheses: Option<PathBuf>,
+        /// Print candidate changed-field names and types without field values or request URLs.
+        #[arg(long,conflicts_with_all=["context","hypotheses"])]
+        objective_fields: bool,
     },
     /// Verify the frozen contract on two restored copies and report the outcome
     Compare {
@@ -94,7 +103,13 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 }
 
 async fn execute(args: RecipeArgs) -> Result<i32, Error> {
-    if let Action::Inspect { recording, context } = &args.action {
+    if let Action::Inspect {
+        recording,
+        context,
+        hypotheses,
+        objective_fields,
+    } = &args.action
+    {
         let redactor = if args.config.exists() {
             let cfg = Config::load(&args.config).map_err(|_| config_error("Unable to load project redaction settings."))?;
             Redactor::new(&cfg.redaction, &cfg.secrets)
@@ -102,8 +117,19 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             Redactor::new(&Default::default(), &[])
         }
         .map_err(|_| config_error("Invalid redaction settings."))?;
-        let plan = recording::propose(&read(recording)?, context.as_deref().map(read).transpose()?.as_deref(), &redactor)
-            .map_err(|s| (exit::INCONCLUSIVE, s.into()))?;
+        let bytes = read(recording)?;
+        if *objective_fields {
+            let fields = recording::objective_candidates(&bytes, &redactor).map_err(|s| (exit::INCONCLUSIVE, s.to_owned()))?;
+            println!("{}", serde_json::to_string_pretty(&fields).unwrap());
+            return Ok(exit::PASS);
+        }
+        let plan = recording::propose_with_hypotheses(
+            &bytes,
+            context.as_deref().map(read).transpose()?.as_deref(),
+            hypotheses.as_deref().map(read).transpose()?.as_deref(),
+            &redactor,
+        )
+        .map_err(|s| (exit::INCONCLUSIVE, s.into()))?;
         println!("Proposed workflow, pending baseline verification.\n{}", plan.description());
         return Ok(exit::PASS);
     }
@@ -125,6 +151,7 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
             goal,
             recording,
             context,
+            hypotheses,
             recipe,
         } => {
             if recipe
@@ -134,11 +161,12 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
                 return Err(config_error("Recipe already exists. Use it for comparison or select a new path."));
             }
             let contents = if let Some(path) = recording {
-                let frozen = recording::learn(
+                let frozen = recording::learn_with_hypotheses(
                     &config,
                     &transport,
                     &read(&path)?,
                     context.as_deref().map(read).transpose()?.as_deref(),
+                    hypotheses.as_deref().map(read).transpose()?.as_deref(),
                     &redactor,
                 )
                 .await?;
@@ -154,7 +182,10 @@ async fn execute(args: RecipeArgs) -> Result<i32, Error> {
         Action::Compare { recipe, json } => {
             let bytes = read(&recipe)?;
             let version: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| config_error("Invalid recipe JSON."))?;
-            if version["version"] == recording::VERSION {
+            if version["version"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("parity.recorded-transition/"))
+            {
                 let frozen = recording::Frozen::open(&bytes, &redactor).map_err(config_error)?;
                 let report = recording::compare(&config, &transport, &frozen).await.map_err(config_error)?;
                 if json {

@@ -1,0 +1,9 @@
+{
+  "complete_item_views": [{
+    "collection_path": "/lab/samples/-/insert",
+    "request": {"method": "GET", "path": "/lab/samples.json", "query": [["_shape", "objects"], ["_size", "max"]]},
+    "items_pointer": "/rows",
+    "identity_pointer": "/id",
+    "completion": [{"pointer": "/next", "equals": null}, {"pointer": "/truncated", "equals": false}]
+  }]
+}
