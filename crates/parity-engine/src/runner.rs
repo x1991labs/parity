@@ -484,9 +484,10 @@ fn same_environment_message(redactor: &Redactor, environment: &Environment) -> S
 /// every request of the scenarios with one and the same response, a "not found" or a web
 /// page, across at least two addresses, while the other told the requests apart and gave at
 /// least two addresses their operation's answer, that environment is not answering as the API:
-/// its URL or base path is wrong, or it does not serve the API at all. Which of the two
-/// cannot be told from the answers, and a difference between "the answer" and "the same
-/// answer as to everything else" says nothing about the operation that was asked for. So
+/// its URL or base path is wrong, or it serves none of what the run asks for (it lost its
+/// routes, or holds none of the resources the requests name). Which of these cannot be told
+/// from the answers, and a difference between "the answer" and "the same answer as to
+/// everything else" says nothing about the operation that was asked for. So
 /// each scenario reported as changed becomes inconclusive (not an environment error: the
 /// environment did answer, and a candidate that lost every route would look the same), its
 /// differences are kept, and the run is told what was seen.
@@ -514,14 +515,14 @@ fn one_answer_for_everything(seen: &Seen, scenarios: &mut [ScenarioResult]) -> O
         scenario.outcome = Outcome::Inconclusive;
         scenario.reason_code = Some(ReasonCode::SameAnswerToEverything);
         scenario.reason = Some(format!(
-            "The {name} gave this request the answer it gave every request of the run ({answer}), while the {other} answered them differently. That is what a server does at an address where the API is not served, so the difference says nothing about this operation. Check `environments.{name}.url` (and `base_path` on the source); if the address is right, the {name} is not serving the API."
+            "The {name} gave this request the answer it gave every request of the run ({answer}), while the {other} answered them differently. That is what a server does at an address where the API is not served, so the difference says nothing about this operation. Check `environments.{name}.url` (and `base_path` on the source); if the address is right, the {name} serves none of what this run asks for."
         ));
         scenario.matched = None;
         scenario.equivalence = None;
         reclassified += 1;
     }
     Some(format!(
-        "the {name} environment answered all {} requests, to {} different addresses, with one and the same response ({answer}), while the {other} answered them differently: its URL or base path looks wrong, or it is not serving the API. {} not compared",
+        "the {name} environment answered all {} requests, to {} different addresses, with one and the same response ({answer}), while the {other} answered them differently: its URL or base path looks wrong, or it serves none of what this run asks for. {} not compared",
         one.answers,
         one.addresses.len(),
         match reclassified {

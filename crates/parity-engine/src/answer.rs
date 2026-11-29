@@ -150,11 +150,15 @@ impl Promise {
         })
     }
 
-    /// The status is named: by its code or by its class. `default` names nothing.
+    /// The status is named: by its code, or by its class in a description (`2XX`, `3XX`).
+    /// `default` names nothing, and neither does the class a recorded answer stands for: a
+    /// recording that saw a document did not see "no content".
     pub fn names(&self, status: u16) -> bool {
-        self.answers
-            .iter()
-            .any(|answer| answer.statuses == Statuses::Code(status) || answer.statuses == Statuses::Class(status / 100))
+        self.answers.iter().any(|answer| match answer.statuses {
+            Statuses::Code(code) => code == status,
+            Statuses::Class(class) => class == status / 100 && self.origin == Origin::Description,
+            Statuses::Default => false,
+        })
     }
 
     /// The answers the source gives for failures: a client or server error status, or
@@ -569,6 +573,8 @@ mod tests {
             ("HEAD, though the description names the status without content", "HEAD", None, false, &bodiless_200, 200, None, b"", Answer::StatusOnly),
             ("204 to a read, not named", "GET", None, false, &json_200, 204, None, b"", Answer::StatusOnly),
             ("204 to a read, nothing known", "GET", None, false, &nothing, 204, None, b"", Answer::StatusOnly),
+            ("204 to a read, where the recording saw a document", "GET", None, false, &recorded_json, 204, None, b"", Answer::StatusOnly),
+            ("204 to a read, in a class the description names", "GET", None, false, &json_2xx, 204, None, b"", Answer::NoContent),
             ("an empty 200 to a read, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), b"", Answer::StatusOnly),
             ("an empty 200 to a read, a status the description does not name", "GET", None, false, &no_content_204_beside_default, 200, None, b"", Answer::StatusOnly),
             ("an empty 201 to a write, where JSON is described for it", "POST", None, false, &json_2xx, 201, None, b"", Answer::StatusOnly),
