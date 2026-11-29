@@ -14,6 +14,13 @@
 //! * Only what a source knows is used: the responses a description declares, the kind of
 //!   answer a recording saw, the `Accept` header a request gives itself. No word in a body
 //!   and no name in an address is looked at.
+//! * A web page is an operation's answer only where something names a page: an HTML media
+//!   type in the description, in the recording, or first in the request's own `Accept`
+//!   header. A range in that header (`*/*`, `text/*`) names nothing: it is what clients send
+//!   when they state no preference.
+//! * A status the step's author named with `expect` settles what turns on the status alone
+//!   (a redirect, an answer without content). It says nothing about content: a page under a
+//!   named status is still a page.
 //! * The classification never decides whether two answers are equal. It is applied to
 //!   answers that already compared equal, and says what that equality is worth.
 
@@ -184,6 +191,9 @@ pub struct Asked<'a> {
     /// A header named for comparison (`comparison.headers`) is carried by both answers, so
     /// something of the answer besides its status was compared.
     pub headers_compared: bool,
+    /// The step's `expect` names the status of this answer: its author said that this status
+    /// is the behaviour under test.
+    pub named: bool,
 }
 
 /// What one answer is. The order is from the most to the least of a success, and
@@ -194,13 +204,15 @@ pub enum Answer {
     /// a web page sent in place of an API answer.
     Substantive,
     /// No content, where none is promised: 204 or 205 to a write or where the status is
-    /// named, a status the description names without content, a write answered without one.
+    /// named, a status the description names without content, a write answered without one,
+    /// a status without content that the step itself names.
     NoContent,
-    /// Nothing but a status to compare: a `HEAD` request with no header compared, a read
-    /// answered without content where nothing says it has none, a write acknowledged without
-    /// the document promised for it, 304.
+    /// Nothing but a status to compare, and nothing names that status: a `HEAD` request with
+    /// no header compared, a read answered without content where nothing says it has none,
+    /// 304. Or a write acknowledged without the document promised for it.
     StatusOnly,
-    /// A redirect nothing names as the operation's answer.
+    /// A redirect nothing names as the operation's answer: not the description, not the
+    /// recording, not the step.
     Redirect,
     /// A success status and no content, where content is promised.
     Hollow,
@@ -293,16 +305,38 @@ fn is_html(media: &str) -> bool {
     kind == "text/html" || kind == "application/xhtml+xml"
 }
 
-/// Whether an `Accept` header admits a web page.
-fn accepts_a_page(accept: &str) -> bool {
-    accept.split(',').any(|range| {
-        let refused = range.split(';').skip(1).any(|parameter| {
-            let parameter: String = parameter.chars().filter(|c| !c.is_whitespace()).collect();
-            matches!(parameter.to_ascii_lowercase().as_str(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000")
-        });
-        let kind = essence(range);
-        !refused && (is_html(&kind) || kind == "*/*" || kind == "text/*")
-    })
+/// The weight an `Accept` header gives one of its entries: its `q` parameter, 1 when it has
+/// none, 0 when it has one that cannot be read.
+fn weight(entry: &str) -> f32 {
+    entry
+        .split(';')
+        .skip(1)
+        .find_map(|parameter| {
+            let (name, value) = parameter.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("q")
+                .then(|| value.trim().parse::<f32>().ok().filter(|q| q.is_finite()).unwrap_or(0.0))
+        })
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0)
+}
+
+/// Whether an `Accept` header asks for a web page: it names an HTML media type itself, and
+/// names no JSON media type it likes as much. A range (`*/*`, `text/*`) names nothing. It is
+/// what a browser's scripts and HTTP libraries send when they state no preference
+/// (`*/*`; `application/json, text/plain, */*`), and says nothing about what the request is
+/// for.
+fn asks_for_a_page(accept: &str) -> bool {
+    let (mut page, mut json) = (0.0f32, 0.0f32);
+    for entry in accept.split(',') {
+        let kind = essence(entry);
+        if is_html(&kind) {
+            page = page.max(weight(entry));
+        } else if kind.contains("json") {
+            json = json.max(weight(entry));
+        }
+    }
+    page > 0.0 && json < page
 }
 
 /// A web page: text sent as HTML, or text sent with no type or as plain text that opens as
@@ -364,12 +398,15 @@ fn is_error_document(promise: &Promise, declared: &Promised, document: &Value) -
 /// Classifies one answer.
 pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
     let status = observed.status;
+    // Where there is nothing but the status, a status the step names is the answer its
+    // author said to expect.
+    let status_alone = if asked.named { Answer::NoContent } else { Answer::StatusOnly };
     match status {
         200..=299 => {}
         // Not modified: the answer says the representation was not sent.
-        304 => return Answer::StatusOnly,
+        304 => return status_alone,
         300..=399 => {
-            return if asked.promise.names(status) {
+            return if asked.promise.names(status) || asked.named {
                 Answer::Substantive
             } else {
                 Answer::Redirect
@@ -378,32 +415,29 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
         401 | 403 => return Answer::Refusal,
         400..=499 => return Answer::ClientError,
         500..=599 => return Answer::ServerError,
-        _ => return Answer::StatusOnly,
+        _ => return status_alone,
     }
     // A `HEAD` answer never has content, whatever is declared for it: what it promises is
     // its headers.
     if asked.method.eq_ignore_ascii_case("HEAD") {
-        return if asked.headers_compared {
-            Answer::NoContent
-        } else {
-            Answer::StatusOnly
-        };
+        return if asked.headers_compared { Answer::NoContent } else { status_alone };
     }
     let declared = asked.promise.for_status(status);
     let write = !crate::scenario::is_safe_method(asked.method);
     if matches!(observed.body, ObservedBody::Empty) {
         if status == 204 || status == 205 {
-            // The status itself says there is no content. A read answered that way, where the
-            // source does not name the status, is not counted as a read of anything.
+            // The status itself says there is no content. A read answered that way, where
+            // nothing names the status, is not counted as a read of anything.
             return if asked.promise.names(status) || write {
                 Answer::NoContent
             } else {
-                Answer::StatusOnly
+                status_alone
             };
         }
         return match declared {
             // A read is nothing but the document it returns: without it, nothing was read. A
-            // write was acknowledged by its status, and what is missing is its answer.
+            // write was acknowledged by its status, and what is missing is its answer. A
+            // status the step names does not stand in for content its source promises.
             Some(promised) if promised.json && !promised.may_be_empty => {
                 if write {
                     Answer::StatusOnly
@@ -413,11 +447,12 @@ pub fn classify(asked: &Asked<'_>, observed: &Observed) -> Answer {
             }
             Some(promised) if promised.json || promised.without_content() => Answer::NoContent,
             _ if write => Answer::NoContent,
-            _ => Answer::StatusOnly,
+            _ => status_alone,
         };
     }
     if is_page(observed) {
-        let by_request = asked.accept.is_some_and(accepts_a_page);
+        // A status the step names says nothing about content: a page is a page under it.
+        let by_request = asked.accept.is_some_and(asks_for_a_page);
         let by_promise = declared.is_some_and(|promised| !promised.json && promised.names_a_page());
         return if by_request || by_promise {
             Answer::Substantive
@@ -561,7 +596,9 @@ mod tests {
             ("a page, where the description names any type", "GET", None, false, &anything_200, 200, Some("text/html"), PAGE, Answer::Substantive),
             ("a page, where the recording saw a page", "GET", None, false, &recorded_page, 200, Some("text/html; charset=utf-8"), PAGE, Answer::Substantive),
             ("a page, where the request itself asks for one", "GET", Some("text/html"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
-            ("a page, where the request itself asks for anything", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the request asks as a browser asks for a page", "GET", Some("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the request prefers a page to JSON", "GET", Some("text/html, application/json;q=0.9"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Substantive),
+            ("a page, where the request asks for XHTML", "GET", Some("application/xhtml+xml"), false, &nothing, 200, Some("application/xhtml+xml"), b"<html xmlns=\"http://www.w3.org/1999/xhtml\"></html>", Answer::Substantive),
             ("text, where nothing is known", "GET", None, false, &nothing, 200, Some("text/plain"), b"pong", Answer::Substantive),
             ("a document, where nothing is known", "GET", None, false, &nothing, 200, Some("application/json"), br#"{"ok":true}"#, Answer::Substantive),
             ("bytes, where nothing is known", "GET", None, false, &nothing, 200, Some("application/pdf"), &[0xff, 0xfe, 0x00, 0x01], Answer::Substantive),
@@ -615,6 +652,15 @@ mod tests {
             ("a page, nothing known", "GET", None, false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request itself asks for JSON", "GET", Some("application/json"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page, the request refuses pages", "GET", Some("application/json, text/html;q=0"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            // A range names no page: these are what clients send when they state no preference.
+            ("a page, the request accepts anything (a browser's script)", "GET", Some("*/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request accepts anything after JSON (an HTTP library)", "GET", Some("application/json, text/plain, */*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request accepts anything, barely", "GET", Some("application/json, text/javascript, */*; q=0.01"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request accepts any text", "GET", Some("text/*"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request likes JSON as much as a page", "GET", Some("application/json, text/html"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request likes JSON more than a page", "GET", Some("text/html;q=0.8, application/vnd.api+json"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, the request's weight for a page cannot be read", "GET", Some("text/html;q=often"), false, &nothing, 200, Some("text/html"), PAGE, Answer::Page),
+            ("a page, where the request accepts anything and JSON is recorded", "GET", Some("*/*"), false, &recorded_json, 200, Some("text/html"), PAGE, Answer::Page),
             ("a page sent as XHTML", "GET", None, false, &nothing, 200, Some("application/xhtml+xml"), b"<html xmlns=\"http://www.w3.org/1999/xhtml\"></html>", Answer::Page),
             ("a page sent with no type", "GET", None, false, &nothing, 200, None, PAGE, Answer::Page),
             ("a page sent as plain text", "GET", None, false, &nothing, 200, Some("text/plain"), b"\n  <HTML><body>Sign in</body></HTML>", Answer::Page),
@@ -639,10 +685,64 @@ mod tests {
                 accept: *accept,
                 promise,
                 headers_compared: *headers_compared,
+                named: false,
             };
             let got = classify(&asked, &observed(*status, *content_type, body));
             if got != *expected {
                 wrong.push(format!("{case}: expected {expected:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        // What a status the step itself names (`expect`) settles, and what it does not. The
+        // same answer twice: with nothing naming its status, then with the step naming it.
+        // (what the case is, method, own Accept, what is known, status, content type, body, unnamed, named)
+        #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
+        let named: Vec<(&str, &str, Option<&str>, &Promise, u16, Option<&str>, &[u8], Answer, Answer)> = vec![
+            // ── it settles what turns on the status alone ──
+            ("a redirect", "GET", None, &nothing, 302, None, b"", Answer::Redirect, Answer::Substantive),
+            ("a redirect where 200 is described", "GET", None, &json_200, 301, None, b"", Answer::Redirect, Answer::Substantive),
+            ("an empty 200 to a read, nothing known", "GET", None, &nothing, 200, None, b"", Answer::StatusOnly, Answer::NoContent),
+            ("204 to a read, nothing known", "GET", None, &nothing, 204, None, b"", Answer::StatusOnly, Answer::NoContent),
+            ("204 to a read, where 200 is described", "GET", None, &json_200, 204, None, b"", Answer::StatusOnly, Answer::NoContent),
+            ("304", "GET", None, &nothing, 304, None, b"", Answer::StatusOnly, Answer::NoContent),
+            ("HEAD, no header compared", "HEAD", None, &nothing, 200, Some("application/pdf"), b"", Answer::StatusOnly, Answer::NoContent),
+            // ── it changes nothing where the answer already is one, or is a failure ──
+            ("a document", "GET", None, &nothing, 200, Some("application/json"), br#"{"id":1}"#, Answer::Substantive, Answer::Substantive),
+            ("204 to a write", "DELETE", None, &nothing, 204, None, b"", Answer::NoContent, Answer::NoContent),
+            ("404", "GET", None, &nothing, 404, Some("application/json"), br#"{"error":"gone"}"#, Answer::ClientError, Answer::ClientError),
+            ("401", "GET", None, &nothing, 401, None, b"", Answer::Refusal, Answer::Refusal),
+            ("503", "GET", None, &nothing, 503, None, b"", Answer::ServerError, Answer::ServerError),
+            // ── it says nothing about content ──
+            ("a page, nothing known", "GET", None, &nothing, 200, Some("text/html"), PAGE, Answer::Page, Answer::Page),
+            ("a page to a write, nothing known", "POST", None, &nothing, 200, Some("text/html"), PAGE, Answer::Page, Answer::Page),
+            ("a page, the request accepts anything", "GET", Some("*/*"), &nothing, 200, Some("text/html"), PAGE, Answer::Page, Answer::Page),
+            ("a page, JSON recorded", "GET", None, &recorded_json, 200, Some("text/html"), PAGE, Answer::Page, Answer::Page),
+            ("a page, JSON described", "GET", None, &json_200, 200, Some("text/html"), PAGE, Answer::Page, Answer::Page),
+            ("zero bytes, JSON recorded", "GET", None, &recorded_json, 200, Some("application/json"), b"", Answer::Hollow, Answer::Hollow),
+            ("zero bytes, JSON described", "GET", None, &json_200, 200, None, b"", Answer::Hollow, Answer::Hollow),
+            ("words, JSON recorded", "GET", None, &recorded_json, 200, Some("text/plain"), b"maintenance", Answer::NotJson, Answer::NotJson),
+            ("a write acknowledged without the document recorded for it", "POST", None, &recorded_json, 201, None, b"", Answer::StatusOnly, Answer::StatusOnly),
+            ("the failure's members and none of the success's", "GET", None, &shaped, 200, Some("application/json"), br#"{"code":404,"message":"no such user"}"#, Answer::ErrorDocument, Answer::ErrorDocument),
+            // ── and a page that something names is the answer either way ──
+            ("a page, where the request itself asks for one", "GET", Some("text/html"), &nothing, 200, Some("text/html"), PAGE, Answer::Substantive, Answer::Substantive),
+            ("a page, where the recording saw a page", "GET", None, &recorded_page, 200, Some("text/html"), PAGE, Answer::Substantive, Answer::Substantive),
+        ];
+        let mut wrong = Vec::new();
+        for (case, method, accept, promise, status, content_type, body, unnamed, when_named) in &named {
+            for (named, expected) in [(false, unnamed), (true, when_named)] {
+                let asked = Asked {
+                    method,
+                    accept: *accept,
+                    promise,
+                    headers_compared: false,
+                    named,
+                };
+                let got = classify(&asked, &observed(*status, *content_type, body));
+                if got != *expected {
+                    wrong.push(format!("{case} (status named: {named}): expected {expected:?}, got {got:?}"));
+                }
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -674,6 +774,7 @@ mod tests {
             accept,
             promise,
             headers_compared: false,
+            named: false,
         };
         assert_eq!(basis(&asked(&described, None), 200), Basis::Description);
         // A status the description names without JSON promises none.

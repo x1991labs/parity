@@ -557,23 +557,13 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
                 "GET".to_string()
             }
         });
-        // An `Accept` header written into the command says what its author asks for (a page,
-        // for one). A client's own default is noise; this one is not. `application/json` is
-        // what every request asks for anyway, so it is not repeated.
-        let asked_for: Vec<(String, String)> = headers
-            .iter()
-            .filter(|(name, value)| name.eq_ignore_ascii_case("accept") && !value.trim().eq_ignore_ascii_case("application/json"))
-            .cloned()
-            .collect();
-        let mut kept = keep_headers(headers.clone(), &mut dropped);
-        kept.extend(asked_for);
         out.push(Imported {
             name: format!("{method} {path}"),
             method,
             path,
             query,
             credentialed: carried || headers.iter().any(|(name, _)| is_credential(name)),
-            headers: kept,
+            headers: keep_headers(headers, &mut dropped),
             body,
             body_text,
             status: None,

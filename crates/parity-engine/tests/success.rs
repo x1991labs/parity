@@ -911,8 +911,8 @@ async fn pages_beside_successes_are_not_counted() {
     );
 }
 
-/// F16 — a page is a success where something says a page is the answer: the request's own
-/// `Accept` header (kept from a cURL command too), or a recording that saw a page.
+/// F16 — a page is a success where something names a page as the answer: the request's own
+/// `Accept` header, or a recording that saw a page.
 #[tokio::test]
 async fn a_page_that_is_asked_for_is_a_success() {
     let servers = Servers::both(|_| page());
@@ -925,17 +925,6 @@ async fn a_page_that_is_asked_for_is_a_success() {
     let report = execute(&config(""), &own, &servers).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:success");
 
-    let from_curl = curl("curl -H 'Accept: text/html' http://app.example.test/report\n");
-    let report = execute(&config(""), &from_curl, &servers).await;
-    assert_eq!(verdicts(&report)[0].1, "unchanged:success");
-    assert!(
-        servers
-            .sent(Side::Candidate)
-            .iter()
-            .all(|request| request.headers.iter().any(|(name, value)| name == "accept" && value == "text/html")),
-        "the command's own Accept header is what is sent"
-    );
-
     let recorded_page = parse_requests(
         "requests:\n  - { name: Report, path: /report, recorded: { status: 200, type: text/html } }\n",
         Path::new("r.yaml"),
@@ -944,6 +933,408 @@ async fn a_page_that_is_asked_for_is_a_success() {
     .unwrap();
     let report = execute(&config(""), &recorded_page, &servers).await;
     assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+}
+
+fn requests_asking_for(accept: &str) -> Vec<Scenario> {
+    parse_requests(
+        &format!(
+            "requests:\n  - {{ name: Users, path: /api/users, headers: {{ Accept: \"{accept}\" }} }}\n  - {{ name: Settings, path: /api/settings, headers: {{ Accept: \"{accept}\" }} }}\n"
+        ),
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap()
+}
+
+/// What every request of these tests was sent with as its `Accept` header.
+fn accepts_sent(servers: &Servers) -> Vec<String> {
+    let mut seen: Vec<String> = [Side::Baseline, Side::Candidate]
+        .into_iter()
+        .flat_map(|side| servers.sent(side))
+        .map(|request| {
+            request
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("accept"))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    seen.sort();
+    seen.dedup();
+    seen
+}
+
+/// F16 — a range in an `Accept` header names no page. `*/*` is what a browser's scripts and
+/// HTTP libraries send when they state no preference, so a request that carries it has not
+/// asked for a page, and the same sign-in page from both environments is not a success:
+/// whether the header is the request's own, a collection's, or the environment's. Only a
+/// header that names an HTML type, and no JSON type it likes as much, asks for a page.
+#[tokio::test]
+async fn an_accept_header_that_names_no_page_does_not_ask_for_one() {
+    for accept in [
+        "*/*",
+        "application/json, text/plain, */*",
+        "application/json, text/javascript, */*; q=0.01",
+        "application/json, */*",
+        "text/*",
+        "application/json, text/html",
+        "text/html;q=0, */*",
+    ] {
+        let servers = Servers::both(|_| page());
+        let report = execute(&config(""), &requests_asking_for(accept), &servers).await;
+        for (name, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "inconclusive:not_the_operation", "{accept}: {name}");
+        }
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "{accept}"
+        );
+        assert_eq!(headline(&report), "Nothing was compared", "{accept}");
+        let said = report.scenarios[0].reason.clone().unwrap_or_default();
+        assert!(
+            said.contains("which the request's own `Accept` header does not ask for"),
+            "{accept}: {said}"
+        );
+        assert_eq!(accepts_sent(&servers), vec![accept.to_string()], "the header is sent as written");
+    }
+    // A header that names a page first does ask for one: a browser's own request for a page,
+    // and a page preferred to JSON.
+    for accept in [
+        "text/html",
+        "application/xhtml+xml",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "text/html, application/json;q=0.9",
+    ] {
+        let report = execute(&config(""), &requests_asking_for(accept), &Servers::both(|_| page())).await;
+        for (name, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "unchanged:success", "{accept}: {name}");
+        }
+    }
+
+    // A collection whose requests carry `Accept: */*`.
+    let items: Vec<Value> = ["/api/users", "/api/users/1"]
+        .iter()
+        .map(|path| {
+            json!({ "name": format!("GET {path}"), "request": {
+                "method": "GET", "header": [{ "key": "Accept", "value": "*/*" }], "url": format!("{{{{baseUrl}}}}{path}")
+            } })
+        })
+        .collect();
+    let root = json!({
+        "info": { "name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+        "item": items
+    });
+    let from_collection = postman::import(&root, "collection.json").unwrap().0;
+    let report = execute(&config(""), &from_collection, &Servers::both(|_| page())).await;
+    assert_eq!(unchanged_on_success(&report), 0, "{:?}", verdicts(&report));
+    assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+
+    // Environments configured to send `Accept: application/json, */*` with every request.
+    let raw = "version: 1\nenvironments:\n  baseline: { url: \"http://baseline.test\", headers: { Accept: \"application/json, */*\" } }\n  candidate: { url: \"http://candidate.test\", headers: { Accept: \"application/json, */*\" } }\nidentity: { discover: 0 }\n";
+    let mut configured = Config::parse(raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    configured.execution.preflight = false;
+    let report = execute(&configured, &requests(&["/api/users", "/api/users/1"]), &Servers::both(|_| page())).await;
+    assert_eq!(unchanged_on_success(&report), 0, "{:?}", verdicts(&report));
+    assert_eq!(report.policy.exit_code, exit::INCONCLUSIVE);
+}
+
+/// F16 — a cURL command's own `Accept` header is not imported. It is a client's default far
+/// more often than a statement (`*/*` from a browser, `application/json, text/plain, */*`
+/// from a library), and sending it would change what every scenario and the credential check
+/// ask for. The request goes out asking for JSON, as every imported request does, and the
+/// same sign-in page from both environments is not a success whatever the command carried.
+#[tokio::test]
+async fn a_curl_commands_accept_header_is_neither_sent_nor_taken_as_asking_for_a_page() {
+    for accept in [
+        "*/*",
+        "application/json, text/plain, */*",
+        "application/json, text/javascript, */*; q=0.01",
+        "application/json",
+        "text/html",
+    ] {
+        let commands = format!(
+            "curl 'http://api.example.test/api/users' -H 'accept: {accept}' -H 'user-agent: Mozilla/5.0' --compressed\ncurl 'http://api.example.test/api/users/1' -H 'Accept: {accept}' --compressed\ncurl 'http://api.example.test/api/settings' -H 'accept: {accept}'\n"
+        );
+        let (imported, notes) = import::from_curl(&commands).unwrap();
+        let written_as = import::write(imported, "calls.sh", notes).requests_yaml.unwrap_or_default();
+        assert!(
+            !written_as.to_ascii_lowercase().contains("accept"),
+            "{accept}: the imported file carries no Accept header:\n{written_as}"
+        );
+        let servers = Servers::both(|_| page());
+        let report = execute(&config(""), &curl(&commands), &servers).await;
+        assert_eq!(report.scenarios.len(), 3, "{accept}");
+        for (name, verdict) in verdicts(&report) {
+            assert_eq!(verdict, "inconclusive:not_the_operation", "{accept}: {name}");
+        }
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "{accept}"
+        );
+        assert_eq!(accepts_sent(&servers), vec!["application/json".to_string()], "{accept}");
+    }
+}
+
+/// F16, H6 — an application that answers by the `Accept` header: a JSON 401 to a client that
+/// puts JSON first, a redirect to its sign-in page to everyone else. Commands copied from a
+/// browser carry `accept: */*`; the requests imported from them still go out asking for JSON,
+/// so the credential check sees the refusal and stops the run, naming the environment. With
+/// working credentials it finds them accepted, and nothing is stopped.
+#[tokio::test]
+async fn the_credential_check_sees_a_refusal_for_commands_copied_from_a_browser() {
+    const GOOD: &str = "good-token-1234567890";
+    const WRONG: &str = "wrong-token-000000000";
+    let application = || {
+        Servers::new(|_, request| {
+            let header = |wanted: &str| {
+                request
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default()
+            };
+            let json_first = header("accept").split(',').next().unwrap_or_default().contains("json");
+            if header("authorization") != format!("Bearer {GOOD}") {
+                return if json_first {
+                    reply(401, Some("application/json"), b"{\"message\":\"Unauthenticated.\"}")
+                } else {
+                    redirect(302, "/login")
+                };
+            }
+            document(json!({ "path": path_of(request) }))
+        })
+    };
+    let commands = format!(
+        "curl 'http://api.example.test/api/users' -H 'accept: */*' -H 'authorization: Bearer {GOOD}' --compressed\ncurl 'http://api.example.test/api/users/1' -H 'accept: */*' -H 'authorization: Bearer {GOOD}' --compressed\ncurl 'http://api.example.test/api/settings' -H 'accept: */*' -H 'authorization: Bearer {GOOD}' --compressed\n"
+    );
+    let with_tokens = |baseline: &str, candidate: &str| {
+        let raw = format!(
+            "version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", auth: {{ bearer: \"{baseline}\" }} }}\n  candidate: {{ url: \"http://candidate.test\", auth: {{ bearer: \"{candidate}\" }} }}\nidentity: {{ discover: 0 }}\n"
+        );
+        Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
+    };
+
+    let report = execute(&with_tokens(GOOD, WRONG), &curl(&commands), &application()).await;
+    let v = as_json(&report);
+    assert_eq!(v["credentials"]["baseline"], "accepted", "{}", v["credentials"]);
+    assert_eq!(v["credentials"]["candidate"], "rejected", "{}", v["credentials"]);
+    assert!(!v["preflight"].is_null(), "the run is stopped by the credential check");
+    assert_eq!(
+        (report.policy.exit_code, report.policy.verdict),
+        (exit::ENVIRONMENT, Verdict::Fail),
+        "{:?}",
+        report.policy
+    );
+    assert!(
+        report
+            .policy
+            .violations
+            .iter()
+            .any(|v| v.contains("the candidate environment rejects the credentials")),
+        "{:?}",
+        report.policy.violations
+    );
+    assert_eq!(report.summary.changed, 0, "no scenario was run, so none is called a change");
+
+    let report = execute(&with_tokens(GOOD, GOOD), &curl(&commands), &application()).await;
+    let v = as_json(&report);
+    assert_eq!(v["credentials"]["baseline"], "accepted", "{}", v["credentials"]);
+    assert_eq!(v["credentials"]["candidate"], "accepted", "{}", v["credentials"]);
+    assert!(v["preflight"].is_null());
+    assert_eq!(unchanged_on_success(&report), 3, "{:?}", verdicts(&report));
+    assert_eq!(report.policy.exit_code, exit::PASS);
+}
+
+/// F16, principle D — `expect` names the status a step is meant to answer with, and nothing
+/// about its content. A sign-in page with the status its author named is still a page; an
+/// empty body where the recording saw JSON is still empty. None is a success, no such
+/// scenario counts as declared, and a run of nothing else exits 4. What does name a page as
+/// the answer still does: the request's own `Accept` header, or a recording that saw one.
+#[tokio::test]
+async fn a_status_named_with_expect_says_nothing_about_the_content() {
+    let pages = || Servers::both(|_| page());
+    let not_reached: Vec<(&str, Vec<Scenario>, Arc<Servers>)> = vec![
+        (
+            "a workflow as the documentation writes it",
+            workflow("name: Read the things\nsteps:\n  - request: GET /api/things\n    expect: { status: 200 }\n  - request: GET /api/things/1\n    expect: { status: 200 }\n"),
+            pages(),
+        ),
+        (
+            "a request that names two statuses",
+            parse_requests(
+                "requests:\n  - { name: Things, path: /api/things, expect: { status: [200, 201] } }\n",
+                Path::new("r.yaml"),
+                "r.yaml",
+            )
+            .unwrap(),
+            pages(),
+        ),
+        (
+            "an empty answer where the recording saw JSON",
+            parse_requests(
+                "requests:\n  - { name: Things, path: /api/things, expect: { status: 200 }, recorded: { status: 200, type: application/json } }\n",
+                Path::new("r.yaml"),
+                "r.yaml",
+            )
+            .unwrap(),
+            Servers::both(|_| reply(200, Some("application/json"), b"")),
+        ),
+    ];
+    for (case, scenarios, servers) in not_reached {
+        let report = execute(&config(""), &scenarios, &servers).await;
+        assert_eq!(verdicts(&report)[0].1, "inconclusive:not_the_operation", "{case}");
+        assert_eq!(unchanged_on_success(&report), 0, "{case}");
+        let v = as_json(&report);
+        assert!(v["summary"].get("declared").is_none(), "{case}: {}", v["summary"]);
+        assert_eq!(
+            (report.policy.exit_code, report.policy.verdict),
+            (exit::INCONCLUSIVE, Verdict::Fail),
+            "{case}"
+        );
+        assert_eq!(headline(&report), "Nothing was compared", "{case}");
+    }
+    // The way out is said where the page is reported.
+    let report = execute(
+        &config(""),
+        &workflow("name: Read\nsteps:\n  - request: GET /api/things\n    expect: { status: 200 }\n"),
+        &pages(),
+    )
+    .await;
+    let said = report.scenarios[0].reason.clone().unwrap_or_default();
+    assert!(
+        said.contains("a web page (200, `text/html`)")
+            && said.contains("headers: { Accept: text/html }")
+            && said.contains("The step's `expect` names the status, which is what was answered; it says nothing about the content."),
+        "{said}"
+    );
+
+    // A page that something names is the answer, with or without a named status.
+    let named: Vec<Vec<Scenario>> = vec![
+        parse_requests(
+            "requests:\n  - { name: Report, path: /report, headers: { Accept: text/html }, expect: { status: 200 } }\n",
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap(),
+        parse_requests(
+            "requests:\n  - { name: Report, path: /report, expect: { status: 200 }, recorded: { status: 200, type: text/html } }\n",
+            Path::new("r.yaml"),
+            "r.yaml",
+        )
+        .unwrap(),
+    ];
+    for scenarios in named {
+        let report = execute(&config(""), &scenarios, &pages()).await;
+        assert_eq!(verdicts(&report)[0].1, "unchanged:success");
+        assert_eq!(as_json(&report)["summary"]["declared"], 1);
+        assert_eq!(report.policy.exit_code, exit::PASS);
+    }
+
+    // A page step with a named status stops nothing: the steps after it run, and a fault in
+    // them is a change.
+    let faulty = Servers::new(|side, request| match path_of(request).as_str() {
+        "/login" => page(),
+        _ => document(json!({"balance": if side == Side::Baseline { 10 } else { 11 }})),
+    });
+    let scenarios =
+        workflow("name: Sign in, then read\nsteps:\n  - request: GET /login\n    expect: { status: 200 }\n  - request: GET /api/account\n");
+    let report = execute(&config("execution: { nondeterminism_check: off }\n"), &scenarios, &faulty).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Changed);
+    assert_eq!(report.scenarios[0].steps[1].differences[0].path, "$.balance");
+}
+
+/// F16, H2 — a real baseline against a candidate that answers every request with a web page,
+/// for requests written the way the documentation teaches: the status named, and (the worst
+/// case) the body left out of the comparison. The two answers then compare equal, and the
+/// candidate's is still a page: it is not unchanged on a success, and the report says which
+/// environment answered with what.
+#[tokio::test]
+async fn a_named_status_does_not_make_a_stand_ins_page_a_success() {
+    let scenarios = parse_requests(
+        "requests:\n  - { name: \"stats, status named, body ignored\", path: /admin/stats, expect: { status: 200 }, compare: { body: ignore } }\n  - { name: \"stats, body ignored\", path: /admin/stats, compare: { body: ignore } }\n  - { name: \"health, status named\", path: /health, expect: { status: 200 } }\n  - { name: health, path: /health }\n",
+        Path::new("r.yaml"),
+        "r.yaml",
+    )
+    .unwrap();
+    let servers = Servers::new(|side, request| {
+        if side == Side::Candidate {
+            return reply(
+                200,
+                Some("text/html; charset=utf-8"),
+                b"<!doctype html><title>App</title><div id=\"app\"></div>",
+            );
+        }
+        match path_of(request).as_str() {
+            "/admin/stats" => document(json!({"orders": 12, "customers": 3})),
+            _ => document(json!({"status": "ok"})),
+        }
+    });
+    let report = execute(&config(""), &scenarios, &servers).await;
+    assert_eq!(unchanged_on_success(&report), 0, "{:?}", verdicts(&report));
+    assert_ne!(report.policy.exit_code, exit::PASS);
+    let ignored = as_json(&report)["scenarios"][0].clone();
+    assert_eq!(ignored["outcome"], "inconclusive", "{ignored}");
+    let said = ignored["reason"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("by the candidate with a web page (200, `text/html`)") && !said.contains("by both environments"),
+        "{said}"
+    );
+    // The run says so too, and does not say that both environments answered with a page.
+    let warnings = report.policy.warnings.join("\n");
+    assert!(
+        warnings.contains("2 of 4 scenarios compared equal although one environment's answer was a web page")
+            && !warnings.contains("by both environments"),
+        "{warnings}"
+    );
+}
+
+/// F16 — two different pages where a recording saw JSON are a change, as they were. A
+/// recording is one observation of one environment, not a statement about the operation:
+/// answers that differ are reported as differing, and only answers that compared equal are
+/// held against what the recording saw. A run with such changes fails as it did.
+#[tokio::test]
+async fn two_different_pages_where_a_recording_saw_json_are_a_change() {
+    let different = || {
+        Servers::new(|side, request| {
+            if path_of(request) == "/api/ok" {
+                return document(json!({"ok": true}));
+            }
+            reply(
+                200,
+                Some("text/html"),
+                if side == Side::Baseline {
+                    PAGE.as_bytes()
+                } else {
+                    OTHER_PAGE.as_bytes()
+                },
+            )
+        })
+    };
+    let config = config("execution: { nondeterminism_check: off }\n");
+    let report = execute(&config, &recording(&["/api/a", "/api/b"]), &different()).await;
+    for (name, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "changed:-", "{name}");
+    }
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+    assert_eq!(headline(&report), "Behaviour changed in 2 of 2 scenarios");
+
+    // Beside a route that matches, the run still fails on them.
+    let report = execute(&config, &recording(&["/api/ok", "/api/a", "/api/b"]), &different()).await;
+    let by: std::collections::HashMap<String, String> = verdicts(&report).into_iter().collect();
+    assert_eq!(by["GET /api/ok"], "unchanged:success");
+    assert_eq!(by["GET /api/a"], "changed:-");
+    assert_eq!(by["GET /api/b"], "changed:-");
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+
+    // The same page from both is still not what the recording saw.
+    let report = execute(&config, &recording(&["/api/a", "/api/b"]), &Servers::both(|_| page())).await;
+    for (name, verdict) in verdicts(&report) {
+        assert_eq!(verdict, "inconclusive:not_the_operation", "{name}");
+    }
 }
 
 /// F16 — two different pages, where nothing promises JSON, are a change: only answers that
@@ -1105,10 +1496,23 @@ async fn every_way_a_description_says_json_is_a_promise_of_json() {
             .policy
             .warnings
             .iter()
-            .any(|w| w.contains("10 of 10 scenarios were answered with a web page")),
+            .any(|w| w.contains("10 of 10 scenarios were answered with a web page")
+                && w.contains("in 9 of them the two pages are not identical")),
         "{:?}",
         report.policy.warnings
     );
+    // That the two pages differ is not compared, and is not kept quiet either.
+    let by: std::collections::HashMap<String, String> = report
+        .scenarios
+        .iter()
+        .map(|scenario| (scenario.name.clone(), scenario.reason.clone().unwrap_or_default()))
+        .collect();
+    assert!(
+        by["GET /no-schema · valid request"].contains("The two pages are not identical"),
+        "{}",
+        by["GET /no-schema · valid request"]
+    );
+    assert!(!by["GET /under-202-beside-200 · valid request"].contains("not identical"));
 }
 
 /// F29 — where the description names no JSON for the answer (no content at all, or any type

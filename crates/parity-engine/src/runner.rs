@@ -75,9 +75,23 @@ struct Ctx<'a, T: Transport> {
 struct Seen {
     /// Per environment, baseline first.
     sides: [SideSeen; 2],
-    /// One entry per scenario that did not reach its operation: what answered instead, and
-    /// whether the answer's kind was promised by the scenario's source.
-    not_reached: Vec<(Answer, bool)>,
+    /// One entry per scenario that did not reach its operation.
+    not_reached: Vec<Unreached>,
+}
+
+/// What a scenario that did not reach its operation was answered with.
+#[derive(Debug, Clone, Copy)]
+struct Unreached {
+    /// What answered instead of the operation.
+    kind: Answer,
+    /// The source of the step promises JSON for the answer (a description, a recording).
+    promised: bool,
+    /// Both environments gave such an answer. Otherwise one did, and the two compared equal
+    /// all the same: the step's own `compare` rules leave out what differs, or only the other
+    /// environment's headers ask for a page.
+    both: bool,
+    /// Both gave one, and the two are not the same content.
+    differ: bool,
 }
 
 /// What one environment answered the scenarios' requests with.
@@ -553,25 +567,32 @@ fn same_answer_from_both(seen: &Seen) -> Option<String> {
     ))
 }
 
-/// What the run says about scenarios that were answered, by both environments, with
-/// something other than their operation's answer.
-fn not_reached_warnings(not_reached: &[(Answer, bool)], total: usize) -> Vec<String> {
-    let count = |wanted: &dyn Fn(Answer, bool) -> bool| not_reached.iter().filter(|(kind, promised)| wanted(*kind, *promised)).count();
+/// What the run says about scenarios that were answered with something other than their
+/// operation's answer: by both environments, or by one where the comparison left out what
+/// would have told the two apart.
+fn not_reached_warnings(not_reached: &[Unreached], total: usize) -> Vec<String> {
+    let count = |wanted: &dyn Fn(&Unreached) -> bool| not_reached.iter().filter(|found| wanted(found)).count();
     let mut out = Vec::new();
-    let pages = count(&|kind, promised| kind == Answer::Page && promised);
+    let pages = count(&|found| found.both && found.kind == Answer::Page && found.promised);
     if pages > 0 {
+        let differing = count(&|found| found.both && found.kind == Answer::Page && found.promised && found.differ);
         out.push(format!(
-            "{pages} of {total} scenarios were answered with a web page where the description or the recording says JSON, by both environments: those operations were not reached. The API is probably served under a different path than the requests were sent to"
+            "{pages} of {total} scenarios were answered with a web page where the description or the recording says JSON, by both environments: those operations were not reached{}. The API is probably served under a different path than the requests were sent to",
+            match differing {
+                0 => String::new(),
+                1 => " (in 1 of them the two pages are not identical)".to_string(),
+                n => format!(" (in {n} of them the two pages are not identical)"),
+            }
         ));
     }
-    let pages = count(&|kind, promised| kind == Answer::Page && !promised);
+    let pages = count(&|found| found.both && found.kind == Answer::Page && !found.promised);
     if pages > 0 {
         out.push(format!(
             "{pages} of {total} scenarios were answered with the same web page by both environments, where nothing says the request returns a page: those operations were not reached. Check the environment URLs; a request that is meant to return a page says so with its own `Accept` header, a description by naming `text/html`"
         ));
     }
-    let empty = count(&|kind, _| kind == Answer::Hollow);
-    let other = count(&|kind, _| kind == Answer::NotJson);
+    let empty = count(&|found| found.both && found.kind == Answer::Hollow);
+    let other = count(&|found| found.both && found.kind == Answer::NotJson);
     if empty + other > 0 {
         out.push(format!(
             "{} of {total} scenarios were answered by both environments with a success status and {} where JSON is promised: those operations were not reached, and are not counted as successful",
@@ -581,6 +602,12 @@ fn not_reached_warnings(not_reached: &[(Answer, bool)], total: usize) -> Vec<Str
                 (true, false) => "an empty body",
                 _ => "content that is not JSON",
             }
+        ));
+    }
+    let one_sided = count(&|found| !found.both);
+    if one_sided > 0 {
+        out.push(format!(
+            "{one_sided} of {total} scenarios compared equal although one environment's answer was a web page, an empty body or content that is not JSON where an API answer is expected, and the other's was not (the step's `compare` rules leave out what differs, or only one environment's headers ask for a page). They are not counted as successful"
         ));
     }
     out
@@ -1693,8 +1720,8 @@ struct NotReached {
     step: Option<usize>,
     code: ReasonCode,
     message: String,
-    /// What answered instead, and whether the step's source promised the answer's kind.
-    kind: Option<(Answer, bool)>,
+    /// What answered instead.
+    kind: Option<Unreached>,
 }
 
 /// Whether a step takes part in what a scenario is judged on: it is compared, and both
@@ -1707,9 +1734,11 @@ fn judged_step<'a>(step: &StepResult, judged: &'a Option<Judged>) -> Option<&'a 
 }
 
 /// For a scenario without differences: why it is not a comparison of its operation, if it is
-/// not one. Either no step is compared, or a compared step was answered by both environments
-/// with a success status and something that is not the operation's answer. A step whose
-/// `expect` names what both answered is as its author declared, and is not second-guessed.
+/// not one. Either no step is compared, or a compared step was answered with a success
+/// status and something that is not the operation's answer: by both environments, or by one
+/// of them where the comparison leaves out what would have told the two apart. A status the
+/// step names with `expect` does not exempt it: the status is what its author declared, and
+/// the content is not.
 fn not_reached(steps: &[StepResult], judged: &[Option<Judged>], kept: &[Kept]) -> Option<NotReached> {
     if !steps.iter().zip(judged).any(|(step, judged)| judged_step(step, judged).is_some()) {
         return Some(NotReached {
@@ -1722,17 +1751,33 @@ fn not_reached(steps: &[StepResult], judged: &[Option<Judged>], kept: &[Kept]) -
     for (index, (step, judged)) in steps.iter().zip(judged).enumerate() {
         let Some(judged) = judged_step(step, judged) else { continue };
         let kind = judged.worse();
-        if step.as_declared() || !kind.not_the_operation() {
+        if !kind.not_the_operation() {
             continue;
         }
-        let Some(observed) = kept.iter().find(|kept| kept.step_index == index).map(|kept| &kept.baseline) else {
+        let Some(kept) = kept.iter().find(|kept| kept.step_index == index) else {
             continue;
         };
+        // Whose answer it is: both environments', or the one that gave it.
+        let (by, observed) = match (judged.baseline == kind, judged.candidate == kind, &kept.candidate) {
+            (true, true, _) => ("both environments", &kept.baseline),
+            (true, false, _) => ("the baseline", &kept.baseline),
+            (false, _, Some(candidate)) => ("the candidate", candidate),
+            (false, _, None) => continue,
+        };
+        let mut message = not_the_operation_message(&step.name, by, kind, judged.basis, observed);
+        if step.as_declared() {
+            message.push_str(" The step's `expect` names the status, which is what was answered; it says nothing about the content.");
+        }
         return Some(NotReached {
             step: Some(index),
             code: ReasonCode::NotTheOperation,
-            message: not_the_operation_message(&step.name, kind, judged.basis, observed),
-            kind: Some((kind, judged.basis.promised())),
+            message,
+            kind: Some(Unreached {
+                kind,
+                promised: judged.basis.promised(),
+                both: judged.baseline == kind && judged.candidate == kind,
+                differ: false,
+            }),
         });
     }
     None
@@ -1741,11 +1786,13 @@ fn not_reached(steps: &[StepResult], judged: &[Option<Judged>], kept: &[Kept]) -
 /// What an unchanged scenario's environments agreed on. Judged per compared step, from what
 /// each answer is (`answer::classify`), never from the status alone:
 ///
-/// * a status the step declared with `expect` is as intended: a success below 400, an
-///   expected error from 400;
-/// * the answer the operation promises, or no content where none is promised, is a success;
-/// * an error, or the description's error document under a success status, is as intended
-///   only when the scenario was built to provoke one;
+/// * the answer the operation promises, or no content where none is promised, is a success.
+///   A status the step names with `expect` is part of what is promised: a redirect or an
+///   answer without content under it is as its author declared (the classification is told,
+///   and says so). It is not a promise about content;
+/// * an error status the step names with `expect` is the error its author expected;
+/// * any other error, and the description's error document under a success status, is as
+///   intended only when the scenario was built to provoke one;
 /// * a redirect nothing names, and a status with nothing behind it to compare, are neither.
 ///
 /// One unexpected error makes the whole scenario unexpected, because whatever came after it
@@ -1755,25 +1802,13 @@ fn classify_match(scenario: &Scenario, steps: &[StepResult], judged: &[Option<Ju
     let (mut successes, mut expected_errors, mut unsettled, mut redirects) = (0usize, 0usize, 0usize, 0usize);
     for (step, judged) in steps.iter().zip(judged) {
         let Some(judged) = judged_step(step, judged) else { continue };
-        if step.as_declared() {
-            let failed = [&step.baseline, &step.candidate]
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.response.as_ref())
-                .any(|response| response.status >= 400);
-            if failed {
-                expected_errors += 1;
-            } else {
-                successes += 1;
-            }
-            continue;
-        }
         match judged.worse() {
             Answer::Substantive | Answer::NoContent => successes += 1,
             // Nothing to count: only the status was compared, or (never reached here, the
             // scenario is inconclusive) the answer was not the operation's.
             Answer::StatusOnly | Answer::Hollow | Answer::NotJson | Answer::Page => {}
             Answer::Redirect => redirects += 1,
+            Answer::Refusal | Answer::ClientError | Answer::ServerError if step.as_declared() => expected_errors += 1,
             Answer::ErrorDocument | Answer::Refusal | Answer::ClientError => match scenario.expects {
                 Expectation::ClientError => expected_errors += 1,
                 Expectation::Any => unsettled += 1,
@@ -1802,7 +1837,7 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
         steps
             .iter()
             .zip(judged)
-            .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == wanted) && !step.as_declared())
+            .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == wanted))
             .map(|(step, _)| step)
     };
     let response = |step: &StepResult| step.baseline.as_ref().and_then(|exchange| exchange.response.clone());
@@ -1821,7 +1856,7 @@ fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<Str
     let (step, promised) = steps
         .iter()
         .zip(judged)
-        .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == Answer::StatusOnly) && !step.as_declared())
+        .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == Answer::StatusOnly))
         .map(|(step, judged)| (step, judged.as_ref().is_some_and(|judged| judged.basis.promised())))?;
     let answer = response(step)?;
     let method = step
@@ -2256,9 +2291,10 @@ impl SideSeen {
     }
 }
 
-/// Why two answers with a success status are not the operation's answer, in words: what
-/// came back, what was expected and on what that expectation rests, and what to do.
-fn not_the_operation_message(step: &str, kind: Answer, basis: answer::Basis, observed: &Observed) -> String {
+/// Why an answer with a success status is not the operation's answer, in words: who gave
+/// it (`by`: both environments, or one), what came back, what was expected and on what that
+/// expectation rests, and what to do.
+fn not_the_operation_message(step: &str, by: &str, kind: Answer, basis: answer::Basis, observed: &Observed) -> String {
     let sent_as = observed.header("content-type").map(answer::essence).filter(|kind| !kind.is_empty());
     let shown = match &sent_as {
         Some(kind) => format!("{}, `{kind}`", observed.status),
@@ -2276,7 +2312,7 @@ fn not_the_operation_message(step: &str, kind: Answer, basis: answer::Basis, obs
         answer::Basis::Undescribed => "which the description does not name among this operation's answers".to_string(),
         answer::Basis::Accept => "which the request's own `Accept` header does not ask for".to_string(),
         answer::Basis::Nothing => {
-            "where nothing says this request returns one: it was sent asking for JSON (`Accept: application/json`), as every request is that names nothing else".to_string()
+            "where nothing says this request returns one: it was sent asking for JSON (`Accept: application/json`), as every request is that names nothing else (the `Accept` header of a cURL command or of a recorded request is not imported)".to_string()
         }
     };
     let consequence = if page {
@@ -2299,7 +2335,15 @@ fn not_the_operation_message(step: &str, kind: Answer, basis: answer::Basis, obs
         }
         _ => "Check that the environment URLs lead to the API. If a page is what this request returns, say so with an `Accept` header on the request (`headers: { Accept: text/html }`).",
     };
-    format!("Step `{step}` was answered by both environments with {what}, {against}. {consequence} {advice}")
+    // One environment only: the two answers compared equal because the comparison does not
+    // look at what tells them apart (or, for a page, because only the other environment's
+    // own headers ask for one).
+    let one_sided = if by == "both environments" {
+        ""
+    } else {
+        " The other environment's answer is not counted as one: it is another kind of answer, which the step's `compare` rules do not tell apart from this one, or a page that environment's own headers ask for."
+    };
+    format!("Step `{step}` was answered by {by} with {what}, {against}.{one_sided} {consequence} {advice}")
 }
 
 struct Built {
@@ -2986,9 +3030,11 @@ async fn execute_step<T: Transport>(
             .headers
             .iter()
             .any(|name| observed_b.header(name).is_some() && observed_c.header(name).is_some()),
+        named: expected(observed_b.status),
     };
     let asked_c = Asked {
         accept: accept_c.as_deref(),
+        named: expected(observed_c.status),
         ..asked_b
     };
     let judged = Judged {
@@ -3002,23 +3048,38 @@ async fn execute_step<T: Transport>(
         seen.sides[1].record(&built_c.prepared, raw_c, &observed_c, judged.candidate);
     }
 
-    // A page from both environments where the step's source promises JSON. Servers that also
-    // host a web application answer any address they do not know with its front page and a
-    // 200, so two pages say that the address is wrong (a base path, usually), and nothing
-    // about the operation: whether or not the two pages are the same page. Where JSON is not
-    // promised, only two answers that compared equal are judged, after the comparison.
-    if step.expect_status.is_none()
-        && judged.baseline == Answer::Page
+    // A page from both environments where the description says the operation returns JSON.
+    // Servers that also host a web application answer any address they do not know with its
+    // front page and a 200, so two pages say that the address is wrong (a base path,
+    // usually), and nothing about the operation: whether or not the two pages are the same
+    // page. Only a description says that of an operation in every environment. A recording
+    // saw one answer from one environment once, and where nothing is known nothing is
+    // promised: there, two answers that differ are reported as differing, and only answers
+    // that compared equal are judged, after the comparison.
+    if judged.baseline == Answer::Page
         && judged.candidate == Answer::Page
-        && judged.basis.promised()
-        && answer::basis(&asked_c, observed_c.status).promised()
+        && judged.basis == answer::Basis::Description
+        && answer::basis(&asked_c, observed_c.status) == answer::Basis::Description
     {
-        let message = not_the_operation_message(&step.name, Answer::Page, judged.basis, &observed_b);
+        let mut message = not_the_operation_message(&step.name, "both environments", Answer::Page, judged.basis, &observed_b);
+        // Not compared, and still said: the two pages are not one page.
+        let differ = match (&raw_b, &raw_c) {
+            (Ok(raw_b), Ok(raw_c)) => raw_b.body != raw_c.body,
+            _ => false,
+        };
+        if differ {
+            message.push_str(" The two pages are not identical; they were not compared, because neither is this operation's answer.");
+        }
         ctx.seen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .not_reached
-            .push((Answer::Page, true));
+            .push(Unreached {
+                kind: Answer::Page,
+                promised: true,
+                both: true,
+                differ,
+            });
         result.outcome = Outcome::Inconclusive;
         result.reason = Some(message.clone());
         return done(

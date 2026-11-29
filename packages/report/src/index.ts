@@ -140,9 +140,10 @@ export type ReasonCode =
   | 'state_differs'
   | 'state_preparation_failed'
   /**
-   * Both environments answered with a success status and something other than what the operation
-   * gives: a web page where an API answer is expected, no content or content that is not JSON
-   * where JSON is promised.
+   * A compared step was answered with a success status and something other than what the
+   * operation gives: a web page where an API answer is expected, no content or content that is not
+   * JSON where JSON is promised. By both environments, or by one where the step's own `compare`
+   * rules leave out what differs. A status the step names with `expect` does not change this.
    */
   | 'not_the_operation'
   /** No step of the scenario is compared. */
@@ -264,8 +265,10 @@ export interface Summary {
    */
   matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number; redirect?: number; status_only?: number };
   /**
-   * Unchanged scenarios in which every compared step answered with a status its `expect` names.
-   * A run in which nothing matched on a success passes only on these. Written when not zero.
+   * Unchanged scenarios in which every compared step answered with a status its `expect` names,
+   * matched on a success or on an expected error. A run in which nothing matched on a success
+   * passes only on these. Naming a status says nothing about content: a page under a named status
+   * is `not_the_operation`, and is not counted here. Written when not zero.
    */
   declared?: number;
 }

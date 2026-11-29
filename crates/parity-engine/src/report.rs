@@ -384,8 +384,10 @@ pub struct Summary {
     #[serde(default)]
     pub matched: MatchedCounts,
     /// Unchanged scenarios in which every compared step answered with a status its `expect`
-    /// names. A run in which nothing matched on a success passes only on these: the author
-    /// said what the behaviour under test is, and that is what both environments did.
+    /// names, matched on a success or on an expected error. A run in which nothing matched on
+    /// a success passes only on these: the author said what the behaviour under test is, and
+    /// that is what both environments did. Naming a status says nothing about content: a
+    /// scenario answered with a page under a named status is inconclusive, and not counted.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub declared: usize,
     /// The unchanged scenarios again, by what their equivalence rests on.
@@ -508,7 +510,9 @@ impl Summary {
                         // A report written before the classes existed says only "unchanged".
                         Some(Matched::Success) | None => s.matched.success += 1,
                     }
-                    if scenario.as_declared() {
+                    // Declared, and matched on what was declared: an answer that is not the
+                    // operation's under a named status is not what its author named.
+                    if scenario.as_declared() && matches!(scenario.matched, Some(Matched::Success | Matched::ExpectedError) | None) {
                         s.declared += 1;
                     }
                 }

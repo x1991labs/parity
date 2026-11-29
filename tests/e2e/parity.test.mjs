@@ -1239,6 +1239,84 @@ test('baseline and candidate at one address are never a pass, and the report say
 // What an independent check of the fixes above found (F16, F29, F78): the forms the first tests
 // did not use. Loopback only.
 
+// F16
+test('a sign-in page is not a pass for commands copied from a browser, for a status named with expect, or for a collection that accepts anything', async () => {
+  const page = () => answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]);
+  const [b, c] = [await serve(page()), await serve(page())];
+  const copied = (accept) => ['/things', '/things/1', '/health'].map((p) => `curl 'http://api.example.test${p}' -H 'accept: ${accept}' -H 'user-agent: Mozilla/5.0' --compressed`).join('\n') + '\n';
+  const item = (p) => ({ name: `GET ${p}`, request: { method: 'GET', header: [{ key: 'Accept', value: '*/*' }], url: { raw: `{{baseUrl}}${p}`, host: ['{{baseUrl}}'], path: p.split('/').filter(Boolean) } } });
+  const collection = JSON.stringify({ info: { name: 'c', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: ['/things', '/things/1'].map(item) });
+  const cases = {
+    'a browser\'s script (accept: */*)': [{ 'calls.sh': copied('*/*') }, '  - curl: ./calls.sh\n'],
+    'an HTTP library (application/json, text/plain, */*)': [{ 'calls.sh': copied('application/json, text/plain, */*') }, '  - curl: ./calls.sh\n'],
+    'a collection whose requests accept anything': [{ 'c.json': collection }, '  - postman: ./c.json\n'],
+    'a request whose expect names the status': [{ 'calls.yaml': 'requests:\n  - { name: things, path: /things, expect: { status: 200 } }\n  - { name: one thing, path: /things/1, expect: { status: [200, 201] } }\n' }, '  - requests: ./calls.yaml\n'],
+  };
+  for (const [name, [files, source]] of Object.entries(cases)) {
+    const dir = project(b, c, source, files);
+    const run = await parity(['compare'], { cwd: dir });
+    assert.equal(run.code, 4, `${name}: ${run.stdout}`);
+    assert.equal(lastMarked(run.stdout), '✗ Nothing was compared', name);
+    const report = readReport(dir);
+    assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'not_the_operation'), name);
+    assert.equal(report.summary.matched.success, 0, name);
+    assert.equal(report.summary.declared, undefined, name);
+  }
+
+  // A cURL command's own Accept header is not imported: the request file carries none, and the
+  // request goes out asking for JSON as every imported request does.
+  const dir = scratch({ 'calls.sh': copied('*/*') });
+  const imported = await parity(['import', 'calls.sh', '--stdout'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.stdout + imported.stderr);
+  assert.doesNotMatch(imported.stdout, /accept/i);
+});
+
+// F16, H6
+test('commands copied from a browser are still asked as JSON, so the credential check sees a refusal', async () => {
+  const GOOD = 'good-token-1234567890';
+  // Answers by the Accept header: a JSON 401 to a client that puts JSON first, a redirect to the
+  // sign-in page to everyone else.
+  const application = () => answering((req) => {
+    const jsonFirst = /json/.test(String(req.headers.accept ?? '').split(',')[0]);
+    if (req.headers.authorization !== `Bearer ${GOOD}`) return jsonFirst ? [401, { 'content-type': 'application/json' }, '{"message":"Unauthenticated."}'] : [302, { location: '/login' }, ''];
+    return [200, { 'content-type': 'application/json' }, JSON.stringify({ path: req.url })];
+  });
+  const [b, c] = [await serve(application()), await serve(application())];
+  const calls = ['/things', '/things/1', '/health'].map((p) => `curl 'http://api.example.test${p}' -H 'accept: */*' -H 'authorization: Bearer ${GOOD}' --compressed`).join('\n') + '\n';
+  const configured = (candidateToken) => scratch({ 'calls.sh': calls, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}", auth: { bearer: "${GOOD}" } }\n  candidate: { url: "${c}", auth: { bearer: "${candidateToken}" } }\nsources:\n  - curl: ./calls.sh\n` });
+
+  let dir = configured('wrong-token-000000000');
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 2, run.stdout);
+  let report = readReport(dir);
+  assert.equal(report.credentials.baseline, 'accepted');
+  assert.equal(report.credentials.candidate, 'rejected');
+  assert.ok(report.preflight, 'stopped by the credential check');
+  assert.match(run.stdout, /the candidate environment rejects the credentials/);
+  assert.doesNotMatch(run.stdout, /Behaviour changed/);
+  assert.doesNotMatch(run.stdout + run.stderr + JSON.stringify(report), /good-token-1234567890|wrong-token-000000000/);
+
+  dir = configured(GOOD);
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(dir);
+  assert.equal(report.credentials.candidate, 'accepted');
+  assert.equal(report.summary.matched.success, 3);
+});
+
+// F16
+test('two different pages where a recording saw JSON are a change, as they were', async () => {
+  const pages = (version) => answering((req) => (req.url === '/api/ok' ? [200, { 'content-type': 'application/json' }, '{"ok":true}'] : [200, { 'content-type': 'text/html' }, `<!doctype html><title>App ${version}</title><div id="app"></div>`]));
+  const [b, c] = [await serve(pages(1)), await serve(pages(2))];
+  const har = JSON.stringify({ log: { version: '1.2', entries: ['/api/ok', '/api/a', '/api/b'].map((p) => ({ request: { method: 'GET', url: `http://api.example.test${p}`, headers: [] }, response: { status: 200, content: { mimeType: 'application/json', text: '{"ok":true}' } } })) } });
+  const dir = project(b, c, '  - har: ./session.har\n', { 'session.har': har });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 2 of 3 scenarios');
+  const report = readReport(dir);
+  assert.deepEqual(report.scenarios.map((s) => s.outcome).sort(), ['changed', 'changed', 'unchanged']);
+});
+
 // F29
 test('a description whose response key is not a status is read, not crashed on', async () => {
   const [b, c] = [await serve(answering(things)), await serve(answering(things))];
