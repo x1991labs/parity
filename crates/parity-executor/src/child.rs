@@ -734,6 +734,83 @@ mod tests {
     }
 
     #[test]
+    fn other_spellings_of_false_are_an_invalid_plan_and_never_a_way_around_the_preflight() {
+        // The engine's parser reads `true` and `false` (in three capitalisations) as booleans and
+        // nothing else: what YAML 1.1 called false (`no`, `off`), a quoted word, a number and a
+        // null are not a setting it accepts. So none of them switches the check off: the plan is
+        // refused as a plan, and the control plane's admission check (which refuses the same
+        // spellings earlier) is not what the rule rests on.
+        for setting in [
+            "preflight: no",
+            "preflight: off",
+            "preflight: \"false\"",
+            "preflight: 'false'",
+            "preflight: 0",
+            "preflight: ~",
+            "preflight:",
+            "preflight: yes",
+            "preflight: on",
+            "preflight: 1",
+        ] {
+            let config = format!("{BASE}execution:\n  {setting}\nsources:\n  - requests:\n      - {{name: health, path: /health}}\n");
+            let result = refusal(&config, &[]);
+            assert_eq!(result.status, ChildStatus::Refused, "{setting}");
+            assert_eq!(result.refusal.as_deref(), Some("plan"), "{setting}");
+            assert!(
+                result.detail.as_deref().unwrap().contains("preflight"),
+                "{setting}: {:?}",
+                result.detail
+            );
+        }
+        for setting in [
+            "preflight: false",
+            "preflight: False",
+            "preflight: FALSE",
+            "preflight: !!bool false",
+        ] {
+            let config = format!("{BASE}execution:\n  {setting}\nsources:\n  - requests:\n      - {{name: health, path: /health}}\n");
+            assert_eq!(refusal(&config, &[]).refusal.as_deref(), Some("preflight_disabled"), "{setting}");
+        }
+    }
+
+    #[test]
+    fn the_setting_is_read_by_the_engines_parser_whatever_another_parser_would_make_of_the_text() {
+        // The engine's YAML parser takes U+2028, U+2029 and U+0085 for line breaks (YAML 1.1); a
+        // YAML 1.2 parser, such as the control plane's, takes them for ordinary characters and
+        // sees one long key here instead of `execution` and `preflight`. Which is why the refusal
+        // is made in this process, with the parser that will run the plan.
+        for separator in ['\u{2028}', '\u{2029}', '\u{0085}'] {
+            let config = format!(
+                "{BASE}execution:{separator}  preflight: false\nsources:\n  - requests:\n      - {{name: health, path: /health}}\n"
+            );
+            let result = refusal(&config, &[]);
+            assert_eq!(result.refusal.as_deref(), Some("preflight_disabled"), "U+{:04X}", separator as u32);
+        }
+    }
+
+    #[test]
+    fn a_member_named_preflight_anywhere_else_in_a_plan_is_not_the_setting() {
+        // A header, a query parameter and a body member of that name, with every value that would
+        // be refused under `execution`: the plan is accepted and the check stays on.
+        let config = format!(
+            "{BASE}execution:\n  concurrency: 2\nsources:\n  - requests:\n      - {{name: cors, method: OPTIONS, path: /orders, headers: {{preflight: \"false\"}}, query: {{preflight: false}}}}\n      - {{name: flags, path: /flags, query: {{preflight: no, dry_run: off}}, body: {{preflight: false, nested: {{preflight: 0}}}}}}\n"
+        );
+        let prepared = match prepare(
+            &job(&config, &[]),
+            &Credentials::default(),
+            &Limits::default_caps(),
+            HostRules::default(),
+            &std::env::temp_dir(),
+            NOW,
+        ) {
+            Ok(prepared) => prepared,
+            Err(result) => panic!("{result:?}"),
+        };
+        assert!(prepared.config.execution.preflight);
+        assert_eq!(prepared.scenarios.len(), 2);
+    }
+
+    #[test]
     fn too_many_scenarios_is_a_named_limit_and_nothing_runs() {
         let config = format!(
             "{BASE}sources:\n  - requests:\n      - {{name: a, path: /a}}\n      - {{name: b, path: /b}}\n      - {{name: c, path: /c}}\n"

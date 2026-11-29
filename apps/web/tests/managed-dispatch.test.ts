@@ -11,7 +11,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { runCron } from '../src/server/cron.ts';
 import { exec, query } from '../src/server/db.ts';
 import { classifyResult, preflightRejection } from '../src/server/managed/executor.ts';
-import { PREFLIGHT_REQUIRED, planDisablesPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
+import { PREFLIGHT_NOT_BOOLEAN, PREFLIGHT_REQUIRED, planPreflight, sweepManagedRuns, timingIsConsistent } from '../src/server/managed/runs.ts';
 import { EXECUTOR_PATH, b64, cancelPayload, fromUtf8, jobPayload, openSealed, randomBytes, sha256Hex, signEnvelope, signRequest, unb64, utf8, type Envelope, type WireJob } from '../src/server/managed/wire.ts';
 import { setInternalTokenForTests } from '../src/server/queue-protocol.ts';
 import { heldOpen, spentInPeriod, periodOf, verifyOpenReservations, type LedgerEntry } from '../src/server/usage-ledger.ts';
@@ -1076,60 +1076,123 @@ const ENGINE_PREFLIGHT = {
 const withPreflight = (config: string, setting: string): string => `${config}execution:\n  ${setting}\n`;
 
 describe('billing rules: the credential preflight is mandatory and is runner time like any other', () => {
-  test('a plan that switches the preflight off is refused at admission with the reason; nothing is reserved, stored or handed out', async () => {
+  test('a plan whose `execution.preflight` switches the check off is refused at admission with the reason; nothing is reserved, stored or handed out', async () => {
     const s = await scene();
-    for (const setting of ['preflight: false', 'preflight:   False', 'preflight: "false"', 'preflight: no', 'preflight: off', 'preflight: 0', 'preflight: ~', 'preflight:', '"preflight": false', "'preflight': false"]) {
-      const res = await admit(s, { plan: { ...PLAN, config: withPreflight(PLAN.config, setting) } });
-      expect(res.status, setting).toBe(400);
-      expect(res.body.error, setting).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED, setting: 'execution.preflight' });
-    }
-    // Flow style, a trailing comment, an anchor merged into `execution`, Windows line endings.
+    // `false` as the engine's parser reads it: in block and flow style, quoted keys, a tag, a key written with
+    // an escape, a trailing comment, Windows line endings, and an alias to a mapping defined elsewhere in the plan.
     for (const config of [
+      withPreflight(PLAN.config, 'preflight: false'),
+      withPreflight(PLAN.config, 'preflight:   False'),
+      withPreflight(PLAN.config, 'preflight: FALSE'),
+      withPreflight(PLAN.config, '"preflight": false'),
+      withPreflight(PLAN.config, "'preflight': false"),
+      withPreflight(PLAN.config, 'preflight: !!bool false'),
+      withPreflight(PLAN.config, '"pre\\u0066light": false'),
+      withPreflight(PLAN.config, 'preflight: false # faster'),
       `${PLAN.config}execution: {concurrency: 2, preflight: false}\n`,
       `${PLAN.config}execution: {"preflight":false}\n`,
-      `${PLAN.config}execution:\n  preflight: false # faster\n`,
-      `x-defaults: &fast\n  preflight: false\n${PLAN.config}execution:\n  <<: *fast\n`,
       `${PLAN.config.replace(/\n/g, '\r\n')}execution:\r\n  preflight: false\r\n`,
-      `${PLAN.config}execution:\n  preflight: true\n  # and again\nother:\n  preflight: false\n`,
+      `${PLAN.config}sources:\n  - requests:\n      - {name: flags, method: POST, path: /flags, body: &off {preflight: false}}\nexecution: *off\n`,
+      `${PLAN.config}sources:\n  - requests:\n      - {name: flags, path: /flags, query: {dry_run: &no false}}\nexecution:\n  preflight: *no\n`,
     ]) {
       const res = await admit(s, { plan: { ...PLAN, config } });
       expect(res.status, config).toBe(400);
-      expect(res.body.error.code, config).toBe('preflight_required');
+      expect(res.body.error, config).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_REQUIRED, setting: 'execution.preflight' });
+    }
+    // Spellings of false that are not a boolean to the engine (YAML 1.1's `no` and `off`, a quoted word, a
+    // number, a null, an empty value), and of true likewise: the engine refuses such a plan as invalid
+    // (crates/parity-executor child.rs, `other_spellings_of_false_are_an_invalid_plan…`), so it is refused here
+    // too, and told what the setting accepts rather than that it was switched off.
+    for (const setting of ['preflight: no', 'preflight: off', 'preflight: "false"', "preflight: 'false'", 'preflight: 0', 'preflight: ~', 'preflight:', 'preflight: null', 'preflight: yes', 'preflight: on', 'preflight: 1', 'preflight: "true"', 'preflight: [false]', 'preflight: {enabled: false}']) {
+      const res = await admit(s, { plan: { ...PLAN, config: withPreflight(PLAN.config, setting) } });
+      expect(res.status, setting).toBe(400);
+      expect(res.body.error, setting).toMatchObject({ code: 'preflight_required', message: PREFLIGHT_NOT_BOOLEAN, setting: 'execution.preflight' });
     }
     expect(await query('SELECT id FROM parity.managed_runs')).toEqual([]);
     expect(await ledger(s.admin.orgId)).toEqual([]);
     expect(await heldOpen(s.admin.orgId, 'parity')).toBe(0);
     expect((await poll(KEYS)).status).toBe(204);
 
-    // Left alone, switched on, or only mentioned in a comment line: admitted.
-    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '10';
-    for (const config of [PLAN.config, withPreflight(PLAN.config, 'preflight: true'), withPreflight(PLAN.config, 'preflight: True # explicit'), `${PLAN.config}execution:\n  # preflight: false\n  concurrency: 2\n`, `${PLAN.config}# execution.preflight: false is not available here\n`]) {
+    // Left alone, switched on, or only mentioned in a comment: admitted.
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '100';
+    for (const config of [
+      PLAN.config,
+      withPreflight(PLAN.config, 'preflight: true'),
+      withPreflight(PLAN.config, 'preflight: True # explicit'),
+      withPreflight(PLAN.config, 'preflight: TRUE'),
+      `${PLAN.config}execution: {preflight: true, concurrency: 2}\n`,
+      `${PLAN.config}execution:\n  # preflight: false\n  concurrency: 2\n`,
+      `${PLAN.config}# execution.preflight: false is not available here\n`,
+    ]) {
       expect((await admit(s, { plan: { ...PLAN, config } })).status, config).toBe(201);
     }
   });
 
-  test('the reading of the plan text, case by case', () => {
-    expect(planDisablesPreflight('version: 1\n')).toBe(false);
-    expect(planDisablesPreflight('execution:\n  preflight: true\n')).toBe(false);
-    expect(planDisablesPreflight('execution: {preflight: true}\n')).toBe(false);
-    expect(planDisablesPreflight('sources:\n  - requests:\n      - {name: preflight, path: /preflight}\n')).toBe(false);
-    expect(planDisablesPreflight('  # preflight: false\n')).toBe(false);
-    expect(planDisablesPreflight('execution:\n  preflight: false\n')).toBe(true);
-    expect(planDisablesPreflight('execution:\n  preflight : false\n')).toBe(true);
-    expect(planDisablesPreflight('execution:\n  PREFLIGHT: false\n')).toBe(true);
-    expect(planDisablesPreflight('execution: {preflight: false}')).toBe(true);
-    expect(planDisablesPreflight('execution: {retries: 1,preflight: false}')).toBe(true);
-    expect(planDisablesPreflight('execution:\n  preflight: true\n---\nexecution:\n  preflight: false\n')).toBe(true);
-    expect(planDisablesPreflight('execution:\n  preflight: !!bool false\n')).toBe(true);
-    // Honestly not caught here: a key written with an escape. The executor parses the plan with the
-    // engine's own parser and refuses the job (`preflight_disabled`); see the next test.
-    expect(planDisablesPreflight('execution:\n  "pre\\u0066light": false\n')).toBe(false);
+  test('a member named `preflight` anywhere else in a plan is not the setting: such a plan is admitted', async () => {
+    const s = await scene();
+    process.env.PARITY_MANAGED_CONCURRENT_RUNS = '100';
+    const requests = (lines: string): string => `${PLAN.config}sources:\n  - requests:\n${lines}`;
+    for (const config of [
+      // A query parameter, with every spelling that is refused under `execution`.
+      requests('      - {name: flags, path: /flags, query: {preflight: yes}}\n'),
+      requests('      - {name: flags, path: /flags, query: {preflight: false}}\n'),
+      requests('      - {name: flags, path: /flags, query: {preflight: no, dry_run: off}}\n'),
+      requests('      - name: flags\n        path: /flags\n        query:\n          preflight: 0\n'),
+      // A header: a CORS preflight is a thing APIs have.
+      requests('      - {name: cors, method: OPTIONS, path: /orders, headers: {preflight: "1"}}\n'),
+      requests('      - name: cors\n        method: OPTIONS\n        path: /orders\n        headers:\n          preflight: "false"\n'),
+      `${PLAN.config.replace('  candidate:', '    headers:\n      preflight: "false"\n    query:\n      preflight: "no"\n  candidate:')}`,
+      // A body member, at any depth, and as text.
+      requests('      - {name: settings, method: POST, path: /settings, body: {preflight: false}}\n'),
+      requests('      - name: settings\n        method: PUT\n        path: /settings\n        body:\n          cors:\n            preflight: false\n            execution:\n              preflight: false\n'),
+      requests('      - name: settings\n        method: PUT\n        path: /settings\n        body_text: |\n          execution:\n            preflight: false\n'),
+      // A scenario, a path, a variable and a string of that name; `execution` with other settings only.
+      requests('      - {name: preflight, path: /preflight}\n'),
+      requests('      - {name: "preflight: false", path: "/checks?preflight=false"}\n'),
+      `${PLAN.config.replace('  candidate:', '    variables:\n      preflight: false\n  candidate:')}`,
+      `${PLAN.config}execution:\n  concurrency: 2\n  retries: 1\n${requests('      - {name: flags, path: /flags, query: {preflight: false}}\n').slice(PLAN.config.length)}`,
+      // With the setting switched on as well.
+      `${PLAN.config}execution:\n  preflight: true\n${requests('      - {name: settings, method: POST, path: /settings, body: {preflight: false}}\n').slice(PLAN.config.length)}`,
+    ]) {
+      const res = await admit(s, { plan: { ...PLAN, config } });
+      expect(res.status, `${config}\n${JSON.stringify(res.body)}`).toBe(201);
+    }
+    // A workflow file of the plan is not the configuration: its members are the customer's requests.
+    const files = { 'workflows/settings.yaml': 'name: settings\nsteps:\n  - request: {method: POST, path: /settings, body: {preflight: false}}\n', 'requests.yaml': '- {name: flags, path: /flags, query: {preflight: no}}\n' };
+    expect((await admit(s, { plan: { config: `${PLAN.config}sources:\n  - workflows: workflows\n  - requests: requests.yaml\n`, files } })).status).toBe(201);
   });
 
-  test('a spelling admission missed is refused by the executor before anything is sent, and costs nothing', async () => {
+  test('the reading of the plan, case by case', () => {
+    const on = ['version: 1\n', 'execution:\n  preflight: true\n', 'execution: {preflight: true}\n', 'execution:\n  concurrency: 4\n', 'execution: {}\n', 'sources:\n  - requests:\n      - {name: preflight, path: /preflight}\n', 'version: 1\n  # preflight: false\n', 'execution:\n  concurrency: 2 # preflight: false\n', 'other:\n  preflight: false\n', 'preflight: false\n'];
+    for (const text of on) expect(planPreflight(text), text).toBe('on');
+    const off = ['execution:\n  preflight: false\n', 'execution:\n  preflight : false\n', 'execution: {preflight: false}', 'execution: {retries: 1,preflight: false}', 'execution:\n  preflight: !!bool false\n', 'execution:\n  "pre\\u0066light": false\n', '? execution\n: {? preflight : false}\n', 'defaults: &e {preflight: false}\nexecution: *e\n', '"execution":\n  !!str preflight: false\n'];
+    for (const text of off) expect(planPreflight(text), text).toBe('off');
+    const notBoolean = ['execution:\n  preflight: no\n', 'execution:\n  preflight: off\n', 'execution:\n  preflight: "false"\n', 'execution:\n  preflight: 0\n', 'execution:\n  preflight: ~\n', 'execution:\n  preflight:\n', 'execution:\n  preflight: yes\n', 'execution:\n  preflight: [true]\n'];
+    for (const text of notBoolean) expect(planPreflight(text), text).toBe('not_boolean');
+    // What this side cannot read as one mapping with an `execution` mapping in it says nothing about the
+    // setting: no YAML at all, two documents, a key given twice, a list, `execution` that is not a mapping,
+    // a key in other capitals (to the engine an unknown key, so an invalid plan), a merge key (the engine
+    // does not merge). Each is left to the executor, which refuses an invalid plan before anything is sent.
+    const unreadable = ['', '# nothing\n', '\tpreflight: false', 'execution: [\n', 'execution:\n  preflight: true\n---\nexecution:\n  preflight: false\n', 'execution:\n  preflight: true\n  preflight: false\n', 'execution:\n  preflight: true\nexecution:\n  preflight: false\n', '- execution:\n    preflight: false\n', 'just text\n', 'execution: ~\n', 'execution: 3\n', 'execution: [preflight, false]\n'];
+    for (const text of unreadable) expect(planPreflight(text), text).toBe('unreadable');
+    expect(planPreflight('execution:\n  PREFLIGHT: false\n')).toBe('on');
+    expect(planPreflight('execution:\n  <<: {preflight: false}\n')).toBe('on');
+    // Aliases are followed to the one node asked about and never expanded: a plan built to grow when
+    // expanded (nine to the power of nine nodes here) is read at once.
+    const levels = Array.from({ length: 9 }, (_, i) => `l${i + 1}: &l${i + 1} [${Array.from({ length: 9 }, () => `*l${i}`).join(', ')}]\n`).join('');
+    const started = Date.now();
+    expect(planPreflight(`l0: &l0 x\n${levels}execution:\n  preflight: false\n`)).toBe('off');
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // Honestly not seen here: the engine's parser takes U+2028 for a line break, this one (YAML 1.2) does
+    // not, and reads one long key. The executor refuses that plan (`preflight_disabled`); see the next test.
+    expect(planPreflight('version: 1\nexecution:\u2028  preflight: false\n')).toBe('on');
+  });
+
+  test('a plan this side reads differently from the engine is refused by the executor before anything is sent, and costs nothing', async () => {
     const s = await scene();
-    const { run, job } = await dispatched(s, { plan: { ...PLAN, config: `${PLAN.config}execution:\n  "pre\\u0066light": false\n` } });
-    // What crates/parity-executor answers (child.rs::prepare; executor.rs test `a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing`).
+    const { run, job } = await dispatched(s, { plan: { ...PLAN, config: `${PLAN.config}execution:\u2028  preflight: false\n` } });
+    // What crates/parity-executor answers (child.rs::prepare; its test `the_setting_is_read_by_the_engines_parser…`;
+    // with the real binary in managed-e2e.test.ts).
     const detail = '`execution.preflight: false` is not available in managed execution: the credential preflight is mandatory. Remove the setting';
     await postResult(KEYS, job, { status: 'refused', fault: 'job', billable: false, refusal: 'preflight_disabled', detail, runnerMs: 30 });
     expect((await getRun(s, run.id)).body).toMatchObject({

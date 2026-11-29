@@ -44,6 +44,7 @@
  *     rejects, an authorisation that expired mid-run) is billed for the
  *     runner-seconds it actually used and says what to correct.
  */
+import { isAlias, isMap, isScalar, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 import type { ManagedRunDto, ManagedRunResponse, ManagedRunsResponse, RunCostResponse } from '../../lib/api-types.ts';
 import { requireProject, type AuthContext } from '../access.ts';
@@ -273,35 +274,69 @@ const createSchema = z.object({
 const byteLength = (text: string): number => new TextEncoder().encode(text).length;
 
 /**
- * Whether a plan's configuration sets `preflight` to anything but `true`.
+ * What a plan's configuration says about the credential preflight, read from
+ * the PARSED document: the member `preflight` of the mapping `execution` at
+ * the top of the plan, and no other. A query parameter, a header, a body
+ * member, a variable or a scenario called `preflight` is the customer's own
+ * business and is never looked at.
+ *
+ *   on           the setting is absent or `true`: nothing to refuse.
+ *   off          it is the boolean `false`: the check would be switched off.
+ *   not_boolean  it is there and is neither: `no`, `off`, `yes`, a quoted
+ *                word, a number, a null, a list. The engine reads only
+ *                `true` and `false` as booleans, and refuses such a plan as
+ *                invalid; so do we, saying what the setting accepts.
+ *   unreadable   this side cannot say: not YAML, more than one document, a
+ *                key given twice, or no mapping with an `execution` mapping
+ *                in it. Nothing is refused here on that ground.
  *
  * The credential preflight is mandatory for managed comparisons: it is what
  * ends a run whose credentials an environment rejects after a handful of
  * reads, instead of after its whole time limit at the customer's expense.
  *
- * This is a reading of the TEXT, on purpose conservative: every `preflight:`
- * key outside a comment line must be followed by `true`, in block or flow
- * style, quoted or not, wherever it sits (an anchor that is merged into
- * `execution` is still written out somewhere). It refuses early, with a
- * reason, what a person would write. It is not the authority: a spelling this
- * misses (a key written with an escape sequence, say) is caught by the
- * executor, which parses the plan with the engine's own parser and refuses
- * the job (`preflight_disabled`) before anything is sent.
+ * This is an early, clear refusal and NOT the authority. The plan is run by
+ * the engine, whose YAML parser is not this one (it takes U+2028, U+2029 and
+ * U+0085 for line breaks, for one), and the executor asks that parser:
+ * `child.rs::prepare` refuses a plan with the check off (`preflight_disabled`)
+ * and a plan it cannot parse (`plan`) before anything is sent. Whatever this
+ * function makes of a plan, a run without the preflight does not happen.
+ *
+ * Aliases are followed to the one node asked about; the document is never
+ * expanded, so a plan built to grow when expanded costs nothing to read.
  */
-export function planDisablesPreflight(configText: string): boolean {
-  const uncommented = configText
-    .split(/\r\n|\r|\n/)
-    .filter((line) => !/^\s*#/.test(line))
-    .join('\n');
-  for (const match of uncommented.matchAll(/(?:^|[\s{,\[])(?:"preflight"|'preflight'|preflight)[ \t]*:(?:[ \t]*)([^\s,}\]#]*)/gim)) {
-    const value = (match[1] ?? '').replace(/^["']|["']$/g, '');
-    if (!/^true$/i.test(value)) return true;
+export type PlanPreflight = 'on' | 'off' | 'not_boolean' | 'unreadable';
+
+export function planPreflight(configText: string): PlanPreflight {
+  let documents: ReturnType<typeof parseAllDocuments>;
+  try {
+    // Errors are kept (a second document, a duplicate key); warnings are not printed.
+    documents = parseAllDocuments(configText, { logLevel: 'error', prettyErrors: false });
+  } catch {
+    return 'unreadable';
   }
-  return false;
+  if (!Array.isArray(documents) || documents.length !== 1) return 'unreadable';
+  const document = documents[0]!;
+  if (document.errors.length > 0) return 'unreadable';
+  /** The node an alias stands for; any other node as it is. */
+  const resolved = (node: unknown): unknown => {
+    for (let hops = 0; isAlias(node) && hops < 8; hops++) node = node.resolve(document);
+    return node;
+  };
+  const top = resolved(document.contents);
+  if (!isMap(top)) return 'unreadable';
+  if (!top.has('execution')) return 'on';
+  const execution = resolved(top.get('execution', true));
+  if (!isMap(execution)) return 'unreadable';
+  if (!execution.has('preflight')) return 'on';
+  const setting = resolved(execution.get('preflight', true));
+  if (!isScalar(setting) || typeof setting.value !== 'boolean') return 'not_boolean';
+  return setting.value ? 'on' : 'off';
 }
 
 export const PREFLIGHT_REQUIRED =
   'The credential preflight is mandatory in managed execution: before the scenarios run, a few reads check that each environment accepts its credentials, so a run with rejected credentials stops at once instead of running to its time limit. Remove `preflight: false` from `execution` in the plan. Nothing was run and nothing was charged.';
+export const PREFLIGHT_NOT_BOOLEAN =
+  '`execution.preflight` in the plan is neither `true` nor `false`, which are the only values the engine reads there (`yes`, `no`, `on`, `off`, a number, a quoted word and an empty value are not). The credential preflight is mandatory in managed execution, so the setting can only be `true`: remove the line. Nothing was run and nothing was charged.';
 
 /**
  * Admits a managed run or says exactly why not. Members and admins.
@@ -316,7 +351,10 @@ export async function createManagedRun(auth: AuthContext, orgRef: string, body: 
   for (const [name] of files) if (!safeRelativePath(name)) throw badRequest('A plan file name must be a plain relative path (letters, digits, dot, dash, underscore; at most four levels; no leading dot).');
   const planBytes = byteLength(input.plan.config) + files.reduce((sum, [name, text]) => sum + name.length + byteLength(text), 0);
   if (planBytes > MAX_PLAN_BYTES) throw badRequest(`A plan can be at most ${MAX_PLAN_BYTES} bytes in total.`);
-  if (planDisablesPreflight(input.plan.config)) throw new HttpError(400, 'preflight_required', PREFLIGHT_REQUIRED, { setting: 'execution.preflight' });
+  const preflight = planPreflight(input.plan.config);
+  if (preflight === 'off' || preflight === 'not_boolean') {
+    throw new HttpError(400, 'preflight_required', preflight === 'off' ? PREFLIGHT_REQUIRED : PREFLIGHT_NOT_BOOLEAN, { setting: 'execution.preflight' });
+  }
   const credentialNames = Object.keys(input.credentials).sort();
   if (credentialNames.length > MAX_CREDENTIALS) throw badRequest(`A run can carry at most ${MAX_CREDENTIALS} credentials.`);
   for (const name of credentialNames) {

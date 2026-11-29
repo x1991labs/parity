@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { localDnsZone } from '../src/server/adapters/dns/index.ts';
 import { query } from '../src/server/db.ts';
+import { planPreflight } from '../src/server/managed/runs.ts';
 import { PROBE_VERSION, b64, cancelPayload, credentialsPlaintext, jobPayload, probePayload, randomHex, seal, sha256Hex, signEnvelope, utf8 } from '../src/server/managed/wire.ts';
 import { heldOpen, spentInPeriod, periodOf } from '../src/server/usage-ledger.ts';
 import { actor, call, createProject, resetDb, setPlan, shutdown, type Actor } from './helpers.ts';
@@ -762,10 +763,13 @@ describe.skipIf(!HAVE_EXECUTOR || !TLS)('billing rules with the real executor', 
     expect(new Set(w.control.answers.map((a) => a.path))).toEqual(new Set(['/api/v1/executor/poll']));
   }, 90_000);
 
-  test('a plan the executor itself must refuse (a spelling admission cannot see) sends nothing and costs nothing', async () => {
+  test('a plan the executor itself must refuse (one admission reads differently from the engine) sends nothing and costs nothing', async () => {
     const w = await world();
-    // YAML lets a key be written with an escape; the engine's parser reads it as `preflight`.
-    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace('execution:\n', 'execution:\n  "pre\\u0066light": false\n') };
+    // The engine's YAML parser takes U+2028 for a line break and so reads `execution.preflight: false` here.
+    // The control plane's parser (YAML 1.2) takes it for an ordinary character, sees one long key, and admits.
+    const plan = { config: planFor(w.base, w.cand, ['/orders'], false).config.replace('execution:\n  nondeterminism_check: "off"\n  concurrency: 1\n', 'execution:\u2028  preflight: false\n') };
+    expect(plan.config).toContain('execution:\u2028  preflight: false\nsources:');
+    expect(planPreflight(plan.config)).toBe('on');
     const admitted = await call('POST', runs(w), { cookie: w.admin.cookie, body: { project: w.project.id, baseline: w.baseline, candidate: w.candidate, plan, max_duration_s: 30 } });
     expect(admitted.status).toBe(201);
     const row = await finished(admitted.body.run.id);
