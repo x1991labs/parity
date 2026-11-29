@@ -1151,5 +1151,7 @@ so did the wire test (21). With that engine, as with this branch's, a run with a
 token was recorded as `rejected` for the baseline and `not_established` for the candidate, which
 answers anyone, and a run of a plan made only of pinned reads as `not_checked`. One thing the
 tests do depend on, on purpose, is which scenarios the check can use (§8.1): on the main line at
-`293c40e` that rule is the same as here. The merge was not kept, and a later engine has not been
-tried.
+`293c40e` that rule is the same as here. One test of the crate was added after that
+(`a_key_given_twice_anywhere_in_a_plan_is_an_invalid_plan`), and the crate's tests were run once
+more on the same merge at `bfbb829`: 159 passed, and 1 ignored. No merge was kept, and a later
+engine has not been tried.

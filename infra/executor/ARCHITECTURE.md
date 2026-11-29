@@ -438,7 +438,9 @@ passed and 1 ignored, the end-to-end test 14 passed with none skipped (the vecto
 that tree too), and `managed-wire.test.ts` 20 passed. A third time, with `main` at `293c40e`, after
 the last point above and the unasked check of §5 were added (this branch at `33aa4eb`): 158
 passed and 1 ignored, the end-to-end test 16 passed with none skipped, and `managed-wire.test.ts`
-21 passed. No merge was kept, and a later engine has not been tried.
+21 passed. And the crate's tests once more on the same merge at `bfbb829`, after
+`lib child::a_key_given_twice_anywhere_in_a_plan_is_an_invalid_plan` was added: 159 passed and
+1 ignored. No merge was kept, and a later engine has not been tried.
 
 ## 7. Differences from the specification, and decisions it needs
 
