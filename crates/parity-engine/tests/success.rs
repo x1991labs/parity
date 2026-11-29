@@ -2890,12 +2890,23 @@ async fn a_page_that_is_asked_for_is_never_evidence_of_a_wrong_address() {
     let report = execute(config, scenarios, &rebuilt).await;
     assert_eq!(report.summary.changed, 3, "{:?}", verdicts(&report));
     assert!(said_of_an_address(&report).is_empty());
+    // Nor are two versions of a site, whose pages are what was asked for, told that their
+    // requests are probably not reaching the API.
+    assert!(
+        !report
+            .policy
+            .warnings
+            .iter()
+            .any(|said| said.contains("both environments answered every request")),
+        "{:?}",
+        report.policy.warnings
+    );
 }
 
 /// F78 — whatever two identical environments answer, neither is told that its address looks
-/// wrong, and no scenario is left uncompared for it: one environment can be held to answer
-/// nothing as the API only against another that does. Pages that are asked for beside pages
-/// that are not, expected and unexpected "not found", refused methods, redirects.
+/// wrong, and nothing is reported as changed: one environment can be held to answer nothing
+/// as the API only against another that does. Pages that are asked for beside pages that are
+/// not, expected and unexpected "not found", refused methods, redirects.
 #[tokio::test]
 async fn identical_environments_are_never_told_that_one_of_them_is_misaddressed() {
     let scenarios = written_requests(&[
@@ -3284,6 +3295,14 @@ async fn a_server_that_refuses_writes_or_redirects_everything_is_named_and_every
             redirect(302, "/login")
         }
     });
+    // The same, where each request is sent to a place of its own: not one response.
+    let wall_with_a_way_back = Servers::new(|side, request| {
+        if side == Side::Baseline {
+            api(request)
+        } else {
+            redirect(302, &format!("/login?next={}", path_of(request)))
+        }
+    });
     for (case, servers, with) in [
         (
             "a static server",
@@ -3291,6 +3310,11 @@ async fn a_server_that_refuses_writes_or_redirects_everything_is_named_and_every
             "with 404 Not Found or 405 Method Not Allowed and nothing else",
         ),
         ("a wall of redirects", wall, "with one and the same response (302 Found"),
+        (
+            "a wall of redirects, each to a place of its own",
+            wall_with_a_way_back,
+            "with a redirect and nothing else",
+        ),
     ] {
         let report = execute(&config(""), &scenarios, &servers).await;
         for (scenario, verdict) in verdicts(&report) {
