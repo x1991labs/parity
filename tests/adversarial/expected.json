@@ -239,5 +239,26 @@
   "F94-example-server-silent/20-example-server-exits-silently.mjs": "reproduces",
   "F95-offline-commands-need-credential/14-offline-commands-need-the-api-credential.mjs": "reproduces"
  },
- "flaky": []
+ "flaky": [
+  {
+   "script": "F17-paired-list-always-nondeterministic/08-identical-reports-across-processes.mjs",
+   "reason": "It compares the whole reports of 150 separate processes (30 for each of five configurations) and exits 0 when any two differ. On a busy machine a process now and then cannot open a loopback connection (\"Can't assign requested address (os error 49)\"): its scenarios end in `error`, or a replay or an identity read fails, its report differs from the others, and the script exits 0 for a reason that is not the one it looks for. It has no guard against that, and a failed identity read leaves no trace in the report to guard on (F38).",
+   "trials": 150,
+   "seen": [
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce",
+    "reproduces",
+    "does not reproduce",
+    "does not reproduce",
+    "does not reproduce"
+   ],
+   "observed": "Twelve whole runs on 29 November 2026 against the engine of 71fb304: eleven found nothing; the ninth, at a load of about 19, printed `$.summary.errors: 0 | 35` and exited 0. Run alone it finds nothing; with eight copies of it running at once it exited 0 in 16 of 16 runs, every time over connections that could not be opened."
+  }
+ ]
 }

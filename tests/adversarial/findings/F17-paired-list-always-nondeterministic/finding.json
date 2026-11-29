@@ -36,11 +36,11 @@
    "path": "08-identical-reports-across-processes.mjs",
    "decides": false,
    "statistical": {
-    "trials": 30,
-    "of": "separate processes for each of five configurations, at concurrency 1, 8 and 32 in turn",
-    "chance": "a search for per-process randomness reaching the report; it found none, so it does not reproduce and is kept as evidence"
+    "trials": 150,
+    "of": "separate processes: 30 for each of five configurations, at concurrency 1, 8 and 32 in turn",
+    "chance": "a search for per-process randomness reaching the report; it found none. On a busy machine a process that cannot open a loopback connection gives a different report, and the script then exits 0: it is on the flaky list of expected.json"
    },
-   "note": "A check that found nothing: the reports are identical across processes, also for the keyed list. It exits 1 and decides nothing here.",
+   "note": "A check that found nothing: the reports are identical across processes, also for the keyed list. It exits 1 and decides nothing here. Quarantined as flaky on 29 November 2026 (expected.json): it exited 0 once in nine whole runs, over connections the machine could not open.",
    "origin": "h4-stability/08-identical-reports-across-processes.mjs"
   },
   {
