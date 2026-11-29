@@ -1511,6 +1511,8 @@ pub struct Builder<'a> {
     seen: Vec<Seen>,
     probing: Vec<usize>,
     served: HashMap<usize, Served>,
+    /// Identifiers found on both sides that say the environments share identifiers.
+    shared_in_lists: usize,
     established: bool,
 }
 
@@ -1531,6 +1533,7 @@ impl<'a> Builder<'a> {
             seen: Vec::new(),
             probing: Vec::new(),
             served: HashMap::new(),
+            shared_in_lists: 0,
             established: false,
         };
         // What was declared is a kind of resource before anything is read.
@@ -2098,6 +2101,7 @@ impl<'a> Builder<'a> {
             for item in &collection.baseline {
                 if let Some(value) = id(item, &collection.id_field).filter(Value::is_string) {
                     if typed(&value).is_some_and(|k| theirs.contains(&k)) {
+                        let before = self.map.shared;
                         self.pair(
                             &[collection.kind],
                             &value,
@@ -2107,6 +2111,12 @@ impl<'a> Builder<'a> {
                             String::new(),
                             None,
                         );
+                        // An identifier a list holds on both sides, or one of a generated
+                        // form, says the environments share identifiers. The fixed name of
+                        // the one object at a fixed address (`/settings`: `default`) does not.
+                        if self.map.shared > before && (collection.list || value.as_str().is_some_and(|text| shape(text).is_some())) {
+                            self.shared_in_lists += 1;
+                        }
                     }
                 }
             }
@@ -2724,7 +2734,7 @@ impl<'a> Builder<'a> {
                     if established == 1 { "resource was" } else { "resources were" }
                 ),
             ),
-            IdentitySpaces::Auto if differing && self.map.shared == 0 => (
+            IdentitySpaces::Auto if differing && self.shared_in_lists == 0 => (
                 true,
                 "the resources found in the two environments have no identifier in common".to_string(),
             ),
@@ -3594,6 +3604,35 @@ mod tests {
             judged(&map, "/tasks", "$[0].count", false, json!(1), json!(2)),
             Judgement::Unknown,
             "a count is not an identifier"
+        );
+    }
+
+    /// Lists whose identifiers each environment generated, beside one object whose identifier
+    /// is its fixed name. The name is the same in both and says nothing about how identifiers
+    /// are issued: an identifier of a generated form that differs elsewhere is unknown here,
+    /// not a change.
+    #[test]
+    fn the_fixed_name_of_one_object_does_not_make_the_environments_shared() {
+        let token = ("0b0e7c1f-3333-4a6b-9c1d-0000000000b1", "9f8e7d6c-3333-4a6b-9c1d-0000000000b1");
+        let map = built(
+            &Identity::default(),
+            &[
+                (
+                    "GET /users",
+                    json!([{"id": A1, "email": "ada@example.com"}, {"id": A2, "email": "bob@example.com"}]),
+                    json!([{"id": B1, "email": "ada@example.com"}, {"id": B2, "email": "bob@example.com"}]),
+                ),
+                (
+                    "GET /settings",
+                    json!({"id": "default", "token_id": token.0}),
+                    json!({"id": "default", "token_id": token.1}),
+                ),
+            ],
+        );
+        assert!(map.independent, "{}", map.basis);
+        assert_eq!(
+            judged(&map, "/settings", "$.token_id", false, json!(token.0), json!(token.1)),
+            Judgement::Unresolved
         );
     }
 
