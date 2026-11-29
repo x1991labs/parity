@@ -26,8 +26,13 @@
 //!   is given.
 //! * An answer counts as an answer only when it has substance. A redirect, a web page, an
 //!   empty body and an error document are not answers, whatever their status.
+//! * Whether an answer has the substance its operation promises is decided where it is
+//!   decided for every scenario of the run: by the one classification of answers
+//!   ([`crate::answer::classify`]), measured against what the operation's source knows. The
+//!   check adds only what it needs for itself (`kind_of`).
 
-use super::{build_request, initial_vars, observe, send, split_credentials, Ctx};
+use super::{build_request, initial_vars, observe, own_accept, send, split_credentials, Ctx};
+use crate::answer::{self, Asked};
 use crate::config::{Auth, Environment};
 use crate::diff::ObservedBody;
 use crate::report::{AnswerKind, CredentialCheck, CredentialOutcome, CredentialReason, PreflightProbe};
@@ -63,6 +68,28 @@ struct Operation {
     bare: [PreparedRequest; 2],
     /// Whether the configured request carries a credential at all, per environment.
     carries: [bool; 2],
+    /// What its answers are measured against, as for the scenario it was taken from: the
+    /// method, what the source knows of the operation's answers, the statuses the step names
+    /// with `expect`, and per environment the `Accept` header the request gives itself.
+    method: String,
+    promise: answer::Promise,
+    named: Vec<u16>,
+    accept: [Option<String>; 2],
+}
+
+impl Operation {
+    /// What was asked of one environment, for the classification of its answer.
+    fn asked(&self, side: usize, status: u16) -> Asked<'_> {
+        Asked {
+            method: &self.method,
+            accept: self.accept[side].as_deref(),
+            promise: &self.promise,
+            // The check compares nothing: it reads one answer, whole.
+            headers_compared: false,
+            body_compared: true,
+            named: self.named.contains(&status),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -105,7 +132,29 @@ enum Reading {
 }
 
 /// What an answer is. The status alone does not say.
-fn kind_of(result: &Result<RawResponse, TransportError>) -> Answer {
+///
+/// Whether an answer with a success status is the operation's own is not decided here. It is
+/// what [`answer::classify`] says of it, measured against what the operation's source knows
+/// (the responses a description declares, the kind of answer a recording saw, the `Accept`
+/// header the request gives itself): the same classification every scenario of the run is
+/// judged by, so the check and the run cannot disagree about what a successful answer is. A
+/// web page, an empty body where content is promised, content that is not the JSON promised
+/// and the description's error document are not answers there, and are not answers here.
+///
+/// What the check needs beyond that, it keeps:
+///
+/// * 401, 403 and "no such thing" (404, 410) are read apart, by their status; too many
+///   requests and a server error are no answer at all.
+/// * A redirect and an answer without content are never an answer, whatever names them: the
+///   check decides by what credentials open, and neither shows that anything was opened.
+/// * Nor is a web page, including one the request asks for or the description names. Such a
+///   page is the operation's answer to a scenario; it is still what a sign-in screen looks
+///   like ([`answer::unserved`]: no evidence that the operation was not served, and none
+///   that it was).
+/// * An error document recognised by convention ([`is_error_document`]), where the
+///   classification, which reads no member names, sees a document. It only ever withholds an
+///   acceptance.
+fn kind_of(operation: &Operation, side: usize, result: &Result<RawResponse, TransportError>) -> Answer {
     let Ok(raw) = result else {
         return Answer {
             status: None,
@@ -120,12 +169,22 @@ fn kind_of(result: &Result<RawResponse, TransportError>) -> Answer {
         300..=399 => AnswerKind::Redirect,
         200..=299 => {
             let observed = observe(raw);
-            let kind = observed.header("content-type").unwrap_or_default().to_ascii_lowercase();
-            match &observed.body {
-                ObservedBody::Empty => AnswerKind::Empty,
-                ObservedBody::Text(text) if kind.contains("html") || looks_like_a_page(text) => AnswerKind::Page,
-                ObservedBody::Json(body) if kind.contains("problem+json") || is_error_document(body) => AnswerKind::ErrorDocument,
-                _ => AnswerKind::Answered,
+            let asked = operation.asked(side, raw.status);
+            let sent_as = observed.header("content-type").unwrap_or_default().to_ascii_lowercase();
+            match answer::classify(&asked, &observed) {
+                // No content: promised or not, there is nothing in it for the check to go by.
+                answer::Answer::NoContent | answer::Answer::StatusOnly | answer::Answer::Hollow => AnswerKind::Empty,
+                answer::Answer::Page => AnswerKind::Page,
+                answer::Answer::NotJson => AnswerKind::NotJson,
+                answer::Answer::ErrorDocument => AnswerKind::ErrorDocument,
+                // The operation's own answer, by the classification. Two of them the check
+                // still does not count: a page that is asked for, and a document that reports
+                // an error by convention.
+                _ if matches!(answer::unserved(&asked, &observed), Some((answer::Unserved::Page, _))) => AnswerKind::Page,
+                _ => match &observed.body {
+                    ObservedBody::Json(body) if sent_as.contains("problem+json") || is_error_document(body) => AnswerKind::ErrorDocument,
+                    _ => AnswerKind::Answered,
+                },
             }
         }
         400..=499 => AnswerKind::ClientError,
@@ -135,11 +194,6 @@ fn kind_of(result: &Result<RawResponse, TransportError>) -> Answer {
         status: Some(raw.status),
         kind,
     }
-}
-
-fn looks_like_a_page(text: &str) -> bool {
-    let start: String = text.trim_start().chars().take(15).collect::<String>().to_ascii_lowercase();
-    start.starts_with("<!doctype html") || start.starts_with("<html")
 }
 
 /// A document that reports an error under a status that says success: `error` or `errors`
@@ -283,6 +337,10 @@ fn operations<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario], identities
                 bare[0].headers != baseline.headers || bare[0].url != baseline.url,
                 bare[1].headers != candidate.headers || bare[1].url != candidate.url,
             ];
+            let accept = [
+                own_accept(step, &environments.baseline, &baseline),
+                own_accept(step, &environments.candidate, &candidate),
+            ];
             Some(Operation {
                 label: format!("{} {}", step.request.method, step.request.path),
                 rank: match (scenario.secured, described) {
@@ -301,6 +359,10 @@ fn operations<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario], identities
                 full: [baseline, candidate],
                 bare,
                 carries,
+                method: step.request.method.clone(),
+                promise: step.promise.clone(),
+                named: step.expect_status.clone().unwrap_or_default(),
+                accept,
             })
         })
         .collect();
@@ -340,7 +402,7 @@ impl<T: Transport> Check<'_, '_, T> {
         // A request that carries no credential is its own control.
         let plain = !op.carries[side];
         let request = if with_credentials { &op.full[side] } else { &op.bare[side] };
-        let answer = kind_of(&send(self.ctx, SIDES[side].0, request, false).await);
+        let answer = kind_of(op, side, &send(self.ctx, SIDES[side].0, request, false).await);
         self.left = self.left.saturating_sub(1);
         let heard = &mut self.heard[operation];
         if with_credentials || plain {
@@ -765,6 +827,7 @@ impl<T: Transport> Check<'_, '_, T> {
             }) => match kind {
                 AnswerKind::Page => format!("{status}, a web page"),
                 AnswerKind::Empty => format!("{status}, nothing in it"),
+                AnswerKind::NotJson => format!("{status}, content that is not the JSON promised"),
                 AnswerKind::ErrorDocument => format!("{status}, an error document"),
                 _ => status.to_string(),
             },

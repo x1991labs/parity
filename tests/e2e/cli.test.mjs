@@ -82,6 +82,8 @@ const description = (paths) => ({ openapi: '3.0.3', info: { title: 't', version:
 
 // Small sources of each kind, for an API that lists items.
 const itemsApi = () => serve((p) => (p === '/items' ? { items: [{ sku: 'a', price: 1 }] } : undefined));
+// Where a comparison has to pass, the candidate is a second copy at an address of its own:
+// one address under both names is one environment, and such a run is never a pass (F89).
 const OPENAPI = "openapi: 3.0.0\ninfo: {title: t, version: '1'}\npaths:\n  /items:\n    get:\n      responses:\n        '200': {description: ok}\n";
 const POSTMAN = JSON.stringify({ info: { name: 'c', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: [{ name: 'list', request: { method: 'GET', url: { raw: '{{base}}/items', host: ['{{base}}'], path: ['items'] } } }] });
 const REQUESTS = 'requests:\n  - name: list\n    path: /items\n';
@@ -209,6 +211,7 @@ test('F04: the bundled example keeps the ignores it wrote itself, and still pass
 // F44: the name `init` itself suggests for each kind is the name that used to match its commented template line.
 test('F44: import lists the source it says it lists, for every kind of file, and changes nothing else in parity.yaml', async () => {
   const api = await itemsApi();
+  const twin = await itemsApi();
   const cases = [
     ['openapi.yaml, in the project', 'openapi.yaml', OPENAPI],
     ['collection.postman.json, in the project', 'collection.postman.json', POSTMAN],
@@ -219,7 +222,7 @@ test('F44: import lists the source it says it lists, for every kind of file, and
   ];
   for (const [title, file, content] of cases) {
     const dir = scratch();
-    assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: dir })).code, 0);
+    assert.equal((await parity(['init', '--no-discover', '--baseline', api.url, '--candidate', twin.url], { cwd: dir })).code, 0);
     const before = read(dir, 'parity.yaml');
     assert.deepEqual(activeSources(dir), [], title);
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -364,8 +367,9 @@ test('F79: init says how many scenarios a description gives, and says so when th
 // F79 (b), E8
 test('F79: with nothing to compare from, the next step init names is an import, and following its steps works', async () => {
   const api = await itemsApi();
+  const twin = await itemsApi();
   const dir = scratch({ 'calls.sh': `curl ${api.url}/items\n` });
-  const init = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  const init = await parity(['init', '--baseline', api.url, '--candidate', twin.url], { cwd: dir });
   assert.equal(init.code, 0, init.all);
   assert.match(init.stdout, /publishes no API description at the usual addresses/);
   assert.match(init.stdout, /No API description\. Start from requests that already work:\n\s+parity import session\.har/);
@@ -407,8 +411,12 @@ async function notYetRunning() {
 // next. The step that is named must not cost the person what they did in between.
 test('F79: when the baseline does not answer, the step init names asks it again later and keeps the imports and edits made since', async () => {
   const baseline = await notYetRunning();
+  // The candidate is a second address, not running either (one address under both names is
+  // never a pass, and the comparison at the end of this test has to be one).
+  let candidate = await notYetRunning();
+  while (candidate.url === baseline.url) candidate = await notYetRunning();
   const dir = scratch({ 'collection.postman.json': POSTMAN });
-  const init = await parity(['init', '--baseline', baseline.url, '--candidate', baseline.url], { cwd: dir });
+  const init = await parity(['init', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
   assert.equal(init.code, 0, init.all);
   assert.match(init.stdout, /did not answer/);
   const step = /1\. Import requests with one of the commands above\. Or start the baseline and run (parity init[^,:]*) again: it asks the baseline for its API description and lists it in parity\.yaml\./.exec(init.stdout);
@@ -429,6 +437,7 @@ test('F79: when the baseline does not answer, the step init names asks it again 
   assert.equal(read(dir, 'parity.yaml'), mine);
 
   const up = await baseline.start((p) => (p === '/openapi.json' ? description(['/items']) : p === '/items' ? { items: [] } : undefined));
+  await candidate.start((p) => (p === '/items' ? { items: [] } : undefined));
   const again = await parity(step[1].split(' ').slice(1), { cwd: dir });
   assert.equal(again.code, 0, again.all);
   assert.ok(up.log.length > 0, 'the baseline of the project was asked, though no address was passed');
@@ -436,7 +445,7 @@ test('F79: when the baseline does not answer, the step init names asks it again 
   assert.match(again.stdout, /\+ .*openapi\.json/);
   assert.match(again.stdout, /~ .*parity\.yaml\s+- openapi: \.\/openapi\.json/);
   assert.match(again.stdout, /Nothing else in .*parity\.yaml was changed\./);
-  assert.match(again.stdout, new RegExp(`Next:\\n\\s+1\\. Start both versions of your API \\(${baseline.url} and ${baseline.url}\\)\\.\\n\\s+2\\. parity compare`));
+  assert.match(again.stdout, new RegExp(`Next:\\n\\s+1\\. Start both versions of your API \\(${baseline.url} and ${candidate.url}\\)\\.\\n\\s+2\\. parity compare`));
   const after = read(dir, 'parity.yaml');
   assert.deepEqual(activeSources(dir), ['- openapi: ./openapi.json', '- postman: ./collection.postman.json'], 'the import is still listed');
   assert.match(after, /methods: \[GET\] {3}# mine/, 'the edit made by hand is still there');
@@ -518,6 +527,7 @@ test('F79: init --force keeps every file it replaces, says which sources it left
 // F79 (c), E8
 test('F79: an import made before init is listed by init, each file as what it is', async () => {
   const api = await itemsApi();
+  const twin = await itemsApi();
   const dir = scratch({ 'calls.sh': `curl ${api.url}/items\n` });
   const imported = await parity(['import', 'calls.sh'], { cwd: dir });
   assert.equal(imported.code, 0, imported.all);
@@ -527,7 +537,7 @@ test('F79: an import made before init is listed by init, each file as what it is
   mkdirSync(path.join(outside, 'project'));
   const elsewhere = await parity(['import', 'calls.sh', '--dir', 'project'], { cwd: outside });
   assert.match(elsewhere.stdout, /run `parity init --dir project`, which lists this file/);
-  const inProject = await parity(['init', '--dir', 'project', '--no-discover', '--baseline', api.url, '--candidate', api.url], { cwd: outside });
+  const inProject = await parity(['init', '--dir', 'project', '--no-discover', '--baseline', api.url, '--candidate', twin.url], { cwd: outside });
   assert.equal(inProject.code, 0, inProject.all);
   assert.deepEqual(activeSources(path.join(outside, 'project')), ['- requests: ./tests/parity/requests/calls.yaml']);
   // The comparison that is named is typed from here, where `init` was: it names the project.
@@ -536,7 +546,7 @@ test('F79: an import made before init is listed by init, each file as what it is
   const fromOutside = await parity(compare.split(' ').slice(1), { cwd: outside });
   assert.equal(fromOutside.code, 0, fromOutside.all);
   assert.equal(readReport(path.join(outside, 'project')).summary.unchanged, 1);
-  const init = await parity(['init', '--baseline', api.url, '--candidate', api.url], { cwd: dir });
+  const init = await parity(['init', '--baseline', api.url, '--candidate', twin.url], { cwd: dir });
   assert.equal(init.code, 0, init.all);
   assert.match(init.stdout, /Found \.\/tests\/parity\/requests\/calls\.yaml — 1 scenario\./);
   assert.ok(!/No API description|Import requests/.test(init.stdout), init.stdout);
@@ -721,7 +731,8 @@ test('version: `parity --version` names the commit the binary was built from, an
   }
   // The report says which build made it, in the same words.
   const api = await itemsApi();
-  const project = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+  const twin = await itemsApi();
+  const project = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${api.url}\n  candidate:\n    url: ${twin.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
   assert.equal((await parity(['compare'], { cwd: project })).code, 0);
   assert.deepEqual(readReport(project).run.tool, { name: 'parity', version: said[1], revision });
   // A report from before the revision was recorded is still read.
@@ -814,8 +825,9 @@ test('F93: -q prints the outcome line and nothing else; errors are still printed
     assert.equal(quiet.stderr, '');
   }
   assert.ok(existsSync(path.join(dir, '.parity/report.json')), 'the report is written all the same');
-  // Identical versions.
-  const same = await parity(['compare', '-q', '--candidate', config.match(/url: (\S+)/)[1]], { cwd: dir });
+  // Identical versions: a second copy of the baseline, at an address of its own.
+  const twin = await itemsApi();
+  const same = await parity(['compare', '-q', '--candidate', twin.url], { cwd: dir });
   assert.equal(same.code, 0);
   assert.match(same.stdout, /^\s+✓ No behavioural changes across 1 scenario\n$/);
   // The bundled example: about 150 lines without -q.
@@ -1089,7 +1101,8 @@ test('F95: a credential written with a YAML escape, in quotes or folded over two
 // that plans requests needs it; one that only checks the configuration does not.
 test('F95: an address taken from an unset variable stops a dry run by name, not as a missing address, and a flag stands in for it', async () => {
   const api = await itemsApi();
-  const dir = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: \${BASELINE_URL}\n  candidate:\n    url: ${api.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
+  const twin = await itemsApi();
+  const dir = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: \${BASELINE_URL}\n  candidate:\n    url: ${twin.url}\nsources:\n  - requests: ./requests.yaml\n`, 'requests.yaml': REQUESTS });
   const validated = await parity(['validate'], { cwd: dir });
   assert.equal(validated.code, 0, validated.all);
   assert.match(validated.stderr, /warning: environment variable not set: BASELINE_URL, which the baseline environment needs \(url\)/);
@@ -1100,7 +1113,7 @@ test('F95: an address taken from an unset variable stops a dry run by name, not 
     assert.match(run.stderr, /^error: parity\.yaml: environment variable not set: BASELINE_URL, which the baseline environment needs \(url\)\n\s+hint: export the variable, give it a default with \$\{NAME:-default\}, or pass the address with --baseline or --candidate/);
     assert.ok(!/no URL configured/.test(run.all), run.all);
   }
-  assert.equal(api.log.length, 0);
+  assert.equal(api.log.length + twin.log.length, 0);
   // Given on the command line, the address needs no variable: the plan is made, and the comparison runs.
   assert.equal((await parity(['compare', '--dry-run', '--baseline', api.url, '-o', 'plan.json'], { cwd: dir })).code, 0);
   const compared = await parity(['compare', '--baseline', api.url], { cwd: dir });

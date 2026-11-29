@@ -674,8 +674,9 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             if args.dry_run { " · dry run" } else { "" }
         ),
     );
-    if env.baseline.url.trim_end_matches('/') == env.candidate.url.trim_end_matches('/') && !args.dry_run {
-        style.caution("baseline and candidate point at the same URL: read-only scenarios cannot differ, and workflows that create data will collide with themselves");
+    if !args.dry_run && runner::same_environment(&env.baseline, &env.candidate) {
+        // The report says so too, and such a run never passes.
+        style.caution("baseline and candidate are the same environment (same address, headers, credentials): every answer will be compared with another from the same place, which says nothing about a candidate, and workflows that create data will collide with themselves");
     }
 
     let transport = match HttpTransport::new(HttpOptions {

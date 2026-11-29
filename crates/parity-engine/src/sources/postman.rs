@@ -186,7 +186,7 @@ fn convert(
             comparison: None,
             expect_status: None,
             assertions: Vec::new(),
-            promises_json: false,
+            promise: crate::answer::Promise::default(),
         }],
         teardown: Vec::new(),
         comparison: None,

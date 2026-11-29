@@ -2900,3 +2900,185 @@ async fn working_credentials_and_operations_they_cannot_use() {
         panic!("the table changed (as it is now: {})", path.display());
     }
 }
+
+// ───────────────────────────── one reading of an answer, for the check and for the run ─────────────────────────────
+
+/// An API that answers the working token with its documents, a caller without a token with
+/// 401, and any other token with a success status and something that is not the operation's
+/// answer. `/pages/*` are web pages, to the working token too.
+struct Lenient {
+    /// What a token it does not know gets, with status 200: (media type, content).
+    wrong: (&'static str, &'static str),
+}
+
+impl Transport for Lenient {
+    async fn send(&self, _: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        let token = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str());
+        let path = request
+            .url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+            .unwrap_or("/");
+        let good = format!("Bearer {SECRET}");
+        Ok(match token {
+            None => answer(401, "application/json", "{\"message\":\"who are you?\"}", None),
+            Some(token) if token == good && path.starts_with("/pages") => {
+                answer(200, "text/html", "<!doctype html><title>Orders</title><table></table>", None)
+            }
+            Some(token) if token == good => answer(200, "application/json", &format!("{{\"items\":[{{\"at\":\"{path}\"}}]}}"), None),
+            Some(_) => answer(200, self.wrong.0, self.wrong.1, None),
+        })
+    }
+}
+
+/// What the check counts as an answer is what the run counts as one: the one classification
+/// of answers decides both (`answer::classify`), measured against what the operation's source
+/// knows. A success status with content that is not the JSON a description or a recording
+/// promises is not the operation's answer to a scenario, and is no acceptance of credentials
+/// either. Read on its status and its body alone it was one: a wrong token answered `200`
+/// with a line of text, where a caller without a token gets 401, was reported accepted.
+#[tokio::test]
+async fn the_check_counts_as_an_answer_what_the_run_counts_as_one() {
+    use parity_engine::report::AnswerKind;
+    let config = |baseline: &str, candidate: &str| configuration(baseline, candidate, Carried::Bearer, "");
+    let described = |config: &Config| {
+        let text = "openapi: 3.0.3\ninfo: { title: t, version: '1' }\ncomponents: { securitySchemes: { token: { type: http, scheme: bearer } } }\nsecurity: [{ token: [] }]\npaths:\n  /orders:\n    get:\n      responses:\n        '200': { description: ok, content: { application/json: { schema: { type: object } } } }\n  /invoices:\n    get:\n      responses:\n        '200': { description: ok, content: { application/json: { schema: { type: object } } } }\n";
+        let root: Value = serde_yaml_ng::from_str(text).unwrap();
+        openapi::generate(&root, "openapi.yaml", &config.generation, &openapi::Filter::default(), &[]).unwrap()
+    };
+    let listed = |extra: &str| {
+        let text = format!(
+            "requests:\n  - {{ name: orders, path: /orders, credentials: true{extra} }}\n  - {{ name: invoices, path: /invoices, credentials: true{extra} }}\n"
+        );
+        parity_engine::scenario::parse_requests(&text, Path::new("calls.yaml"), "calls.yaml").unwrap()
+    };
+    let answers = |report: &Report, with: bool| -> Vec<(Option<AnswerKind>, Option<AnswerKind>)> {
+        let check = report.credentials.as_ref().expect("the check ran");
+        check
+            .probes
+            .iter()
+            .filter(|probe| probe.with_credentials == with)
+            .map(|probe| (probe.baseline_answer, probe.candidate_answer))
+            .collect()
+    };
+
+    for wrong in [("text/plain", "your session has expired"), ("application/xml", "<denied/>")] {
+        let api = Lenient { wrong };
+        // A description that says JSON: the candidate's wrong token is answered with something
+        // else, which is not the operation's answer. Not an acceptance; and the scenarios,
+        // which then run, report the same answers as changes.
+        let config_ = config(SECRET, WRONG);
+        let report = go(&config_, &described(&config_), &api).await;
+        let (baseline, candidate) = outcome(&report);
+        assert_eq!(baseline, A, "{wrong:?}: {:#?}", report.credentials);
+        assert_ne!(
+            candidate, A,
+            "{wrong:?}: accepted on content that is not the JSON promised: {:#?}",
+            report.credentials
+        );
+        assert!(
+            answers(&report, true)
+                .iter()
+                .any(|(_, candidate)| *candidate == Some(AnswerKind::NotJson)),
+            "{wrong:?}: {:#?}",
+            report.credentials
+        );
+        assert!(report
+            .credentials
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("content that is not the JSON promised"));
+        assert_ran(&report);
+        assert_eq!(
+            report.summary.changed, report.summary.total,
+            "{wrong:?}: the scenarios say what differs"
+        );
+
+        // Wrong in both: equal answers, and for the run they are not the operation either.
+        let config_ = config(WRONG, WRONG);
+        let report = go(&config_, &described(&config_), &api).await;
+        assert_eq!(outcome(&report), (N, N), "{wrong:?}: {:#?}", report.credentials);
+        assert_ran(&report);
+        assert!(
+            report
+                .scenarios
+                .iter()
+                .all(|s| s.outcome == Outcome::Inconclusive && s.reason_code == Some(ReasonCode::NotTheOperation)),
+            "{wrong:?}: the run and the check read the answer alike"
+        );
+
+        // The same from a recording that saw JSON.
+        let config_ = config(SECRET, WRONG);
+        let report = go(&config_, &listed(", recorded: { status: 200, type: application/json }"), &api).await;
+        assert_eq!(outcome(&report).0, A, "{wrong:?}");
+        assert_ne!(outcome(&report).1, A, "{wrong:?}: {:#?}", report.credentials);
+
+        // Where nothing says what the operation answers, content that is not a web page is
+        // an answer, for the run and for the check: nothing here can tell it from one.
+        let config_ = config(WRONG, WRONG);
+        let report = go(&config_, &listed(""), &api).await;
+        assert_eq!(outcome(&report), (A, A), "{wrong:?}: {:#?}", report.credentials);
+        assert!(report
+            .scenarios
+            .iter()
+            .all(|s| s.outcome == Outcome::Unchanged && s.matched == Some(parity_engine::report::Matched::Success)));
+    }
+
+    // Working credentials are accepted as before, on every one of these sources.
+    let api = Lenient {
+        wrong: ("text/plain", "your session has expired"),
+    };
+    let config_ = config(SECRET, SECRET);
+    for scenarios in [
+        described(&config_),
+        listed(", recorded: { status: 200, type: application/json }"),
+        listed(""),
+    ] {
+        let report = go(&config_, &scenarios, &api).await;
+        assert_eq!(outcome(&report), (A, A), "{:#?}", report.credentials);
+        assert_ran(&report);
+        assert_eq!(report.summary.unchanged, report.summary.total);
+    }
+}
+
+/// What the check keeps for itself. A web page that a request asks for is that operation's
+/// answer to a scenario, and a success when both environments give it. It is still what a
+/// sign-in screen looks like, so the check never takes it for an acceptance: recognising one
+/// can only withhold an acceptance.
+#[tokio::test]
+async fn a_page_that_is_asked_for_is_a_success_for_the_run_and_no_acceptance_for_the_check() {
+    use parity_engine::report::AnswerKind;
+    let api = Lenient {
+        wrong: ("text/plain", "your session has expired"),
+    };
+    let config = configuration(SECRET, SECRET, Carried::Bearer, "");
+    let text = "requests:\n  - { name: orders, path: /pages/orders, credentials: true, headers: { Accept: text/html } }\n  - { name: invoices, path: /pages/invoices, credentials: true, headers: { Accept: text/html } }\n";
+    let scenarios = parity_engine::scenario::parse_requests(text, Path::new("calls.yaml"), "calls.yaml").unwrap();
+    let report = go(&config, &scenarios, &api).await;
+    let check = report.credentials.as_ref().expect("the check ran");
+    assert_eq!((check.baseline, check.candidate), (N, N), "{check:#?}");
+    assert!(check
+        .probes
+        .iter()
+        .filter(|probe| probe.with_credentials)
+        .all(|probe| probe.baseline_answer == Some(AnswerKind::Page) || probe.candidate_answer == Some(AnswerKind::Page)));
+    assert_ran(&report);
+    assert!(
+        report
+            .scenarios
+            .iter()
+            .all(|s| s.outcome == Outcome::Unchanged && s.matched == Some(parity_engine::report::Matched::Success)),
+        "the page that was asked for is the operation's answer: {:#?}",
+        report
+            .scenarios
+            .iter()
+            .map(|s| (&s.name, s.outcome, s.matched, &s.reason))
+            .collect::<Vec<_>>()
+    );
+}

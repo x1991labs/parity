@@ -95,9 +95,10 @@ pub struct Step {
     /// produces one, the scenario is inconclusive rather than "unchanged".
     pub expect_status: Option<Vec<u16>>,
     pub assertions: Vec<Assertion>,
-    /// The description this step was generated from says the operation answers with JSON. A
-    /// web page in its place is not that operation.
-    pub promises_json: bool,
+    /// What the step's source knows about the answers its operation gives: the responses a
+    /// description declares, or the kind of answer a recording saw. The default is that
+    /// nothing is known. An answer of another kind is not that operation's success.
+    pub promise: crate::answer::Promise,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -297,7 +298,29 @@ struct RawStep {
     #[serde(default)]
     expect: Option<RawExpect>,
     #[serde(default)]
+    recorded: Option<RawRecorded>,
+    #[serde(default)]
     assert: Vec<RawAssertion>,
+}
+
+/// What a recording saw in answer to a request: written by `parity import`, and read as the
+/// kind of answer to expect (JSON, a page, a redirect). Never compared with anything.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecorded {
+    #[serde(default)]
+    status: Option<u16>,
+    #[serde(default, rename = "type")]
+    content_type: Option<String>,
+}
+
+impl RawRecorded {
+    fn promise(recorded: Option<RawRecorded>) -> crate::answer::Promise {
+        match recorded {
+            Some(recorded) => crate::answer::Promise::recorded(recorded.status, recorded.content_type.as_deref()),
+            None => crate::answer::Promise::default(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -405,6 +428,8 @@ struct RawManualRequest {
     credentials: bool,
     #[serde(default)]
     expect: Option<RawExpect>,
+    #[serde(default)]
+    recorded: Option<RawRecorded>,
     #[serde(default)]
     assert: Vec<RawAssertion>,
 }
@@ -566,7 +591,7 @@ fn build_step(raw: RawStep, index: usize, phase: &str, context: &str) -> Result<
             RawStatusList::Many(v) => v,
         }),
         assertions: build_assertions(raw.assert, &ctx)?,
-        promises_json: false,
+        promise: RawRecorded::promise(raw.recorded),
     })
 }
 
@@ -678,7 +703,7 @@ fn build_manual(raw: RawManualRequest, label: Option<&str>) -> Result<Scenario, 
                 RawStatusList::Many(v) => v,
             }),
             assertions: build_assertions(raw.assert, &context)?,
-            promises_json: false,
+            promise: RawRecorded::promise(raw.recorded),
         }],
         teardown: Vec::new(),
         comparison: raw.compare,

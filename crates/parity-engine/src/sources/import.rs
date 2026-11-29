@@ -90,6 +90,10 @@ pub struct Imported {
     pub body_text: Option<String>,
     /// The status the recording saw, when there is one.
     pub status: Option<u16>,
+    /// The media type of the answer the recording saw, when it names one. With the status it
+    /// is written to the scenario as `recorded`: the kind of answer to expect, never a value
+    /// to compare.
+    pub content_type: Option<String>,
     /// The recorded JSON response, used only to find identifiers that later requests reuse.
     pub response: Option<Value>,
     /// The request was recorded carrying a credential (an `Authorization` header, a cookie, an
@@ -287,6 +291,7 @@ pub fn from_har(text: &str, host: Option<&str>) -> Result<(Vec<Imported>, Vec<St
                 body,
                 body_text,
                 status,
+                content_type: Some(mime.split(';').next().unwrap_or_default().trim().to_string()).filter(|kind| !kind.is_empty()),
                 response: recorded,
             },
         });
@@ -569,6 +574,7 @@ pub fn from_curl(text: &str) -> Result<(Vec<Imported>, Vec<String>), ConfigError
             body,
             body_text,
             status: None,
+            content_type: None,
             response: None,
         });
     }
@@ -718,6 +724,18 @@ fn request_yaml(request: &Imported) -> Value {
     Value::Object(out)
 }
 
+/// What the recording saw in answer: the status and the media type, nothing of the content.
+fn recorded_yaml(request: &Imported) -> Option<Value> {
+    let mut out = Map::new();
+    if let Some(status) = request.status {
+        out.insert("status".into(), json!(status));
+    }
+    if let Some(kind) = &request.content_type {
+        out.insert("type".into(), json!(kind));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
 fn to_yaml(value: &Value, header: &str) -> String {
     format!("{header}{}", serde_yaml_ng::to_string(value).unwrap_or_default())
 }
@@ -782,6 +800,9 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
             .map(|index| {
                 let mut step = Map::new();
                 step.insert("request".into(), request_yaml(&requests[*index]));
+                if let Some(recorded) = recorded_yaml(&requests[*index]) {
+                    step.insert("recorded".into(), recorded);
+                }
                 if let Some(extract) = extracts.get(index) {
                     step.insert("extract".into(), Value::Object(extract.clone()));
                 }
@@ -831,6 +852,9 @@ pub fn write(mut requests: Vec<Imported>, origin: &str, mut notes: Vec<String>) 
         item.insert("tags".into(), json!(["imported"]));
         if request.credentialed {
             item.insert("credentials".into(), json!(true));
+        }
+        if let Some(recorded) = recorded_yaml(request) {
+            item.insert("recorded".into(), recorded);
         }
         stand_alone.push(Value::Object(item));
     }
@@ -943,7 +967,25 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
         out.insert("schema".into(), Value::Object(schema));
         Value::Object(out)
     };
-    let convert_response = |response: &Value| -> Value {
+    // `produces` names the media types of an operation's answers. It is carried beside each
+    // response as `x-parity-produces`, and `content` stays what it was (a response with a
+    // schema is listed as JSON, one without lists nothing), so nothing that reads `content`
+    // sees a different document. What the answer is expected to be is read from the two
+    // together: a response without a schema declares no content of its own in Swagger 2, yet
+    // many descriptions leave the schema out of answers that have content, so for those the
+    // types say what the content is if there is any.
+    let produced = |operation: Option<&Value>| -> Vec<Value> {
+        operation
+            .and_then(|operation| operation.get("produces"))
+            .or_else(|| root.get("produces"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|kind| kind.is_string())
+            .cloned()
+            .collect()
+    };
+    let convert_response = |response: &Value, produces: &[Value]| -> Value {
         let Some(object) = response.as_object() else {
             return response.clone();
         };
@@ -951,6 +993,9 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
         out.insert("description".into(), object.get("description").cloned().unwrap_or(json!("")));
         if let Some(schema) = object.get("schema") {
             out.insert("content".into(), json!({ "application/json": { "schema": schema } }));
+        }
+        if !produces.is_empty() {
+            out.insert("x-parity-produces".into(), Value::Array(produces.to_vec()));
         }
         if object.contains_key("$ref") {
             return response.clone();
@@ -985,11 +1030,12 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
                     }
                 }
                 "responses" => {
+                    let produces = produced(Some(operation));
                     let converted: Map<String, Value> = value
                         .as_object()
                         .into_iter()
                         .flatten()
-                        .map(|(code, response)| (code.clone(), convert_response(response)))
+                        .map(|(code, response)| (code.clone(), convert_response(response, &produces)))
                         .collect();
                     out.insert("responses".into(), Value::Object(converted));
                 }
@@ -1044,7 +1090,12 @@ pub fn swagger2_to_openapi3(mut root: Value) -> Result<Value, ConfigError> {
     if let Some(responses) = root.get("responses").and_then(Value::as_object) {
         components.insert(
             "responses".into(),
-            Value::Object(responses.iter().map(|(k, v)| (k.clone(), convert_response(v))).collect()),
+            Value::Object(
+                responses
+                    .iter()
+                    .map(|(k, v)| (k.clone(), convert_response(v, &produced(None))))
+                    .collect(),
+            ),
         );
     }
     let mut converted = json!({

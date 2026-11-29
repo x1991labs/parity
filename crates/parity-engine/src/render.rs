@@ -78,12 +78,43 @@ pub fn headline(report: &Report) -> String {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {
         "Nothing was compared".to_string()
-    } else if s.matched.success == 0 && s.matched.unexpected_error > 0 {
-        // Equal errors are not a result worth the words "no changes".
+    } else if misaddressed(report) > 0 {
+        // One environment gave every request one and the same "not found" or page, and the
+        // scenarios that differed for it were not compared. Whatever else matched, "no
+        // behavioural changes" is not what such a run showed.
         format!(
-            "Nothing was verified: {} matched only on error responses",
-            plural(s.matched.unexpected_error, "scenario", "scenarios")
+            "{} of {} were not compared: one environment answered every request alike",
+            misaddressed(report),
+            plural(s.total, "scenario", "scenarios")
         )
+    } else if s.matched.success == 0 && s.declared == 0 {
+        // Equal errors, equal redirects and equal statuses with nothing behind them are not a
+        // result worth the words "no changes".
+        let m = &s.matched;
+        let only = |n: usize| n == s.unchanged;
+        let what = if only(m.unexpected_error) || (m.unexpected_error > 0 && m.redirect + m.status_only == 0) {
+            format!(
+                "{} matched only on error responses",
+                plural(m.unexpected_error, "scenario", "scenarios")
+            )
+        } else if only(m.redirect) {
+            format!("{} matched only on a redirect", plural(m.redirect, "scenario", "scenarios"))
+        } else if only(m.status_only) {
+            format!("{} matched on a status alone", plural(m.status_only, "scenario", "scenarios"))
+        } else if only(m.expected_error) {
+            format!(
+                "{} matched only on the errors they were built to provoke",
+                plural(s.unchanged, "scenario", "scenarios")
+            )
+        } else if only(m.unsettled_error) {
+            format!(
+                "{} matched only on errors for edge cases whose validity nothing settles",
+                plural(s.unchanged, "scenario", "scenarios")
+            )
+        } else {
+            format!("no scenario of {} matched on a successful response", s.unchanged)
+        };
+        format!("Nothing was verified: {what}")
     } else {
         let mut text = if s.inconclusive > 0 {
             format!("No behavioural changes; {} inconclusive", s.inconclusive)
@@ -93,14 +124,29 @@ pub fn headline(report: &Report) -> String {
         if s.matched.unexpected_error > 0 {
             text.push_str(&format!("; {} matched only on an unexpected error", s.matched.unexpected_error));
         }
+        if s.matched.redirect > 0 {
+            text.push_str(&format!("; {} matched only on a redirect", s.matched.redirect));
+        }
         text
     }
+}
+
+/// Scenarios not compared because one environment answered every request of the run with
+/// one and the same "not found" or web page (the run's first violation names it).
+fn misaddressed(report: &Report) -> usize {
+    report
+        .scenarios
+        .iter()
+        .filter(|scenario| scenario.reason_code == Some(crate::report::ReasonCode::SameAnswerToEverything))
+        .count()
 }
 
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on success.
 pub fn matched_breakdown(report: &Report) -> Option<String> {
     let m = &report.summary.matched;
-    if report.summary.unchanged == 0 || (m.expected_error == 0 && m.unsettled_error == 0 && m.unexpected_error == 0) {
+    if report.summary.unchanged == 0
+        || (m.expected_error == 0 && m.unsettled_error == 0 && m.unexpected_error == 0 && m.redirect == 0 && m.status_only == 0)
+    {
         return None;
     }
     let mut parts = vec![format!("{} on a successful response", m.success)];
@@ -112,6 +158,12 @@ pub fn matched_breakdown(report: &Report) -> Option<String> {
     }
     if m.unexpected_error > 0 {
         parts.push(format!("{} on an unexpected error (not exercised)", m.unexpected_error));
+    }
+    if m.redirect > 0 {
+        parts.push(format!("{} on a redirect nothing declares (not exercised)", m.redirect));
+    }
+    if m.status_only > 0 {
+        parts.push(format!("{} on a status alone (nothing else to compare)", m.status_only));
     }
     Some(parts.join(" · "))
 }
@@ -332,10 +384,17 @@ pub fn matched_statuses(scenario: &ScenarioResult) -> String {
             let status = |e: &Option<crate::report::Exchange>| e.as_ref().and_then(|e| e.response.as_ref()).map(|r| r.status);
             match (status(&step.baseline), status(&step.candidate)) {
                 (Some(b), Some(c)) if b >= 400 || c >= 400 => Some(format!("{b} / {c}")),
+                (Some(b), Some(c)) if scenario.matched == Some(Matched::Redirect) && (300..400).contains(&b) => Some(format!("{b} / {c}")),
                 _ => None,
             }
         })
         .unwrap_or_default()
+}
+
+/// Unchanged, and nothing of the operation it names was exercised: the same undeclared
+/// error, or the same undeclared redirect, from both environments.
+pub fn not_exercised(scenario: &ScenarioResult) -> bool {
+    matches!(scenario.matched, Some(Matched::UnexpectedError | Matched::Redirect))
 }
 
 fn md_section(out: &mut String, title: &str, scenarios: &[&ScenarioResult], with_differences: bool) {
@@ -461,14 +520,24 @@ pub fn markdown(report: &Report) -> String {
     md_section(&mut out, "Behavioural changes", &of(Outcome::Changed), true);
     md_section(&mut out, "Environment errors — not behavioural results", &of(Outcome::Error), false);
     md_section(&mut out, "Inconclusive", &of(Outcome::Inconclusive), false);
-    let unexercised: Vec<&ScenarioResult> = report
-        .scenarios
-        .iter()
-        .filter(|s| s.matched == Some(Matched::UnexpectedError))
-        .collect();
+    let unexercised: Vec<&ScenarioResult> = report.scenarios.iter().filter(|s| not_exercised(s)).collect();
     if !unexercised.is_empty() {
+        // The words follow what is there: errors, redirects, or both.
+        let redirects = unexercised.iter().any(|s| s.matched == Some(Matched::Redirect));
+        let errors = unexercised.iter().any(|s| s.matched == Some(Matched::UnexpectedError));
+        let (what, said) = match (errors, redirects) {
+            (true, true) => (
+                "an unexpected error or redirect",
+                "Both environments returned the same error, or redirected to the same place.",
+            ),
+            (false, true) => (
+                "a redirect nothing declares",
+                "Both environments redirected to the same place, and redirects are not followed.",
+            ),
+            _ => ("an unexpected error", "Both environments returned the same error."),
+        };
         out.push_str(&format!(
-            "\n### Matched only on an unexpected error — not exercised ({})\n\nBoth environments returned the same error. That is not evidence the behaviour behind it is the same.\n\n",
+            "\n### Matched only on {what} — not exercised ({})\n\n{said} That is not evidence the behaviour behind it is the same.\n\n",
             unexercised.len()
         ));
         for scenario in unexercised.iter().take(MAX_SCENARIOS_PER_SECTION) {
@@ -571,7 +640,7 @@ pub fn junit(report: &Report) -> String {
         s.total,
         s.changed,
         s.errors,
-        s.inconclusive + s.skipped + s.matched.unexpected_error,
+        s.inconclusive + s.skipped + s.matched.not_exercised() + s.matched.status_only,
         report.run.duration_ms as f64 / 1000.0
     ));
     out.push_str(&format!(
@@ -579,7 +648,7 @@ pub fn junit(report: &Report) -> String {
         s.total,
         s.changed,
         s.errors,
-        s.inconclusive + s.skipped + s.matched.unexpected_error,
+        s.inconclusive + s.skipped + s.matched.not_exercised() + s.matched.status_only,
         xml_escape(&report.run.started_at)
     ));
     for scenario in &report.scenarios {
@@ -601,6 +670,14 @@ pub fn junit(report: &Report) -> String {
                 ">\n      <skipped message=\"not exercised: both environments returned an error ({})\"/>\n    </testcase>\n",
                 xml_escape(&matched_statuses(scenario))
             )),
+            // Nor are two equal redirects, or two equal statuses with nothing behind them.
+            Outcome::Unchanged if scenario.matched == Some(Matched::Redirect) => out.push_str(&format!(
+                ">\n      <skipped message=\"not exercised: both environments redirected ({})\"/>\n    </testcase>\n",
+                xml_escape(&matched_statuses(scenario))
+            )),
+            Outcome::Unchanged if scenario.matched == Some(Matched::StatusOnly) => out.push_str(
+                ">\n      <skipped message=\"matched on a status alone: the answers had nothing else to compare\"/>\n    </testcase>\n",
+            ),
             Outcome::Unchanged => out.push_str("/>\n"),
             Outcome::Changed => out.push_str(&format!(
                 ">\n      <failure type=\"behaviour_changed\" message=\"{}\">{}</failure>\n    </testcase>\n",
