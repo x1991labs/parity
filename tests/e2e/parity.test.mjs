@@ -993,10 +993,15 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   // Each rule says its scope, what it sets aside, what it still compares, the evidence and what it could hide.
   const shown = await run(['rules', 'show', clock]);
   assert.match(shown.stdout, /scope\s+`\$\.deployed_at` in the answer to `GET \/status`/);
-  assert.match(shown.stdout, /sets aside\s+Two timestamps in the same format at this location that are no more than 60 seconds apart/);
-  assert.match(shown.stdout, /compares\s+Both sides must have a valid/);
-  assert.match(shown.stdout, /evidence\s+Both values are timestamps no more than a minute apart\. The baseline gives the same value every time/);
-  assert.match(shown.stdout, /could hide\s+A timestamp that is wrong by less than the allowance/);
+  // F24: the rule names the format it was proposed for, and requires it.
+  assert.match(shown.stdout, /sets aside\s+Two times at this location that are no more than 60 seconds apart, when both are an RFC 3339 timestamp/);
+  assert.match(shown.stdout, /compares\s+Both sides must have an RFC 3339 timestamp \(`2026-11-28T23:22:26Z`\) here, written the same way on both sides/);
+  // F23: the evidence is what was observed. This time was recorded before the run, and the
+  // baseline, asked again at once and more than a second later, gave the same value.
+  assert.match(shown.stdout, /evidence\s+One pair of times written the same way at this location in this run, no more than a minute apart\. For the pair, neither value was taken during this run/);
+  assert.match(shown.stdout, /Asked again, at once and more than a second later, the baseline gave the same value for the pair/);
+  assert.doesNotMatch(shown.stdout, /every time it is asked|not the time of the request/);
+  assert.match(shown.stdout, /could hide\s+A time that is wrong by less than the allowance/);
   assert.match(shown.stdout, /changes\s+1 difference in 1 scenario/);
 
   // There is no way to accept everything at once, and nothing is decided on a CI runner.

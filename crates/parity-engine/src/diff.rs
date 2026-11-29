@@ -121,10 +121,18 @@ pub enum Unsettled {
     Identity,
     /// Two secrets of the same type under a member named as a secret.
     Secret,
-    /// Two valid timestamps no more than a minute apart.
+    /// Two times written the same way as text: a moment apart, or each taken from its own
+    /// environment's clock while this run was in progress. A `clock` rule would settle them.
     Clock,
     /// Two valid past timestamps on a resource that each environment holds its own copy of.
     RecordedTime,
+    /// As `Clock`, where no rule is proposed: two numbers (a rule that allowed for a number a
+    /// moment apart would also hide a number that is wrong by one), or digits in a string under
+    /// a member that is not named as a time. A tolerance can be written by hand.
+    NumericTime,
+    /// The candidate answered this request differently from one moment to the next, and at
+    /// least one of its answers agreed with the baseline here. Neither a change nor a match.
+    Intermittent,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -182,6 +190,9 @@ pub struct Observed {
     /// Lower-cased names; repeated headers are joined with `, `.
     pub headers: Vec<(String, String)>,
     pub body: ObservedBody,
+    /// The numbers of a JSON body that are written with more digits than a 64-bit float holds,
+    /// as they were written ([`ExactNumbers::of`]). Empty for any other body.
+    pub exact: ExactNumbers,
 }
 
 impl Observed {
@@ -397,8 +408,22 @@ pub fn compare_tallied(
     rules: &CompiledComparison,
     corr: &Correlation,
 ) -> (Vec<Difference>, Normalized) {
+    compare_in_run(baseline, candidate, rules, corr, None)
+}
+
+/// [`compare_tallied`] for two answers observed in a run, with the span of that run on each
+/// environment's own clock (baseline, candidate). With the spans, a time that an environment
+/// took from its clock while the run was in progress is recognised as that, whether or not the
+/// two readings happen to coincide.
+pub fn compare_in_run(
+    baseline: &Observed,
+    candidate: &Observed,
+    rules: &CompiledComparison,
+    corr: &Correlation,
+    spans: Option<(RunSpan, RunSpan)>,
+) -> (Vec<Difference>, Normalized) {
     TALLY.with(|cell| *cell.borrow_mut() = Some(Normalized::default()));
-    let differences = compare(baseline, candidate, rules, corr);
+    let differences = compare_seen(baseline, candidate, rules, corr, spans);
     let counts = TALLY.with(|cell| cell.borrow_mut().take()).unwrap_or_default();
     (differences, counts)
 }
@@ -407,6 +432,20 @@ pub fn compare_tallied(
 
 /// Compares two observed responses under `rules`.
 pub fn compare(baseline: &Observed, candidate: &Observed, rules: &CompiledComparison, corr: &Correlation) -> Vec<Difference> {
+    compare_seen(baseline, candidate, rules, corr, None)
+}
+
+fn compare_seen(
+    baseline: &Observed,
+    candidate: &Observed,
+    rules: &CompiledComparison,
+    corr: &Correlation,
+    spans: Option<(RunSpan, RunSpan)>,
+) -> Vec<Difference> {
+    let seen = Seen {
+        spans,
+        exact: Some((&baseline.exact, &candidate.exact)),
+    };
     let mut out = Vec::new();
     compare_status(baseline.status, candidate.status, rules.status, &mut out);
     compare_headers(baseline, candidate, rules, corr, &mut out);
@@ -416,7 +455,7 @@ pub fn compare(baseline: &Observed, candidate: &Observed, rules: &CompiledCompar
     match (&baseline.body, &candidate.body) {
         (ObservedBody::Json(b), ObservedBody::Json(c)) if class_changed && rules.body != BodyMode::Ignore => {
             let mut scratch = Vec::new();
-            compare_bodies(&baseline.body, &candidate.body, rules, corr, &mut scratch);
+            compare_bodies(&baseline.body, &candidate.body, rules, corr, seen, &mut scratch);
             if !scratch.is_empty() {
                 out.push(Difference::new(
                     DifferenceKind::BodyChanged,
@@ -432,7 +471,7 @@ pub fn compare(baseline: &Observed, candidate: &Observed, rules: &CompiledCompar
                 ));
             }
         }
-        _ => compare_bodies(&baseline.body, &candidate.body, rules, corr, &mut out),
+        _ => compare_bodies(&baseline.body, &candidate.body, rules, corr, seen, &mut out),
     }
     out
 }
@@ -509,6 +548,7 @@ fn compare_bodies(
     candidate: &ObservedBody,
     rules: &CompiledComparison,
     corr: &Correlation,
+    seen: Seen<'_>,
     out: &mut Vec<Difference>,
 ) {
     if rules.body == BodyMode::Ignore {
@@ -521,7 +561,9 @@ fn compare_bodies(
             let mut walker = Walker {
                 rules,
                 corr,
+                seen,
                 probe: false,
+                lenient: false,
                 separate: 0,
                 unsettled: 0,
                 out,
@@ -622,7 +664,9 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
     let mut walker = Walker {
         rules,
         corr,
+        seen: Seen { spans: None, exact: None },
         probe: false,
+        lenient: false,
         separate: 0,
         unsettled: 0,
         out: &mut out,
@@ -633,11 +677,25 @@ pub fn compare_json(baseline: &Value, candidate: &Value, rules: &CompiledCompari
 
 // ───────────────────────────── the walker ─────────────────────────────
 
+/// What is known about the two answers beyond their values.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    /// The span of the run on each environment's own clock (baseline, candidate).
+    spans: Option<(RunSpan, RunSpan)>,
+    /// The numbers each answer writes with more digits than a float holds (baseline, candidate).
+    exact: Option<(&'a ExactNumbers, &'a ExactNumbers)>,
+}
+
 struct Walker<'a> {
     rules: &'a CompiledComparison,
     corr: &'a Correlation,
+    seen: Seen<'a>,
     /// Probe mode stops at the first difference (used for equality tests).
     probe: bool,
+    /// A probe that does not count two clocks a moment apart as a difference. Used to align
+    /// the elements of two lists: the same element with each environment's own time in it is
+    /// still the same element. The pair is then walked for real, and the times are reported.
+    lenient: bool,
     /// How many enclosing objects are one resource under a different identifier on each side.
     separate: usize,
     /// How many enclosing objects are resources whose identifiers differ and are not paired.
@@ -666,11 +724,22 @@ impl Walker<'_> {
     }
 
     fn equal(&self, path: &mut Vec<PathElem>, b: &Value, c: &Value) -> bool {
+        self.probes_equal(path, b, c, self.lenient)
+    }
+
+    /// [`Self::equal`], not counting two clocks a moment apart as a difference.
+    fn same_but_for_clocks(&self, path: &mut Vec<PathElem>, b: &Value, c: &Value) -> bool {
+        self.probes_equal(path, b, c, true)
+    }
+
+    fn probes_equal(&self, path: &mut Vec<PathElem>, b: &Value, c: &Value, lenient: bool) -> bool {
         let mut scratch = Vec::new();
         let mut probe = Walker {
             rules: self.rules,
             corr: self.corr,
+            seen: self.seen,
             probe: true,
+            lenient,
             separate: self.separate,
             unsettled: self.unsettled,
             out: &mut scratch,
@@ -708,14 +777,28 @@ impl Walker<'_> {
                             })
                     }
                     RuleKind::Secret => comparable,
-                    // The same JSON type as well as the same format: digits in a string are not a number.
-                    RuleKind::Clock => comparable && apart(b, c, key).is_some_and(|gap| gap <= seconds as f64),
+                    // Two times written the same way as text, in the format the rule was accepted
+                    // for, no further apart than its allowance. A number is never settled by a
+                    // clock rule: one that is wrong by one would be settled with it.
+                    RuleKind::Clock => {
+                        b.is_string()
+                            && c.is_string()
+                            && self.rules.format_at(path).map_or(true, |format| {
+                                [b, c]
+                                    .iter()
+                                    .all(|v| read_time(v, key).is_some_and(|read| read.format.name() == format))
+                            })
+                            && apart(b, c, key).is_some_and(|gap| gap <= seconds as f64)
+                    }
                     // Two times written the same way; how far apart is not compared.
                     RuleKind::RecordedTime => comparable && apart(b, c, key).is_some(),
                     RuleKind::Unordered | RuleKind::NaturalKey => false,
                 };
             if settled {
-                if b != c && !self.probe {
+                // Two readings of two clocks that coincide this once are settled by the rule
+                // all the same: without it they would not have been called equal.
+                let decided = b != c || (kind == RuleKind::Clock && self.taken_in_run(b, c, key).is_some());
+                if decided && !self.probe {
                     let id = id.to_string();
                     tally(|t| *t.approved.entry(id).or_default() += 1);
                 }
@@ -751,7 +834,10 @@ impl Walker<'_> {
             (Value::Number(x), Value::Number(y)) => self.number(path, b, c, x, y),
             (Value::String(x), Value::String(y)) => {
                 if self.corr.strings_equal(x, y) {
-                    if x == y && !self.probe && self.rules.points_at_baseline(x) {
+                    if x == y && self.taken_in_run(b, c, key).is_some() {
+                        // The same reading on both sides, of two clocks: a coincidence.
+                        self.coincides(path, b, c, key);
+                    } else if x == y && !self.probe && self.rules.points_at_baseline(x) {
                         tally(|t| t.points_at_baseline.push(render(path)));
                     } else if x != y && !self.probe {
                         tally(|t| t.created += 1);
@@ -765,20 +851,33 @@ impl Walker<'_> {
                     if !self.probe {
                         tally(|t| t.address += 1);
                     }
-                } else if self.separate > 0 && self.rules.resource_times && both_past(b, c, key) {
+                } else if self.separate > 0 && self.rules.resource_times && self.both_past(b, c, key) {
                     // `normalize: [resource_times]` in the configuration.
                     if !self.probe {
                         tally(|t| t.resource_times += 1);
                     }
-                } else if let Some(seconds) = apart(b, c, key).filter(|s| *s <= 60.0) {
-                    let message = format!(
-                        "`{}` holds two timestamps {seconds:.0} s apart ({} / {}). Two servers stamping the same request with their own clocks look like this, and so does a timestamp that is slightly wrong.",
-                        render(path),
-                        quote(x),
-                        quote(y)
-                    );
-                    self.unsettle(path, b, c, Unsettled::Clock, message);
-                } else if self.separate > 0 && both_past(b, c, key) {
+                } else if let Some(seconds) = self.a_moment_apart(b, c, key) {
+                    let named = apart(b, c, key).is_some();
+                    let message = if self.taken_in_run(b, c, key).is_some() {
+                        format!(
+                            "`{}` holds a time that each environment {TAKEN_IN_RUN} ({} / {}, {} apart). The two readings are equal only when both environments answer within the same tick of their clocks.{}",
+                            render(path),
+                            quote(x),
+                            quote(y),
+                            gap_text(seconds),
+                            if named { "" } else { DIGITS_UNNAMED }
+                        )
+                    } else {
+                        format!(
+                            "`{}` holds two timestamps {} apart ({} / {}), neither taken during this run. Two environments that each recorded the same event with their own clocks look like this, and so does a timestamp that is slightly wrong.",
+                            render(path),
+                            gap_text(seconds),
+                            quote(x),
+                            quote(y)
+                        )
+                    };
+                    self.unsettle(path, b, c, if named { Unsettled::Clock } else { Unsettled::NumericTime }, message);
+                } else if self.separate > 0 && self.both_past(b, c, key) {
                     let message = format!(
                         "`{}` holds a different past time in each environment ({} / {}), on a resource that each environment holds its own copy of. Each copy has its own history, which cannot be told from a wrong time here.",
                         render(path),
@@ -799,7 +898,8 @@ impl Walker<'_> {
                         }
                         Judgement::Unresolved => self.unresolved(path, b, c),
                         Judgement::Unknown => {
-                            let message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
+                            let mut message = format!("`{}` changed from {} to {}.", render(path), quote(x), quote(y));
+                            message.push_str(&self.time_note(path, b, c, key));
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
                         }
                     }
@@ -829,17 +929,37 @@ impl Walker<'_> {
     }
 
     fn number(&mut self, path: &[PathElem], b: &Value, c: &Value, x: &serde_json::Number, y: &serde_json::Number) {
+        let key = path.iter().rev().find_map(|elem| match elem {
+            PathElem::Key(key) => Some(key.as_str()),
+            PathElem::Index(_) => None,
+        });
         // Integers are compared exactly; anything else numerically.
         let exact_equal = match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
             (Some(a), Some(b), _, _) => Some(a == b),
             (_, _, Some(a), Some(b)) => Some(a == b),
             _ => None,
         };
-        if exact_equal == Some(true) {
+        let (xf, yf) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
+        // Two numbers written with more digits than a float holds are the same float and may
+        // still be two different numbers: those are compared as they were written.
+        let written = (exact_equal.is_none() && xf == yf)
+            .then(|| self.seen.exact.and_then(|(base, cand)| ExactNumbers::differ(base, cand, xf)))
+            .flatten();
+        if exact_equal == Some(true) || (exact_equal.is_none() && xf == yf && written.is_none()) {
+            // The same reading on both sides, of two clocks: a coincidence.
+            if self.taken_in_run(b, c, key).is_some() {
+                self.coincides(path, b, c, key);
+            }
             return;
         }
-        let (xf, yf) = (x.as_f64().unwrap_or(f64::NAN), y.as_f64().unwrap_or(f64::NAN));
-        if exact_equal.is_none() && xf == yf {
+        if let Some((was, now)) = written {
+            let message = format!(
+                "`{}` changed from {} to {}. A 64-bit float holds neither exactly, so they were compared digit for digit as written; the values shown beside this message are rounded.",
+                render(path),
+                was.unwrap_or_else(|| x.to_string()),
+                now.unwrap_or_else(|| y.to_string())
+            );
+            self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
             return;
         }
         let delta = yf - xf;
@@ -853,18 +973,27 @@ impl Walker<'_> {
         if self.corr.scalars_paired(b, c) {
             return;
         }
-        // Two numbers under a member named as a time, both plausible as seconds (or both as
-        // milliseconds) since 1970, a moment apart: two clocks, or a time that is slightly wrong.
-        let key = path.iter().rev().find_map(|elem| match elem {
-            PathElem::Key(key) => Some(key.as_str()),
-            PathElem::Index(_) => None,
-        });
-        if let Some(seconds) = apart(b, c, key).filter(|s| *s <= 60.0) {
-            let message = format!(
-                "`{}` holds two times {seconds:.0} s apart ({x} / {y}, since 1970). Two servers stamping the same request with their own clocks look like this, and so does a time that is slightly wrong.",
-                render(path)
-            );
-            self.unsettle(path, b, c, Unsettled::Clock, message);
+        // Two numbers that are times a moment apart: under a member named as a time, both
+        // plausible as a count since 1970 in the same unit; or, under any name, each a reading
+        // of its own environment's clock taken during this run. Two clocks, or a time that is
+        // slightly wrong. An identifier is judged as one, below.
+        if let Some(seconds) = self.a_moment_apart(b, c, key).filter(|_| !self.identifier_named(path)) {
+            let message = if self.taken_in_run(b, c, key).is_some() {
+                format!(
+                    "`{}` holds a time that each environment {TAKEN_IN_RUN} ({x} / {y}, {} apart, counted since 1970). The two readings are equal only when both environments answer within the same tick of their clocks.{}",
+                    render(path),
+                    gap_text(seconds),
+                    self.by_hand(path, b)
+                )
+            } else {
+                format!(
+                    "`{}` holds two times {} apart ({x} / {y}, counted since 1970), neither taken during this run. Two environments that each recorded the same event with their own clocks look like this, and so does a time that is slightly wrong.{}",
+                    render(path),
+                    gap_text(seconds),
+                    self.by_hand(path, b)
+                )
+            };
+            self.unsettle(path, b, c, Unsettled::NumericTime, message);
             return;
         }
         if let Some(identity) = self.rules.identity.as_ref().filter(|_| self.identifier_named(path)) {
@@ -902,8 +1031,12 @@ impl Walker<'_> {
                 parts.push(format!("±{}%", rel_tol * 100.0));
             }
             message.push_str(&format!(" Outside the configured tolerance of {}.", parts.join(" / ")));
-        } else if delta.abs() <= 1e-9 * magnitude.max(1.0) {
+        } else if exact_equal.is_none() && delta.abs() <= 1e-9 * magnitude.max(1.0) {
+            // Two whole numbers that differ are two different numbers, however large.
             message.push_str(" This looks like floating-point noise; a numeric tolerance would absorb it.");
+        }
+        if !self.identifier_named(path) {
+            message.push_str(&self.time_note(path, b, c, key));
         }
         let mut diff = Difference::new(
             DifferenceKind::ValueChanged,
@@ -945,6 +1078,11 @@ impl Walker<'_> {
 
     /// Reports a difference that is neither called a change nor treated as equal.
     fn unsettle(&mut self, path: &[PathElem], b: &Value, c: &Value, why: Unsettled, message: String) {
+        // Aligning the elements of two lists: two clocks a moment apart do not make two
+        // elements different ones.
+        if self.lenient && matches!(why, Unsettled::Clock | Unsettled::NumericTime) {
+            return;
+        }
         self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
         if let Some(last) = self.out.last_mut() {
             last.unsettled = Some(why);
@@ -953,10 +1091,129 @@ impl Walker<'_> {
     }
 
     /// Two servers handling the same request stamp it with their own clocks. Timestamps
-    /// that are both valid and no further apart than the configured skew are the same moment.
+    /// that are both valid, written the same way and no further apart than the configured skew
+    /// are the same moment.
     fn same_moment(&self, x: &str, y: &str) -> bool {
         let Some(skew) = self.rules.clock_skew else { return false };
         apart(&Value::String(x.to_string()), &Value::String(y.to_string()), None).is_some_and(|gap| gap <= skew)
+    }
+
+    /// The two values as readings of each environment's own clock, taken while this run was
+    /// in progress: both are times written the same way, and each lies between the start of
+    /// the run and the moment of its own answer, on the clock of the server that gave it
+    /// ([`RunSpan`]). That is evidence about each value by itself. It does not depend on the
+    /// other side's value, so it is the same whether or not the two readings coincide.
+    ///
+    /// The member's name plays no part, except that an identifier is never read as a clock.
+    fn taken_in_run(&self, b: &Value, c: &Value, key: Option<&str>) -> Option<(TimeRead, TimeRead)> {
+        let (span_b, span_c) = self.seen.spans?;
+        let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
+        if key.is_some_and(|key| crate::identity::identifier_named(key, fields)) {
+            return None;
+        }
+        let (x, y) = (read_any(b)?, read_any(c)?);
+        (x.format == y.format && x.spelling == y.spelling && span_b.holds(&x) && span_c.holds(&y)).then_some((x, y))
+    }
+
+    /// How far apart two differing values are, in seconds, when they are two times written
+    /// the same way and no more than a moment apart: two times the engine reads as such
+    /// (by their format, or as a number under a member named as a time), or two readings of
+    /// each environment's clock taken during this run under any name.
+    fn a_moment_apart(&self, b: &Value, c: &Value, key: Option<&str>) -> Option<f64> {
+        apart(b, c, key)
+            .or_else(|| self.taken_in_run(b, c, key).map(|(x, y)| (x.at - y.at).as_seconds_f64().abs()))
+            .filter(|gap| *gap <= CLOCK_ALLOWANCE)
+    }
+
+    /// Two equal values that are two clock readings of this run. Equal by coincidence: the
+    /// next run, with a tick of a clock between the two answers, has them differ. So the
+    /// location is reported in every run, neither as a change nor as a match.
+    fn coincides(&mut self, path: &[PathElem], b: &Value, c: &Value, key: Option<&str>) {
+        if self.lenient {
+            return;
+        }
+        let text = matches!(b, Value::String(_));
+        // A person already said how this location is compared.
+        if text && self.rules.clock_skew.is_some() {
+            if !self.probe {
+                tally(|t| t.clock += 1);
+            }
+            return;
+        }
+        if !text && self.tolerant(path) {
+            return;
+        }
+        let rule = text && read_time(b, key).is_some();
+        let advice = match (text, rule) {
+            (true, true) => String::new(),
+            (true, false) => DIGITS_UNNAMED.to_string(),
+            (false, _) => self.by_hand(path, b),
+        };
+        let message = format!(
+            "`{}` holds a time that each environment {TAKEN_IN_RUN} ({} on both sides this time). The two readings are equal only when both environments answer within the same tick of their clocks, so this match is a coincidence and says nothing about behaviour.{advice}",
+            render(path),
+            preview(b),
+        );
+        self.unsettle(path, b, c, if rule { Unsettled::Clock } else { Unsettled::NumericTime }, message);
+    }
+
+    /// Whether a tolerance is configured for the number at `path`.
+    fn tolerant(&self, path: &[PathElem]) -> bool {
+        let (absolute, relative) = self.rules.tolerance(path);
+        absolute > 0.0 || relative > 0.0
+    }
+
+    /// What a person can write for a number that is a time, since no rule is proposed for one.
+    fn by_hand(&self, path: &[PathElem], value: &Value) -> String {
+        let allowance = match read_any(value).map(|read| read.format) {
+            Some(TimeFormat::EpochMillis) => "60000",
+            Some(TimeFormat::EpochMicros) => "60000000",
+            Some(TimeFormat::EpochNanos) => "60000000000",
+            _ => "60",
+        };
+        let approved = self
+            .rules
+            .approved_at(path)
+            .filter(|(_, kind, _)| *kind == crate::rules::RuleKind::Clock)
+            .map(|(id, _, _)| format!(" The approved `clock` rule {id} names this location and does not apply to it: a clock rule settles times written as text."))
+            .unwrap_or_default();
+        format!(
+            " No rule is proposed for a number: a rule that allowed for two clocks would also hide a number that is wrong by one.{approved} If this is each environment's own clock, a tolerance can be written by hand: `comparison.tolerances: [{{ path: \"{}\", absolute: {allowance} }}]`.",
+            crate::runner::generalise(&render(path))
+        )
+    }
+
+    /// Two times written the same way, both at or before the moment of their own answer on the
+    /// clock of the server that gave it. Without the span of a run there is no clock to judge
+    /// by, and nothing is called past.
+    fn both_past(&self, b: &Value, c: &Value, key: Option<&str>) -> bool {
+        let Some((span_b, span_c)) = self.seen.spans else { return false };
+        match (read_time(b, key), read_time(c, key)) {
+            (Some(x), Some(y)) => x.format == y.format && x.spelling == y.spelling && span_b.past(&x) && span_c.past(&y),
+            _ => false,
+        }
+    }
+
+    /// For two values reported as a plain change: what is known about them as times.
+    fn time_note(&self, path: &[PathElem], b: &Value, c: &Value, key: Option<&str>) -> String {
+        let (Some(x), Some(y)) = (read_time(b, key), read_time(c, key)) else {
+            return String::new();
+        };
+        if x.format != y.format || x.spelling != y.spelling {
+            return format!(
+                " Both are times, written differently ({} / {}): how a time is written is part of the answer, whatever moment it names.",
+                x.written(),
+                y.written()
+            );
+        }
+        let gap = (x.at - y.at).as_seconds_f64().abs();
+        let allowed = self
+            .rules
+            .approved_at(path)
+            .filter(|(_, kind, _)| *kind == crate::rules::RuleKind::Clock)
+            .map(|(id, _, seconds)| format!("the {seconds} s that the approved `clock` rule {id} allows"))
+            .unwrap_or_else(|| format!("the {CLOCK_ALLOWANCE:.0} s that two clocks stamping the same request can explain"));
+        format!(" The two times are {} apart, more than {allowed}.", gap_text(gap))
     }
 
     /// What is established about two objects whose identifiers differ: the same resource, made
@@ -1045,7 +1302,9 @@ impl Walker<'_> {
                 let mut probe = Walker {
                     rules: self.rules,
                     corr: self.corr,
+                    seen: self.seen,
                     probe: true,
+                    lenient: self.lenient,
                     separate: self.separate,
                     unsettled: self.unsettled,
                     out: &mut ordered,
@@ -1231,7 +1490,16 @@ impl Walker<'_> {
                 if !mismatched {
                     return;
                 }
-                if self.is_permutation(path, b, c) {
+                // Whether the elements are in another order is judged without counting two
+                // clocks a moment apart: an element with each environment's own time in it is
+                // the same element wherever it is listed.
+                let in_place = (0..b.len()).all(|i| {
+                    path.push(PathElem::Index(i));
+                    let same = self.same_but_for_clocks(path, &b[i], &c[i]);
+                    path.pop();
+                    same
+                });
+                if let Some(pairs) = (!in_place).then(|| self.permutation(path, b, c)).flatten() {
                     let message = format!(
                         "`{}` contains the same {} elements in a different order. If order is not part of the contract, compare this array as unordered.",
                         render(path),
@@ -1244,6 +1512,13 @@ impl Walker<'_> {
                         Some(&Value::Array(c.to_vec())),
                         message,
                     );
+                    // The times inside them are still reported, each as what it is.
+                    for (i, j) in pairs {
+                        if self.done() {
+                            return;
+                        }
+                        self.pair(path, i, &b[i], &c[j]);
+                    }
                     return;
                 }
             }
@@ -1275,7 +1550,7 @@ impl Walker<'_> {
         for i in 0..n {
             for j in 0..m {
                 path.push(PathElem::Index(i));
-                eq[i * m + j] = self.equal(path, &b[i], &c[j]);
+                eq[i * m + j] = self.same_but_for_clocks(path, &b[i], &c[j]);
                 path.pop();
             }
         }
@@ -1310,6 +1585,9 @@ impl Walker<'_> {
                 if !matched {
                     break;
                 }
+                // Aligned as the same element; a time inside it that is each environment's
+                // own is reported by walking the pair.
+                self.pair(path, i, &b[i], &c[j]);
                 i += 1;
                 j += 1;
                 continue;
@@ -1324,21 +1602,25 @@ impl Walker<'_> {
         }
     }
 
-    fn is_permutation(&self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) -> bool {
+    /// Which element of `c` each element of `b` is, when the two lists hold the same elements
+    /// (not counting two clocks a moment apart inside them).
+    fn permutation(&self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) -> Option<Vec<(usize, usize)>> {
         let mut used = vec![false; c.len()];
+        let mut pairs = Vec::with_capacity(b.len());
         'outer: for (i, bv) in b.iter().enumerate() {
             path.push(PathElem::Index(i));
             for (j, cv) in c.iter().enumerate() {
-                if !used[j] && self.equal(path, bv, cv) {
+                if !used[j] && self.same_but_for_clocks(path, bv, cv) {
                     used[j] = true;
+                    pairs.push((i, j));
                     path.pop();
                     continue 'outer;
                 }
             }
             path.pop();
-            return false;
+            return None;
         }
-        true
+        Some(pairs)
     }
 
     fn array_unordered(&mut self, path: &mut Vec<PathElem>, b: &[Value], c: &[Value]) {
@@ -1365,7 +1647,7 @@ impl Walker<'_> {
             if within_budget {
                 path.push(PathElem::Index(i));
                 for (slot, &j) in c_left.iter().enumerate() {
-                    if !c_taken[slot] && self.equal(path, &b[i], &c[j]) {
+                    if !c_taken[slot] && self.same_but_for_clocks(path, &b[i], &c[j]) {
                         found = Some(slot);
                         break;
                     }
@@ -1376,8 +1658,9 @@ impl Walker<'_> {
                 Some(slot) => {
                     c_taken[slot] = true;
                     // Equal under the rules, not value for value: walk the pair once more so
-                    // that whatever made them equal is counted.
-                    if !self.probe {
+                    // that whatever made them equal is counted, and a time inside it that is
+                    // each environment's own is reported.
+                    if !(self.probe && self.lenient) {
                         self.pair(path, i, &b[i], &c[c_left[slot]]);
                     }
                 }
@@ -1463,6 +1746,18 @@ impl Walker<'_> {
     }
 }
 
+// ───────────────────────────── times ─────────────────────────────
+
+/// How far apart two times may be and still be two clocks stamping the same moment, where no
+/// rule says otherwise. Also the allowance a proposed `clock` rule is written with.
+pub const CLOCK_ALLOWANCE: f64 = 60.0;
+
+/// The words by which a message says that a time is a reading of its environment's own clock
+/// made during the run. The evidence of a proposal is written from them.
+pub const TAKEN_IN_RUN: &str = "took from its own clock while answering in this run";
+
+const DIGITS_UNNAMED: &str = " It is written as digits in a string under a member that is not named as a time, so no rule is proposed for it; exclude the location with an ignore rule if it is not part of the contract.";
+
 /// The formats a point in time is written in. Two values are compared as times only when
 /// both are written the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1471,96 +1766,599 @@ pub enum TimeFormat {
     Rfc3339,
     /// `2026-11-28 23:22:26` or `2026-11-28T23:22:26`: a date and a time with no zone.
     DateTime,
+    /// `2026-11-28 23:22:26 UTC`, `2026-11-28 23:22:26 +0000`: a date, a time, a space and a zone.
+    ZonedDateTime,
+    /// `20261128T232226Z`: ISO 8601 without separators.
+    Basic,
     /// `Sat, 28 Nov 2026 23:22:26 +0000`
     Rfc2822,
-    /// Whole seconds since 1970, as a number or as digits in a string.
+    /// Seconds since 1970, as a number (whole or with a fraction) or as digits in a string.
     EpochSeconds,
     /// Milliseconds since 1970.
     EpochMillis,
+    /// Microseconds since 1970.
+    EpochMicros,
+    /// Nanoseconds since 1970.
+    EpochNanos,
 }
 
-/// Whether a member's name says its value is a time. Needed only for bare numbers: `1795951736`
-/// under `created` is a time, under `total` it is a number.
+impl TimeFormat {
+    /// The name a `clock` rule records for the format it was accepted for.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TimeFormat::Rfc3339 => "rfc3339",
+            TimeFormat::DateTime => "date_time",
+            TimeFormat::ZonedDateTime => "zoned_date_time",
+            TimeFormat::Basic => "iso8601_basic",
+            TimeFormat::Rfc2822 => "rfc2822",
+            TimeFormat::EpochSeconds => "epoch_seconds",
+            TimeFormat::EpochMillis => "epoch_millis",
+            TimeFormat::EpochMicros => "epoch_micros",
+            TimeFormat::EpochNanos => "epoch_nanos",
+        }
+    }
+
+    /// The format in words, for a format name a rule records. `None` for a name that is not one.
+    pub fn describe(name: &str) -> Option<&'static str> {
+        Some(match name {
+            "rfc3339" => "an RFC 3339 timestamp (`2026-11-28T23:22:26Z`)",
+            "date_time" => "a date and time without a zone (`2026-11-28 23:22:26`)",
+            "zoned_date_time" => "a date and time followed by a zone (`2026-11-28 23:22:26 UTC`)",
+            "iso8601_basic" => "an ISO 8601 basic timestamp (`20261128T232226Z`)",
+            "rfc2822" => "an RFC 2822 date (`Sat, 28 Nov 2026 23:22:26 +0000`)",
+            "epoch_seconds" => "seconds since 1970 written as digits in a string (`\"1795951736\"`)",
+            "epoch_millis" => "milliseconds since 1970 written as digits in a string (`\"1795951736000\"`)",
+            "epoch_micros" => "microseconds since 1970 written as digits in a string",
+            "epoch_nanos" => "nanoseconds since 1970 written as digits in a string",
+            _ => return None,
+        })
+    }
+}
+
+/// The format a `clock` rule should record for a value, when the value is a time written as
+/// text that the engine reads under the member `key`.
+pub fn text_time_format(value: &Value, key: Option<&str>) -> Option<&'static str> {
+    value.as_str()?;
+    read_time(value, key).map(|read| read.format.name())
+}
+
+/// A value read as a point in time.
+#[derive(Debug, Clone, PartialEq)]
+struct TimeRead {
+    at: time::OffsetDateTime,
+    format: TimeFormat,
+    /// How the time is written, apart from the moment it names: the characters around it, what
+    /// separates the date from the time, how the zone is given, whether a weekday is there.
+    /// No serialiser varies these from one answer to the next, so two times of one format
+    /// spelled differently are not two readings of a clock: something changed how it writes.
+    /// The number of digits of a fraction is deliberately not part of it: serialisers that
+    /// drop trailing zeros vary it from one value to the next.
+    spelling: String,
+    /// The finest unit the value shows. A time written to the second may have been taken
+    /// up to a second after the moment it names.
+    grain: time::Duration,
+}
+
+impl TimeRead {
+    /// The format and spelling in a few words, for a message.
+    fn written(&self) -> String {
+        match self.spelling.as_str() {
+            "" => self.format.name().to_string(),
+            spelling => format!("{} `{}`", self.format.name(), spelling),
+        }
+    }
+}
+
+/// Whether a member's name says its value is a time. Needed only for bare numbers and digits:
+/// `1795951736` under `created` is a time, under `total` it is a number. The name is taken as
+/// words (`expires_at`, `lastSeenAt`, `update-time`), and it is the last word that decides: a
+/// word that merely ends like one (`candidate`, `update`, `uptime`) does not.
 fn named_as_a_time(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    let words: Vec<&str> = lower.split(['_', '-', '.']).filter(|w| !w.is_empty()).collect();
-    let last = words.last().copied().unwrap_or_default();
-    matches!(last, "at" | "time" | "timestamp" | "ts" | "date" | "created" | "updated" | "modified" | "expires" | "expiry" | "since" | "until")
-        || ["time", "timestamp", "date"].iter().any(|w| last.ends_with(w))
-        // createdAt, expiresAt, lastSeenAt
-        || (key.ends_with("At") && key.len() > 2 && key.as_bytes()[key.len() - 3].is_ascii_lowercase())
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for c in key.chars() {
+        let boundary = matches!(c, '_' | '-' | '.' | ' ') || (c.is_ascii_uppercase() && previous_lower);
+        if boundary && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if !matches!(c, '_' | '-' | '.' | ' ') {
+            word.push(c.to_ascii_lowercase());
+        }
+        previous_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    matches!(
+        words.last().map(String::as_str),
+        Some(
+            "at" | "time"
+                | "timestamp"
+                | "datetime"
+                | "ts"
+                | "date"
+                | "created"
+                | "updated"
+                | "modified"
+                | "expires"
+                | "expiry"
+                | "since"
+                | "until"
+        )
+    )
+}
+
+/// 2000-01-01 to 2100-01-01, in seconds since 1970.
+const PLAUSIBLE: std::ops::RangeInclusive<i128> = 946_684_800..=4_102_444_800;
+
+/// A whole number as a count since 1970, in the one unit that puts it in the range of
+/// plausible dates. The ranges of the four units do not overlap, so the unit is not a guess.
+fn epoch(n: i128) -> Option<(time::OffsetDateTime, TimeFormat, time::Duration)> {
+    for (per_second, format) in [
+        (1_i128, TimeFormat::EpochSeconds),
+        (1_000, TimeFormat::EpochMillis),
+        (1_000_000, TimeFormat::EpochMicros),
+        (1_000_000_000, TimeFormat::EpochNanos),
+    ] {
+        if !PLAUSIBLE.contains(&n.div_euclid(per_second)) {
+            continue;
+        }
+        let at = time::OffsetDateTime::from_unix_timestamp_nanos(n * (1_000_000_000 / per_second)).ok()?;
+        // The finest decimal place of a second that is not zero.
+        let mut step = per_second;
+        while step > 1 && n % step != 0 {
+            step /= 10;
+        }
+        let grain = time::Duration::nanoseconds((1_000_000_000 / per_second * step) as i64);
+        return Some((at, format, grain));
+    }
+    None
+}
+
+/// The grain of a time written with `fraction` after its seconds (digits only).
+fn fraction_grain(fraction: &str) -> time::Duration {
+    match fraction.trim_end_matches('0').len() {
+        0 => time::Duration::SECOND,
+        digits => time::Duration::nanoseconds(10_i64.pow(9_u32.saturating_sub(digits.min(9) as u32))),
+    }
+}
+
+/// `2026-11-28 23:22:26`, with `T` or a space between date and time: the moment (as if UTC),
+/// the separator, and whatever follows the seconds.
+fn date_and_time(text: &str) -> Option<(time::PrimitiveDateTime, char, &str)> {
+    let bytes = text.as_bytes();
+    if !(bytes.len() >= 19
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && matches!(bytes[10], b' ' | b'T')
+        && bytes[13] == b':'
+        && bytes[16] == b':')
+        || !text.is_char_boundary(19)
+    {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = text.get(range)?;
+        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok()).flatten()
+    };
+    let date = time::Date::from_calendar_date(
+        number(0..4)? as i32,
+        time::Month::try_from(number(5..7)? as u8).ok()?,
+        number(8..10)? as u8,
+    )
+    .ok()?;
+    let clock = time::Time::from_hms(number(11..13)? as u8, number(14..16)? as u8, number(17..19)? as u8).ok()?;
+    Some((time::PrimitiveDateTime::new(date, clock), bytes[10] as char, &text[19..]))
+}
+
+/// Splits what follows the seconds into the digits of a fraction and the rest.
+fn fraction_and_rest(after: &str) -> Option<(&str, &str)> {
+    match after.strip_prefix('.') {
+        Some(tail) => {
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0).then(|| (&tail[..digits], &tail[digits..]))
+        }
+        None => Some(("", after)),
+    }
+}
+
+/// A zone written as `Z`, `UTC`, `GMT`, `+0000`, `+00:00` or `+00`: its offset.
+fn zone_offset(zone: &str) -> Option<time::UtcOffset> {
+    if matches!(zone, "Z" | "UTC" | "GMT") {
+        return Some(time::UtcOffset::UTC);
+    }
+    let sign: i8 = match zone.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits: String = zone[1..].chars().filter(|c| *c != ':').collect();
+    if !matches!(digits.len(), 2 | 4) || !digits.bytes().all(|c| c.is_ascii_digit()) || zone[1..].matches(':').count() > 1 {
+        return None;
+    }
+    let hours: i8 = digits[..2].parse().ok()?;
+    let minutes: i8 = if digits.len() == 4 { digits[2..].parse().ok()? } else { 0 };
+    time::UtcOffset::from_hms(sign * hours, sign * minutes, 0).ok()
+}
+
+/// Reads text as a point in time. `named` says whether the member it is under is named as a
+/// time, which digits alone need.
+fn read_text(raw: &str, named: bool) -> Option<TimeRead> {
+    use time::format_description::well_known::{Rfc2822, Rfc3339};
+    let text = raw.trim();
+    if text.len() < 10 {
+        return None;
+    }
+    // The characters around the value are part of how it is written.
+    let padding = match raw.len() - text.len() {
+        0 => String::new(),
+        _ => format!("padded {:?} ", raw.replace(text, "…")),
+    };
+    let read = |at: time::OffsetDateTime, format: TimeFormat, spelling: String, grain: time::Duration| {
+        Some(TimeRead {
+            at,
+            format,
+            spelling: format!("{padding}{spelling}"),
+            grain,
+        })
+    };
+    if text.bytes().all(|c| c.is_ascii_digit()) {
+        if !named {
+            return None;
+        }
+        let (at, format, grain) = epoch(text.parse::<i128>().ok()?)?;
+        let zeros = text.len() - text.trim_start_matches('0').len();
+        let spelling = if zeros > 0 {
+            format!("{zeros} leading zeros")
+        } else {
+            String::new()
+        };
+        return read(at, format, spelling, grain);
+    }
+    if let Some((moment, separator, after)) = date_and_time(text) {
+        let (fraction, rest) = fraction_and_rest(after)?;
+        let nanos: i64 = format!("{fraction:0<9}")[..9].parse().ok()?;
+        let moment = moment + time::Duration::nanoseconds(nanos);
+        let grain = fraction_grain(fraction);
+        if rest.is_empty() {
+            return read(moment.assume_utc(), TimeFormat::DateTime, format!("{separator:?}"), grain);
+        }
+        if let Some(zone) = rest.strip_prefix(' ') {
+            let offset = zone_offset(zone)?;
+            return read(
+                moment.assume_offset(offset),
+                TimeFormat::ZonedDateTime,
+                format!("{separator:?} then {zone}"),
+                grain,
+            );
+        }
+    }
+    if let Ok(at) = time::OffsetDateTime::parse(text, &Rfc3339) {
+        // `YYYY-MM-DD?HH:MM:SS`, an optional fraction, then the zone as it is written.
+        let separator = text[10..].chars().next().unwrap_or('T');
+        let after = text.get(19..).unwrap_or_default();
+        let (fraction, zone) = fraction_and_rest(after).unwrap_or(("", after));
+        return read(
+            at,
+            TimeFormat::Rfc3339,
+            format!("{separator:?} then {zone}"),
+            fraction_grain(fraction),
+        );
+    }
+    // `20261128T232226Z`
+    let bytes = text.as_bytes();
+    if bytes.len() >= 15 && bytes[8] == b'T' && bytes[..8].iter().chain(&bytes[9..15]).all(u8::is_ascii_digit) {
+        let spaced = format!(
+            "{}-{}-{} {}:{}:{}",
+            &text[..4],
+            &text[4..6],
+            &text[6..8],
+            &text[9..11],
+            &text[11..13],
+            &text[13..15]
+        );
+        let (moment, _, _) = date_and_time(&spaced)?;
+        let zone = &text[15..];
+        let offset = if zone.is_empty() {
+            time::UtcOffset::UTC
+        } else {
+            zone_offset(zone)?
+        };
+        return read(
+            moment.assume_offset(offset),
+            TimeFormat::Basic,
+            if zone.is_empty() { "no zone".to_string() } else { zone.to_string() },
+            time::Duration::SECOND,
+        );
+    }
+    let at = time::OffsetDateTime::parse(text, &Rfc2822).ok()?;
+    let weekday = text.split(',').next().is_some_and(|day| day.len() == 3 && text.contains(','));
+    let zone = text.rsplit(' ').next().unwrap_or_default();
+    read(
+        at,
+        TimeFormat::Rfc2822,
+        format!("{}zone {zone}", if weekday { "weekday, " } else { "" }),
+        time::Duration::SECOND,
+    )
+}
+
+fn read_value(value: &Value, named: bool) -> Option<TimeRead> {
+    match value {
+        Value::Number(n) => {
+            let (at, format, grain) = match n.as_i64() {
+                Some(whole) => epoch(whole as i128)?,
+                // Seconds with a fraction, as `time.time()` gives them.
+                None => {
+                    let seconds = n.as_f64().filter(|f| f.is_finite())?;
+                    if !PLAUSIBLE.contains(&(seconds.floor() as i128)) {
+                        return None;
+                    }
+                    let at = time::OffsetDateTime::from_unix_timestamp_nanos((seconds * 1e9) as i128).ok()?;
+                    let grain = if seconds.fract() == 0.0 {
+                        time::Duration::SECOND
+                    } else {
+                        time::Duration::MILLISECOND
+                    };
+                    (at, TimeFormat::EpochSeconds, grain)
+                }
+            };
+            named.then(|| TimeRead {
+                at,
+                format,
+                spelling: "a number".to_string(),
+                grain,
+            })
+        }
+        Value::String(text) => read_text(text, named),
+        _ => None,
+    }
+}
+
+/// Reads a value as a point in time, as the engine recognises one: text in a format that only
+/// a time has, or a number (or digits) in the range of plausible dates under a member named
+/// as a time (`key`).
+fn read_time(value: &Value, key: Option<&str>) -> Option<TimeRead> {
+    read_value(value, key.is_some_and(named_as_a_time))
+}
+
+/// Reads a value as a point in time whatever its member is called. Only for asking whether
+/// the value is a reading of the answering server's clock taken during the run ([`RunSpan`]):
+/// a number that equals that clock to within the run is one, under any name.
+fn read_any(value: &Value) -> Option<TimeRead> {
+    read_value(value, true)
 }
 
 /// Reads a value as a point in time. Recognition is for saying what a difference is and for
 /// proposing a rule; nothing is ever made equal by it. A bare number is read as a time only
 /// under a member named as one (`key`), and only in the range of plausible dates, where
-/// seconds and milliseconds cannot be confused.
+/// seconds, milliseconds, microseconds and nanoseconds cannot be confused.
 pub fn moment(value: &Value, key: Option<&str>) -> Option<(time::OffsetDateTime, TimeFormat)> {
-    use time::format_description::well_known::{Rfc2822, Rfc3339};
-    let epoch = |n: i128| -> Option<(time::OffsetDateTime, TimeFormat)> {
-        // 2000-01-01 to 2100-01-01.
-        const SECONDS: std::ops::RangeInclusive<i128> = 946_684_800..=4_102_444_800;
-        if !key.is_some_and(named_as_a_time) {
-            return None;
-        }
-        if SECONDS.contains(&n) {
-            return time::OffsetDateTime::from_unix_timestamp(n as i64)
-                .ok()
-                .map(|t| (t, TimeFormat::EpochSeconds));
-        }
-        if SECONDS.contains(&(n / 1000)) {
-            return time::OffsetDateTime::from_unix_timestamp_nanos(n * 1_000_000)
-                .ok()
-                .map(|t| (t, TimeFormat::EpochMillis));
-        }
-        None
-    };
-    match value {
-        Value::Number(n) => epoch(n.as_i64()? as i128),
-        Value::String(text) => {
-            let text = text.trim();
-            if text.len() < 10 {
-                return None;
-            }
-            if let Ok(t) = time::OffsetDateTime::parse(text, &Rfc3339) {
-                return Some((t, TimeFormat::Rfc3339));
-            }
-            if text.bytes().all(|c| c.is_ascii_digit()) {
-                return epoch(text.parse::<i128>().ok()?);
-            }
-            // `2026-11-28 23:22:26` and `2026-11-28T23:22:26`, with or without a fraction.
-            let bytes = text.as_bytes();
-            if bytes.len() >= 19 && bytes[4] == b'-' && bytes[7] == b'-' && (bytes[10] == b' ' || bytes[10] == b'T') && bytes[13] == b':' {
-                let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<u32>().ok();
-                let fraction_ok = text[19..].is_empty()
-                    || (text[19..].starts_with('.') && text[20..].bytes().all(|c| c.is_ascii_digit()) && text.len() > 20);
-                if fraction_ok {
-                    let date = time::Date::from_calendar_date(
-                        number(0..4)? as i32,
-                        time::Month::try_from(number(5..7)? as u8).ok()?,
-                        number(8..10)? as u8,
-                    )
-                    .ok()?;
-                    let clock = time::Time::from_hms(number(11..13)? as u8, number(14..16)? as u8, number(17..19)? as u8).ok()?;
-                    return Some((time::PrimitiveDateTime::new(date, clock).assume_utc(), TimeFormat::DateTime));
-                }
-            }
-            time::OffsetDateTime::parse(text, &Rfc2822).ok().map(|t| (t, TimeFormat::Rfc2822))
-        }
-        _ => None,
+    read_time(value, key).map(|read| (read.at, read.format))
+}
+
+/// How many seconds apart two values are, when both are times written the same way: the same
+/// format, the same JSON type and the same spelling.
+fn apart(x: &Value, y: &Value, key: Option<&str>) -> Option<f64> {
+    let (a, b) = (read_time(x, key)?, read_time(y, key)?);
+    (a.format == b.format && a.spelling == b.spelling).then(|| (a.at - b.at).as_seconds_f64().abs())
+}
+
+/// Whether two values at `path` are two times written the same way and further apart than
+/// two clocks stamping the same moment explain.
+pub fn far_apart(baseline: &Value, candidate: &Value, path: &str) -> bool {
+    let member = path.rsplit('.').next().map(|last| last.split('[').next().unwrap_or(last));
+    apart(baseline, candidate, member).is_some_and(|gap| gap > CLOCK_ALLOWANCE)
+}
+
+/// A gap in words: `3 s`, `0.004 s`.
+fn gap_text(seconds: f64) -> String {
+    if seconds >= 1.0 || seconds == 0.0 {
+        format!("{seconds:.0} s")
+    } else {
+        format!("{} s", format!("{seconds:.6}").trim_end_matches('0').trim_end_matches('.'))
     }
 }
 
-/// How many seconds apart two values are, when both are times written the same way.
-fn apart(x: &Value, y: &Value, key: Option<&str>) -> Option<f64> {
-    let ((a, fa), (b, fb)) = (moment(x, key)?, moment(y, key)?);
-    (fa == fb).then(|| (a - b).as_seconds_f64().abs())
+/// The span of a run on one environment's own clock, as one of its answers shows it. A time
+/// inside the span was taken from that clock while the run was in progress.
+///
+/// The server's clock is read from the `Date` header of the answer, which says what that clock
+/// showed, to the second, at some moment between the request leaving and the answer arriving.
+/// The start of the run is then that reading less the time the run had been going when the
+/// answer arrived. Both ends are anchored to instants fixed by the run and the answer: nothing
+/// here is "so many seconds ago", so a time recorded before the run is before it in every run.
+///
+/// What the header cannot say is a fraction of a second, so a time recorded up to about one
+/// second (and the grain of the time itself) before the run began cannot be told from one
+/// taken just after, and counts as inside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunSpan {
+    /// The earliest the run can have begun, on this server's clock.
+    from: time::OffsetDateTime,
+    /// The latest this answer can have been produced, on this server's clock.
+    until: time::OffsetDateTime,
+    /// The same span on the engine's own clock: beside the first when the server's `Date` is
+    /// too far from the engine's clock to say which clock the body follows, and alone when
+    /// the answer carries no usable `Date`.
+    engine: Option<(time::OffsetDateTime, time::OffsetDateTime)>,
 }
 
-/// Two times written the same way, both before now.
-fn both_past(x: &Value, y: &Value, key: Option<&str>) -> bool {
-    let now = time::OffsetDateTime::now_utc();
-    matches!((moment(x, key), moment(y, key)), (Some((a, fa)), Some((b, fb))) if fa == fb && a <= now && b <= now)
+impl RunSpan {
+    /// How far the answering server's clock is assumed to be from the engine's, at most, when
+    /// its answer carries no `Date` header to read it from.
+    pub const WITHOUT_DATE: time::Duration = time::Duration::SECOND;
+    /// A `Date` header further than this from the engine's clock is not trusted alone.
+    pub const IMPLAUSIBLE: time::Duration = time::Duration::minutes(5);
+
+    /// The span as one answer shows it. `began` is the engine's clock at the start of the
+    /// run; `sent` and `received` are how long the run had been going when the request left
+    /// and when its answer had arrived; `date` is the answer's `Date` header.
+    pub fn of(date: Option<&str>, began: time::OffsetDateTime, sent: std::time::Duration, received: std::time::Duration) -> RunSpan {
+        let received = received.max(sent);
+        let engine = (began - Self::WITHOUT_DATE, began + received + Self::WITHOUT_DATE);
+        let Some(date) = date.and_then(http_date) else {
+            return RunSpan {
+                from: engine.0,
+                until: engine.1,
+                engine: None,
+            };
+        };
+        // The header was written while the request was out: the server's clock then showed
+        // `date` to `date + 1 s`. So at the start of the run it showed no less than
+        // `date - received`, and when the answer arrived no more than `date + 1 s + (received - sent)`.
+        let from = date - received;
+        let until = date + time::Duration::SECOND + (received - sent);
+        let astray = (date - (began + received)).abs() > Self::IMPLAUSIBLE;
+        RunSpan {
+            from,
+            until,
+            engine: astray.then_some(engine),
+        }
+    }
+
+    fn within(read: &TimeRead, from: time::OffsetDateTime, until: time::OffsetDateTime) -> bool {
+        read.at + read.grain > from && read.at <= until
+    }
+
+    /// Whether a time was taken from this clock while the run was in progress.
+    fn holds(&self, read: &TimeRead) -> bool {
+        Self::within(read, self.from, self.until) || self.engine.is_some_and(|(from, until)| Self::within(read, from, until))
+    }
+
+    /// Whether a time is at or before the moment of the answer.
+    fn past(&self, read: &TimeRead) -> bool {
+        read.at <= self.until || self.engine.is_some_and(|(_, until)| read.at <= until)
+    }
+}
+
+/// An HTTP `Date` header: `Sun, 29 Nov 2026 02:34:38 GMT`.
+fn http_date(text: &str) -> Option<time::OffsetDateTime> {
+    use time::format_description::well_known::Rfc2822;
+    let text = text.trim();
+    time::OffsetDateTime::parse(text, &Rfc2822)
+        .ok()
+        .or_else(|| time::OffsetDateTime::parse(&text.replace(" GMT", " +0000").replace(" UTC", " +0000"), &Rfc2822).ok())
+}
+
+// ───────────────────────────── numbers written beyond a float ─────────────────────────────
+
+/// The numbers of a JSON document that are written with more digits than a 64-bit float holds
+/// (more than 17 significant digits, and not a whole number that fits in 64 bits, which is
+/// kept exactly anyway). Reading such a number as a float rounds it, and two different
+/// numbers can round to the same float; these are kept as they were written so that they can
+/// be compared digit for digit.
+///
+/// They are kept by the float they round to, not by where they are: two numbers are only ever
+/// compared this way when they have already been found to be the same float.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExactNumbers(Vec<(u64, String)>);
+
+impl ExactNumbers {
+    /// Collects them from the text of a JSON document.
+    pub fn of(json: &str) -> ExactNumbers {
+        let bytes = json.as_bytes();
+        let mut found: Vec<(u64, String)> = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != b'"' {
+                        at += if bytes[at] == b'\\' { 2 } else { 1 };
+                    }
+                    at += 1;
+                }
+                b'-' | b'0'..=b'9' => {
+                    let start = at;
+                    while at < bytes.len() && matches!(bytes[at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                        at += 1;
+                    }
+                    let token = &json[start..at];
+                    let whole = token.parse::<i64>().is_ok() || token.parse::<u64>().is_ok();
+                    if let (false, Some(written), Ok(float)) = (whole, Self::written(token), token.parse::<f64>()) {
+                        if written.1.len() > 17 && float.is_finite() {
+                            let exact = format!("{}{}e{}", if written.0 { "-" } else { "" }, written.1, written.2);
+                            if !found.iter().any(|(bits, known)| *bits == float.to_bits() && *known == exact) {
+                                found.push((float.to_bits(), exact));
+                            }
+                        }
+                    }
+                }
+                _ => at += 1,
+            }
+        }
+        found.sort();
+        ExactNumbers(found)
+    }
+
+    /// A number as written, reduced to what it means: its sign, its significant digits and the
+    /// power of ten of the last of them. `1200`, `1.2e3` and `12E2` are the same number.
+    fn written(token: &str) -> Option<(bool, String, i64)> {
+        let (negative, rest) = match token.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, token),
+        };
+        let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+            None => (rest, 0),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if whole.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let digits = format!("{whole}{fraction}");
+        let trimmed = digits.trim_end_matches('0');
+        let power = exponent - fraction.len() as i64 + (digits.len() - trimmed.len()) as i64;
+        let significant = trimmed.trim_start_matches('0');
+        Some(match significant {
+            "" => (false, String::new(), 0),
+            _ => (negative, significant.to_string(), power),
+        })
+    }
+
+    fn at(&self, float: f64) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(bits, _)| *bits == float.to_bits())
+            .map(|(_, exact)| exact.as_str())
+            .collect()
+    }
+
+    /// For two answers that both hold the float `float`: the numbers each of them wrote for
+    /// it, when those are not the same numbers. `None` when they are, or when neither wrote
+    /// it with more digits than the float holds.
+    fn differ(baseline: &ExactNumbers, candidate: &ExactNumbers, float: f64) -> Option<(Option<String>, Option<String>)> {
+        let (was, now) = (baseline.at(float), candidate.at(float));
+        if was == now {
+            return None;
+        }
+        let show =
+            |exact: &[&str]| (!exact.is_empty()).then(|| exact.iter().map(|number| Self::shown(number)).collect::<Vec<_>>().join(" or "));
+        Some((show(&was), show(&now)))
+    }
+
+    /// `-123e-2` as `-1.23`: plain digits where that is short enough to read.
+    fn shown(exact: &str) -> String {
+        let (negative, rest) = match exact.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", exact),
+        };
+        let Some((digits, power)) = rest.split_once('e').and_then(|(d, p)| Some((d, p.parse::<i64>().ok()?))) else {
+            return exact.to_string();
+        };
+        let length = digits.len() as i64;
+        if (0..=24).contains(&power) {
+            format!("{negative}{digits}{}", "0".repeat(power as usize))
+        } else if power < 0 && -power < length {
+            let split = (length + power) as usize;
+            format!("{negative}{}.{}", &digits[..split], &digits[split..])
+        } else if power < 0 && -power - length <= 24 {
+            format!("{negative}0.{}{digits}", "0".repeat((-power - length) as usize))
+        } else {
+            format!("{negative}{digits}e{power}")
+        }
+    }
 }
 
 // ───────────────────────────── wording helpers ─────────────────────────────
@@ -1924,6 +2722,7 @@ mod tests {
             status,
             headers: vec![("content-type".into(), ct.into())],
             body,
+            exact: ExactNumbers::default(),
         };
         let r = rules(Comparison {
             headers: vec!["Content-Type".into(), "ETag".into()],

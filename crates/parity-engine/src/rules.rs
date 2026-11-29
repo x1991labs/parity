@@ -28,11 +28,12 @@ pub enum RuleKind {
     Volatile,
     /// Each environment issues its own secret. As `volatile`: present on both sides, same type.
     Secret,
-    /// Two timestamps taken by two clocks for the same request. Both must be valid RFC 3339
-    /// timestamps no more than `seconds` apart.
+    /// Two times taken by two clocks for the same moment. Both must be times written as text
+    /// in the same way (the format the rule records, where it records one), no more than
+    /// `seconds` apart. Never settles a number.
     Clock,
     /// Each environment's own record of when something happened to its own copy of a
-    /// resource. Both must be valid RFC 3339 timestamps; how far apart is not compared.
+    /// resource. Both must be times written the same way; how far apart is not compared.
     RecordedTime,
     /// The order of the list is not part of the contract. Its elements are still compared.
     Unordered,
@@ -58,10 +59,11 @@ impl RuleKind {
             RuleKind::Volatile => "Both sides must have a value of the same JSON type here. The values themselves are not compared. A value that is missing, null or of another type on one side is still a difference.".to_string(),
             RuleKind::Secret => "Both sides must have a secret of the same JSON type here. The secrets themselves are not compared, and are redacted from every report whether or not this rule exists. A secret that is missing, null or of another type on one side is still a difference.".to_string(),
             RuleKind::Clock => format!(
-                "Both sides must have a valid RFC 3339 timestamp here, no more than {} seconds apart. Anything else is still a difference.",
-                rule.seconds.unwrap_or(60)
+                "Both sides must have {} here, written the same way on both sides (the same separator, the same way of giving the zone, nothing added around it), no more than {} seconds apart. Anything else is still a difference: a time further apart, a time written another way, a number, a missing or null value.",
+                rule.time_format().unwrap_or("a time written as text in a format the engine reads, the same one on both sides,"),
+                rule.seconds.unwrap_or(DEFAULT_CLOCK_SECONDS)
             ),
-            RuleKind::RecordedTime => "Both sides must have a valid RFC 3339 timestamp here. How far apart the two are is not compared: a time that is wrong but well formed will not be noticed at this location.".to_string(),
+            RuleKind::RecordedTime => "Both sides must have a time written as text here, in the same format and written the same way. How far apart the two are is not compared: a time that is wrong but well formed will not be noticed at this location.".to_string(),
             RuleKind::Unordered => "The list here is compared as a set: the same elements must be present on both sides, in any order. A missing, extra or changed element is still a difference.".to_string(),
             RuleKind::NaturalKey => format!(
                 "Resources listed by `{}` are the same resource in both environments when their {} is equal. Their identifiers may then differ, and are compared through that pairing: a reference to a different resource is still a difference.",
@@ -98,10 +100,11 @@ impl RuleKind {
             ),
             RuleKind::Secret => "Two different secrets of the same JSON type at this location.".to_string(),
             RuleKind::Clock => format!(
-                "Two timestamps in the same format at this location that are no more than {} seconds apart.",
-                rule.seconds.unwrap_or(60)
+                "Two times at this location that are no more than {} seconds apart, when both are {} written the same way.",
+                rule.seconds.unwrap_or(DEFAULT_CLOCK_SECONDS),
+                rule.time_format().unwrap_or("text in the same time format,")
             ),
-            RuleKind::RecordedTime => "Two different timestamps in the same format at this location, however far apart.".to_string(),
+            RuleKind::RecordedTime => "Two different times in the same format, written the same way, at this location, however far apart.".to_string(),
             RuleKind::Unordered => "The order of the elements of this list. Nothing about the elements themselves.".to_string(),
             RuleKind::NaturalKey => {
                 "That a resource has a different identifier in each environment, wherever that identifier appears. Nothing else about the resource.".to_string()
@@ -115,7 +118,7 @@ impl RuleKind {
         match self {
             RuleKind::Volatile => "If this value is not really generated per request, a change in it will no longer be reported.",
             RuleKind::Secret => "A secret that changes format without changing type will not be reported.",
-            RuleKind::Clock => "A timestamp that is wrong by less than the allowance will not be reported.",
+            RuleKind::Clock => "A time that is wrong by less than the allowance will not be reported. Nor will a change in how many digits follow the seconds: that is not compared, because serialisers that drop trailing zeros vary it from one value to the next.",
             RuleKind::RecordedTime => "A timestamp the application computes (an expiry, a schedule) must not be given this rule: a wrong value would not be reported.",
             RuleKind::Unordered => "If clients rely on the order, a change of order will no longer be reported.",
             RuleKind::NaturalKey => "If the key is not unique, or not stable, different resources will be compared with each other.",
@@ -136,7 +139,7 @@ pub struct Rule {
     /// Where in the response body, as a JSONPath. Array positions are written `[*]`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
-    /// `clock`: the allowance.
+    /// `clock`: the allowance, at most [`MAX_CLOCK_SECONDS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     /// `natural_key`: the resource's name and the members that identify it.
@@ -146,6 +149,10 @@ pub struct Rule {
     pub key: Vec<String>,
     /// `volatile`: the format every observed value had (`uuid`, `hex:32`, `token:22`, …). A value
     /// of another format is still a difference.
+    ///
+    /// `clock`: the time format the rule was accepted for (`rfc3339`, `date_time`, `rfc2822`,
+    /// `epoch_seconds`, …). Times in another format are not settled by it. A rule written
+    /// without one settles two times of any one format the engine reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Why it was proposed: the evidence at the time.
@@ -193,7 +200,20 @@ impl Rule {
             _ => format!("`{}` in the answer to `{}`", self.path, self.operation),
         }
     }
+
+    /// `clock`: the format the rule was accepted for, in words.
+    fn time_format(&self) -> Option<&'static str> {
+        self.format.as_deref().and_then(crate::diff::TimeFormat::describe)
+    }
 }
+
+/// The allowance a proposed `clock` rule is written with, and that of one written without.
+pub const DEFAULT_CLOCK_SECONDS: u64 = 60;
+/// The most a `clock` rule (or `comparison.clock_skew_s`) may allow. Two clocks stamping the
+/// same moment are seconds apart, minutes on machines that are badly kept. An allowance beyond
+/// that no longer says "the same moment": it sets aside any two times, which is what a
+/// `recorded_time` rule does, and that kind is switched off for hiding a time that is wrong.
+pub const MAX_CLOCK_SECONDS: u64 = 300;
 
 fn describe_format(format: &str) -> String {
     match format.split_once(':') {
@@ -244,6 +264,22 @@ impl Rule {
             };
         }
         JsonPath::parse(&self.path).map_err(|e| e.to_string())?;
+        if self.kind == RuleKind::Clock {
+            if let Some(seconds) = self.seconds.filter(|seconds| *seconds > MAX_CLOCK_SECONDS) {
+                return Err(format!(
+                    "a `clock` rule allows for two clocks stamping the same moment, at most {MAX_CLOCK_SECONDS} seconds apart; `seconds: {seconds}` would set aside times that are simply different"
+                ));
+            }
+            if let Some(format) = self
+                .format
+                .as_deref()
+                .filter(|format| crate::diff::TimeFormat::describe(format).is_none())
+            {
+                return Err(format!(
+                    "`format: {format}` is not a time format a `clock` rule knows (rfc3339, date_time, zoned_date_time, iso8601_basic, rfc2822, epoch_seconds, epoch_millis, epoch_micros, epoch_nanos)"
+                ));
+            }
+        }
         if self.kind.about_a_value() {
             let path = self.path.trim();
             let last = path.rsplit('.').next().unwrap_or_default();
@@ -372,6 +408,10 @@ pub struct AppliedRule {
     /// Compared values this rule decided in this run. Zero means it matched nothing: the
     /// operation or the location it names may no longer exist.
     pub applied: usize,
+    /// Why it decided nothing, where that is known: the location holds something this kind of
+    /// rule does not settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused_because: Option<String>,
 }
 
 #[cfg(test)]

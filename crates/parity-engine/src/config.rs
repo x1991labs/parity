@@ -523,6 +523,13 @@ impl Comparison {
         if !(self.numeric_tolerance.is_finite() && self.numeric_tolerance >= 0.0) {
             return Err(ConfigError::new("comparison.numeric_tolerance must be a non-negative number"));
         }
+        // As for a `clock` rule: beyond this, two times are not "the same moment" any more.
+        if self.clock_skew_s > crate::rules::MAX_CLOCK_SECONDS {
+            return Err(ConfigError::new(format!(
+                "comparison.clock_skew_s must be at most {} seconds",
+                crate::rules::MAX_CLOCK_SECONDS
+            )));
+        }
         let mut array_rules = Vec::new();
         for rule in &self.array_rules {
             array_rules.push((JsonPath::parse(&rule.path).map_err(bad)?, rule.order, rule.key.clone()));

@@ -422,6 +422,35 @@ async fn times_are_recognised_in_common_formats_and_nothing_is_made_equal_by_tha
             0,
             "{member}: nothing was made equal"
         );
+        // F03: for a time that is a JSON number nothing is proposed, and a `clock` rule put
+        // there by hand settles nothing: a rule that allowed for two clocks would settle a
+        // number that is wrong by one just the same. The difference says what a person can
+        // write instead, and the rest is still seen.
+        if baseline.is_number() {
+            assert!(first.suggestions.is_empty(), "{member}: {:?}", first.suggestions);
+            let message = &first.scenarios[0].steps[0].differences[0].message;
+            assert!(message.contains("No rule is proposed for a number"), "{member}: {message}");
+            assert!(message.contains(&format!("path: \"{path}\"")), "{member}: {message}");
+            let mut by_hand = Rule::new(RuleKind::Clock, "GET /thing", &path);
+            by_hand.seconds = Some(60);
+            let with_rule = run_with(moment_later.clone(), vec![by_hand.clone()]).await;
+            assert_eq!(with_rule.scenarios[0].outcome, Outcome::Inconclusive, "{member}");
+            assert_eq!(with_rule.rules[0].applied, 0, "{member}");
+            for (what, candidate) in [
+                ("five minutes apart", minutes_later.clone()),
+                ("no longer a time in that format", not_a_time.clone()),
+                ("missing", Value::Null),
+            ] {
+                let report = run_with(candidate, vec![by_hand.clone()]).await;
+                assert_eq!(report.scenarios[0].outcome, Outcome::Changed, "{member}: {what}");
+            }
+            assert_eq!(
+                run_with(minutes_later, Vec::new()).await.scenarios[0].outcome,
+                Outcome::Changed,
+                "{member}"
+            );
+            continue;
+        }
         let proposal = first
             .suggestions
             .iter()
