@@ -1,6 +1,6 @@
 # State
 
-Last updated: 2026-11-28. Update this file whenever you finish, start or abandon work.
+Last updated: 2026-11-29. Update this file whenever you finish, start or abandon work.
 A line here is a claim; the "check" column is how to verify it. Do not trust it blindly.
 
 ## Now: the remediation programme (owner, 2026-11-28)
@@ -19,7 +19,11 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   side are both implemented and tested locally, gated off** (see below). The owner ruled that
   read-only execution is not enough and nothing customer-controlled is reachable until the
   outbound path is verified on the real host. Not provisioned; the release gates are all still
-  open.
+  open. **Half done, on purpose: verification by the well-known HTTP token.** The control plane
+  no longer makes that request (owner, 2026-11-28); it is a probe job for the executor, built
+  on the control-plane side only. The executor's side is specified and **not built** because
+  `crates/` is frozen for acceptance round 1. Next, once the round concludes: implement
+  `infra/executor/ARCHITECTURE.md`, "Deferred until acceptance round 1 concludes".
   placeholder only. Nothing is published. Waiting on the founder for the signing key
   (`distribution/KEYS.md`), the binary licence (`distribution/LEGAL-QUESTIONS.md`) and approval.
 - Phase 4 (production workspace): procedures written and rehearsed locally; **nothing
@@ -42,25 +46,66 @@ row. `PRODUCT_READINESS.md` is the audit it answers. Read both before starting a
   the separate run user, anything on Linux. Tests reach loopback through the `test-hooks`
   feature; a build with it fails `parity-executor self-check` and must never be deployed.
 - **Managed-execution control plane: implemented locally, gated off** (2026-11-28), in
-  `apps/web/src/server/managed/` with migration `20261128210000_parity_managed_execution`
-  (**applied nowhere**): destination verification (DNS TXT, well-known HTTP token), admission with
-  an atomic ledger reservation, the executor's polling protocol (signed jobs and cancellations,
-  sealed credentials, leases, idempotent results), settlement, a kill switch. No UI. Read
-  `MANAGED_EXECUTION.md` §5.1, §12 (gate table: proven locally versus not) and §16, then
-  `docs/operations/managed-execution.md`. Check: in `apps/web`, the hosted suite on Postgres
-  (477 tests); for the end-to-end test build the binary first with
-  `cargo build -p parity-executor --features test-hooks`, otherwise `managed-e2e.test.ts` is
-  **skipped** (it says so) and proves nothing.
+  `apps/web/src/server/managed/` with migrations `20261128210000_parity_managed_execution` and
+  `20261129000000_parity_managed_probes` (**applied nowhere**): destination verification,
+  admission with an atomic ledger reservation, the executor's polling protocol (signed jobs,
+  cancellations and verification probes, sealed credentials, leases, idempotent results),
+  settlement, a kill switch. No UI. Read `MANAGED_EXECUTION.md` §5.1, §5.7, §12 (gate table:
+  proven locally versus not) and §16, then `docs/operations/managed-execution.md`. Check: in
+  `apps/web`, the hosted suite on Postgres (513 tests: 512 pass and one, which needs the crate's vectors program, is skipped); for the end-to-end test build the
+  binary first with `cargo build -p parity-executor --features test-hooks`, otherwise
+  `managed-e2e.test.ts` is **skipped** (it says so) and proves nothing. It also needs the
+  `openssl` command: the two stub APIs speak TLS with certificates made for the run.
+  - **Verification, as decided by the owner on 2026-11-28 (second round; quoted in
+    `MANAGED_EXECUTION.md` §5.1):**
+    - **The web application sends no request to a customer's host.** `adapters/probe` and
+      `PARITY_MANAGED_HTTP_PROBE` are deleted. `tests/managed-boundary.test.ts` lists every
+      outbound call site in `apps/web/src`, `apps/web/cloudflare` and `packages/email/src` and
+      fails on a new one: **if you add a `fetch`, a socket or a client library, add it to that
+      list with where it connects, and never with a destination a customer supplies.** Discovery
+      or "import from URL", when built, must be an executor job.
+    - **The well-known HTTP check is a probe job for the executor** (`probes.ts`,
+      `probe-dispatch.ts`, wire types in `wire.ts`): `POST …/check` answers 202 and the
+      destination changes only when a signed result arrives. **The crate does not implement it**,
+      so with the real executor the check answers `503 verification_probe_unavailable` and
+      nothing verifies by HTTP. The tests use a stand-in executor (`tests/managed-helpers.ts`,
+      `runProbe`), which is the reference for the crate's implementation.
+    - **Shared-platform host names** (`*.vercel.app`, `*.herokuapp.com`, …: the Public Suffix
+      List's private section) are verified for their exact origin, for 8 hours
+      (`PARITY_MANAGED_SHARED_VERIFICATION_HOURS`; **the number is a proposal awaiting the
+      owner**), never renewed by the periodic job.
+    - **Tokens are bound** (HMAC) to organisation, origin, challenge and expiry (`challenge.ts`);
+      the binding is checked before a check starts and before a verification is written. The
+      key is derived from `PARITY_DATA_KEY`; previous data keys keep old tokens valid.
+    - **Plain http is not a destination**: refused at challenge, admission and hand-out.
+    - The DNS-TXT lookup stays in the web application (it asks a public resolver and connects
+      to nothing the answer names): analysed in §5.1, flagged for the owner (§14 row 24).
   - With `PARITY_MANAGED_EXECUTION` shut every managed route answers 503. Keep it shut. A test
     finds the managed routes by reading route sources for `@/server/managed/`: a new route that
     imports from there is covered automatically, one that does not is not.
   - Wire compatibility with the crate is pinned by `tests/fixtures/executor/vectors.json`,
     generated from the crate (README beside it). If the crate's wire format changes, regenerate
     and expect `managed-wire.test.ts` to fail first.
-  - Never verified: real DNS, a real verification request, anything on Workers, whether a Worker
-    may hold a poll for 25 s. Nine protocol observations for the executor's owner are in
-    `infra/executor/ARCHITECTURE.md` §8; the crate was not changed. Eight decisions wait for the
-    owner: `MANAGED_EXECUTION.md` §14, rows 11–18.
+  - Never verified: real DNS, a verification probe carried out by a real executor, anything on
+    Workers, whether a Worker may hold a poll for 25 s. Nine protocol observations for the
+    executor's owner are in `infra/executor/ARCHITECTURE.md` §8; the crate was not changed.
+    Decisions waiting for the owner: `MANAGED_EXECUTION.md` §14, rows 12, 13, 15–18 and 21–26.
+  - **Found on 2026-11-28, not fixed here (outside this work):**
+    - `managed-e2e.test.ts` as merged **failed** against an executor built from the merged
+      `crates/` (12 requests where it expected 6): the engine now sends a credential preflight
+      by default (`execution.preflight`, up to three reads per environment). The test's plan
+      now sets `preflight: false`. Nobody has decided whether a managed run should preflight,
+      or whether its requests count against the run's limits and the customer's bill.
+    - `tests/quotas.test.ts` "the organisation quota holds the rest back…" fails when run in
+      the last 30 minutes of a UTC day, on the unmodified tree too: held email waits
+      `min(now + 30 min, next UTC day)` (`outbox.ts`, `HOLD_MS`), and the test then looks one
+      second before midnight. A defect of the test, not of the quota.
+    - `docs/reference/entitlements.md` (the "Methods", "Token" and "Expiry" rows of its
+      verification table) still describes verification as first proposed (`parity-verification`,
+      the token in the URL, "specified, not built") and knows nothing of the short period for
+      shared platforms, plain http being refused, or the executor making the request.
+      `legal/TERMS-OF-SERVICE.md` (managed execution, item 1) is still true as worded.
+    - `cargo test -p parity-executor` was not run on the merged tree.
   - New dependencies in `apps/web`: `@noble/curves`, `@noble/ciphers`, `@noble/hashes` (pure
     JavaScript Ed25519, X25519, XSalsa20-Poly1305, BLAKE2b) and `tldts` (Public Suffix List).
 - Managed execution executor: the owner approved a dedicated Rust server **on Google Cloud**,
@@ -150,8 +195,9 @@ Things learned the hard way in this programme
 - Docker on this machine resolves names unreliably; pass `--dns 1.1.1.1`
   (`PARITY_TEST_DOCKER_DNS=1.1.1.1` for `scripts/release/test-install.sh`). `/tmp` is not shared
   with the Docker VM; mount paths under the home directory.
-- Migrations `20261128190000_parity_run_coverage`, `20261128200000_x1991_usage_ledger` and
-  `20261128210000_parity_managed_execution` are in the repository and **applied nowhere**. Adding a migration: also add its name to
+- Migrations `20261128190000_parity_run_coverage`, `20261128200000_x1991_usage_ledger`,
+  `20261128210000_parity_managed_execution` and `20261129000000_parity_managed_probes` are in the
+  repository and **applied nowhere**. Adding a migration: also add its name to
   `apps/web/src/server/ops/schema.ts` (a test fails otherwise), and keep it additive.
 - The Docker VM on this machine has almost no free disk (about 220 MB on 28 November; 58 GB of
   other projects' images). A production-sized PostgreSQL does not fit in a container volume: put
