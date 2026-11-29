@@ -139,9 +139,11 @@ comparison:
   status: exact          # exact | class | ignore
   body: semantic         # semantic | exact | ignore
   headers: []            # response headers to compare, e.g. [content-type]
-  ignore:                # JSONPaths that are allowed to differ
-    - $.requestId
-    - $.timestamp
+  ignore: []             # JSONPaths that are not compared: none, unless you list them as in the example below
+  # An ignored path hides every difference at it and below it: a value changed, added or removed there is never reported.
+  # ignore:
+  #   - $.requestId
+  #   - $.timestamp
   arrays: ordered        # ordered | unordered
   null_vs_missing: distinct
   numeric_tolerance: 0
@@ -404,5 +406,55 @@ mod tests {
         let scenarios = parity_engine::scenario::parse_workflows(EXAMPLE_WORKFLOW, Path::new("example.yaml"), "example.yaml").unwrap();
         assert_eq!(scenarios[0].state_verified(), Some(true));
         assert!(scenarios[0].undefined_variables(&[]).is_empty());
+    }
+
+    fn parsed(text: &str) -> Config {
+        Config::parse(text, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap()
+    }
+
+    // F04: whatever `init` writes, it ignores nothing. An ignore hides every difference at its
+    // path, so only a person who has looked at that path may write one.
+    #[test]
+    fn no_generated_configuration_ignores_anything() {
+        let mut written = 0;
+        for openapi in [None, Some("./openapi.yaml")] {
+            for workflows in [false, true] {
+                for auth in [
+                    "",
+                    "    auth:\n      bearer: ${API_TOKEN:-x}\n",
+                    "    auth:\n      header: { name: X-API-Key, value: \"${API_KEY:-x}\" }\n",
+                ] {
+                    let text = config_text_with("http://localhost:8080", "http://localhost:8081", openapi, workflows, auth);
+                    let text = text.as_str();
+                    let config = parsed(text);
+                    assert!(config.comparison.ignore.is_empty(), "an active ignore in:\n{text}");
+                    assert!(
+                        config.sources.iter().all(|source| source.compare.is_none()),
+                        "a source with its own rules in:\n{text}"
+                    );
+                    // No line that is not a comment names a path to ignore.
+                    for line in text.lines().filter(|line| !line.trim_start().starts_with('#')) {
+                        let code = line.split(" #").next().unwrap_or(line);
+                        assert!(!code.contains("$."), "`{line}` is active in:\n{text}");
+                    }
+                    // One line says what an ignore hides.
+                    assert_eq!(text.matches("An ignored path hides every difference at it and below it").count(), 1);
+                    written += 1;
+                }
+            }
+        }
+        assert_eq!(written, 12);
+    }
+
+    // F04: the example that is left in the file is one a person can switch on as it stands.
+    #[test]
+    fn the_commented_ignore_example_is_valid_when_uncommented() {
+        let text = config_text("http://localhost:8080", "http://localhost:8081", None, false);
+        let example = "  # ignore:\n  #   - $.requestId\n  #   - $.timestamp\n";
+        assert!(text.contains(example), "{text}");
+        let active =
+            text.replace(example, "  ignore:\n    - $.requestId\n    - $.timestamp\n")
+                .replacen("  ignore: []", "  # ignore: []", 1);
+        assert_eq!(parsed(&active).comparison.ignore, ["$.requestId", "$.timestamp"]);
     }
 }
