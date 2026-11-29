@@ -22,7 +22,7 @@ use parity_engine::transport::HttpOptions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -212,6 +212,60 @@ pub struct Prepared {
     pub scenarios: Vec<Scenario>,
     pub limits: Limits,
     pub authorisation: Authorisation,
+}
+
+/// How long the run process may take to read a plan: its configuration, the files it names and
+/// the scenarios they hold. See [`prepare_within`].
+pub const PLAN_READ_LIMIT: Duration = Duration::from_secs(10);
+
+/// [`prepare`], given up after `limit` with the refusal `plan`.
+///
+/// Reading a plan is the engine's work, with the engine's YAML parser, on text the customer
+/// wrote, and that parser can be made to work out of all proportion to the size of what it
+/// is given. Flow sequences nested 110,000 deep, inside the 256 KiB a configuration may be,
+/// took it 101 seconds in an unoptimised build before it said "recursion limit exceeded"; a
+/// list aliased a few thousand times is read in full each time. A plan refused for what it says is not billed, so without
+/// a limit of its own, reading could hold this process's processor for as long as the run's
+/// whole time limit at nobody's expense. With it, a plan that cannot be read promptly is
+/// refused promptly, and says why. An ordinary plan at the size limit is read in a fraction
+/// of a second.
+///
+/// The limit is on the clock, which is the only measure there is here, so it is not the same
+/// on every day: a plan whose reading takes about as long as the limit is read on one and
+/// refused on another. A run whose own time limit is shorter still ends by that, as before.
+///
+/// The plan is read on a thread of its own, because nothing can interrupt the parser. When
+/// the time is up that thread is abandoned: this process writes its result and exits (it is
+/// `main`'s `std::process::exit` that ends it), and the thread ends with it.
+///
+/// This is a limit on time, not on memory. What a plan's aliases expand to is bounded by the
+/// engine's parser only in the number of aliases followed, not in the size of what they
+/// stand for (`infra/executor/ARCHITECTURE.md` §7).
+pub async fn prepare_within(
+    limit: Duration,
+    job: Arc<Job>,
+    credentials: Arc<Credentials>,
+    caps: Limits,
+    hosts: HostRules,
+    dir: PathBuf,
+    now: u64,
+) -> Result<Prepared, Box<ChildResult>> {
+    let reading = tokio::task::spawn_blocking(move || prepare(&job, &credentials, &caps, hosts, &dir, now));
+    match tokio::time::timeout(limit, reading).await {
+        Ok(Ok(outcome)) => outcome,
+        // The reading thread panicked. The hook has said where; that is this program's fault.
+        Ok(Err(_)) => Err(Box::new(ChildResult {
+            executor_fault: true,
+            ..ChildResult::bare(ChildStatus::Failed, "the plan could not be read: internal error")
+        })),
+        Err(_) => Err(Box::new(ChildResult::refused(
+            "plan",
+            format!(
+                "reading the plan took more than {} seconds, so it was not run and nothing was sent; a plan is ordinarily read in well under one",
+                limit.as_secs().max(1)
+            ),
+        ))),
+    }
 }
 
 /// Turns a verified job into an engine configuration, or says why not. Sends nothing.
@@ -410,9 +464,11 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
         }
     }
     let job = match open_job(&setup.envelope, &keys, &setup.executor_id) {
-        Ok(job) => job,
+        Ok(job) => Arc::new(job),
         Err(e) => return ChildResult::refused("job", e.message),
     };
+    // Shared with the thread that reads the plan (`prepare_within`); wiped when the last holder lets go.
+    let credentials = Arc::new(credentials);
     let share = job.share;
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
@@ -436,7 +492,17 @@ async fn execute(setup: ChildSetup, credentials: Credentials, cancel: Cancellati
     };
     #[cfg(feature = "test-hooks")]
     let hosts = if test.plain_http { hosts.with_test_plain_http() } else { hosts };
-    let prepared = match prepare(&job, &credentials, &setup.caps, hosts, &dir, crate::unix_now()) {
+    let prepared = match prepare_within(
+        PLAN_READ_LIMIT,
+        job.clone(),
+        credentials.clone(),
+        setup.caps,
+        hosts,
+        dir,
+        crate::unix_now(),
+    )
+    .await
+    {
         Ok(prepared) => prepared,
         Err(result) => return *result,
     };
@@ -1116,5 +1182,155 @@ mod tests {
         };
         assert_eq!(result.status, ChildStatus::Refused);
         assert!(result.detail.unwrap().contains("PATH"));
+    }
+
+    /// A request whose body is flow sequences inside one another, `depth` deep.
+    fn nested(depth: usize) -> String {
+        format!(
+            "{BASE}sources:\n  - requests:\n      - {{name: deep, method: POST, path: /deep, body: {}1{}}}\n",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn a_plan_nested_deeper_than_the_engine_reads_is_an_invalid_plan() {
+        // The control plane's admission check stops reading a plan nested deeper than the engine's
+        // parser accepts, and leaves such a plan to this side. This is the depth it relies on: 128
+        // collections inside one another and no more. A request's body sits five collections down
+        // (the plan, `sources`, a source, `requests`, the request).
+        let prepared = |config: &str| {
+            prepare(
+                &job(config, &[]),
+                &Credentials::default(),
+                &Limits::default_caps(),
+                HostRules::default(),
+                &std::env::temp_dir(),
+                NOW,
+            )
+        };
+        assert!(prepared(&nested(123)).is_ok(), "128 collections are read");
+        for depth in [124, 130, 500] {
+            let result = refusal(&nested(depth), &[]);
+            assert_eq!(result.status, ChildStatus::Refused, "{depth}");
+            assert_eq!(result.refusal.as_deref(), Some("plan"), "{depth}");
+            assert!(
+                result.detail.as_deref().unwrap().contains("recursion limit exceeded"),
+                "{depth}: {:?}",
+                result.detail
+            );
+        }
+        // With the check switched off as well, at the last depth that is read: refused for the setting.
+        let off = refusal(&format!("{}execution:\n  preflight: false\n", nested(123)), &[]);
+        assert_eq!(off.refusal.as_deref(), Some("preflight_disabled"));
+        // The plan the control plane gives up on at once (sequences nested on one line, then lines
+        // without content) is no plan here either, and is refused as quickly as any other.
+        let started = std::time::Instant::now();
+        let shape = format!("{}x\n{}", "- ".repeat(65_535), "\n".repeat(131_070));
+        assert!(shape.len() <= 256 * 1024);
+        assert_eq!(refusal(&shape, &[]).refusal.as_deref(), Some("plan"));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_yaml_directive_changes_nothing_about_what_a_boolean_is() {
+        // The control plane reads every plan with one schema, whatever the plan says of itself,
+        // because this is what the engine does: under `%YAML 1.1`, as without it, `true` and
+        // `false` are the booleans, and YAML 1.1's other words for them are an invalid plan.
+        const ONE: &str = "sources:\n  - requests:\n      - {name: health, path: /health}\n";
+        let plan = |directive: &str, setting: &str| format!("{directive}{BASE}execution:\n  preflight: {setting}\n{ONE}");
+        for directive in ["%YAML 1.1\n---\n", "%YAML 1.2\n---\n", "---\n", ""] {
+            for word in ["no", "off", "n", "yes", "on", "y", "No", "Yes", "ON"] {
+                let result = refusal(&plan(directive, word), &[]);
+                assert_eq!(result.refusal.as_deref(), Some("plan"), "{directive:?} {word}");
+                assert!(
+                    result.detail.as_deref().unwrap().contains("expected a boolean"),
+                    "{directive:?} {word}: {:?}",
+                    result.detail
+                );
+            }
+            for word in ["false", "False", "FALSE"] {
+                assert_eq!(
+                    refusal(&plan(directive, word), &[]).refusal.as_deref(),
+                    Some("preflight_disabled"),
+                    "{directive:?} {word}"
+                );
+            }
+            let on = prepare(
+                &job(&plan(directive, "true"), &[]),
+                &Credentials::default(),
+                &Limits::default_caps(),
+                HostRules::default(),
+                &std::env::temp_dir(),
+                NOW,
+            );
+            assert!(on.is_ok_and(|prepared| prepared.config.execution.preflight), "{directive:?}");
+        }
+    }
+
+    /// Runs [`prepare_within`] to its answer and does not wait for a reading thread it gave up on.
+    fn within(limit: Duration, config: &str) -> (Result<Prepared, Box<ChildResult>>, Duration) {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let started = std::time::Instant::now();
+        let outcome = runtime.block_on(prepare_within(
+            limit,
+            Arc::new(job(config, &[])),
+            Arc::new(Credentials::default()),
+            Limits::default_caps(),
+            HostRules::default(),
+            std::env::temp_dir(),
+            NOW,
+        ));
+        let elapsed = started.elapsed();
+        // As the run process does: it exits with the reading thread still at work.
+        runtime.shutdown_background();
+        (outcome, elapsed)
+    }
+
+    #[test]
+    fn a_plan_that_takes_too_long_to_read_is_refused_when_the_time_is_up() {
+        // Flow sequences nested 60,000 deep, half of what fits in a plan: the engine's parser
+        // needs many seconds for them, optimised or not, before it refuses them for their depth.
+        // Given a quarter of a second, the answer comes then, and it is a refusal that says why.
+        let config = nested(60_000);
+        assert!(config.len() < 128 * 1024);
+        let (outcome, elapsed) = within(Duration::from_millis(250), &config);
+        let result = match outcome {
+            Ok(_) => panic!("the plan was accepted"),
+            Err(result) => *result,
+        };
+        assert_eq!(result.status, ChildStatus::Refused);
+        assert_eq!(result.refusal.as_deref(), Some("plan"));
+        assert!(!result.executor_fault);
+        let detail = result.detail.unwrap();
+        assert!(detail.contains("reading the plan took more than"), "{detail}");
+        assert!(detail.contains("nothing was sent"), "{detail}");
+        assert!(
+            elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(4),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_plan_as_large_as_a_plan_may_be_is_read_well_within_the_limit() {
+        // 6,000 requests, 250 KiB: what stops this plan is how many scenarios it holds, which is
+        // found by reading all of it, and not how long that took.
+        let requests: String = (0..6_000).map(|i| format!("      - {{name: r{i}, path: /orders/{i}}}\n")).collect();
+        let config = format!("{BASE}sources:\n  - requests:\n{requests}");
+        assert!(config.len() > 240 * 1024 && config.len() <= 256 * 1024, "{}", config.len());
+        let (outcome, elapsed) = within(PLAN_READ_LIMIT, &config);
+        let result = match outcome {
+            Ok(_) => panic!("the plan was accepted"),
+            Err(result) => *result,
+        };
+        assert_eq!(result.status, ChildStatus::LimitExceeded, "{:?}", result.detail);
+        assert_eq!(result.limit, Some(LimitKind::Scenarios));
+        assert!(elapsed < PLAN_READ_LIMIT / 2, "{elapsed:?}");
+        // And a plan of ordinary size is prepared as it always was.
+        let (outcome, _) = within(
+            PLAN_READ_LIMIT,
+            &format!("{BASE}sources:\n  - requests:\n      - {{name: health, path: /health}}\n"),
+        );
+        assert!(outcome.is_ok());
     }
 }

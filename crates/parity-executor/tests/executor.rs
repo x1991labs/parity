@@ -6,7 +6,7 @@ mod support;
 #[path = "support/world.rs"]
 mod world;
 
-use parity_executor::child::CredentialCheckNote;
+use parity_executor::child::{CredentialCheckNote, PLAN_READ_LIMIT};
 use parity_executor::job::JobErrorCode;
 use parity_executor::limits::LimitKind;
 use parity_executor::probe::ProbeFailure;
@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use support::{loopback_pair, Reply, Server, TlsServer};
-use world::{assert_accounted, assert_only_own_credentials, config, outcomes, run, World, CHALLENGE_ID, CHALLENGE_PATH, EXECUTOR};
+use world::{
+    assert_accounted, assert_only_own_credentials, config, config_of, outcomes, run, World, CHALLENGE_ID, CHALLENGE_PATH, EXECUTOR,
+};
 
 const A_BASE: &str = "api.acme-shop.com";
 const A_CAND: &str = "staging.acme-shop.com";
@@ -1385,6 +1387,52 @@ async fn a_plan_that_switches_the_preflight_off_is_refused_and_sends_nothing() {
     assert!(!result.billable);
     assert_eq!(result.usage.requests, 0);
     assert_eq!(baseline.connections() + candidate.connections(), 0);
+}
+
+#[tokio::test]
+async fn a_plan_that_cannot_be_read_promptly_is_refused_promptly_and_sends_nothing() {
+    // The engine's YAML parser takes time quadratic in the depth of nested flow sequences before
+    // it says "recursion limit exceeded": for the nesting below, inside the 256 KiB a plan's
+    // configuration may be, about a minute in this unoptimised build and tens of seconds in an
+    // optimised one. A refused plan is not billed, so without a limit of its own on reading,
+    // such a plan held a run process's processor until the parser was done, or until the run's
+    // whole time limit, at nobody's expense. The run process now gives reading ten seconds.
+    let world = World::new();
+    let (baseline, candidate) = pair(Duration::ZERO).await;
+    let supervisor = world.supervisor(&resolve_all());
+    let depth = 110_000;
+    let request = format!(
+        "{{name: deep, method: POST, path: /deep, body: {}1{}}}",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    let plan = config_of((A_BASE, baseline.port()), (A_CAND, candidate.port()), &[request], false);
+    assert!(plan.len() < 256 * 1024, "{}", plan.len());
+    let mut job = world.job(
+        "job_slow_to_read",
+        "ws_acme",
+        [(A_BASE, baseline.port()), (A_CAND, candidate.port())],
+        &plan,
+        &[],
+    );
+    // Long enough that it is not the run's own time limit that ends it.
+    job.limits.max_duration_ms = 300_000;
+    let started = Instant::now();
+    let result = run(&supervisor, &world.sign(&job)).await;
+    let elapsed = started.elapsed();
+    assert_eq!(result.status, RunStatus::Refused, "{:?}", result.detail);
+    assert_eq!(result.fault, Fault::Job);
+    assert_eq!(result.refusal.as_deref(), Some("plan"));
+    let detail = result.detail.unwrap();
+    assert!(detail.contains("reading the plan took more than 10 seconds"), "{detail}");
+    assert!(!result.billable);
+    assert_eq!(result.usage.requests, 0);
+    assert_eq!(baseline.connections() + candidate.connections(), 0);
+    // Promptly: the limit, and neither the minute the parser wanted nor the run's five.
+    assert!(
+        elapsed >= PLAN_READ_LIMIT && elapsed < PLAN_READ_LIMIT + Duration::from_secs(20),
+        "{elapsed:?}"
+    );
 }
 
 // ───────────────────────────────── verification probes ─────────────────────────────────
