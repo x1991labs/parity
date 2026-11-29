@@ -9,6 +9,13 @@ Everything is run from the repository root unless stated.
 - **Node** 22.13+ (the machine has 26). npm workspaces: `apps/*`, `packages/*`. Install with
   `npm install` at the root only.
 
+- **`target` is a link.** The repository lives under `~/Documents`, which syncs to iCloud on the
+  owner's machine, so build output is kept outside it: `target` in the main checkout is a symbolic
+  link to `~/.cache/parity-build/x1991labs/target` (owner, 29 November 2026). `cargo`, the
+  end-to-end tests and the evaluation rig use `target/...` as before. Do not replace the link
+  with a directory. In a worktree or a scratch copy, build with
+  `CARGO_TARGET_DIR="$HOME/.cache/parity-<name>-target"` and remove that directory when done.
+
 ## Engine and CLI
 
 ```bash

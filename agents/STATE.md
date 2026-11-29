@@ -9,11 +9,24 @@ amendments of 29 November), `ROUND2_PLAN.md` §6 (the owner's approval, verbatim
 
 ## Now: the handover of 29 November 2026
 
-- `main` and `origin/main` are at `781b38c`; nothing made since is pushed. Six modified files
-  under `docs/` are uncommitted on purpose: leave them. Check: `git status --short`.
+- `main` is pushed to `origin` (private) as of 04:50, with twelve work branches: the owner
+  authorised pushing and CI at 04:48 ("Do not merge unfinished workstreams or deploy production
+  functionality"). CI runs on pushes to `main` only and is red until `work/ci-ledger` is merged
+  (the self-test). Six modified files under `docs/` are uncommitted on purpose: leave them.
+  Check: `git status --short`, `git ls-remote --heads origin`.
 - At 00:35 the repository moved from `~/.t3/projects/x1991labs` (now a symlink) to
   `~/Documents/Coding/x1991labs`; worktrees stay under `~/.t3/worktrees/x1991labs/`. `~/Documents`
-  syncs to iCloud, the 12 GB `target/` included. The owner has been told and has decided nothing.
+  syncs to iCloud, so at 04:52 `target` became a link to
+  `~/.cache/parity-build/x1991labs/target` (owner's instruction; `agents/COMMANDS.md`).
+  `node_modules` and `apps/web/.next` are still inside the synced folder.
+- Docker VM: 9.2 GB free of 58.8 GB after removing unused build cache only (7.25 GB, 04:55).
+  No image, container or volume was removed; 95 dangling volumes (about 2 GB) are untouched
+  because their ownership is not established. Raising the VM's disk allocation needs a restart
+  of Docker, which would stop other work's containers: not done.
+- **Protocol amendment (owner, 04:48; `ENGINE_QUALITY.md` section 10):** state is restored through
+  the product's own `state.reset` before each of the 20 runs of an H4 block, its configuration
+  counts as manual effort, and a separate state-drift experiment without resets is reported
+  beside H4. Not yet implemented in the rig.
 - The owner stopped the previous orchestrating session at 00:30, and with it two delegated tasks.
   Their work was committed as it was left, on `t3/executor-destination-probe` (`473236e`) and
   `t3/prepare-round-two-targets` (`98813e7`), and continues there tonight. New tonight:

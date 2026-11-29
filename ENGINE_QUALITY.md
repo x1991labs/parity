@@ -303,3 +303,44 @@ denominators or counting inconclusive results as detections."
 The same mandate asks for an engineering research ledger and says how applications are classed
 ("Once an application influences engine development, it is no longer held out."). Both are in
 [`RESEARCH_LEDGER.md`](./RESEARCH_LEDGER.md).
+
+## 10. Protocol amendment of 29 November 2026, 04:48 UTC: equivalent state before each identical run
+
+Recorded before any freeze for round 2, as the owner required. The owner's words:
+
+> 1. Restore equivalent application state before each of the 20 H4 runs using Parity’s own state.reset mechanism. Count all required reset configuration toward manual configuration effort. Document the protocol amendment before freezing the engine. Preserve the original Round 1 results unchanged. Where possible, rerun the exposed Round 1 cases under the amended protocol for a fair comparison.
+>
+> Additionally, maintain a separate state-drift experiment without resets. We need to understand how Parity behaves when equivalent starting states cannot be guaranteed. Do not hide this limitation or count drift-related differences as engine instability.
+
+**Why it was needed.** The 20 "identical" runs of a block were made one after another with
+nothing restored. Where an application is compared with writes, the engine's own requests
+change its state between runs: a list that was empty in run 1 holds an item in run 2, and a
+scenario that was `inconclusive: prerequisite_missing` becomes `unchanged` or
+`inconclusive: identity_unresolved`. The rig counted that as a scenario whose outcome differs
+between identical runs (H4), although with state held constant the outcome is the same every
+run (`RESEARCH_LEDGER.md` E-029, finding F06). The same happens on a plain create, read, delete
+API with identifiers generated per installation.
+
+**What changes, from round 2 on.**
+
+1. Before each of the 20 runs of an H4 block, both environments are returned to an equivalent
+   starting state through the product's own `state.reset` mechanism, configured as a user would
+   configure it. Nothing the rig does outside the product restores state for those runs.
+2. Every line of `state.reset` configuration an application needs is counted in the manual
+   configuration effort of that application (S5), and reported.
+3. A separate **state-drift experiment** is run for every application without resets: the same
+   block of identical runs, with nothing restored. Its result is reported beside H4 under its
+   own heading. A difference between runs that is attributable to state the runs themselves
+   changed is reported as drift. It is not counted as engine instability, and it is not hidden:
+   the report says how many scenarios drifted, at which locations, and what a user would see.
+4. An outcome that differs between runs **with state restored** is engine instability and
+   fails H4 exactly as before.
+
+**What does not change.** The threshold of H4 (zero), the string compared between runs (outcome
+and reason code), amendment 5 of section 7, every other criterion, every threshold, the fault
+kinds and every denominator.
+
+**Round 1.** Its results stay as recorded in section 8 and in `tests/acceptance/round-1/`,
+unmodified. Where an exposed round 1 application can be run again, it is run under the amended
+protocol and reported beside the original figures, as a regression check on an application the
+engine has already seen and never as validation.
