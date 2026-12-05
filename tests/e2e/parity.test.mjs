@@ -1239,11 +1239,13 @@ test('a run in which nothing matched on a successful response is not a pass unde
   assert.equal(report.summary.matched.expected_error, report.summary.total);
   assert.ok(report.policy.violations.some((v) => /no scenario matched on a successful response/.test(v)));
 
-  // `inconclusive=ignore` does not make it a pass, with every scenario or with none.
-  for (const extra of [[], ['--tag', 'invalid_type'], ['--filter', 'nothing-is-called-this']]) {
-    run = await parity(['compare', ...extra, '--policy', 'inconclusive=ignore', '--policy', 'environment_errors=ignore'], { cwd: dir });
-    assert.equal(run.code, 4, `${extra.join(' ')}: ${run.stdout}`);
-    assert.equal(readReport(dir).policy.verdict, 'fail');
+  // `inconclusive=ignore` does not make it a pass, with every scenario or with none. (A project
+  // whose sources hold no scenario; a filter that leaves every scenario out is a usage error.)
+  const without = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': 'requests: []\n' });
+  for (const [where, extra] of [[dir, []], [dir, ['--tag', 'invalid_type']], [without, []]]) {
+    run = await parity(['compare', ...extra, '--policy', 'inconclusive=ignore', '--policy', 'environment_errors=ignore'], { cwd: where });
+    assert.equal(run.code, 4, `${where === without ? 'no scenario' : extra.join(' ')}: ${run.stdout}`);
+    assert.equal(readReport(where).policy.verdict, 'fail');
     assert.doesNotMatch(run.stdout, /✓/, 'no pass mark on a run that verified nothing');
   }
 

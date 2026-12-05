@@ -168,10 +168,10 @@ async function project({ kinds, policy = {}, environments = 'live', same = false
   const dir = mkdtempSync(path.join(tmpdir(), 'parity-pass-rule-'));
   const sources = [];
   const requests = kinds.filter((kind) => REQUESTS[kind]).map((kind) => `  - ${REQUESTS[kind]}`);
-  // A run without scenarios: one request, and a selection that leaves it out.
-  if (none) requests.push(`  - ${REQUESTS.S}`);
-  if (requests.length) {
-    writeFileSync(path.join(dir, 'calls.yaml'), `requests:\n${requests.join('\n')}\n`);
+  // A run without scenarios: a source that holds none. (A filter that leaves every scenario out is
+  // not a run: it is a usage error, exit 3, and nothing is sent.)
+  if (requests.length || none) {
+    writeFileSync(path.join(dir, 'calls.yaml'), none ? 'requests: []\n' : `requests:\n${requests.join('\n')}\n`);
     sources.push('  - requests: ./calls.yaml');
   }
   let generation = '';
@@ -197,9 +197,8 @@ async function project({ kinds, policy = {}, environments = 'live', same = false
 }
 
 function once(bin, cell, dir) {
-  const args = cell.none ? ['compare', '--filter', 'nothing-is-called-this'] : ['compare'];
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1' } });
+    const child = spawn(bin, ['compare'], { cwd: dir, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1' } });
     let output = '';
     child.stdout.on('data', (d) => (output += d));
     child.stderr.on('data', (d) => (output += d));

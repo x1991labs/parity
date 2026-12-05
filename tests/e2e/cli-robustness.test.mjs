@@ -258,3 +258,56 @@ test('outputs: an output that fails after the run is exit 3, with the code the c
   assert.match(run.stderr, /hint: the comparison itself ended with exit code 4 .*; this run exits 3 because an output that was asked for was not written/);
   assert.equal(readReport(dir, 'r.json').summary.inconclusive, 1, 'the outputs that could be written were');
 });
+
+// ───────────────────────────── a filter that selects nothing ─────────────────────────────
+
+// cli-filter-matches-nothing. Exit 3, not 4: 4 is what a run ends on when it compared nothing, and
+// here no run was made: nothing was sent, and what has to change is on the command line. Like a
+// mistyped flag, it cannot be read as a statement about the environments.
+test('filter: a --filter or --tag that selects none of the scenarios says so by name, sends nothing and leaves the last report alone', async () => {
+  const api = () => serve((p) => (p === '/items' ? { items: [] } : p === '/orders' ? { orders: [] } : p === '/admin/reset' ? { ok: true } : undefined));
+  const [a, b] = [await api(), await api()];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\nstate:\n  reset:\n    - request: POST /admin/reset\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: list items\n    path: /items\n    tags: [smoke, read]\n  - name: list orders\n    path: /orders\n    tags: [read]\n',
+  });
+  assert.equal((await parity(['compare'], { cwd: dir })).code, 0);
+  const report = read(dir, '.parity/report.json');
+  const sent = a.log.length + b.log.length;
+  assert.ok(sent > 0);
+  const refused = async (args, message, hint) => {
+    for (const command of [['compare'], ['compare', '--dry-run'], ['compare', '-q'], ['validate'], ['validate', '--json']]) {
+      const run = await parity([...command, ...args], { cwd: dir });
+      const said = `parity ${[...command, ...args].join(' ')}: ${run.all}`;
+      assert.equal(run.code, 3, said);
+      assert.equal(run.stdout, '', said);
+      assert.ok(run.stderr.startsWith(`error: ${message}\n`), said);
+      if (hint) assert.match(run.stderr, hint, said);
+      assert.match(run.stderr, /`parity validate --list` shows/, said);
+      assert.ok(!/credentials|Nothing was compared|no scenarios were found/.test(run.all), said);
+    }
+    assert.equal(a.log.length + b.log.length, sent, 'no request was sent: no reset, no check of the credentials');
+    assert.equal(read(dir, '.parity/report.json'), report, 'the report of the last run is as it was');
+  };
+  await refused(['--filter', 'nomatch'], "--filter 'nomatch' matched none of the 2 scenarios", /nothing was sent/);
+  await refused(['-f', 'nomatch', '-f', 'zz*'], "--filter 'nomatch' and --filter 'zz*' matched none of the 2 scenarios");
+  await refused(['--tag', 'nosuch'], "--tag 'nosuch' is on none of the 2 scenarios", /the tags in use are: read, smoke/);
+  // A filter that selects something and a tag that is on none of what it selects.
+  await refused(['--filter', 'orders', '--tag', 'smoke'], "--tag 'smoke' is on none of the scenarios that --filter 'orders' selects (1 of 2)");
+  // Told where to write, nothing is written either.
+  const told = await parity(['compare', '--filter', 'nomatch', '-o', 'out.json'], { cwd: dir });
+  assert.equal(told.code, 3, told.all);
+  assert.ok(!existsSync(path.join(dir, 'out.json')));
+  // A filter that selects something runs it.
+  const some = await parity(['compare', '--filter', 'orders'], { cwd: dir });
+  assert.equal(some.code, 0, some.all);
+  assert.equal(readReport(dir).summary.total, 1);
+  assert.equal((await parity(['validate', '--tag', 'SMOKE'], { cwd: dir })).code, 0, 'a tag is matched whatever its case');
+  // A project that has one scenario.
+  writeFileSync(path.join(dir, 'requests.yaml'), 'requests:\n  - name: list items\n    path: /items\n');
+  const one = await parity(['compare', '--filter', 'nomatch'], { cwd: dir });
+  assert.equal(one.code, 3);
+  assert.match(one.stderr, /^error: --filter 'nomatch' does not match the only scenario\n/);
+  const untagged = await parity(['compare', '--tag', 'smoke'], { cwd: dir });
+  assert.match(untagged.stderr, /^error: --tag 'smoke' is not on the only scenario\n {2}hint: no scenario has a tag; /);
+});

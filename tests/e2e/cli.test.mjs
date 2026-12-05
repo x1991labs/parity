@@ -858,7 +858,7 @@ test('F93: -q prints the outcome line and nothing else; errors are still printed
 });
 
 // F93 (c), E13
-test('F93: a dry run, or a run that selects nothing, does not replace the report of the last run', async () => {
+test('F93: a dry run, or a filter that selects nothing, does not replace the report of the last run', async () => {
   const T0 = Date.parse('2026-11-01T10:00:00.000Z');
   const order = (ahead) => serve((p) => (p === '/orders/42' ? { number: 42, created_at: new Date(T0 + ahead).toISOString() } : undefined));
   const [a, b] = [await order(0), await order(1000)];
@@ -883,12 +883,12 @@ test('F93: a dry run, or a run that selects nothing, does not replace the report
   assert.match(dry.stdout, /Dry run — 1 scenario planned/);
   assert.match(dry.stdout, /report {3}not written: \.parity\/report\.json holds the report of the last run and was left as it is \(--output FILE writes this one\)/);
   assert.equal(read(dir, '.parity/report.json'), report, 'the report of the run is untouched');
-  // A filter that matches nothing compares nothing, and replaces nothing.
+  // A filter that matches nothing is a mistake on the command line: nothing is sent, and nothing replaced
+  // (cli-robustness.test.mjs has the rest of it).
   const nothing = await parity(['compare', '--filter', 'no-such-scenario'], { cwd: dir });
-  assert.equal(nothing.code, 4, nothing.all);
-  assert.match(nothing.stdout, /Nothing was compared/);
-  assert.match(nothing.stdout, /report {3}not written/);
-  assert.ok(!/view\s+parity report/.test(nothing.stdout));
+  assert.equal(nothing.code, 3, nothing.all);
+  assert.match(nothing.stderr, /^error: --filter 'no-such-scenario' does not match the only scenario/);
+  assert.equal(nothing.stdout, '');
   assert.equal(read(dir, '.parity/report.json'), report);
   // Told where to write, both write there.
   const outputs = path.join(dir, 'outputs.txt');

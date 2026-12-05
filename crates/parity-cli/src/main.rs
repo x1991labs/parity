@@ -488,7 +488,51 @@ fn holds_a_run(path: &Path) -> bool {
     }
 }
 
-fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
+/// The flags that say where a command's scenarios come from, as they were given: what a
+/// command that is named as a next step needs after it to read the same project.
+fn source_flags(args: &SourceArgs) -> String {
+    let mut flags = String::new();
+    if let Some(config) = &args.config {
+        flags.push_str(&format!(" --config {}", typed(config)));
+    }
+    for (flag, values) in [
+        ("--openapi", &args.openapi),
+        ("--workflows", &args.workflows),
+        ("--requests", &args.requests),
+        ("--postman", &args.postman),
+        ("--har", &args.har),
+        ("--curl", &args.curl),
+    ] {
+        for value in values {
+            flags.push_str(&format!(" {flag} {}", typed(Path::new(value))));
+        }
+    }
+    flags
+}
+
+/// `--filter 'a' and --filter 'b'`.
+fn named_flags(flag: &str, values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| format!("{flag} '{value}'"))
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// The scenarios `--filter` and `--tag` select. A selection that leaves none of a set that
+/// had some is a mistake on the command line, and is said as one: which flag selected
+/// nothing, out of how many, and how to see the names. Nothing has been sent by then.
+fn select(mut loaded: Loaded, args: &SourceArgs) -> Result<Loaded, ConfigError> {
+    let total = loaded.scenarios.len();
+    let listing = format!(
+        "`parity validate --list{}` shows the names, ids and tags of {}; nothing was sent",
+        source_flags(args),
+        if total == 1 {
+            "that one".to_string()
+        } else {
+            format!("all {total}")
+        }
+    );
     if !args.filter.is_empty() {
         let patterns: Vec<String> = args
             .filter
@@ -498,13 +542,63 @@ fn select(mut loaded: Loaded, args: &SourceArgs) -> Loaded {
         loaded
             .scenarios
             .retain(|s| patterns.iter().any(|p| glob_match(p, &s.name) || glob_match(p, &s.id)));
+        if total > 0 && loaded.scenarios.is_empty() {
+            let filters = named_flags("--filter", &args.filter);
+            return Err(ConfigError::new(if total == 1 {
+                format!(
+                    "{filters} {} not match the only scenario",
+                    if args.filter.len() == 1 { "does" } else { "do" }
+                )
+            } else {
+                format!("{filters} matched none of the {total} scenarios")
+            })
+            .hint(format!(
+                "a filter is looked for in each scenario's name and id (`*` stands for any text); {listing}"
+            )));
+        }
     }
     if !args.tag.is_empty() {
+        let filtered = loaded.scenarios.len();
+        // The tags there are to choose from, among what the filter left.
+        let mut in_use: Vec<String> = loaded.scenarios.iter().flat_map(|s| s.tags.iter().cloned()).collect();
+        in_use.sort();
+        in_use.dedup();
         loaded
             .scenarios
             .retain(|s| args.tag.iter().any(|t| s.tags.iter().any(|st| st.eq_ignore_ascii_case(t))));
+        if filtered > 0 && loaded.scenarios.is_empty() {
+            let tags = named_flags("--tag", &args.tag);
+            let is = if args.tag.len() == 1 { "is" } else { "are" };
+            let message = if filtered < total {
+                format!(
+                    "{tags} {is} on none of the scenarios that {} {} ({filtered} of {total})",
+                    named_flags("--filter", &args.filter),
+                    if args.filter.len() == 1 { "selects" } else { "select" }
+                )
+            } else if total == 1 {
+                format!("{tags} {is} not on the only scenario")
+            } else {
+                format!("{tags} {is} on none of the {total} scenarios")
+            };
+            let shown: Vec<&str> = in_use.iter().take(12).map(String::as_str).collect();
+            let tags_in_use = match (in_use.len(), filtered < total) {
+                (0, false) => "no scenario has a tag".to_string(),
+                (0, true) => "none of them has a tag".to_string(),
+                (n, narrowed) => format!(
+                    "the tags in use {}are: {}{}",
+                    if narrowed { "among them " } else { "" },
+                    shown.join(", "),
+                    if n > shown.len() {
+                        format!(" and {} more", n - shown.len())
+                    } else {
+                        String::new()
+                    }
+                ),
+            };
+            return Err(ConfigError::new(message).hint(format!("{tags_in_use}; {listing}")));
+        }
     }
-    loaded
+    Ok(loaded)
 }
 
 fn apply_policy_overrides(config: &mut Config, overrides: &[String]) -> Result<(), ConfigError> {
@@ -656,8 +750,8 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         return exit::CONFIG;
     }
 
-    let loaded = match sources::load(&config) {
-        Ok(l) => select(l, &args.source),
+    let loaded = match sources::load(&config).and_then(|loaded| select(loaded, &args.source)) {
+        Ok(l) => l,
         Err(e) => {
             style.config_error(&e);
             return exit::CONFIG;
@@ -969,8 +1063,8 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             return exit::CONFIG;
         }
     };
-    let loaded = match sources::load(&config) {
-        Ok(l) => select(l, &args.source),
+    let loaded = match sources::load(&config).and_then(|loaded| select(loaded, &args.source)) {
+        Ok(l) => l,
         Err(e) => {
             style.config_error(&e);
             return exit::CONFIG;
