@@ -387,7 +387,8 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
     // A description at an address is downloaded once, into the project, by the two commands
     // that write files. A command that only reads names the one that does, as it is typed here.
     if let Some(address) = args.openapi.iter().find(|file| project::is_address(file)) {
-        let address = address.trim();
+        // Named without what it may carry: a password before the host, a key in the query.
+        let address = project::shown_address(address);
         return Err(
             ConfigError::new(format!("--openapi takes a file, and {address} is an address")).hint(if path.exists() {
                 format!(
@@ -397,7 +398,12 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
                     config_flag(args.config.as_deref())
                 )
             } else {
-                let given = |flag: &str, value: &Option<String>| value.as_deref().map(|url| format!(" {flag} {url}")).unwrap_or_default();
+                let given = |flag: &str, value: &Option<String>| {
+                    value
+                        .as_deref()
+                        .map(|url| format!(" {flag} {}", project::shown_address(url)))
+                        .unwrap_or_default()
+                };
                 format!(
                     "`parity init{}{} --openapi {address}` downloads the description and writes a parity.yaml that lists it; then `parity {command}`",
                     given("--baseline", &args.baseline),
@@ -437,6 +443,7 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
         .filter_map(|source| source.openapi.as_deref())
         .find(|file| project::is_address(file))
     {
+        let address = project::shown_address(address);
         return Err(
             ConfigError::new(format!("`openapi: {address}` names an address, and a source is a file"))
                 .in_file(plain(&path))

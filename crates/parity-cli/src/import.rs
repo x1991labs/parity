@@ -56,11 +56,21 @@ const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15)
 /// otherwise; whatever is printed afterwards holds no secret the configuration names.
 fn download(address: &str, config_path: &Path) -> Result<(String, project::Credentials), ConfigError> {
     let project = project::load(config_path).ok();
-    if let Some(project) = &project {
-        if let Ok(redactor) = parity_engine::redact::Redactor::for_config(&project.config) {
-            crate::ui::guard(redactor);
+    // Nothing printed from here on holds a secret the configuration names, or one the
+    // address carries (a password before the host, a key in the query).
+    let mut carried = parity_engine::redact::address_secrets(address);
+    carried.extend(parity_engine::redact::address_values(address));
+    let redactor = match &project {
+        Some(project) => {
+            let mut config = project.config.clone();
+            for secret in &carried {
+                config.add_secret(secret.clone());
+            }
+            parity_engine::redact::Redactor::for_config(&config)
         }
-    }
+        None => parity_engine::redact::Redactor::new(&Default::default(), &carried),
+    };
+    crate::ui::guard(redactor?);
     let asking = project::asking(address, project.as_ref().map(|project| &project.config.environments.baseline));
     let fetched = crate::runtime().block_on(sources::discover::fetch(&asking.address, &asking.headers, DOWNLOAD_TIMEOUT));
     fetched.map(|found| (found.text, asking.credentials)).map_err(|error| {
@@ -287,7 +297,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
             (None, Some(credentials)) => format!(
                 "{}, downloaded from {} {}",
                 kind.label(),
-                args.file.trim(),
+                project::shown_address(&args.file),
                 match credentials {
                     project::Credentials::Sent => "with the credentials of the baseline environment",
                     project::Credentials::Elsewhere => "without credentials (it is not at the baseline's address)",

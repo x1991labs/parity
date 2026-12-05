@@ -636,6 +636,11 @@ test('rules: `accept --all` accepts every rule the last run proposed, each print
   // --all and names together, or neither, is a usage error.
   assert.equal((await parity(['rules', 'accept', '--all', ids[0]], { cwd: dir })).code, 3);
   assert.equal((await parity(['rules', 'accept'], { cwd: dir })).code, 3);
+  // The help of each deciding command says what its arguments are.
+  for (const action of ['show', 'accept', 'reject', 'remove']) {
+    const help = (await parity(['rules', action, '--help'], { cwd: dir })).stdout;
+    assert.match(help, /^ {2}(<ID>|\[ID\]\.\.\.|<ID>\.\.\.) {2}\S/m, `parity rules ${action} --help does not describe ID:\n${help}`);
+  }
   // A refusal stands: --all does not accept what was refused, and says so.
   assert.equal((await parity(['rules', 'reject', ids[1]], { cwd: dir })).code, 0);
   const run = await parity(['rules', 'accept', '--all'], { cwd: dir });
@@ -869,6 +874,38 @@ test('description at an address: `init --openapi URL` downloads it into the proj
   const over = await parity(['init', '--openapi', address], { cwd: dir, env: { API_TOKEN: TOKEN } });
   assert.equal(over.code, 3);
   assert.match(over.stderr, new RegExp(`To list a description in it: parity import ${address}`));
+});
+
+test('description at an address: credentials an address carries are used to ask it and never printed or written', async () => {
+  const [b, c] = [await published(), await published()];
+  const [password, key] = ['hunter2hunter2', 'k-1234567890abcdef'];
+  const address = `${b.url.replace('http://', `http://deploy:${password}@`)}/openapi.json?api_key=${key}`;
+  const shown = `${b.url}/openapi.json`;
+  const clean = (text, where) => assert.ok(!text.includes(password) && !text.includes(key), `${where}: ${text}`);
+  // Where a file is expected.
+  const refused = await parity(['compare', '--baseline', b.url, '--candidate', c.url, '--openapi', address], { cwd: scratch() });
+  assert.equal(refused.code, 3);
+  assert.match(refused.stderr, new RegExp(`^error: --openapi takes a file, and ${shown} is an address`));
+  clean(refused.all, 'compare --openapi');
+  // Downloaded by init: asked as given, named without what it carries, and the file is what the configuration lists.
+  const dir = scratch();
+  const init = await parity(['init', '--baseline', b.url, '--candidate', c.url, '--openapi', address], { cwd: dir });
+  assert.equal(init.code, 0, init.all);
+  assert.ok(b.log.includes(`GET /openapi.json?api_key=${key}`), b.log.join(' '));
+  assert.match(init.stdout, new RegExp(`Found the OpenAPI description at ${shown} \\(1 operation\\)`));
+  clean(init.all, 'init --openapi');
+  clean(read(dir, 'parity.yaml'), 'parity.yaml');
+  // Downloaded by import.
+  const fresh = scratch({ 'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${b.url}\n  candidate:\n    url: ${c.url}\nsources: []\n` });
+  const imported = await parity(['import', address], { cwd: fresh });
+  assert.equal(imported.code, 0, imported.all);
+  assert.match(imported.stdout, new RegExp(`downloaded from ${shown} `));
+  clean(imported.all, 'import');
+  clean(read(fresh, 'parity.yaml'), 'parity.yaml');
+  // And when it cannot be downloaded.
+  const failed = await parity(['import', address.replace('/openapi.json', '/nothing.json')], { cwd: fresh });
+  assert.equal(failed.code, 3);
+  clean(failed.all, 'import of an address that has nothing');
 });
 
 test('description at an address: where a file is expected, the error names the command that downloads it, and that command works', async () => {

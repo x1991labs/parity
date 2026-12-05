@@ -251,9 +251,8 @@ pub async fn fetch(url: &str, headers: &[(String, String)], timeout: Duration) -
     let text = String::from_utf8(bytes.to_vec()).map_err(|_| ConfigError::new(format!("what {shown} returned is not text")))?;
     let (swagger2, operations) =
         recognise(&text).ok_or_else(|| ConfigError::new(format!("what {shown} returned is not an OpenAPI 3 or Swagger 2 document")))?;
-    let location = url::Url::parse(url)
-        .map(|parsed| parsed[url::Position::BeforePath..].to_string())
-        .unwrap_or_default();
+    // The place on the server, without the query: a key may travel there.
+    let location = url::Url::parse(url).map(|parsed| parsed.path().to_string()).unwrap_or_default();
     Ok(Discovered {
         location,
         extension: if text.trim_start().starts_with('{') { "json" } else { "yaml" },

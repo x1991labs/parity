@@ -744,9 +744,11 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                     None if on_disk.is_none() => created.push(path.display().to_string()),
                     None => {}
                 }
-                // Named as it was given: the server, then the place on it.
-                let server = address.strip_suffix(found.location.as_str()).unwrap_or(address);
-                discovered = Some(describe(found, server));
+                // Named as it was given, without what it may carry: the server, then the place on it.
+                let server = url::Url::parse(address)
+                    .map(|parsed| parsed[..url::Position::BeforePath].to_string())
+                    .unwrap_or_else(|_| address.clone());
+                discovered = Some(describe(found, &server));
                 openapi = Some(format!("./{file}"));
                 completeness.push(
                     "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
@@ -1051,6 +1053,12 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     );
     // What only a new configuration takes is not passed over in silence.
     if let Some(named) = &args.openapi {
+        // An address is named without what it may carry.
+        let named = if project::is_address(named) {
+            project::shown_address(named)
+        } else {
+            named.clone()
+        };
         return already(&format!(
             "`init` leaves a configuration that exists as it is. To list a description in it: parity import {named}{dir}"
         ));

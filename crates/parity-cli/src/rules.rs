@@ -33,12 +33,17 @@ enum Action {
     /// The rules in force, the rules the last run proposed, and the proposals that were refused
     List,
     /// One rule in full: its scope, what it still checks, the evidence, and what it would change
-    Show { id: String },
+    Show {
+        /// The rule's identifier, as `parity rules` lists it (with or without its `r-`)
+        #[arg(value_name = "ID")]
+        id: String,
+    },
     /// Go through the proposals one at a time and decide each
     Review,
     /// Accept proposed rules by identifier, or all of them with --all. They are written to the
     /// rules file and applied from the next run
     Accept {
+        /// Identifiers of the proposed rules to accept, as `parity rules` lists them
         #[arg(value_name = "ID", required_unless_present = "all")]
         ids: Vec<String>,
 
@@ -50,11 +55,13 @@ enum Action {
     /// Refuse proposed rules, so that they are not proposed again. A rule in force that is
     /// refused is taken out of force
     Reject {
+        /// Identifiers of the rules to refuse: proposed ones, or ones in force
         #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
     },
     /// Take accepted rules out of force (or forget a refusal)
     Remove {
+        /// Identifiers of rules in force, or of refusals, in the rules file
         #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
     },
