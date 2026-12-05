@@ -81,6 +81,10 @@ struct Seen {
     sides: [SideSeen; 2],
     /// One entry per scenario that did not reach its operation.
     not_reached: Vec<Unreached>,
+    /// The approved rules whose operation was compared and answered, by either environment,
+    /// with something at the rule's location: rules the run had occasion to consult, whether
+    /// or not the two values differed.
+    rules_met: std::collections::BTreeSet<String>,
 }
 
 /// What a scenario that did not reach its operation was answered with.
@@ -487,7 +491,9 @@ pub async fn run<T: Transport>(
     if summary.substantive() == 0 {
         policy.warnings.extend(same_answer_from_both(&seen));
     }
-    for rule in applied_rules.iter().filter(|r| r.applied == 0) {
+    // A rule that decided nothing because the values it covers were equal in this run is
+    // working as it should: only one whose operation or location the run never saw is said.
+    for rule in applied_rules.iter().filter(|r| r.applied == 0 && !seen.rules_met.contains(&r.id)) {
         policy.warnings.push(format!(
             "approved rule {} ({} at `{}`{}) decided nothing in this run; the operation or the location it names may no longer exist (`parity rules remove {}`)",
             rule.id,
@@ -1176,6 +1182,42 @@ fn skipped_step(phase: Phase, step: &Step, reason: Option<String>) -> StepResult
 
 /// The name a rule knows a step by: the operation the scenario was generated from, for its
 /// own request; otherwise the step's name.
+/// The approved rules that a scenario's compared steps gave occasion to consult: the rule names
+/// the step's operation, and an environment answered with something at the rule's location.
+/// Read from the answers as they were compared, before an unchanged scenario's bodies are
+/// left out of the report. A rule of identity (a natural key) is counted by what it paired,
+/// and is never met this way.
+fn rules_met(approved: &[crate::rules::Rule], scenario: &Scenario, steps: &[StepResult]) -> Vec<String> {
+    let mut met = Vec::new();
+    for rule in approved.iter().filter(|rule| rule.kind != crate::rules::RuleKind::NaturalKey) {
+        let path = match rule.path.is_empty() {
+            true => None,
+            false => match crate::jsonpath::JsonPath::parse(&rule.path) {
+                Ok(path) => Some(path),
+                Err(_) => continue,
+            },
+        };
+        let consulted = steps.iter().filter(|step| step.compared).any(|step| {
+            if rule_operation(scenario, &step.id, &step.name) != rule.operation {
+                return false;
+            }
+            let mut bodies = [&step.baseline, &step.candidate]
+                .into_iter()
+                .flatten()
+                .filter_map(|exchange| exchange.response.as_ref())
+                .filter_map(|response| response.body.as_ref());
+            match &path {
+                None => true,
+                Some(path) => bodies.any(|body| !path.select(body).is_empty()),
+            }
+        });
+        if consulted {
+            met.push(rule.id.clone());
+        }
+    }
+    met
+}
+
 fn rule_operation(scenario: &Scenario, step_id: &str, step_name: &str) -> String {
     match &scenario.source.operation {
         Some(operation) if step_id == "request" => operation.clone(),
@@ -1616,6 +1658,16 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             crate::report::Equivalence::Observed
         }
     });
+    if !ctx.config.approved.is_empty() {
+        let met = rules_met(&ctx.config.approved, scenario, &steps);
+        if !met.is_empty() {
+            ctx.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .rules_met
+                .extend(met);
+        }
+    }
     if outcome == Outcome::Unchanged && !ctx.config.report.include_unchanged_bodies {
         for step in &mut steps {
             for exchange in [&mut step.baseline, &mut step.candidate].into_iter().flatten() {

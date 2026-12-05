@@ -476,3 +476,46 @@ async fn a_number_is_a_time_only_under_a_member_named_as_one() {
         assert_ne!(report.scenarios[0].outcome, Outcome::Unchanged, "{member}");
     }
 }
+
+// ───────────────────────────── a rule that had nothing to decide ─────────────────────────────
+
+/// An approved rule whose location both environments answered with the same value decided
+/// nothing in that run, and is working: two clocks read within the same second. The run does
+/// not call it obsolete or name the command that removes it. A rule whose operation the run
+/// never asked, or whose location no answer held, is still said.
+#[tokio::test]
+async fn a_rule_whose_location_was_compared_and_equal_is_not_called_obsolete() {
+    let api = server(|_, _, _| {
+        (
+            200,
+            "application/json",
+            json!({"item": {"created_at": "2026-11-28T10:00:00Z", "name": "thing"}}).to_string(),
+        )
+    });
+    let mut cfg = config("");
+    cfg.approved = vec![
+        Rule::new(RuleKind::Clock, "GET /thing", "$.item.created_at"),
+        Rule::new(RuleKind::Clock, "GET /thing", "$.item.deleted_at"),
+        Rule::new(RuleKind::Clock, "GET /gone", "$.item.created_at"),
+    ];
+    for rule in &mut cfg.approved {
+        rule.seconds = Some(60);
+    }
+    let report = compare(&cfg, &["/thing"], &api).await;
+    assert_eq!(report.scenarios[0].outcome, Outcome::Unchanged);
+    let said: Vec<&String> = report
+        .policy
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("decided nothing in this run"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        !said.iter().any(|w| w.contains("`GET /thing` $.item.created_at")),
+        "equal values at the rule's own location are not a reason to remove it: {said:#?}"
+    );
+    assert!(said.iter().any(|w| w.contains("`GET /thing` $.item.deleted_at")), "{said:#?}");
+    assert!(said.iter().any(|w| w.contains("`GET /gone`")), "{said:#?}");
+    // Every rule is still listed with what it decided: nothing.
+    assert!(report.rules.iter().all(|rule| rule.applied == 0), "{:#?}", report.rules);
+}
