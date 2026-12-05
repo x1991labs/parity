@@ -1118,17 +1118,27 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             path if path == DEFAULT_REPORT => String::new(),
             path => format!(" {}", typed(Path::new(&path))),
         };
-        // A run in which an environment never answered has nothing to look at: what to do
-        // is to start it.
-        let unanswered = ui::next_for_unanswered(&report, &plain(&config_file(&args.source)));
-        if let Some(next) = &unanswered {
-            style.line(&format!("  {}", style.dim(&format!("next     {next}"))));
-        } else if args.html.is_none() && !args.ci && !args.dry_run && !kept {
+        // A run in which an environment never answered has nothing to look at.
+        let unanswered = render::unanswered(&report).is_some();
+        let viewed = args.html.is_none() && !args.ci && !args.dry_run && !kept && !unanswered;
+        if viewed {
             style.line(&format!("  {}", style.dim(&format!("view     parity report{named} --open"))));
         }
         // (The flags `parity rules` needs here are added to every line that names it.)
         if !rules_flags.is_empty() && !report.suggestions.is_empty() && !kept {
             style.line(&format!("  {}", style.dim("rules    parity rules")));
+        }
+        // What to do next: the last thing on the screen.
+        let shown = match (&args.html, viewed) {
+            (_, true) => "view".to_string(),
+            (Some(html), _) => plain(html),
+            _ => "the report".to_string(),
+        };
+        if let Some(next) = ui::next_steps(&report, &shown, &plain(&config_file(&args.source))) {
+            style.line(&format!(
+                "  {}",
+                style.dim(&format!("next     {}", ui::wrapped(&next, 91, "           ")))
+            ));
         }
         style.line("");
     }

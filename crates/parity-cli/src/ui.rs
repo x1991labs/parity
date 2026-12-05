@@ -259,6 +259,11 @@ fn clean(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// Text broken into lines of `width`, each after the first behind `indent`.
+pub fn wrapped(text: &str, width: usize, indent: &str) -> String {
+    wrap(text, width, indent)
+}
+
 fn wrap(text: &str, width: usize, indent: &str) -> String {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -362,12 +367,18 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
     // comparing, cleaning up): the number in the header and the numbers under it are places
     // in the same list.
     let mut meta = format!("{:?}", scenario.source.kind).to_lowercase();
+    // One step differs: it is named on the scenario's own line, or under it where the line
+    // would grow past what a terminal shows (an address that holds a long identifier).
+    let mut under = None;
     match (total_steps > 1, differing.as_slice()) {
-        (true, [only]) => meta.push_str(&format!(
-            " · step {} of {total_steps} · {}",
-            only + 1,
-            step_label(&scenario.steps[*only])
-        )),
+        (true, [only]) => {
+            let step = format!("step {} of {total_steps} · {}", only + 1, step_label(&scenario.steps[*only]));
+            if scenario.name.chars().count() + meta.chars().count() + step.chars().count() + 9 <= 108 {
+                meta.push_str(&format!(" · {step}"));
+            } else {
+                under = Some(step);
+            }
+        }
         (true, _) => meta.push_str(&format!(" · {total_steps} steps")),
         _ => {}
     }
@@ -391,11 +402,19 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
             .iter()
             .map(|d| {
                 let general = parity_engine::runner::generalise(&d.path);
-                format!(
-                    "{:?} {}",
-                    d.kind,
-                    d.message.replace(&format!("`{}`", d.path), &format!("`{general}`"))
-                )
+                // What is reported and not counted as a change (identifiers nothing pairs, a
+                // clock, a value the baseline itself varies in) holds each scenario's own
+                // values by its nature: it is the same difference where it is at the same
+                // place. A change is the same change only where it says the same.
+                if d.unresolved_identity || d.unsettled.is_some() || d.nondeterministic {
+                    format!("{:?} {general} (not counted)", d.kind)
+                } else {
+                    format!(
+                        "{:?} {}",
+                        d.kind,
+                        d.message.replace(&format!("`{}`", d.path), &format!("`{general}`"))
+                    )
+                }
             })
             .collect();
         kinds.sort();
@@ -458,7 +477,7 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
             _ => steps.push((label, lines)),
         }
     }
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = under.iter().map(|step| style.dim(&wrap(step, 96, "      "))).collect();
     for (label, differences) in steps {
         if differing.len() > 1 {
             lines.push(style.dim(&wrap(&label, 96, "      ")));
@@ -650,31 +669,6 @@ fn print_by_reason(style: &Style, scenarios: &[&ScenarioResult], verbose: bool, 
     }
 }
 
-/// What to do next about a run that compared nothing because an environment did not answer:
-/// which one to start, and where its address is set. `None` for any other run.
-pub fn next_for_unanswered(report: &Report, config: &str) -> Option<String> {
-    use parity_engine::report::ReasonCode;
-    render::unanswered(report)?;
-    let code = report
-        .scenarios
-        .iter()
-        .find(|scenario| scenario.outcome == Outcome::Error)?
-        .reason_code?;
-    Some(match code {
-        ReasonCode::BothUnreachable => {
-            format!("start both, or correct their addresses (--baseline and --candidate, or `environments` in {config}), and run again")
-        }
-        other => {
-            let name = if other == ReasonCode::BaselineUnreachable {
-                "baseline"
-            } else {
-                "candidate"
-            };
-            format!("start the {name}, or correct its address (--{name}, or `environments.{name}.url` in {config}), and run again")
-        }
-    })
-}
-
 pub fn summary_line(style: &Style, report: &Report) -> String {
     let s = &report.summary;
     let mut parts = vec![format!("{} {}", s.total, if s.total == 1 { "scenario" } else { "scenarios" })];
@@ -753,7 +747,7 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
         let headline = style.bold(&render::headline(report));
         style.line(&match (report.run.dry_run, report.policy.verdict) {
             (true, _) => format!("  {headline}"),
-            (false, Verdict::Pass) => format!("  {} {headline}", style.green("✓")),
+            (false, Verdict::Pass) => format!("  {} {headline}", pass_mark(style, report)),
             (false, Verdict::Fail) => format!("  {} {headline}", style.red("✗")),
         });
         // A run that ended without a result on behaviour (environment errors, a usage error,
@@ -900,17 +894,31 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
             style.line(&format!("  {}", style.dim(&wrap(&note, 100, "  "))));
         }
     }
-    if let Some(breakdown) = render::matched_breakdown(report) {
-        style.line(&format!("  {}", style.dim(&format!("unchanged: {breakdown}"))));
+    // Under the counts: what the reader has to act on, or what makes the result weaker than
+    // the counts look. The rest (what the unchanged scenarios matched on when all of it was
+    // what they were meant to check, what was found equivalent on evidence, a state that was
+    // verified, credentials that were accepted) asks nothing, and is printed with --verbose;
+    // all of it is in the report.
+    let labelled = |label: &str, text: &str| style.line(&format!("  {}", style.dim(&format!("{label}: {text}"))));
+    let matched = &report.summary.matched;
+    if let Some(breakdown) = render::matched_breakdown(report).filter(|_| verbose || matched.not_exercised() + matched.status_only > 0) {
+        labelled("unchanged", &breakdown);
     }
-    if let Some(line) = render::equivalence_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("equivalence: {line}"))));
+    if let Some(line) = render::equivalence_line(report).filter(|_| verbose) {
+        labelled("equivalence", &line);
     }
-    if let Some(normalized) = render::normalized_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("verified correspondence: {normalized}"))));
+    if let Some(normalized) = render::normalized_line(report).filter(|_| verbose) {
+        labelled("verified correspondence", &normalized);
     }
+    // A scenario that is unchanged under a rule somebody approved is unchanged on that
+    // person's word: always said.
     if let Some(approved) = render::approved_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("approved rules: {approved}"))));
+        let resting = match report.summary.equivalence.approved {
+            0 => String::new(),
+            1 => " · 1 scenario is unchanged only under them".to_string(),
+            n => format!(" · {n} scenarios are unchanged only under them"),
+        };
+        labelled("approved rules", &format!("{approved}{resting}"));
     }
     if !report.suggestions.is_empty() {
         style.line(&format!(
@@ -928,30 +936,65 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
             style.line(&format!("    {}", style.dim(&line)));
         }
     }
-    for line in render::identity_lines(report) {
-        style.line(&format!("  {}", style.dim(&format!("identity: {line}"))));
+    let identity = if verbose {
+        render::identity_lines(report)
+    } else {
+        render::identity_open_lines(report)
+    };
+    for line in identity {
+        labelled("identity", &line);
     }
-    if let Some(state) = render::state_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
+    // A state that could not be prepared, or that differs, is the outcome of the run and is
+    // said there. One that nothing verified is said here.
+    let state_open = report
+        .state
+        .as_ref()
+        .is_some_and(|state| state.status == parity_engine::report::StateStatus::NotVerified);
+    if let Some(state) = render::state_line(report).filter(|_| verbose || state_open) {
+        labelled("starting state", &state);
     }
-    if let Some(credentials) = render::credentials_line(report) {
-        style.line(&format!("  {}", style.dim(&format!("credentials: {credentials}"))));
+    let accepted = report.credentials.as_ref().is_some_and(|check| {
+        use parity_engine::report::CredentialOutcome::Accepted;
+        check.baseline == Accepted && check.candidate == Accepted
+    });
+    if let Some(credentials) = render::credentials_line(report).filter(|_| verbose || !accepted) {
+        labelled("credentials", &credentials);
     }
-    style.line(&format!(
-        "  {}",
-        style.dim(&format!(
-            "{} differences · {} requests · {:.1}s · seed {}",
-            report.summary.differences,
-            report.summary.requests,
-            report.run.duration_ms as f64 / 1000.0,
-            report.run.seed
-        ))
-    ));
+    if verbose {
+        // The differences of the scenarios that changed, which are the ones printed above:
+        // what an inconclusive scenario holds varies from run to run.
+        let (scenarios, differences) = report
+            .scenarios
+            .iter()
+            .filter(|scenario| scenario.outcome == Outcome::Changed)
+            .fold((0, 0), |(scenarios, differences), scenario| {
+                (scenarios + 1, differences + scenario.difference_count())
+            });
+        let counted = match (differences, scenarios) {
+            (0, _) => "no differences".to_string(),
+            (1, _) => "1 difference in the changed scenario".to_string(),
+            (n, 1) => format!("{n} differences in the changed scenario"),
+            (n, _) => format!("{n} differences in the changed scenarios"),
+        };
+        style.line(&format!(
+            "  {}",
+            style.dim(&format!(
+                "{counted} · {} · {:.1}s · seed {}",
+                if report.summary.requests == 1 {
+                    "1 request".to_string()
+                } else {
+                    format!("{} requests", report.summary.requests)
+                },
+                report.run.duration_ms as f64 / 1000.0,
+                report.run.seed
+            ))
+        ));
+    }
     style.line("");
 
     let headline = render::headline(report);
     match report.policy.verdict {
-        Verdict::Pass => style.line(&format!("  {} {}", style.green("✓"), style.bold(&headline))),
+        Verdict::Pass => style.line(&format!("  {} {}", pass_mark(style, report), style.bold(&headline))),
         Verdict::Fail => {
             style.line(&format!("  {} {}", style.red("✗"), style.bold(&headline)));
             for line in policy_lines(style, report, reading) {
@@ -962,6 +1005,147 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
     for warning in &report.policy.warnings {
         style.line(&format!("    {}", style.dim(&format!("warning: {warning}"))));
     }
+}
+
+/// The mark before the outcome of a run no policy failed. A run in which behaviour changed
+/// and the policy lets the changes through did not fail, and it is not a tick either.
+fn pass_mark(style: &Style, report: &Report) -> String {
+    if report.summary.changed > 0 {
+        style.amber("!")
+    } else {
+        style.green("✓")
+    }
+}
+
+/// What to do next, in a sentence or two, for the person who just read the result. `shown`
+/// is what shows the differences one by one (`view`, when that command is named above; the
+/// file an HTML report was written to; or the report). `config` is the configuration file as
+/// it is typed here. `None` where the result says all there is to do.
+pub fn next_steps(report: &Report, shown: &str, config: &str) -> Option<String> {
+    use parity_engine::report::ReasonCode;
+    if report.run.dry_run || report.run.cancelled {
+        return None;
+    }
+    // An environment that never answered: which one to start, and where its address is set.
+    if render::unanswered(report).is_some() {
+        let code = report
+            .scenarios
+            .iter()
+            .find(|scenario| scenario.outcome == Outcome::Error)?
+            .reason_code?;
+        return Some(match code {
+            ReasonCode::BothUnreachable => {
+                format!("start both, or correct their addresses (--baseline and --candidate, or `environments` in {config}), and run again")
+            }
+            other => {
+                let name = if other == ReasonCode::BaselineUnreachable {
+                    "baseline"
+                } else {
+                    "candidate"
+                };
+                format!("start the {name}, or correct its address (--{name}, or `environments.{name}.url` in {config}), and run again")
+            }
+        });
+    }
+    // Changes: where each is shown in full, and what makes an intended one stop being reported.
+    if report.summary.changed > 0 {
+        return Some(format!(
+            "{shown} shows each difference with both answers. A change that is intended is reported until the baseline has it too, or its path is under `comparison.ignore` in {config}."
+        ));
+    }
+    // Inconclusive scenarios: the one thing that resolves the most of them.
+    let inconclusive: Vec<&ScenarioResult> = report.scenarios.iter().filter(|s| s.outcome == Outcome::Inconclusive).collect();
+    let mut groups: Vec<(Option<ReasonCode>, usize)> = Vec::new();
+    for scenario in &inconclusive {
+        match groups.iter_mut().find(|(code, _)| *code == scenario.reason_code) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((scenario.reason_code, 1)),
+        }
+    }
+    // The largest group, and of two as large the one met first.
+    let (code, count) = groups.iter().rev().max_by_key(|(_, count)| *count).copied()?;
+    let all = inconclusive.len();
+    let (who, one) = match (count, all) {
+        (1, 1) => ("the inconclusive scenario".to_string(), true),
+        (count, all) if count == all => (format!("the {all} inconclusive scenarios"), false),
+        (1, all) => (format!("1 of the {all} inconclusive scenarios"), true),
+        (count, all) => (format!("{count} of the {all} inconclusive scenarios"), false),
+    };
+    // (singular, plural) of what they have in common, then what to do about it.
+    let proposed = match report.suggestions.len() {
+        0 => None,
+        1 => Some("the rule".to_string()),
+        n => Some(format!("the {n} rules")),
+    };
+    let them = if one { "it" } else { "them" };
+    let (what, then): ((&str, &str), String) = match code {
+        Some(ReasonCode::Nondeterministic) => (
+            (
+                "differs only where the baseline differs from itself between two runs",
+                "differ only where the baseline differs from itself between two runs",
+            ),
+            format!(
+                "add the fields named above to `ignore` (under `comparison` in {config}, or under `compare` on their source) and run again"
+            ),
+        ),
+        Some(ReasonCode::RuleNeeded) => (
+            (
+                "differs in a value that differs between any two environments (a clock, a secret, a recorded time)",
+                "differ in a value that differs between any two environments (a clock, a secret, a recorded time)",
+            ),
+            match &proposed {
+                Some(rules) => format!("`parity rules` shows {rules} proposed for {them}, each with what it could hide"),
+                None => format!("no rule could be proposed; a path under `comparison.ignore` in {config} is left out of the comparison"),
+            },
+        ),
+        Some(ReasonCode::IdentityUnresolved) => (
+            (
+                "holds identifiers that could not be paired between the environments",
+                "hold identifiers that could not be paired between the environments",
+            ),
+            match &proposed {
+                Some(rules) => format!(
+                    "`parity rules` shows {rules} proposed, or say what identifies the resource under `identity.resources` in {config}"
+                ),
+                None => format!("say what identifies the resource (an email, a slug) under `identity.resources` in {config}"),
+            },
+        ),
+        Some(ReasonCode::NotTheOperation) => (
+            (
+                "was answered with something other than its operation's answer (a web page, no content)",
+                "were answered with something other than their operation's answer (a web page, no content)",
+            ),
+            format!("check the addresses under `environments` in {config}, and `base_path` on the source"),
+        ),
+        Some(ReasonCode::PrerequisiteMissing) => (
+            (
+                "reads one item of a list that is empty in both environments",
+                "read one item of a list that is empty in both environments",
+            ),
+            format!("put one there before the run (`state.seed` in {config}), or write a workflow that creates it"),
+        ),
+        Some(ReasonCode::AuthRejected | ReasonCode::CredentialsRejected) => (
+            ("was refused (401 or 403)", "were refused (401 or 403)"),
+            format!("check `auth` under `environments` in {config}"),
+        ),
+        Some(ReasonCode::RateLimited) => (
+            ("was told to slow down (429)", "were told to slow down (429)"),
+            format!("lower `execution.concurrency` in {config}, or run again later"),
+        ),
+        Some(ReasonCode::SameEnvironment) => (
+            ("compared one environment with itself", "compared one environment with itself"),
+            format!("point --candidate (or `environments.candidate.url` in {config}) at the version to check"),
+        ),
+        Some(ReasonCode::ExpectationUnmet) => (
+            (
+                "did not get what it expects from either environment",
+                "did not get what they expect from either environment",
+            ),
+            format!("the step that failed is named above; {shown} shows what it was answered"),
+        ),
+        _ => (("says why above", "say why above"), format!("{shown} shows what each was answered")),
+    };
+    Some(format!("{who} {}: {then}.", if one { what.0 } else { what.1 }))
 }
 
 /// GitHub Actions workflow commands. Values are escaped per the runner's rules.

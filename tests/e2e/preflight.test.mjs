@@ -87,7 +87,11 @@ test('the bundled example, as shipped, ends with its credentials accepted and no
   assert.ok(report.credentials.probes.some((p) => p.request === 'GET /admin/stats' && p.with_credentials === false && p.baseline === 401 && p.candidate === 401), 'accepted because the same request is refused without the token');
   assert.ok(!/credentials work was not established/.test(run.stdout), run.stdout);
   assert.ok((report.policy.warnings ?? []).every((w) => !/credential/i.test(w)), JSON.stringify(report.policy.warnings));
-  assert.match(run.stdout, /credentials: accepted by both environments \(\d requests before the run\)/);
+  // Credentials that work ask nothing of the reader: the line about them is printed where
+  // everything is (--verbose), and the report holds it either way.
+  assert.ok(!/credentials: /.test(run.stdout), run.stdout);
+  const full = await parity(['report', '--verbose'], { cwd: dir });
+  assert.match(full.stdout, /credentials: accepted by both environments \(\d requests before the run\)/);
 });
 
 // F27, F28: a browser recording marks every request, the open ones included.
@@ -143,7 +147,8 @@ test('a recording imported with `parity import`: wrong credentials stop the run 
   assert.deepEqual([out.report.credentials.baseline, out.report.credentials.candidate], ['accepted', 'accepted']);
   assert.equal(out.report.credentials.baseline_reason, 'answered_with_refused_without');
   assert.ok(out.report.credentials.requests <= 6);
-  assert.match(out.run.stdout, /credentials: accepted by both environments/);
+  assert.ok(!/credentials: /.test(out.run.stdout), 'accepted credentials are not a line of the default output');
+  assert.match((await parity(['report', '--verbose'], { cwd: dir })).stdout, /credentials: accepted by both environments/);
   assert.ok(!everything(out.run, dir).includes(GOOD));
 });
 
@@ -371,6 +376,6 @@ test('a candidate that has changed on one read is reported as changed, not as "c
   const tags = report.scenarios.find((s) => s.name === 'GET /tags');
   assert.equal(tags.outcome, 'changed');
   assert.ok(report.scenarios.every((s) => s.reason_code !== 'credentials_rejected'));
-  assert.match(run.stdout, /credentials: accepted by both environments/);
+  assert.match((await parity(['report', '--verbose'], { cwd: dir })).stdout, /credentials: accepted by both environments/);
   assert.ok(!/No behavioural changes/.test(run.stdout), run.stdout);
 });

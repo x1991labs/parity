@@ -300,6 +300,14 @@ pub fn proposal_lines(report: &Report, limit: usize) -> Vec<String> {
 /// What was established about which resource is which, in a few lines. Empty when identity
 /// decided nothing and left nothing open.
 pub fn identity_lines(report: &Report) -> Vec<String> {
+    let mut lines = identity_established_lines(report);
+    lines.extend(identity_open_lines(report));
+    lines
+}
+
+/// The lines about identity that ask nothing of the reader: what was paired, and that the
+/// environments generated their own identifiers.
+fn identity_established_lines(report: &Report) -> Vec<String> {
     let Some(identity) = &report.identity else { return Vec::new() };
     let mut lines = Vec::new();
     if identity.mappings_total > 0 {
@@ -324,6 +332,15 @@ pub fn identity_lines(report: &Report) -> Vec<String> {
     if identity.environments == "independent" && identity.mappings_total == 0 {
         lines.push(format!("the environments generated their own identifiers: {}", identity.basis));
     }
+    lines
+}
+
+/// The lines about identity that leave something open: resources that could not be told
+/// apart, conflicts, what could not be looked up, scenarios left inconclusive for it. What
+/// a run says of identity whether or not it was asked to say everything.
+pub fn identity_open_lines(report: &Report) -> Vec<String> {
+    let Some(identity) = &report.identity else { return Vec::new() };
+    let mut lines = Vec::new();
     if let Some(first) = identity.ambiguous.first() {
         lines.push(format!(
             "{} could not be told apart (first: {} at {}: {} in the baseline and {} in the candidate share {})",

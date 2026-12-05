@@ -130,7 +130,7 @@ for (const state of [false, true]) {
     // 437 requests go to a pair that answers. The baseline was asked a few, and then no more.
     assert.ok(baseline.log.length <= 20, `the baseline was asked ${baseline.log.length} requests`);
     // What to do is the last thing said.
-    assert.match(run.stdout, /next {5}start the candidate, or correct its address \(--candidate, or `environments\.candidate\.url` in parity\.yaml\), and run again/);
+    assert.match(run.stdout.replace(/\s+/g, ' '), /next start the candidate, or correct its address \(--candidate, or `environments\.candidate\.url` in parity\.yaml\), and run again $/);
   });
 }
 

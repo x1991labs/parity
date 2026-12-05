@@ -372,3 +372,121 @@ test('economy: twenty scenarios that show one regression show it once', async ()
   const verbose = await parity(['report', '--verbose'], { cwd: dir });
   assert.equal((verbose.stdout.match(/Status changed from 422/g) ?? []).length, changed.length);
 });
+
+// ───────────────────────────── how a run ends ─────────────────────────────
+
+/** The lines from the counts line to the end, without the empty ones at the very end. */
+function fromCounts(stdout) {
+  const all = lines(stdout);
+  const at = all.findLastIndex((line) => /^ {2}\d+ scenarios? {2}· /.test(line) || /^ {2}\d+ scenarios?$/.test(line));
+  assert.ok(at >= 0, stdout);
+  return all.slice(at).join('\n').trimEnd().split('\n');
+}
+const LABELLED = /^ {2}(unchanged|equivalence|verified correspondence|starting state|credentials|identity|approved rules): /;
+
+test('ending: counts, verdict, policy, the report and what to do next, and nothing that asks nothing of the reader', async () => {
+  const { run, verbose, report } = await comparedExample();
+  const unchecked = report.scenarios.filter((s) => s.outcome === 'changed' && s.noise_check === 'not_run_mutating').length;
+  assert.deepEqual(fromCounts(run.stdout), [
+    '  89 scenarios  ·  67 unchanged  ·  20 changed  ·  2 inconclusive',
+    `  ${unchecked} of the 20 changed scenarios were not checked for nondeterminism: they make mutating requests (set`,
+    '  `execution.replay_mutating` to check them)',
+    '  2 of the 20 changed scenarios never read state back after their last mutation',
+    '',
+    '  ✗ Behaviour changed in 20 of 89 scenarios',
+    '    policy: 20 scenarios with behavioural changes → exit 1',
+    '    warning: 2 scenarios were inconclusive',
+    '',
+    '  report   .parity/report.json',
+    '  view     parity report --open',
+    '  next     view shows each difference with both answers. A change that is intended is reported until',
+    '           the baseline has it too, or its path is under `comparison.ignore` in parity.yaml.',
+  ]);
+  assert.ok(!lines(run.stdout).some((line) => LABELLED.test(line)), run.stdout);
+  // The bundled example, start to finish: 81 lines, about half of the 154 it took.
+  assert.ok(run.stdout.trimEnd().split('\n').length <= 81, `${run.stdout.trimEnd().split('\n').length} lines`);
+
+  // All of it is still there for whoever asks.
+  const full = flat(verbose.stdout);
+  for (const line of [
+    'unchanged: 19 on a successful response · 31 on an expected error · 17 on an edge-case error (validity not settled)',
+    'equivalence: 58 observed equal · 9 on verified correspondence · 0 under approved rules',
+    'verified correspondence: 36 identifiers issued to each environment by the same request of a scenario',
+    'starting state: the same on the configured probes (state they do not read was not compared)',
+    'credentials: accepted by both environments (6 requests before the run)',
+  ]) assert.ok(full.includes(line), `${line}\n${verbose.stdout}`);
+  // The differences counted are the ones of the scenarios that changed, as the blocks above show them.
+  const differences = report.scenarios.filter((s) => s.outcome === 'changed').flatMap((s) => s.steps.flatMap((step) => step.differences)).length;
+  assert.match(verbose.stdout, new RegExp(`^ {2}${differences} differences in the changed scenarios · ${report.summary.requests} requests · [\\d.]+s · seed 42$`, 'm'));
+  assert.equal(report.summary.equivalence.verified, 9, 'the report holds what the lines said');
+});
+
+test('ending: a pass ends on two lines and the next step; what weakens a pass is still said', async () => {
+  const [b, c] = [await shop(), await shop()];
+  const dir = example();
+  const run = await parity(['compare', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  assert.deepEqual(fromCounts(run.stdout), [
+    '  89 scenarios  ·  87 unchanged  ·  2 inconclusive',
+    '',
+    '  ✓ No behavioural changes; 2 inconclusive',
+    '    warning: 2 scenarios were inconclusive',
+    '',
+    '  report   .parity/report.json',
+    '  view     parity report --open',
+    '  next     the 2 inconclusive scenarios differ only where the baseline differs from itself between two',
+    '           runs: add the fields named above to `ignore` (under `comparison` in parity.yaml, or under',
+    '           `compare` on their source) and run again.',
+  ]);
+
+  // Without a `state` section nothing shows that the two started alike: said, in the line that is about it.
+  const file = path.join(dir, 'parity.yaml');
+  const text = readFileSync(file, 'utf8');
+  writeFileSync(file, text.slice(0, text.indexOf('state:\n')) + text.slice(text.indexOf('sources:\n')));
+  const [b2, c2] = [await shop(), await shop()];
+  const unverified = await parity(['compare', '--baseline', b2.url, '--candidate', c2.url], { cwd: dir });
+  assert.equal(unverified.code, 0, unverified.all);
+  assert.deepEqual(fromCounts(unverified.stdout).filter((line) => LABELLED.test(line)), [
+    '  starting state: not verified (scenarios change state; nothing resets, seeds or checks it)',
+  ]);
+});
+
+test('ending: after inconclusive scenarios, the one command that resolves most of them', async () => {
+  // Two orders whose recorded time differs by a second between the environments, and one request that matches.
+  const T0 = Date.parse('2026-11-01T10:00:00.000Z');
+  const api = (ahead) => serve((method, pathname) => {
+    if (/^\/orders\/\d+$/.test(pathname)) return [200, { number: Number(pathname.split('/')[2]), created_at: new Date(T0 + ahead).toISOString() }];
+    return pathname === '/health' ? [200, { ok: true }] : undefined;
+  });
+  const [b, c] = [await api(0), await api(1000)];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - { name: first order, path: /orders/42 }\n  - { name: second order, path: /orders/43 }\n  - { name: health, path: /health }\n',
+  });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  const report = readReport(dir);
+  assert.equal(report.scenarios.filter((s) => s.reason_code === 'rule_needed').length, 2);
+  const end = fromCounts(run.stdout).join('\n');
+  assert.match(flat(end), new RegExp(`next the 2 inconclusive scenarios differ in a value that differs between any two environments \\(a clock, a secret, a recorded time\\): \`parity rules\` shows the ${report.suggestions.length === 1 ? 'rule' : `${report.suggestions.length} rules`} proposed for them, each with what it could hide\\.$`));
+  // The command it names is one that works here.
+  const rules = await parity(['rules'], { cwd: dir });
+  assert.equal(rules.code, 0, rules.all);
+});
+
+test('ending: one difference is "1 difference", and changes the policy lets through are not under a tick', async () => {
+  const api = (price) => serve((method, pathname) => (pathname === '/item' ? [200, { sku: 'a', price }] : pathname === '/ok' ? [200, { ok: true }] : undefined));
+  const [b, c] = [await api(1), await api(2)];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests:\n      - { name: item, path: /item }\n      - { name: fine, path: /ok }\n`,
+  });
+  const run = await parity(['compare', '--verbose'], { cwd: dir });
+  assert.equal(run.code, 1, run.all);
+  assert.match(run.stdout, /^ {2}1 difference in the changed scenario · \d+ requests · [\d.]+s · seed \d+$/m);
+  const let_through = await parity(['compare', '--policy', 'unexpected_changes=warn'], { cwd: dir });
+  assert.equal(let_through.code, 0, let_through.all);
+  assert.deepEqual(ending(let_through.stdout), ['! Behaviour changed in 1 of 2 scenarios', 'warning: 1 scenario with behavioural changes']);
+  assert.ok(!/✓/.test(let_through.stdout), let_through.stdout);
+  const quiet = await parity(['compare', '-q', '--policy', 'unexpected_changes=warn'], { cwd: dir });
+  assert.equal(quiet.stdout, '  ! Behaviour changed in 1 of 2 scenarios\n');
+});
