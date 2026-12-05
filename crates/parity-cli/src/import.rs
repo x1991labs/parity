@@ -483,7 +483,8 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
 }
 
 /// Lists a source in parity.yaml and says what happened to the file, after it happened.
-/// Returns whether the configuration reads the source now.
+/// Returns whether the configuration reads the source now. That it does not is said also when
+/// only errors were asked for: the next comparison would run without what was imported.
 fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &ImportArgs) -> bool {
     let line = format!("- {}: {}", file.key, project::scalar(&file.listed));
     let outcome = project::add_source(config_path, file.key, &file.listed, "parity import");
@@ -507,12 +508,12 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
             let under_tests = project::within(Path::new(&file.listed), Path::new("tests/parity"));
             if under_tests {
                 // `init` lists the scenario files it finds under tests/parity/.
-                style.say(&format!(
+                style.line(&format!(
                     "  {}",
                     style.dim(&format!("No parity.yaml here yet: run `parity init{dir}`, which lists this file"))
                 ));
             } else if file.key == "openapi" {
-                style.say(&format!(
+                style.line(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir} --openapi {}`",
@@ -520,7 +521,7 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
                     ))
                 ));
             } else if args.file != "-" {
-                style.say(&format!(
+                style.line(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir}`, then `parity import {}{dir}` again to list it",
@@ -528,18 +529,18 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
                     ))
                 ));
             } else {
-                style.say(&format!(
+                style.line(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir}`, then add under `sources:`"
                     ))
                 ));
-                style.say(&format!("  {line}"));
+                style.line(&format!("  {line}"));
             }
         }
         Edit::Unchanged(reason) => {
-            style.say(&format!("  parity.yaml was not changed: {reason}. Add under `sources:`"));
-            style.say(&format!("  {line}"));
+            style.line(&format!("  parity.yaml was not changed: {reason}. Add under `sources:`"));
+            style.line(&format!("  {line}"));
         }
     }
     outcome.holds()

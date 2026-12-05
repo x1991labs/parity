@@ -729,7 +729,9 @@ test('init: run again with addresses over a configuration that still has the one
   assert.match(again.stdout, new RegExp(`~ \\S*parity\\.yaml {2}candidate: url: ${c.url} {2}\\(was http://localhost:8081, `));
   assert.match(again.stdout, /Found the OpenAPI description/);
   assert.ok(!/keeps its|localhost:808/.test(again.stdout.split('Next:')[1]), again.stdout);
-  assert.match(again.stdout, new RegExp(`Start both versions of your API \\(${b.url} and ${c.url}\\)`));
+  // The baseline has just answered; the candidate is the one that may still have to be started.
+  assert.match(again.stdout, new RegExp(`1\\. Start the candidate too, if it is not running \\(${c.url}\\)\\.`));
+  assert.ok(!/Start both/.test(again.stdout), again.stdout);
   // The step it names next works: no editing in between.
   const run = await parity(['compare'], { cwd: dir });
   assert.equal(run.code, 0, run.all);
@@ -788,6 +790,120 @@ test('init: an address someone put in the configuration is not written over, and
   assert.equal(manual.code, 0, manual.all);
   assert.match(manual.stdout, new RegExp(`was not given the baseline address: .+\\. Set \`environments\\.baseline\\.url\` to ${b.url} by hand\\.`));
   assert.match(read(flow, 'parity.yaml'), /baseline: \{ url: "http:\/\/localhost:8080" \}/);
+});
+
+// review: init-rerun-writes-password-without-warning
+test('init: run again with an address that carries a password or a key, the file holds it and the warning says so, also with -q', async () => {
+  const c = await published();
+  const PASSWORD = 'hunter2hunter2';
+  const KEY = 'SECRETKEY123';
+  const given = `http://deploy:${PASSWORD}@127.0.0.1:1/v1?api_key=${KEY}`;
+  for (const quiet of [[], ['-q']]) {
+    const dir = scratch();
+    assert.equal((await parity(['init', '--no-discover'], { cwd: dir })).code, 0);
+    const again = await parity([...quiet, 'init', '--no-discover', '--baseline', given, '--candidate', c.url], { cwd: dir });
+    assert.equal(again.code, 0, again.all);
+    // The file holds the address as it was given, and what is printed holds neither secret.
+    assert.deepEqual(urls(dir), [given, c.url]);
+    assert.ok(!again.all.includes(PASSWORD) && !again.all.includes(KEY), again.all);
+    // What a first `init` with this address says, a second one says too.
+    assert.match(again.stderr, /^warning: parity\.yaml holds the environment URL as you gave it, password and the key in its query included\. Before committing the file, put `\$\{NAME\}` in the place of each and export NAME where Parity runs$/m);
+    if (quiet.length) assert.equal(again.stdout, '', 'only the warning is printed when nothing else was asked for');
+    else assert.match(again.stdout, /~ \S*parity\.yaml {2}baseline: url: http:\/\/127\.0\.0\.1:1\/v1 {2}\(was http:\/\/localhost:8080/);
+  }
+  // A password alone, and a key alone: each is named for what it is.
+  const one = scratch();
+  assert.equal((await parity(['init', '--no-discover'], { cwd: one })).code, 0);
+  const password = await parity(['init', '--no-discover', '--candidate', `http://deploy:${PASSWORD}@127.0.0.1:1`], { cwd: one });
+  assert.match(password.stderr, /^warning: parity\.yaml holds the environment URL as you gave it, password included\. Before committing the file, put `\$\{NAME\}` in the password's place and export NAME where Parity runs$/m);
+  const key = await parity(['init', '--no-discover', '--baseline', `http://127.0.0.1:1/?api_key=${KEY}`], { cwd: one });
+  assert.match(key.stderr, /^warning: parity\.yaml holds the environment URL as you gave it, with the key in its query\. Before committing the file, put `\$\{NAME\}` in the key's place and export NAME where Parity runs$/m);
+  assert.ok(!key.all.includes(KEY) && !password.all.includes(PASSWORD));
+  // An address that was not written is not warned about: the file does not hold it.
+  const kept = await parity(['init', '--no-discover', '--baseline', `http://other:${PASSWORD}@127.0.0.1:2`], { cwd: one });
+  assert.ok(!/holds the environment URL/.test(kept.all), kept.all);
+  // A first `init` says the same of a key as of a password.
+  const fresh = await parity(['init', '--no-discover', '--baseline', `http://127.0.0.1:1/?api_key=${KEY}`], { cwd: scratch() });
+  assert.match(fresh.stderr, /holds the environment URL as you gave it, with the key in its query\./);
+});
+
+// review: init-rerun-next-steps-and-comment
+test('init: run again, a comment beside the address it started with is kept, and the next steps are the ones that are left', async () => {
+  // An API that says it uses authentication and gives its description to anyone.
+  const secured = () => serve((p, req) => {
+    if (p === '/openapi.json') return { ...describing(['/items']), components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } }, security: [{ token: [] }] };
+    if (p !== '/items') return undefined;
+    return req.headers.authorization === 'Bearer tok-1234567890abcdef' ? { items: [{ sku: 'a' }] } : { raw: [401, 'application/json', '{"error":"unauthorized"}'] };
+  });
+  const [b, c] = [await secured(), await secured()];
+  const dir = scratch();
+  assert.equal((await parity(['init', '--no-discover'], { cwd: dir })).code, 0);
+  // Someone wrote beside the addresses, in both ways an address is written.
+  writeFileSync(path.join(dir, 'parity.yaml'), read(dir, 'parity.yaml')
+    .replace('url: http://localhost:8080', 'url: "http://localhost:8080"   # prod, read only')
+    .replace('url: http://localhost:8081', 'url: http://localhost:8081 # the build under test'));
+  const again = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(again.code, 0, again.all);
+  assert.deepEqual(urls(dir), [`${b.url}   # prod, read only`, `${c.url} # the build under test`]);
+  // The baseline has just answered: it is not to be started. The API uses authentication and
+  // the configuration names no credential: that comes first, or the comparison ends on it.
+  const next = again.stdout.split('Next:')[1];
+  assert.ok(next, again.stdout);
+  assert.ok(!/Start both/.test(next), next);
+  assert.match(next, /1\. parity init --bearer-env NAME {4}name the variable that holds a credential \(or --header-env HEADER=NAME\): this API uses authentication, and \S*parity\.yaml names none/);
+  assert.match(next, new RegExp(`2\\. Start the candidate too, if it is not running \\(${c.url}\\)\\.`));
+  assert.match(next, /3\. parity compare/);
+  // The step it puts first does what it says, and the comparison then runs.
+  const env = { API_TOKEN: 'tok-1234567890abcdef' };
+  const named = await parity(['init', '--bearer-env', 'API_TOKEN'], { cwd: dir, env });
+  assert.equal(named.code, 0, named.all);
+  assert.ok(!/bearer-env NAME/.test(named.stdout.split('Next:')[1] ?? ''), named.stdout);
+  assert.equal((await parity(['compare'], { cwd: dir, env })).code, 0);
+
+  // A first `init` against a baseline that answers says the same.
+  const first = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: scratch() });
+  const steps = first.stdout.split('Next:')[1];
+  assert.ok(!/Start both/.test(steps), first.stdout);
+  assert.match(steps, /1\. parity init --bearer-env NAME/);
+  // And one that nothing answered still says to start both.
+  const cold = await parity(['init', '--no-discover', '--baseline', b.url, '--candidate', c.url], { cwd: scratch() });
+  assert.match(cold.stdout.split('Next:')[1], new RegExp(`\\d\\. Start both versions of your API \\(${b.url} and ${c.url}\\)\\.`));
+  assert.ok(!/bearer-env/.test(cold.stdout), cold.stdout);
+});
+
+// review: quiet-hides-what-was-not-done
+test('-q: init and import say what they were asked for and did not do, and init that could do nothing is exit 3', async () => {
+  const c = await published();
+  const custom = 'version: 1\nenvironments:\n  baseline:\n    url: http://127.0.0.1:1\n  candidate:\n    url: http://staging.internal.test:9000\nsources: [{ requests: ./r.yaml }]\n';
+  const dir = scratch({ 'parity.yaml': custom, 'r.yaml': 'requests:\n  - name: list items\n    path: /items\n', 'more.sh': "curl 'http://127.0.0.1:1/items?page=2'\n" });
+  // An address that is not written over the one somebody set: said, and nothing was done.
+  for (const quiet of [[], ['-q']]) {
+    const kept = await parity([...quiet, 'init', '--candidate', c.url, '--no-discover'], { cwd: dir });
+    assert.equal(kept.code, 3, kept.all);
+    assert.match(kept.stderr, /^error: \S*parity\.yaml already exists$/m);
+    assert.match(kept.all, /parity\.yaml keeps its candidate address \(http:\/\/staging\.internal\.test:9000\): it is not the address a new configuration starts with, so --candidate was not written over it\./);
+    assert.match(kept.all, /To change it: edit `environments\.candidate\.url` in \S*parity\.yaml, or run `parity init --force --candidate /);
+    assert.equal(read(dir, 'parity.yaml'), custom);
+  }
+  // A source that could not be listed: the file is written, the configuration does not read it, and that is said.
+  const imported = await parity(['-q', 'import', 'more.sh'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.all);
+  assert.equal(read(dir, 'parity.yaml'), custom);
+  assert.match(imported.stdout, /parity\.yaml was not changed: .+\. Add under `sources:`\n {2}- requests: \S+more\.yaml/);
+  // No configuration to list it in.
+  const bare = scratch({ 'more.sh': "curl 'http://127.0.0.1:1/items?page=2'\n" });
+  const unlisted = await parity(['-q', 'import', 'more.sh'], { cwd: bare });
+  assert.equal(unlisted.code, 0, unlisted.all);
+  assert.match(unlisted.stdout, /No parity\.yaml here yet: run `parity init`/);
+  // An address that cannot be written in place, with a description that was found and listed.
+  const flow = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: "http://localhost:8080" }\n  candidate: { url: "http://localhost:8081" }\nsources:\n  - requests: ./r.yaml\n', 'r.yaml': 'requests:\n  - name: list items\n    path: /items\n' });
+  const manual = await parity(['-q', 'init', '--baseline', c.url, '--candidate', c.url], { cwd: flow });
+  assert.equal(manual.code, 0, manual.all);
+  assert.match(manual.stdout, new RegExp(`was not given the baseline address: .+\\. Set \`environments\\.baseline\\.url\` to ${c.url} by hand\\.`));
+  // What was done as asked is still done without a word.
+  const done = scratch();
+  assert.equal((await parity(['-q', 'init', '--no-discover'], { cwd: done })).all, '');
+  assert.equal((await parity(['-q', 'init', '--no-discover', '--candidate', c.url], { cwd: done })).all, '');
 });
 
 // ───────────────────────────── a description that is at an address ─────────────────────────────

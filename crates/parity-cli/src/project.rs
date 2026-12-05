@@ -983,11 +983,34 @@ pub fn set_address(config_path: &Path, environment: &str, url: &str) -> Edit {
             .find(|index| after_key(rows[*index].trim_end(), indent, "url").is_some())?;
         let row = rows[at];
         let value = after_key(row.trim_end(), indent, "url")?;
-        // A comment after a plain address is kept, with the spaces before it.
-        let comment = (!value.starts_with(['"', '\'']))
-            .then(|| value.find(" #").map(|start| &value[value[..start].trim_end().len()..]))
-            .flatten()
-            .unwrap_or_default();
+        // A comment after the address is kept, with the spaces before it: after a plain
+        // address from the first ` #`, after a quoted one from where its quotes end.
+        let comment = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => {
+                let mut end = None;
+                let mut chars = value.char_indices().skip(1).peekable();
+                while let Some((index, c)) = chars.next() {
+                    if c == '\\' && quote == '"' {
+                        chars.next();
+                    } else if c == quote {
+                        // Two single quotes in a row are one, inside single quotes.
+                        if quote == '\'' && chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                            chars.next();
+                        } else {
+                            end = Some(index + 1);
+                            break;
+                        }
+                    }
+                }
+                end.map(|end| &value[end..])
+                    .filter(|rest| rest.trim_start().starts_with('#'))
+                    .unwrap_or_default()
+            }
+            _ => value
+                .find(" #")
+                .map(|start| &value[value[..start].trim_end().len()..])
+                .unwrap_or_default(),
+        };
         let mut out = String::with_capacity(text.len() + url.len());
         for (index, row) in rows.iter().enumerate() {
             if index == at {

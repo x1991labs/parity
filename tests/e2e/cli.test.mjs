@@ -445,7 +445,8 @@ test('F79: when the baseline does not answer, the step init names asks it again 
   assert.match(again.stdout, /\+ .*openapi\.json/);
   assert.match(again.stdout, /~ .*parity\.yaml\s+- openapi: \.\/openapi\.json/);
   assert.match(again.stdout, /Nothing else in .*parity\.yaml was changed\./);
-  assert.match(again.stdout, new RegExp(`Next:\\n\\s+1\\. Start both versions of your API \\(${baseline.url} and ${candidate.url}\\)\\.\\n\\s+2\\. parity compare`));
+  // The baseline has just answered: the candidate is the one that may still have to be started.
+  assert.match(again.stdout, new RegExp(`Next:\\n\\s+1\\. Start the candidate too, if it is not running \\(${candidate.url}\\)\\.\\n\\s+2\\. parity compare`));
   const after = read(dir, 'parity.yaml');
   assert.deepEqual(activeSources(dir), ['- openapi: ./openapi.json', '- postman: ./collection.postman.json'], 'the import is still listed');
   assert.match(after, /methods: \[GET\] {3}# mine/, 'the edit made by hand is still there');
@@ -624,7 +625,9 @@ test('F79: the command init names for reading the description with credentials l
   assert.ok(api.seen.some((request) => request.authorization === `Bearer ${token}`), 'the project\'s own baseline was asked with the credential');
   assert.ok(!again.all.includes('localhost:808'), `nothing is said about an address the project does not have: ${again.all}`);
   assert.match(again.stdout, new RegExp(`Found the OpenAPI description at ${api.url}/openapi\\.json \\(5 operations\\)`));
-  assert.match(again.stdout, new RegExp(`Start both versions of your API \\(${api.url} and ${api.url}\\)`));
+  // Both environments are at the address that has just answered: nothing is left to start.
+  assert.match(again.stdout, /Next:\n\s+1\. parity compare/);
+  assert.ok(!/Start /.test(again.stdout), again.stdout);
   assert.match(again.stdout, /Without credentials the server lists 2 operations; with them, 5 operations/);
   assert.equal(Object.keys(JSON.parse(read(dir, 'openapi.json')).paths).length, 5, 'the fuller description is on disk');
   const after = read(dir, 'parity.yaml');
@@ -697,7 +700,8 @@ test('F79: the command init names when the server asks for credentials works on 
   assert.match(again.stdout, /~ .*parity\.yaml\s+- openapi: \.\/openapi\.json/);
   assert.deepEqual(activeSources(dir), ['- openapi: ./openapi.json']);
   assert.equal(read(dir, 'parity.yaml').match(/^ {4}auth:\n {6}bearer: \$\{API_TOKEN\}$/gm)?.length, 2);
-  assert.match(again.stdout, /Next:\n\s+1\. Start both versions of your API .*\n\s+2\. parity compare/);
+  // Both environments are at the address that has just answered: nothing is left to start.
+  assert.match(again.stdout, /Next:\n\s+1\. parity compare/);
   assert.equal((await parity(['validate'], { cwd: dir, env: { API_TOKEN: token } })).code, 0);
   // Wrong credentials: nothing is found, nothing is changed, and that is what is said.
   const fresh = scratch();

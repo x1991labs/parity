@@ -350,6 +350,8 @@ struct Asked {
     nothing: Option<String>,
     /// The baseline did not answer at all, so whether it publishes a description is not known.
     unanswered: bool,
+    /// The description that was read without credentials says the API uses authentication.
+    uses_authentication: bool,
 }
 
 /// Asks the baseline for its description, without credentials and, when one is given, with it.
@@ -376,6 +378,7 @@ async fn ask(baseline: &str, credential: Option<&Credential>, again: &str) -> As
     let mut completeness = Vec::new();
     let mut nothing = None;
     let mut unanswered = false;
+    let uses_authentication = credential.is_none() && chosen.as_ref().is_some_and(|found| found.secured);
     match &chosen {
         Some(_) => {
             match (&signed_in_found, &anonymous_found) {
@@ -434,6 +437,7 @@ async fn ask(baseline: &str, credential: Option<&Credential>, again: &str) -> As
         completeness,
         nothing,
         unanswered,
+        uses_authentication,
     }
 }
 
@@ -486,9 +490,46 @@ enum First {
     ImportOrAskAgain(String),
 }
 
+/// What the steps that are left depend on.
+struct Next<'a> {
+    /// The addresses, as they may be printed.
+    baseline: &'a str,
+    candidate: &'a str,
+    first: First,
+    /// The baseline answered while this command ran: it is not to be started.
+    answered: bool,
+    /// The API says it uses authentication and the configuration names no credential: the
+    /// command that names one, and the file it is written to.
+    credential: Option<(String, String)>,
+}
+
+/// Whether a configuration names a credential for either environment. One that cannot be
+/// read is not said to lack one.
+fn names_a_credential(config_path: &Path) -> bool {
+    let Some(tree) = std::fs::read_to_string(config_path)
+        .ok()
+        .and_then(|text| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&text).ok())
+    else {
+        return true;
+    };
+    ["baseline", "candidate"].iter().any(|name| {
+        tree.get("environments")
+            .and_then(|all| all.get(name))
+            .and_then(|environment| environment.get("auth"))
+            .is_some_and(|auth| !auth.is_null())
+    })
+}
+
 /// The steps that are left, numbered. The addresses are named as they may be printed, and
 /// the comparison as it has to be typed for this project.
-fn next_steps(style: &Style, dir: &Path, baseline: &str, candidate: &str, first: First) {
+fn next_steps(style: &Style, dir: &Path, next: Next<'_>) {
+    let Next {
+        baseline,
+        candidate,
+        first,
+        answered,
+        credential,
+    } = next;
     let mut steps = Vec::new();
     match first {
         First::Nothing => {}
@@ -498,11 +539,21 @@ fn next_steps(style: &Style, dir: &Path, baseline: &str, candidate: &str, first:
             style.bold(&command)
         )),
     }
-    steps.push(if baseline.is_empty() || candidate.is_empty() {
-        "Start both versions of your API.".to_string()
-    } else {
-        format!("Start both versions of your API ({baseline} and {candidate}).")
-    });
+    // Without a credential the comparison ends on the first request the API refuses.
+    if let Some((command, file)) = credential {
+        steps.push(format!(
+            "{}    name the variable that holds a credential (or --header-env HEADER=NAME): this API uses authentication, and {file} names none",
+            style.bold(&format!("{command} --bearer-env NAME"))
+        ));
+    }
+    // A baseline that has just answered is running. So is a candidate at the same address.
+    match (answered, baseline.is_empty() || candidate.is_empty()) {
+        (true, false) if baseline == candidate => {}
+        (true, true) => steps.push("Start the candidate too, if it is not running.".to_string()),
+        (true, false) => steps.push(format!("Start the candidate too, if it is not running ({candidate}).")),
+        (false, true) => steps.push("Start both versions of your API.".to_string()),
+        (false, false) => steps.push(format!("Start both versions of your API ({baseline} and {candidate}).")),
+    }
     steps.push(format!(
         "{}    compare their behaviour",
         style.bold(&project::command(dir, "compare"))
@@ -580,16 +631,37 @@ fn guard_addresses<'a>(addresses: impl IntoIterator<Item = &'a str>) {
 /// An address carries one when it is shown without something it holds: by the engine, which
 /// reads it as a URL, or by this command, which takes whatever stands before an `@` for
 /// credentials whether or not a URL parser would (`http://user:8080/pass@host`).
-fn warn_of_a_written_password(style: &Style, args: &InitArgs) {
-    let carries_password = |given: &Option<String>| {
-        given.as_deref().map(str::trim).is_some_and(|raw| {
-            let before_the_query = raw.split(['?', '#']).next().unwrap_or(raw);
-            parity_engine::redact::display_address(raw) != raw || before_the_query.contains('@')
-        })
-    };
-    if carries_password(&args.baseline) || carries_password(&args.candidate) {
-        style.warn("parity.yaml holds the environment URL as you gave it, password included. Before committing the file, put `${NAME}` in the password's place and export NAME where Parity runs");
+///
+/// `written` is each address this command put into the file. A key in the query is one the
+/// engine withholds by the name of its parameter (`?api_key=…`).
+fn warn_of_a_written_password<'a>(style: &Style, written: impl IntoIterator<Item = &'a str>) {
+    let (mut password, mut key) = (false, false);
+    for raw in written.into_iter().map(str::trim) {
+        let before_the_query = raw.split(['?', '#']).next().unwrap_or(raw);
+        let in_front = before_the_query.contains('@');
+        password |= in_front;
+        // Shown otherwise than written, and not for what stands before its host.
+        let without = match before_the_query.rsplit_once('@') {
+            Some((front, host)) => {
+                let scheme = front.split_once("://").map_or("", |(scheme, _)| scheme);
+                format!("{scheme}://{host}{}", &raw[before_the_query.len()..])
+            }
+            None => raw.to_string(),
+        };
+        key |= parity_engine::redact::display_address(&without) != without;
     }
+    let said = match (password, key) {
+        (true, true) => "password and the key in its query included. Before committing the file, put `${NAME}` in the place of each and export NAME where Parity runs",
+        (true, false) => "password included. Before committing the file, put `${NAME}` in the password's place and export NAME where Parity runs",
+        (false, true) => "with the key in its query. Before committing the file, put `${NAME}` in the key's place and export NAME where Parity runs",
+        (false, false) => return,
+    };
+    style.warn(&format!("parity.yaml holds the environment URL as you gave it, {said}"));
+}
+
+/// The addresses that were given to this command.
+fn given_addresses(args: &InitArgs) -> impl Iterator<Item = &str> {
+    [&args.baseline, &args.candidate].into_iter().flatten().map(String::as_str)
 }
 
 pub async fn run(args: InitArgs, style: &Style) -> i32 {
@@ -723,6 +795,8 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     let mut discovered: Option<String> = None;
     let mut discovery_note: Option<String> = None;
     let mut unanswered = false;
+    // The baseline gave its description while this command ran, and what that says of credentials.
+    let (mut answered, mut uses_authentication) = (false, false);
     // Said whenever a description was read from the server: what it may be leaving out.
     let mut completeness: Vec<String> = Vec::new();
     let auth_lines = credential.as_ref().map(Credential::lines).unwrap_or_default();
@@ -796,6 +870,8 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                                 discovered = Some(describe(&found, address));
                                 openapi = Some(format!("./{file}"));
                                 completeness = asked.completeness;
+                                answered = true;
+                                uses_authentication = asked.uses_authentication;
                             }
                             Err(e) => discovery_note = Some(format!("found a description but could not save it: {e}")),
                         }
@@ -934,7 +1010,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
                 style.bold(&project::command(&args.dir, "validate"))
             ));
             style.say("");
-            warn_of_a_written_password(style, &args);
+            warn_of_a_written_password(style, given_addresses(&args));
             exit::CONFIG
         }
         Ok(counts) => {
@@ -952,15 +1028,19 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             next_steps(
                 style,
                 &args.dir,
-                &baseline.shown(),
-                &candidate.shown(),
-                match (nothing_yet, unanswered) {
-                    (false, _) => First::Nothing,
-                    (true, false) => First::Import,
-                    (true, true) => First::ImportOrAskAgain(again_with_credential(&args)),
+                Next {
+                    baseline: &baseline.shown(),
+                    candidate: &candidate.shown(),
+                    first: match (nothing_yet, unanswered) {
+                        (false, _) => First::Nothing,
+                        (true, false) => First::Import,
+                        (true, true) => First::ImportOrAskAgain(again_with_credential(&args)),
+                    },
+                    answered,
+                    credential: (uses_authentication && credential.is_none()).then(|| (again(&args), config_path.display().to_string())),
                 },
             );
-            warn_of_a_written_password(style, &args);
+            warn_of_a_written_password(style, given_addresses(&args));
             exit::PASS
         }
     }
@@ -982,8 +1062,10 @@ impl Given {
     }
 
     /// Writes what is to be written and says what became of each address. Returns whether
-    /// the configuration file was changed.
-    fn settle(&self, style: &Style, args: &InitArgs, config_path: &Path) -> bool {
+    /// the configuration file was changed. What was asked for and not done is said also when
+    /// only errors were asked for: the next comparison would run against the address the
+    /// file still has. Each address that was written is added to `written`.
+    fn settle(&self, style: &Style, args: &InitArgs, config_path: &Path, written: &mut Vec<String>) -> bool {
         let shown = config_path.display();
         let mut edited = false;
         for (name, given, usual) in &self.write {
@@ -991,6 +1073,7 @@ impl Given {
             match project::set_address(config_path, name, given) {
                 Edit::Added => {
                     edited = true;
+                    written.push(given.clone());
                     style.say(&format!(
                         "  {} {shown}  {}",
                         style.green("~"),
@@ -1000,15 +1083,15 @@ impl Given {
                     ));
                 }
                 Edit::Present | Edit::Appended => {}
-                Edit::NoConfig => style.say(&format!("  {shown} is not there any more: the {name} address was not written.")),
-                Edit::Unchanged(reason) => style.say(&format!(
+                Edit::NoConfig => style.line(&format!("  {shown} is not there any more: the {name} address was not written.")),
+                Edit::Unchanged(reason) => style.line(&format!(
                     "  {shown} was not given the {name} address: {reason}. Set `environments.{name}.url` to {address} by hand."
                 )),
             }
         }
         if !self.keep.is_empty() {
             for (flag, name, present) in &self.keep {
-                style.say(&format!(
+                style.line(&format!(
                     "  {shown} keeps its {name} address ({}): it is not the address a new configuration starts with, so {flag} was not written over it.",
                     project::shown_address(present.resolved.as_deref().unwrap_or(&present.written))
                 ));
@@ -1025,7 +1108,7 @@ impl Given {
                 [(_, name, _)] => ("it", format!("`environments.{name}.url`")),
                 _ => ("them", "`environments.baseline.url` and `environments.candidate.url`".to_string()),
             };
-            style.say(&format!(
+            style.line(&format!(
                 "  To change {it}: edit {keys} in {shown}, or run `{force}`, which writes {shown} again from the template with the addresses given and keeps the present file beside it."
             ));
         }
@@ -1041,6 +1124,15 @@ impl Given {
 /// has no `auth` is given the credential. An address that is given is written where the file
 /// still has the address it was started with, and kept out of it where somebody set another.
 async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>, config_path: &Path) -> i32 {
+    let mut written = Vec::new();
+    let code = add(args, style, credential, config_path, &mut written).await;
+    // The file holds each address as it was given, and the line that said so showed it
+    // without what it carries.
+    warn_of_a_written_password(style, written.iter().map(String::as_str));
+    code
+}
+
+async fn add(args: &InitArgs, style: &Style, credential: Option<&Credential>, config_path: &Path, written: &mut Vec<String>) -> i32 {
     let shown = config_path.display();
     let dir = project::dir_flag(&args.dir);
     let already = |hint: &str| {
@@ -1120,21 +1212,31 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         if addresses.is_empty() {
             return already(&nothing);
         }
-        style.say("");
-        let edited = addresses.settle(style, args, config_path);
-        style.say(&format!(
-            "  {}",
-            style.dim(&if edited {
-                format!("Nothing else in {shown} was changed.")
-            } else {
-                format!("{shown} is as it was.")
-            })
-        ));
-        if edited {
-            next_steps(style, &args.dir, &baseline_shown, &candidate_shown, First::Nothing);
-        } else {
-            style.say("");
+        // Nothing can be written either: the command did nothing it was asked to, and says
+        // so the way it does when there is nothing to do at all.
+        if addresses.write.is_empty() {
+            let code = already(&nothing);
+            addresses.settle(style, args, config_path, written);
+            return code;
         }
+        style.say("");
+        let edited = addresses.settle(style, args, config_path, written);
+        if !edited {
+            style.line(&format!("  {shown} is as it was."));
+            return exit::CONFIG;
+        }
+        style.say(&format!("  {}", style.dim(&format!("Nothing else in {shown} was changed."))));
+        next_steps(
+            style,
+            &args.dir,
+            Next {
+                baseline: &baseline_shown,
+                candidate: &candidate_shown,
+                first: First::Nothing,
+                answered: false,
+                credential: None,
+            },
+        );
         return exit::PASS;
     }
     // The baseline that is asked is the project's own: the one its configuration names.
@@ -1164,10 +1266,11 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     let asked = ask(&asked_address, credential, &again(args)).await;
     style.say("");
     let Some(found) = asked.found else {
+        // Asked for a description, and there is none to add: said in every mode.
         if let Some(note) = &asked.nothing {
-            style.say(&format!("  {}", style.dim(note)));
+            style.line(&format!("  {}", style.dim(note)));
         }
-        if addresses.settle(style, args, config_path) {
+        if addresses.settle(style, args, config_path, written) {
             style.say(&format!("  {}", style.dim(&format!("Nothing else in {shown} was changed."))));
         } else {
             style.say(&format!("  {shown} is as it was."));
@@ -1250,7 +1353,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     match &other {
         Some(other) => {
             complete = false;
-            style.say(&format!(
+            style.line(&format!(
                 "  {shown} reads another description ({other}) and was not given this one. To use it, list `openapi: {named}` in its place."
             ));
         }
@@ -1267,8 +1370,8 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             Edit::NoConfig => complete = false,
             Edit::Unchanged(reason) => {
                 complete = false;
-                style.say(&format!("  {shown} was not changed: {reason}. Add under `sources:`"));
-                style.say(&format!("  - openapi: {named}"));
+                style.line(&format!("  {shown} was not changed: {reason}. Add under `sources:`"));
+                style.line(&format!("  - openapi: {named}"));
             }
         },
     }
@@ -1290,16 +1393,16 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         }
         if let Some((_, reason)) = by_hand.first() {
             complete = false;
-            style.say(&format!(
+            style.line(&format!(
                 "  {shown} was not given the credential for the {} environment{}: {reason}. Add under {}:",
                 by_hand.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and "),
                 if by_hand.len() == 1 { "" } else { "s" },
                 if by_hand.len() == 1 { "it" } else { "each" }
             ));
-            style.say(&format!("      auth:\n        {}", credential.auth));
+            style.line(&format!("      auth:\n        {}", credential.auth));
         }
     }
-    edited |= addresses.settle(style, args, config_path);
+    edited |= addresses.settle(style, args, config_path, written);
     style.say(&format!(
         "  {}",
         style.dim(&if edited {
@@ -1327,9 +1430,15 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             next_steps(
                 style,
                 &args.dir,
-                &baseline_shown,
-                &candidate_shown,
-                if nothing_yet { First::Import } else { First::Nothing },
+                Next {
+                    baseline: &baseline_shown,
+                    candidate: &candidate_shown,
+                    first: if nothing_yet { First::Import } else { First::Nothing },
+                    // The baseline gave its description a moment ago.
+                    answered: true,
+                    credential: (asked.uses_authentication && credential.is_none() && !names_a_credential(config_path))
+                        .then(|| (again(args), shown.to_string())),
+                },
             );
             exit::PASS
         }
