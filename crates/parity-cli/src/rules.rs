@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use parity_engine::config::Config;
 use parity_engine::report::{exit, Report};
 use parity_engine::rules::{Rule, RuleFile, RuleKind, Suggestion};
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal};
 use std::path::PathBuf;
 
 #[derive(Args)]
@@ -382,8 +382,7 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
                     &suggestion.rule,
                     &format!("proposal {} of {}", index + 1, pending.len()),
                 );
-                print!("\n  [a]ccept  [r]efuse  [s]kip  [q]uit > ");
-                let _ = std::io::stdout().flush();
+                crate::ui::ask("\n  [a]ccept  [r]efuse  [s]kip  [q]uit > ");
                 let mut answer = String::new();
                 if stdin.lock().read_line(&mut answer).is_err() {
                     break;

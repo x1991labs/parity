@@ -182,8 +182,13 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
         return exit::CONFIG;
     }
     if args.show_request {
-        println!("{}", serde_json::to_string_pretty(&digest).unwrap_or_default());
-        return exit::PASS;
+        return match crate::ui::data(&serde_json::to_string_pretty(&digest).unwrap_or_default(), true) {
+            Ok(()) => exit::PASS,
+            Err(problem) => {
+                style.error(&problem, None);
+                exit::CONFIG
+            }
+        };
     }
 
     let size = serde_json::to_string(&digest).map_or(0, |text| text.len());

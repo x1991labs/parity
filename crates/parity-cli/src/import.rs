@@ -71,6 +71,17 @@ fn fail(style: &Style, error: ConfigError) -> i32 {
     exit::CONFIG
 }
 
+/// How `--stdout` ended: the scenario files were what was asked for.
+fn printed(style: &Style, written: Result<(), String>) -> i32 {
+    match written {
+        Ok(()) => exit::PASS,
+        Err(problem) => {
+            style.error(&problem, None);
+            exit::CONFIG
+        }
+    }
+}
+
 /// A file the import puts in the project, and the source that reads it.
 struct Planned {
     /// Where it goes, from the project directory. `None`: the file is already in the project
@@ -166,8 +177,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
             _ => (text, Vec::new()),
         };
         if args.stdout {
-            print!("{}", crate::ui::guarded(&text));
-            return exit::PASS;
+            return printed(style, crate::ui::data(&crate::ui::guarded(&text), false));
         }
         let (key, target) = match kind {
             Kind::Postman => ("postman", format!("{name}.postman.json")),
@@ -232,10 +242,8 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         });
         let outcome = import::write(requests, &args.file, found);
         if args.stdout {
-            for yaml in [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten() {
-                println!("{}", crate::ui::guarded(yaml));
-            }
-            return exit::PASS;
+            let mut files = [&outcome.workflows_yaml, &outcome.requests_yaml].into_iter().flatten();
+            return printed(style, files.try_for_each(|yaml| crate::ui::data(&crate::ui::guarded(yaml), true)));
         }
         summary.push(format!(
             "{} from {}: {} stand-alone, {} chained into {}",

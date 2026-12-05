@@ -5,7 +5,61 @@ use parity_engine::redact::{self, Redactor};
 use parity_engine::render;
 use parity_engine::report::{Outcome, Report, ScenarioResult, Verdict};
 use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+
+// ───────────────────────────── writing ─────────────────────────────
+//
+// Everything this process prints goes through the functions below, never through `println!`
+// or `eprintln!`: those panic when the stream cannot be written, and a reader that has left
+// (`| head`, a pager that was quit, a CI step that stopped listening) is not a reason for a
+// command to stop. The command goes on in silence: a comparison finishes, its report is
+// written, and the exit code is the one the command line documents.
+
+/// Standard output took no more: nothing further is written to it.
+static OUT_GONE: AtomicBool = AtomicBool::new(false);
+/// The same for standard error.
+static ERR_GONE: AtomicBool = AtomicBool::new(false);
+
+fn write_to(mut stream: impl Write, gone: &AtomicBool, text: &str, newline: bool) -> std::io::Result<()> {
+    if gone.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let written = stream
+        .write_all(text.as_bytes())
+        .and_then(|()| if newline { stream.write_all(b"\n") } else { Ok(()) })
+        .and_then(|()| stream.flush());
+    if written.is_err() {
+        gone.store(true, Ordering::Relaxed);
+    }
+    written
+}
+
+/// A line on standard output. Whether anybody reads it does not concern the command.
+pub fn out(text: &str) {
+    let _ = write_to(std::io::stdout().lock(), &OUT_GONE, text, true);
+}
+
+/// A line on standard error, on the same terms.
+pub fn err(text: &str) {
+    let _ = write_to(std::io::stderr().lock(), &ERR_GONE, text, true);
+}
+
+/// A question on standard output: no line end, so that the answer is typed after it.
+pub fn ask(text: &str) {
+    let _ = write_to(std::io::stdout().lock(), &OUT_GONE, text, false);
+}
+
+/// What a command was asked to put on standard output: a report, a list as JSON, scenario
+/// files. A reader that left has what it wanted, and that is no error. Anything else that
+/// keeps it from being written (a full disk behind a redirection) is: an output that was
+/// asked for and could not be written.
+pub fn data(text: &str, newline: bool) -> Result<(), String> {
+    match write_to(std::io::stdout().lock(), &OUT_GONE, text, newline) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("cannot write to standard output: {error}")),
+        _ => Ok(()),
+    }
+}
 
 /// What every line this process prints is passed through. Until a configuration is loaded it
 /// knows no secret values, and still removes credentials from URLs and credentials that are
@@ -98,9 +152,9 @@ impl Style {
     pub fn line(&self, text: &str) {
         let text = guarded(text);
         if self.to_stderr {
-            eprintln!("{text}");
+            err(&text);
         } else {
-            println!("{text}");
+            out(&text);
         }
     }
 
@@ -113,30 +167,25 @@ impl Style {
     /// Rewrites the current line (interactive terminals only).
     pub fn progress(&self, text: &str) {
         if self.interactive && !self.quiet {
-            let text = guarded(text);
-            let mut err = std::io::stderr();
-            let _ = write!(err, "\r\x1b[2K{text}");
-            let _ = err.flush();
+            let _ = write_to(std::io::stderr().lock(), &ERR_GONE, &format!("\r\x1b[2K{}", guarded(text)), false);
         }
     }
 
     pub fn clear_progress(&self) {
         if self.interactive && !self.quiet {
-            let mut err = std::io::stderr();
-            let _ = write!(err, "\r\x1b[2K");
-            let _ = err.flush();
+            let _ = write_to(std::io::stderr().lock(), &ERR_GONE, "\r\x1b[2K", false);
         }
     }
 
     pub fn error(&self, message: &str, hint: Option<&str>) {
-        eprintln!("{} {}", self.paint("1;31", "error:"), guarded(message));
+        err(&format!("{} {}", self.paint("1;31", "error:"), guarded(message)));
         if let Some(hint) = hint {
-            eprintln!("  {} {}", self.dim("hint:"), guarded(hint));
+            err(&format!("  {} {}", self.dim("hint:"), guarded(hint)));
         }
     }
 
     pub fn warn(&self, message: &str) {
-        eprintln!("{} {}", self.paint("33", "warning:"), guarded(message));
+        err(&format!("{} {}", self.paint("33", "warning:"), guarded(message)));
     }
 
     /// A warning about the run itself. Left out when only the outcome was asked for: what it
@@ -586,14 +635,11 @@ pub fn github_annotations(report: &Report) {
             .as_deref()
             .map(|f| format!("file={},", property(f)))
             .unwrap_or_default();
-        println!(
-            "{}",
-            guarded(&format!(
-                "::{level} {file}title={}::{}",
-                property(&truncate(&title, 120)),
-                data(&render::annotation(scenario))
-            ))
-        );
+        out(&guarded(&format!(
+            "::{level} {file}title={}::{}",
+            property(&truncate(&title, 120)),
+            data(&render::annotation(scenario))
+        )));
         emitted += 1;
     }
 }

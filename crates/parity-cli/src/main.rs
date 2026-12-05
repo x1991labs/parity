@@ -1,5 +1,9 @@
 //! `parity` — behavioural regression testing for APIs.
 
+// Nothing is printed with `println!` or `eprintln!`: they panic when the reader has left
+// (`parity compare | head`). `ui::out`, `ui::err` and `ui::data` are what prints.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod import;
 mod init;
 mod project;
@@ -318,9 +322,11 @@ fn main() -> ExitCode {
             if error.kind() == clap::error::ErrorKind::InvalidSubcommand {
                 let word = std::env::args().skip(1).find(|word| !word.starts_with('-')).unwrap_or_default();
                 if ["accept", "reject", "remove"].contains(&word.as_str()) {
-                    eprintln!("\n  tip: rules are decided under `parity rules`: parity rules {word} <ID>");
+                    ui::err(&format!(
+                        "\n  tip: rules are decided under `parity rules`: parity rules {word} <ID>"
+                    ));
                 } else if ["review", "show"].contains(&word.as_str()) {
-                    eprintln!("\n  tip: rules are reviewed under `parity rules`: parity rules {word}");
+                    ui::err(&format!("\n  tip: rules are reviewed under `parity rules`: parity rules {word}"));
                 }
             }
             return ExitCode::from(if informational { 0 } else { exit::CONFIG as u8 });
@@ -712,7 +718,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         let cancel = cancel.clone();
         tokio::spawn(async move {
             interrupted().await;
-            eprintln!("\ncancelling — finishing teardown (interrupt again to abort)");
+            ui::err("\ncancelling — finishing teardown (interrupt again to abort)");
             cancel.cancel();
             interrupted().await;
             std::process::exit(exit::CANCELLED);
@@ -866,7 +872,11 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         ui::github_annotations(&report);
     }
     if args.json {
-        println!("{json}");
+        // The report on standard output is one of the outputs that were asked for.
+        if let Err(e) = ui::data(&json, true) {
+            style.error(&e, None);
+            failed = true;
+        }
     }
 
     if args.upload && !args.dry_run {
@@ -976,8 +986,13 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
             "unset_variables": unset.iter().map(|variable| serde_json::json!({"name": variable.name, "used_by": variable.used_by})).collect::<Vec<_>>(),
             "ids": if args.list { loaded.scenarios.iter().map(|s| s.id.clone()).collect::<Vec<_>>() } else { Vec::new() },
         });
-        println!("{}", ui::guarded(&serde_json::to_string_pretty(&doc).unwrap_or_default()));
-        return exit::PASS;
+        return match ui::data(&ui::guarded(&serde_json::to_string_pretty(&doc).unwrap_or_default()), true) {
+            Ok(()) => exit::PASS,
+            Err(e) => {
+                style.error(&e, None);
+                exit::CONFIG
+            }
+        };
     }
 
     style.line("");
@@ -1091,7 +1106,12 @@ fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
                 return exit::CONFIG;
             }
         }
-        None => println!("{rendered}"),
+        None => {
+            if let Err(e) = ui::data(&rendered, true) {
+                style.error(&e, None);
+                return exit::CONFIG;
+            }
+        }
     }
     done
 }
