@@ -3,7 +3,7 @@
 use parity_engine::config::ConfigError;
 use parity_engine::redact::{self, Redactor};
 use parity_engine::render;
-use parity_engine::report::{Outcome, Report, ScenarioResult, Verdict};
+use parity_engine::report::{exit, Outcome, Report, ScenarioResult, Verdict};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
@@ -387,6 +387,14 @@ pub fn summary_line(style: &Style, report: &Report) -> String {
     parts.join(&style.dim("  ·  "))
 }
 
+/// The line under a failed outcome that says which rule of the policy the run broke.
+fn policy_line(style: &Style, report: &Report, violation: &str) -> String {
+    format!(
+        "    {}",
+        style.dim(&format!("policy: {violation} → exit {}", report.policy.exit_code))
+    )
+}
+
 /// The full human-readable result.
 pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     // Quiet: the outcome line and nothing else. It is the line the full output ends on.
@@ -397,6 +405,13 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
             (false, Verdict::Pass) => format!("  {} {headline}", style.green("✓")),
             (false, Verdict::Fail) => format!("  {} {headline}", style.red("✗")),
         });
+        // A run that ended without a result on behaviour (environment errors, a usage error,
+        // nothing compared) says why, in the line the full output has under its outcome: one
+        // line is all a CI log shows, and "nothing was compared" alone names no cause.
+        let unconcluded = [exit::ENVIRONMENT, exit::CONFIG, exit::INCONCLUSIVE].contains(&report.policy.exit_code);
+        if let Some(violation) = report.policy.violations.first().filter(|_| unconcluded && !report.run.dry_run) {
+            style.line(&policy_line(style, report, violation));
+        }
         return;
     }
     let of = |outcome: Outcome| report.scenarios.iter().filter(move |s| s.outcome == outcome);
@@ -598,10 +613,7 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         Verdict::Fail => {
             style.line(&format!("  {} {}", style.red("✗"), style.bold(&headline)));
             for violation in &report.policy.violations {
-                style.line(&format!(
-                    "    {}",
-                    style.dim(&format!("policy: {violation} → exit {}", report.policy.exit_code))
-                ));
+                style.line(&policy_line(style, report, violation));
             }
         }
     }

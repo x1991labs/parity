@@ -50,17 +50,21 @@ struct Cli {
     command: Command,
 
     /// Colour output: auto, always or never (NO_COLOR is honoured)
-    #[arg(long, global = true, value_enum, default_value = "auto")]
+    #[arg(long, global = true, value_enum, default_value = "auto", help_heading = GLOBAL, display_order = 1000)]
     color: ColorChoice,
 
     /// Shorthand for --color never
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = GLOBAL, display_order = 1001)]
     no_color: bool,
 
-    /// Print only the outcome line of a comparison. Errors are still printed
-    #[arg(short, long, global = true)]
+    /// Print only the outcome: one line from `compare`, `report` and `validate`, nothing from a
+    /// command that only writes files. Errors are still printed
+    #[arg(short, long, global = true, help_heading = GLOBAL, display_order = 1002)]
     quiet: bool,
 }
+
+/// The heading, in every `--help`, of the options that every command takes.
+const GLOBAL: &str = "Global options";
 
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
@@ -1149,6 +1153,26 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
         };
     }
 
+    // Quiet: the outcome on one line, with a count of what is not printed beside it.
+    if style.quiet {
+        style.line(&format!(
+            "  {} configuration is valid · {} ({} mutating){}",
+            style.green("✓"),
+            count(loaded.scenarios.len(), "scenario", "scenarios"),
+            mutating,
+            if warnings.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} (not shown with -q)", count(warnings.len(), "warning", "warnings"))
+            }
+        ));
+        if args.list {
+            for s in &loaded.scenarios {
+                style.line(&format!("  {}  {}", s.id, style.dim(&s.name)));
+            }
+        }
+        return exit::PASS;
+    }
     style.line("");
     style.line(&format!("  {} configuration is valid", style.green("✓")));
     for source in &loaded.sources {

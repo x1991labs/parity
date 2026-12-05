@@ -1310,7 +1310,11 @@ test('baseline and candidate at one address are never a pass, and the report say
   // the run, and what it says is in the report and in the exit code.
   const quiet = await parity(['compare', '-q'], { cwd: dir });
   assert.equal(quiet.code, 4);
-  assert.equal(quiet.stdout.trim(), '✗ Nothing was compared');
+  // The outcome, and under it the line that says why: a run that ends 4 does not leave that out.
+  const [outcome, why, ...more] = quiet.stdout.trim().split('\n');
+  assert.equal(outcome, '✗ Nothing was compared');
+  assert.match(why, /^\s+policy: baseline and candidate are one environment: .+ → exit 4$/);
+  assert.deepEqual(more, []);
   assert.equal(quiet.stderr, '');
 
   // One address reached as two environments (a header selects the version) is compared as two.

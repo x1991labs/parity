@@ -286,7 +286,7 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
             return exit::CONFIG;
         }
     }
-    style.line("");
+    style.say("");
     let mut written = 0;
     for proposal in &usable {
         let mut file = dir.join(format!("{}.yaml", propose::file_stem(&proposal.name)));
@@ -323,7 +323,7 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
             style.say(&format!("      {}", style.dim(problem)));
         }
     }
-    style.line("");
+    style.say("");
     style.say(&format!(
         "  {written} proposed by {label}{}",
         if rejected.is_empty() {
@@ -345,7 +345,7 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
         ));
     }
     if written > 0 {
-        style.line("");
+        style.say("");
         style.say("  These files are proposals. Nothing has been run and no source includes them.");
         style.say("  Read each one, check its assumptions, and move the ones you want into your workflows.");
     }

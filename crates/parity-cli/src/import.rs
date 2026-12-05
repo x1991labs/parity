@@ -322,18 +322,18 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         created.push(relative);
     }
 
-    style.line("");
+    style.say("");
     for path in &created {
-        style.line(&format!("  {} {}", style.green("+"), path));
+        style.say(&format!("  {} {}", style.green("+"), path));
     }
     for path in &there {
-        style.line(&format!("    {path}  {}", style.dim("already there, with the same content")));
+        style.say(&format!("    {path}  {}", style.dim("already there, with the same content")));
     }
     for line in &summary {
-        style.line(&format!("  {}", style.dim(line)));
+        style.say(&format!("  {}", style.dim(line)));
     }
     for note in &notes {
-        style.line(&format!("  {}", style.dim(&format!("note: {note}"))));
+        style.say(&format!("  {}", style.dim(&format!("note: {note}"))));
     }
     let mut listed = true;
     for file in &planned {
@@ -353,7 +353,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 if source.scenarios == 0 {
                     style.warn(&format!("no scenarios come from {}: it holds nothing Parity can send", file.listed));
                 } else if as_is {
-                    style.line(&format!(
+                    style.say(&format!(
                         "  {}",
                         style.dim(&format!(
                             "{} from it",
@@ -389,15 +389,15 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
     let outcome = project::add_source(config_path, file.key, &file.listed, "parity import");
     match &outcome {
         Edit::Added | Edit::Appended => {
-            style.line(&format!("  {} parity.yaml  {}", style.green("~"), style.dim(&line)));
+            style.say(&format!("  {} parity.yaml  {}", style.green("~"), style.dim(&line)));
             if outcome == Edit::Appended {
-                style.line(&format!(
+                style.say(&format!(
                     "  {}",
                     style.dim("in a new `sources:` block at the end of the file, which had none")
                 ));
             }
         }
-        Edit::Present => style.line(&format!(
+        Edit::Present => style.say(&format!(
             "    parity.yaml  {}",
             style.dim(&format!("already reads {}", file.listed))
         )),
@@ -407,12 +407,12 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
             let under_tests = project::within(Path::new(&file.listed), Path::new("tests/parity"));
             if under_tests {
                 // `init` lists the scenario files it finds under tests/parity/.
-                style.line(&format!(
+                style.say(&format!(
                     "  {}",
                     style.dim(&format!("No parity.yaml here yet: run `parity init{dir}`, which lists this file"))
                 ));
             } else if file.key == "openapi" {
-                style.line(&format!(
+                style.say(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir} --openapi {}`",
@@ -420,7 +420,7 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
                     ))
                 ));
             } else if args.file != "-" {
-                style.line(&format!(
+                style.say(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir}`, then `parity import {}{dir}` again to list it",
@@ -428,18 +428,18 @@ fn report_source(style: &Style, config_path: &Path, file: &Planned, args: &Impor
                     ))
                 ));
             } else {
-                style.line(&format!(
+                style.say(&format!(
                     "  {}",
                     style.dim(&format!(
                         "No parity.yaml here yet: run `parity init{dir}`, then add under `sources:`"
                     ))
                 ));
-                style.line(&format!("  {line}"));
+                style.say(&format!("  {line}"));
             }
         }
         Edit::Unchanged(reason) => {
-            style.line(&format!("  parity.yaml was not changed: {reason}. Add under `sources:`"));
-            style.line(&format!("  {line}"));
+            style.say(&format!("  parity.yaml was not changed: {reason}. Add under `sources:`"));
+            style.say(&format!("  {line}"));
         }
     }
     outcome.holds()

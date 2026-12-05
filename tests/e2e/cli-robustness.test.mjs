@@ -361,3 +361,83 @@ test('usage: --nonce takes the nonce a report records and nothing else', async (
   assert.equal(again.code, 0, again.all);
   assert.equal(readReport(dir, 'again.json').run.nonce, nonce);
 });
+
+// ───────────────────────────── -q, on every command ─────────────────────────────
+
+// cli-quiet-flag-inconsistent
+test('quiet: -q leaves one line from a command that has an outcome and none from one that writes files, and a run that could not conclude says why', async () => {
+  const { dir, a, b } = await orders();
+  // A comparison that ends 4: the outcome line, and under it the line that says why, as the full output has them.
+  const full = await parity(['compare'], { cwd: dir });
+  assert.equal(full.code, 4, full.all);
+  const lines = full.stdout.split('\n');
+  const at = lines.findIndex((line) => /^\s*✗ /.test(line));
+  assert.match(lines[at + 1], /^\s+policy: .+ → exit 4$/);
+  const expected = `${lines[at]}\n${lines[at + 1]}\n`;
+  const quiet = await parity(['compare', '-q'], { cwd: dir });
+  assert.equal(quiet.code, 4);
+  assert.equal(quiet.stdout, expected);
+  assert.equal(quiet.stderr, '');
+  assert.equal((await parity(['report', '-q'], { cwd: dir })).stdout, expected, 'a saved report says the same');
+  // An environment that cannot be prepared (exit 2): the one line a CI log shows names what failed, and where.
+  writeFileSync(path.join(dir, 'parity.yaml'), `${read(dir, 'parity.yaml')}state:\n  reset:\n    - request: POST /admin/reset\n`);
+  const down = await parity(['compare', '-q'], { cwd: dir });
+  assert.equal(down.code, 2, down.all);
+  const [outcome, cause, ...rest] = down.stdout.split('\n');
+  assert.match(outcome, /^\s+✗ The environments could not be prepared; nothing was compared$/);
+  assert.match(cause, /^\s+policy: the environments could not be prepared: `POST \/admin\/reset` did not succeed on .+ → exit 2$/);
+  assert.deepEqual(rest, ['']);
+  assert.equal(down.stderr, '');
+
+  // validate: one line, which counts what it does not print.
+  const plain = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: order\n    path: /orders/42\n',
+  });
+  const valid = await parity(['validate', '-q'], { cwd: plain });
+  assert.equal(valid.code, 0);
+  assert.match(valid.stdout, /^\s+✓ configuration is valid · 1 scenario \(0 mutating\)\n$/);
+  assert.equal(valid.stderr, '');
+  writeFileSync(path.join(plain, 'requests.yaml'), 'requests:\n  - name: order\n    path: /orders/42\n  - name: make one\n    method: POST\n    path: /orders\n');
+  const warned = await parity(['validate', '-q'], { cwd: plain });
+  assert.match(warned.stdout, /^\s+✓ configuration is valid · 2 scenarios \(1 mutating\) · 1 warning \(not shown with -q\)\n$/);
+  assert.equal(warned.stderr, '');
+  assert.match((await parity(['validate'], { cwd: plain })).stderr, /^warning: /, 'without -q the warning is printed');
+  // What was asked for is still listed.
+  const listed = await parity(['validate', '-q', '--list'], { cwd: plain });
+  assert.equal(listed.stdout.trim().split('\n').length, 3);
+  // An error is not quietened.
+  const wrong = await parity(['validate', '-q', '-c', 'nowhere.yaml'], { cwd: plain });
+  assert.equal(wrong.code, 3);
+  assert.match(wrong.stderr, /^error: /);
+
+  // Commands that write files say nothing when they did.
+  const fresh = scratch({ 'calls.sh': `curl ${a.url}/orders/42\n` });
+  const init = await parity(['-q', 'init', '--no-discover'], { cwd: fresh });
+  assert.deepEqual([init.code, init.stdout, init.stderr], [0, '', '']);
+  assert.ok(existsSync(path.join(fresh, 'parity.yaml')));
+  const imported = await parity(['import', 'calls.sh', '--quiet'], { cwd: fresh });
+  assert.deepEqual([imported.code, imported.stdout, imported.stderr], [0, '', ''], imported.all);
+  assert.match(read(fresh, 'parity.yaml'), /^ {2}- requests: /m);
+  // And say what went wrong when they did not.
+  const twice = await parity(['-q', 'init', '--no-discover'], { cwd: fresh });
+  assert.equal(twice.code, 3);
+  assert.match(twice.stderr, /^error: .*parity\.yaml already exists/);
+});
+
+test('quiet: the options every command takes are under a heading of their own, at the end of each --help', async () => {
+  for (const command of [[], ['compare'], ['validate'], ['init'], ['import'], ['report'], ['rules'], ['rules', 'accept'], ['propose'], ['upload']]) {
+    for (const flag of ['--help', '-h']) {
+      const help = await parity([...command, flag]);
+      assert.equal(help.code, 0);
+      const headings = help.stdout.split('\n').filter((line) => /^[A-Z][A-Za-z ]+:$/.test(line));
+      assert.equal(headings.filter((heading) => heading !== 'Exit codes:').pop(), 'Global options:', `parity ${[...command, flag].join(' ')}: ${headings.join(' ')}`);
+      const [before, after] = help.stdout.split('\nGlobal options:\n');
+      assert.ok(!/^\s+(-q, --quiet|--color|--no-color)/m.test(before), `parity ${[...command, flag].join(' ')}: a global option is among the command's own`);
+      for (const option of ['--color <COLOR>', '--no-color', '-q, --quiet']) assert.ok(after.includes(option), `parity ${[...command, flag].join(' ')}: ${option}`);
+    }
+  }
+  // And -q says what it does on the commands that have no outcome line.
+  const help = await parity(['compare', '--help']);
+  assert.match(help.stdout.replace(/\s+/g, ' '), /-q, --quiet Print only the outcome: one line from `compare`, `report` and `validate`, nothing from a command that only writes files\. Errors are still printed/);
+});

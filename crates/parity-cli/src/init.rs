@@ -461,16 +461,16 @@ fn from_source(counts: &[(String, usize)], path: &str) -> Option<usize> {
 }
 
 fn suggest_imports(style: &Style, heading: &str) {
-    style.line(&format!("  {heading} Start from requests that already work:"));
-    style.line(&format!(
+    style.say(&format!("  {heading} Start from requests that already work:"));
+    style.say(&format!(
         "    {}   a recording from the browser's network panel",
         style.bold("parity import session.har")
     ));
-    style.line(&format!(
+    style.say(&format!(
         "    {}    one curl command per request",
         style.bold("parity import calls.sh")
     ));
-    style.line(&format!("    {}", style.bold("parity import collection.postman.json")));
+    style.say(&format!("    {}", style.bold("parity import collection.postman.json")));
 }
 
 /// What is left to do before the first comparison, when nothing gives a scenario yet.
@@ -506,12 +506,12 @@ fn next_steps(style: &Style, dir: &Path, baseline: &str, candidate: &str, first:
         "{}    compare their behaviour",
         style.bold(&project::command(dir, "compare"))
     ));
-    style.line("");
-    style.line("  Next:");
+    style.say("");
+    style.say("  Next:");
     for (index, step) in steps.iter().enumerate() {
-        style.line(&format!("    {}. {step}", index + 1));
+        style.say(&format!("    {}. {step}", index + 1));
     }
-    style.line("");
+    style.say("");
 }
 
 /// Keeps a copy of a file that is about to be replaced, beside it, under a name no other copy
@@ -781,12 +781,12 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     // What the configuration gives is known by reading its sources, not by having listed them.
     let counts = generated(&text, &config_path);
 
-    style.line("");
+    style.say("");
     for path in &created {
-        style.line(&format!("  {} {}", style.green("+"), path));
+        style.say(&format!("  {} {}", style.green("+"), path));
     }
     for (path, copy) in &replaced {
-        style.line(&format!(
+        style.say(&format!(
             "  {} {}  {}",
             style.green("~"),
             path,
@@ -794,7 +794,7 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
         ));
     }
     if let Some(backup) = &backup {
-        style.line(&format!(
+        style.say(&format!(
             "  {} {}  {}",
             style.green("~"),
             config_path.display(),
@@ -816,12 +816,12 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             })
             .collect();
         if !left_out.is_empty() {
-            style.line(&format!(
+            style.say(&format!(
                 "  The file it replaces listed sources this one does not. {} lists one again:",
                 style.bold("`parity import FILE`")
             ));
             for (key, path) in left_out {
-                style.line(&if path.is_empty() {
+                style.say(&if path.is_empty() {
                     format!("    - {key}: written out in the file itself")
                 } else {
                     format!("    - {key}: {path}")
@@ -829,42 +829,42 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             }
         }
     }
-    style.line("");
+    style.say("");
     let known = counts.as_deref().unwrap_or(&[]);
     match (&discovered, &openapi) {
         (Some(what), _) => {
-            style.line(&format!("  Found the {what}."));
+            style.say(&format!("  Found the {what}."));
             for note in &completeness {
-                style.line(&format!("  {}", style.dim(note)));
+                style.say(&format!("  {}", style.dim(note)));
             }
         }
         (None, Some(path)) => match from_source(known, path) {
-            Some(0) => style.line(&format!("  Found {}, but no scenarios are generated from it.", style.bold(path))),
-            Some(n) => style.line(&format!("  Found {} — {} from it.", style.bold(path), generated_from(n))),
-            None => style.line(&format!("  Found {}.", style.bold(path))),
+            Some(0) => style.say(&format!("  Found {}, but no scenarios are generated from it.", style.bold(path))),
+            Some(n) => style.say(&format!("  Found {} — {} from it.", style.bold(path), generated_from(n))),
+            None => style.say(&format!("  Found {}.", style.bold(path))),
         },
         (None, None) => {
             if let Some(note) = &discovery_note {
-                style.line(&format!("  {}", style.dim(note)));
+                style.say(&format!("  {}", style.dim(note)));
             }
         }
     }
     for (_, path) in found.scenario_sources() {
         match from_source(known, &path) {
-            Some(n) => style.line(&format!("  Found {} — {}.", style.bold(&path), scenarios(n))),
-            None => style.line(&format!("  Found {}.", style.bold(&path))),
+            Some(n) => style.say(&format!("  Found {} — {}.", style.bold(&path), scenarios(n))),
+            None => style.say(&format!("  Found {}.", style.bold(&path))),
         }
     }
     match &counts {
         Err(error) => {
             // The configuration is written and lists what was found; it cannot be used yet.
             style.config_error(error);
-            style.line("");
+            style.say("");
             style.line(&format!(
                 "  The configuration was written, and its sources do not load yet. Fix the error, then run {}.",
                 style.bold(&project::command(&args.dir, "validate"))
             ));
-            style.line("");
+            style.say("");
             warn_of_a_written_password(style, &args);
             exit::CONFIG
         }
@@ -973,7 +973,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     let (baseline_shown, candidate_shown) = (of(&baseline), of(&candidate));
 
     let asked = ask(&asked_address, credential, &again(args)).await;
-    style.line("");
+    style.say("");
     // Addresses that were passed are not written to a configuration that exists.
     let not_written: Vec<&str> = [
         ("--baseline", &args.baseline, &baseline),
@@ -989,7 +989,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     .collect();
     let addresses_kept = || {
         if !not_written.is_empty() {
-            style.line(&format!(
+            style.say(&format!(
                 "  {shown} keeps its addresses ({baseline_shown} and {candidate_shown}): {} {} not written to it.",
                 not_written.join(" and "),
                 if not_written.len() == 1 { "was" } else { "were" }
@@ -998,11 +998,11 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     };
     let Some(found) = asked.found else {
         if let Some(note) = &asked.nothing {
-            style.line(&format!("  {}", style.dim(note)));
+            style.say(&format!("  {}", style.dim(note)));
         }
         addresses_kept();
-        style.line(&format!("  {shown} is as it was."));
-        style.line("");
+        style.say(&format!("  {shown} is as it was."));
+        style.say("");
         return exit::PASS;
     };
     let file = format!("openapi.{}", found.extension);
@@ -1043,7 +1043,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         if let Some(copy) = &copy {
             said.push(format!("the file it replaces is kept as {}", copy.display()));
         }
-        style.line(&format!(
+        style.say(&format!(
             "  {} {}{}",
             style.green(if copy.is_some() { "~" } else { "+" }),
             path.display(),
@@ -1054,14 +1054,14 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             }
         ));
     }
-    style.line(&format!("  Found the {}.", describe(&found, &asked_address)));
+    style.say(&format!("  Found the {}.", describe(&found, &asked_address)));
     for note in &asked.completeness {
-        style.line(&format!("  {}", style.dim(note)));
+        style.say(&format!("  {}", style.dim(note)));
     }
     if same {
-        style.line(&format!("  {}", style.dim(&format!("{file} already holds this description."))));
+        style.say(&format!("  {}", style.dim(&format!("{file} already holds this description."))));
     } else if kept {
-        style.line(&format!(
+        style.say(&format!(
             "  {}",
             style.dim(&format!(
                 "{file} lists {} and was kept: the server's answer is not fuller.",
@@ -1080,14 +1080,14 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     match &other {
         Some(other) => {
             complete = false;
-            style.line(&format!(
+            style.say(&format!(
                 "  {shown} reads another description ({other}) and was not given this one. To use it, list `openapi: {named}` in its place."
             ));
         }
         None => match project::add_source(config_path, "openapi", &named, "parity init") {
             Edit::Added | Edit::Appended => {
                 edited = true;
-                style.line(&format!(
+                style.say(&format!(
                     "  {} {shown}  {}",
                     style.green("~"),
                     style.dim(&format!("- openapi: {named}"))
@@ -1097,8 +1097,8 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             Edit::NoConfig => complete = false,
             Edit::Unchanged(reason) => {
                 complete = false;
-                style.line(&format!("  {shown} was not changed: {reason}. Add under `sources:`"));
-                style.line(&format!("  - openapi: {named}"));
+                style.say(&format!("  {shown} was not changed: {reason}. Add under `sources:`"));
+                style.say(&format!("  - openapi: {named}"));
             }
         },
     }
@@ -1108,7 +1108,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             match project::add_auth(config_path, environment, &credential.auth) {
                 Edit::Added | Edit::Appended => {
                     edited = true;
-                    style.line(&format!(
+                    style.say(&format!(
                         "  {} {shown}  {}",
                         style.green("~"),
                         style.dim(&format!("{environment}: auth: {}", credential.auth))
@@ -1120,17 +1120,17 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         }
         if let Some((_, reason)) = by_hand.first() {
             complete = false;
-            style.line(&format!(
+            style.say(&format!(
                 "  {shown} was not given the credential for the {} environment{}: {reason}. Add under {}:",
                 by_hand.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and "),
                 if by_hand.len() == 1 { "" } else { "s" },
                 if by_hand.len() == 1 { "it" } else { "each" }
             ));
-            style.line(&format!("      auth:\n        {}", credential.auth));
+            style.say(&format!("      auth:\n        {}", credential.auth));
         }
     }
     addresses_kept();
-    style.line(&format!(
+    style.say(&format!(
         "  {}",
         style.dim(&if edited {
             format!("Nothing else in {shown} was changed.")
@@ -1139,7 +1139,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         })
     ));
     if !complete {
-        style.line("");
+        style.say("");
         return exit::PASS;
     }
     match std::fs::read_to_string(config_path)
@@ -1148,7 +1148,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
     {
         Ok(counts) => {
             if let Some(n) = from_source(&counts, &named) {
-                style.line(&format!("  {}", style.dim(&format!("{} from {file}.", generated_from(n)))));
+                style.say(&format!("  {}", style.dim(&format!("{} from {file}.", generated_from(n)))));
             }
             let nothing_yet = counts.iter().all(|(_, count)| *count == 0);
             if nothing_yet {
@@ -1165,7 +1165,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         }
         Err(error) => {
             style.config_error(&error);
-            style.line("");
+            style.say("");
             exit::CONFIG
         }
     }
