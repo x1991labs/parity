@@ -698,3 +698,87 @@ test('rules: `review` asks again when it does not know the answer, and says what
   assert.ok(!/written/.test(stopped.out));
   assert.equal(rulesFile(dir), before);
 });
+
+// ───────────────────────────── init, run again with addresses ─────────────────────────────
+
+const json200 = () => ({ description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } });
+const describing = (paths) => ({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: Object.fromEntries(paths.map((p) => [p, { get: { responses: { 200: json200() } } }])) });
+/** An API that lists items and publishes its description. */
+const published = () => serve((p) => (p === '/openapi.json' ? describing(['/items']) : p === '/items' ? { items: [{ sku: 'a' }] } : undefined));
+/** The address each environment has in the configuration, as written. */
+const urls = (dir) => [...read(dir, 'parity.yaml').matchAll(/^ {4}url: (.+)$/gm)].map((m) => m[1]);
+
+// own-api-openapi-init-rerun-keeps-default-addresses
+test('init: run again with addresses over a configuration that still has the ones it started with, it writes them, says so, and the next step works', async () => {
+  const [b, c] = [await published(), await published()];
+  const dir = scratch();
+  // What the quick start says to do first: `parity init`, before anything is running.
+  assert.equal((await parity(['init', '--no-discover'], { cwd: dir })).code, 0);
+  assert.deepEqual(urls(dir), ['http://localhost:8080', 'http://localhost:8081']);
+  const again = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(again.code, 0, again.all);
+  assert.deepEqual(urls(dir), [b.url, c.url], 'the addresses that were given are in the file');
+  assert.match(again.stdout, new RegExp(`~ \\S*parity\\.yaml {2}baseline: url: ${b.url} {2}\\(was http://localhost:8080, the address a new configuration starts with\\)`));
+  assert.match(again.stdout, new RegExp(`~ \\S*parity\\.yaml {2}candidate: url: ${c.url} {2}\\(was http://localhost:8081, `));
+  assert.match(again.stdout, /Found the OpenAPI description/);
+  assert.ok(!/keeps its|localhost:808/.test(again.stdout.split('Next:')[1]), again.stdout);
+  assert.match(again.stdout, new RegExp(`Start both versions of your API \\(${b.url} and ${c.url}\\)`));
+  // The step it names next works: no editing in between.
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  assert.ok(b.log.includes('GET /items') && c.log.includes('GET /items'));
+
+  // A configuration that lists its description already: there was "nothing to ask the baseline for", and the addresses were dropped.
+  const listed = scratch({ 'openapi.json': JSON.stringify(describing(['/items'])) });
+  assert.equal((await parity(['init', '--no-discover'], { cwd: listed })).code, 0);
+  const given = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: listed });
+  assert.equal(given.code, 0, given.all);
+  assert.deepEqual(urls(listed), [b.url, c.url]);
+  assert.match(given.stdout, /Nothing else in \S*parity\.yaml was changed\./);
+  assert.equal((await parity(['compare'], { cwd: listed })).code, 0);
+  // One address, and without asking the baseline anything.
+  const single = scratch();
+  assert.equal((await parity(['init', '--no-discover'], { cwd: single })).code, 0);
+  const one = await parity(['init', '--no-discover', '--candidate', c.url], { cwd: single });
+  assert.equal(one.code, 0, one.all);
+  assert.deepEqual(urls(single), ['http://localhost:8080', c.url]);
+  // Given what the file already has, there is nothing to write and nothing is said about addresses.
+  const same = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: listed });
+  assert.equal(same.code, 3, same.all);
+  assert.match(same.stderr, /already exists/);
+  assert.ok(!/keeps its|was http/.test(same.all));
+});
+
+test('init: an address someone put in the configuration is not written over, and both ways to change it are named', async () => {
+  const [b, c] = [await published(), await published()];
+  const dir = scratch();
+  assert.equal((await parity(['init', '--no-discover'], { cwd: dir })).code, 0);
+  // The baseline was edited by hand; the candidate is still the one the file started with.
+  writeFileSync(path.join(dir, 'parity.yaml'), read(dir, 'parity.yaml').replace('url: http://localhost:8080', 'url: http://127.0.0.1:1   # staging'));
+  const before = read(dir, 'parity.yaml');
+  const run = await parity(['init', '--no-discover', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  assert.deepEqual(urls(dir), ['http://127.0.0.1:1   # staging', c.url]);
+  assert.match(run.stdout, /parity\.yaml keeps its baseline address \(http:\/\/127\.0\.0\.1:1\): it is not the address a new configuration starts with, so --baseline was not written over it\./);
+  assert.match(run.stdout, new RegExp(`To change it: edit \`environments\\.baseline\\.url\` in \\S*parity\\.yaml, or run \`parity init --force --baseline ${b.url} --candidate ${c.url}\``));
+  assert.match(run.stdout, new RegExp(`~ \\S*parity\\.yaml {2}candidate: url: ${c.url}`));
+  // Nothing but the candidate's address changed.
+  assert.equal(read(dir, 'parity.yaml'), before.replace('url: http://localhost:8081', `url: ${c.url}`));
+  // Asked for its description as well, the baseline that is asked is the one that was given, and the address in the file stays.
+  const asked = await parity(['init', '--baseline', b.url], { cwd: dir });
+  assert.equal(asked.code, 0, asked.all);
+  assert.match(asked.stdout, new RegExp(`Found the OpenAPI description at ${b.url}/openapi\\.json`));
+  assert.match(asked.stdout, /keeps its baseline address \(http:\/\/127\.0\.0\.1:1\)/);
+  assert.deepEqual(urls(dir), ['http://127.0.0.1:1   # staging', c.url]);
+  // The second way it names does what it says.
+  const forced = await parity(['init', '--force', '--baseline', b.url, '--candidate', c.url], { cwd: dir });
+  assert.equal(forced.code, 0, forced.all);
+  assert.deepEqual(urls(dir), [b.url, c.url]);
+  assert.ok(existsSync(path.join(dir, 'parity.yaml.bak')));
+  // A configuration written in a way that cannot be edited in place: the line to write is given.
+  const flow = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: "http://localhost:8080" }\n  candidate: { url: "http://localhost:8081" }\nsources: []\n' });
+  const manual = await parity(['init', '--baseline', b.url, '--candidate', c.url], { cwd: flow });
+  assert.equal(manual.code, 0, manual.all);
+  assert.match(manual.stdout, new RegExp(`was not given the baseline address: .+\\. Set \`environments\\.baseline\\.url\` to ${b.url} by hand\\.`));
+  assert.match(read(flow, 'parity.yaml'), /baseline: \{ url: "http:\/\/localhost:8080" \}/);
+});

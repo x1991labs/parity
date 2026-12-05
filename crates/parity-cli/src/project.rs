@@ -810,6 +810,74 @@ pub fn add_auth(config_path: &Path, environment: &str, auth: &str) -> Edit {
     }
 }
 
+/// Writes an environment's address in place of the one the file has, on the `url:` line of
+/// that environment. Everything else in the file, a comment after the address included, stays
+/// as it is; a file whose environments are not written one key to a line is left alone.
+pub fn set_address(config_path: &Path, environment: &str, url: &str) -> Edit {
+    let (text, old) = match read_tree(config_path) {
+        Ok(read) => read,
+        Err(outcome) => return outcome,
+    };
+    let mut expected = old.clone();
+    match expected
+        .get_mut("environments")
+        .and_then(|all| all.get_mut(environment))
+        .and_then(Value::as_mapping_mut)
+    {
+        Some(settings) if settings.get("url").and_then(Value::as_str) == Some(url) => return Edit::Present,
+        Some(settings) if settings.contains_key("url") => {
+            settings.insert(Value::from("url"), Value::from(url));
+        }
+        _ => return Edit::Unchanged(format!("it has no `environments.{environment}.url` to change")),
+    }
+    let rows: Vec<&str> = text.split_inclusive('\n').collect();
+    let edited = (|| {
+        let block = rows
+            .iter()
+            .position(|row| after_key(row.trim_end(), 0, "environments").is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))?;
+        let end = rows[block + 1..]
+            .iter()
+            .position(|row| significant(row) && indentation(row) == 0)
+            .map_or(rows.len(), |offset| block + 1 + offset);
+        let own = (block + 1..end).find(|index| {
+            let row = rows[*index].trim_end();
+            indentation(row) > 0
+                && after_key(row, indentation(row), environment).is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
+        })?;
+        let depth = indentation(rows[own]);
+        let members: Vec<usize> = (own + 1..end)
+            .take_while(|index| !significant(rows[*index]) || indentation(rows[*index]) > depth)
+            .filter(|index| significant(rows[*index]))
+            .collect();
+        let indent = indentation(rows[*members.first()?]);
+        let at = members
+            .iter()
+            .copied()
+            .find(|index| after_key(rows[*index].trim_end(), indent, "url").is_some())?;
+        let row = rows[at];
+        let value = after_key(row.trim_end(), indent, "url")?;
+        // A comment after a plain address is kept, with the spaces before it.
+        let comment = (!value.starts_with(['"', '\'']))
+            .then(|| value.find(" #").map(|start| &value[value[..start].trim_end().len()..]))
+            .flatten()
+            .unwrap_or_default();
+        let mut out = String::with_capacity(text.len() + url.len());
+        for (index, row) in rows.iter().enumerate() {
+            if index == at {
+                out.push_str(&format!("{}url: {}{comment}{}", " ".repeat(indent), scalar(url), line_ending(row)));
+            } else {
+                out.push_str(row);
+            }
+        }
+        Some(out)
+    })();
+    match edited.map(|edited| commit(config_path, &text, &edited, &expected)) {
+        Some(Ok(())) => Edit::Added,
+        Some(Err(Refused::Io(problem))) => Edit::Unchanged(problem),
+        _ => Edit::Unchanged("its `environments` are written in a way that cannot be changed without rewriting the file".to_string()),
+    }
+}
+
 /// The sources a configuration file lists, as `(key, path)`, when the file can be read as
 /// YAML. Requests written out in the file itself have no path.
 pub fn listed_sources(config_path: &Path) -> Option<Vec<(String, String)>> {
@@ -896,6 +964,43 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    // own-api-openapi-init-rerun-keeps-default-addresses: an address is written on its own line,
+    // and nothing else in the file moves.
+    #[test]
+    fn an_address_is_changed_on_its_own_line_and_nothing_else_is() {
+        let before = "version: 1\nenvironments:\n  baseline:\n    url: http://localhost:8080   # the old release\n    auth:\n      bearer: ${API_TOKEN}\n  candidate:\n    # where the pull request is deployed\n    url: \"http://localhost:8081\"\n\nsources: []\n";
+        let path = scratch("address", before);
+        assert_eq!(set_address(&path, "baseline", "http://127.0.0.1:3001"), Edit::Added);
+        assert_eq!(set_address(&path, "candidate", "https://pr-12.example.test/api?x=1#y"), Edit::Added);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before
+                .replace(
+                    "url: http://localhost:8080   # the old release",
+                    "url: http://127.0.0.1:3001   # the old release"
+                )
+                .replace("url: \"http://localhost:8081\"", "url: https://pr-12.example.test/api?x=1#y")
+        );
+        let (baseline, candidate) = addresses(&path).unwrap();
+        assert_eq!(baseline.written, "http://127.0.0.1:3001");
+        assert_eq!(candidate.written, "https://pr-12.example.test/api?x=1#y");
+        // The address it already has: nothing to do, and the file is not written.
+        assert_eq!(set_address(&path, "baseline", "http://127.0.0.1:3001"), Edit::Present);
+        // Environments written on one line, or without an address, are left as they are, and why is said.
+        for text in [
+            "version: 1\nenvironments:\n  baseline: { url: \"http://localhost:8080\" }\n",
+            "version: 1\nenvironments:\n  baseline:\n    timeout_ms: 5\n",
+            "version: 1\n",
+        ] {
+            let path = scratch("address-unchanged", text);
+            assert!(
+                matches!(set_address(&path, "baseline", "http://127.0.0.1:3001"), Edit::Unchanged(_)),
+                "{text}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     // F44: a commented template line is not a source; the edit is judged by what the file parses to.

@@ -897,12 +897,80 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     }
 }
 
+/// The addresses given to `init` over a configuration that exists, where they are not the
+/// ones it has already.
+#[derive(Default)]
+struct Given {
+    /// To write: the environment, the address given, and the address the file started with.
+    write: Vec<(&'static str, String, &'static str)>,
+    /// Not to write: the flag, the environment, and the address somebody put there.
+    keep: Vec<(&'static str, &'static str, project::Address)>,
+}
+
+impl Given {
+    fn is_empty(&self) -> bool {
+        self.write.is_empty() && self.keep.is_empty()
+    }
+
+    /// Writes what is to be written and says what became of each address. Returns whether
+    /// the configuration file was changed.
+    fn settle(&self, style: &Style, args: &InitArgs, config_path: &Path) -> bool {
+        let shown = config_path.display();
+        let mut edited = false;
+        for (name, given, usual) in &self.write {
+            let address = project::shown_address(given);
+            match project::set_address(config_path, name, given) {
+                Edit::Added => {
+                    edited = true;
+                    style.say(&format!(
+                        "  {} {shown}  {}",
+                        style.green("~"),
+                        style.dim(&format!(
+                            "{name}: url: {address}  (was {usual}, the address a new configuration starts with)"
+                        ))
+                    ));
+                }
+                Edit::Present | Edit::Appended => {}
+                Edit::NoConfig => style.say(&format!("  {shown} is not there any more: the {name} address was not written.")),
+                Edit::Unchanged(reason) => style.say(&format!(
+                    "  {shown} was not given the {name} address: {reason}. Set `environments.{name}.url` to {address} by hand."
+                )),
+            }
+        }
+        if !self.keep.is_empty() {
+            for (flag, name, present) in &self.keep {
+                style.say(&format!(
+                    "  {shown} keeps its {name} address ({}): it is not the address a new configuration starts with, so {flag} was not written over it.",
+                    project::shown_address(present.resolved.as_deref().unwrap_or(&present.written))
+                ));
+            }
+            // The two ways to change an address that was kept. The second is this command
+            // again with --force; the addresses in it are named without what they may carry.
+            let mut force = format!("{} --force", again_with_credential(args));
+            for (flag, given) in [("--baseline", &args.baseline), ("--candidate", &args.candidate)] {
+                if let Some(given) = given {
+                    force.push_str(&format!(" {flag} {}", project::shown_address(given.trim())));
+                }
+            }
+            let (it, keys) = match self.keep.as_slice() {
+                [(_, name, _)] => ("it", format!("`environments.{name}.url`")),
+                _ => ("them", "`environments.baseline.url` and `environments.candidate.url`".to_string()),
+            };
+            style.say(&format!(
+                "  To change {it}: edit {keys} in {shown}, or run `{force}`, which writes {shown} again from the template with the addresses given and keeps the present file beside it."
+            ));
+        }
+        edited
+    }
+}
+
 /// `parity init` where a configuration already exists, without `--force`. The configuration
 /// is not written again. The baseline it names is asked for its API description: without a
 /// credential when the configuration lists no description yet, and with one whenever one is
 /// named, to find out what a signed-in caller is shown. A description that is fuller than the
 /// one on disk is saved, and listed if the configuration lists none; each environment that
-/// has no `auth` is given the credential.
+/// has no `auth` is given the credential. An address that is given is written where the file
+/// still has the address it was started with, and kept out of it where somebody set another.
 async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>, config_path: &Path) -> i32 {
     let shown = config_path.display();
     let dir = project::dir_flag(&args.dir);
@@ -919,9 +987,6 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         return already(&format!(
             "`init` leaves a configuration that exists as it is. To list a description in it: parity import {named}{dir}"
         ));
-    }
-    if args.no_discover {
-        return already(&format!("with --no-discover there is nothing for `init` to add to it. {rest}"));
     }
     let (Some((baseline, candidate)), Some(listed)) = (project::addresses(config_path), project::listed_sources(config_path)) else {
         // It cannot be read: say what is wrong with it, in the words every command uses.
@@ -941,10 +1006,61 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
                 .flatten(),
         ),
     );
-    if credential.is_none() && listed.iter().any(|(key, _)| key == "openapi") {
-        return already(&format!(
+    // What becomes of the addresses that were given. A configuration that still has the
+    // address it was started with is given the one named now: nobody chose `localhost:8080`.
+    // An address somebody put there is theirs, and stays.
+    let mut addresses = Given::default();
+    for (flag, name, given, present, usual) in [
+        ("--baseline", "baseline", &args.baseline, &baseline, USUAL_BASELINE),
+        ("--candidate", "candidate", &args.candidate, &candidate, USUAL_CANDIDATE),
+    ] {
+        let Some(given) = given.as_deref().map(str::trim) else { continue };
+        if given == present.written || Some(given) == present.resolved.as_deref() {
+            continue;
+        }
+        if present.written == usual {
+            addresses.write.push((name, given.to_string(), usual));
+        } else {
+            addresses.keep.push((flag, name, present.clone()));
+        }
+    }
+    let of = |address: &project::Address| project::shown_address(address.resolved.as_deref().unwrap_or(&address.written));
+    // The addresses as the steps that follow name them: the ones the file has when this is done.
+    let after = |name: &str, present: &project::Address| match addresses.write.iter().find(|(written, _, _)| *written == name) {
+        Some((_, given, _)) => project::shown_address(given),
+        None => of(present),
+    };
+    let (baseline_shown, candidate_shown) = (after("baseline", &baseline), after("candidate", &candidate));
+    // With nothing to ask the baseline for, the addresses are all there is to do.
+    let nothing_to_ask = if args.no_discover {
+        Some(format!("with --no-discover there is nothing for `init` to add to it. {rest}"))
+    } else if credential.is_none() && listed.iter().any(|(key, _)| key == "openapi") {
+        Some(format!(
             "it lists an API description, so there is nothing to ask the baseline for. {rest}"
+        ))
+    } else {
+        None
+    };
+    if let Some(nothing) = nothing_to_ask {
+        if addresses.is_empty() {
+            return already(&nothing);
+        }
+        style.say("");
+        let edited = addresses.settle(style, args, config_path);
+        style.say(&format!(
+            "  {}",
+            style.dim(&if edited {
+                format!("Nothing else in {shown} was changed.")
+            } else {
+                format!("{shown} is as it was.")
+            })
         ));
+        if edited {
+            next_steps(style, &args.dir, &baseline_shown, &candidate_shown, First::Nothing);
+        } else {
+            style.say("");
+        }
+        return exit::PASS;
     }
     // The baseline that is asked is the project's own: the one its configuration names.
     let asked_address = match (&args.baseline, &baseline.resolved) {
@@ -969,39 +1085,18 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
         style.config_error(&error.in_file(config_path));
         return exit::CONFIG;
     }
-    let of = |address: &project::Address| project::shown_address(address.resolved.as_deref().unwrap_or(&address.written));
-    let (baseline_shown, candidate_shown) = (of(&baseline), of(&candidate));
 
     let asked = ask(&asked_address, credential, &again(args)).await;
     style.say("");
-    // Addresses that were passed are not written to a configuration that exists.
-    let not_written: Vec<&str> = [
-        ("--baseline", &args.baseline, &baseline),
-        ("--candidate", &args.candidate, &candidate),
-    ]
-    .into_iter()
-    .filter(|(_, given, present)| {
-        given
-            .as_deref()
-            .is_some_and(|given| given.trim() != present.written && Some(given.trim()) != present.resolved.as_deref())
-    })
-    .map(|(flag, _, _)| flag)
-    .collect();
-    let addresses_kept = || {
-        if !not_written.is_empty() {
-            style.say(&format!(
-                "  {shown} keeps its addresses ({baseline_shown} and {candidate_shown}): {} {} not written to it.",
-                not_written.join(" and "),
-                if not_written.len() == 1 { "was" } else { "were" }
-            ));
-        }
-    };
     let Some(found) = asked.found else {
         if let Some(note) = &asked.nothing {
             style.say(&format!("  {}", style.dim(note)));
         }
-        addresses_kept();
-        style.say(&format!("  {shown} is as it was."));
+        if addresses.settle(style, args, config_path) {
+            style.say(&format!("  {}", style.dim(&format!("Nothing else in {shown} was changed."))));
+        } else {
+            style.say(&format!("  {shown} is as it was."));
+        }
         style.say("");
         return exit::PASS;
     };
@@ -1129,7 +1224,7 @@ async fn add_to(args: &InitArgs, style: &Style, credential: Option<&Credential>,
             style.say(&format!("      auth:\n        {}", credential.auth));
         }
     }
-    addresses_kept();
+    edited |= addresses.settle(style, args, config_path);
     style.say(&format!(
         "  {}",
         style.dim(&if edited {

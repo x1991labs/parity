@@ -675,7 +675,8 @@ test('F79: the command init names for reading the description with credentials l
   const asked = await parity(['init', '--bearer-env', 'API_TOKEN', '--baseline', stranger.url], { cwd: dir, env: { API_TOKEN: token } });
   assert.equal(asked.code, 0, asked.all);
   assert.match(asked.stdout, new RegExp(`Found the OpenAPI description at ${stranger.url}/openapi\\.json \\(9 operations\\)`));
-  assert.match(asked.stdout, new RegExp(`parity\\.yaml keeps its addresses \\(${api.url} and ${api.url}\\): --baseline was not written to it`));
+  assert.match(asked.stdout, new RegExp(`parity\\.yaml keeps its baseline address \\(${api.url}\\): it is not the address a new configuration starts with, so --baseline was not written over it`));
+  assert.match(asked.stdout, /To change it: edit `environments\.baseline\.url` in \S*parity\.yaml, or run `parity init --bearer-env API_TOKEN --force --baseline /);
   assert.match(asked.stdout, /~ .*openapi\.json\s+9 operations; it listed 5; the file it replaces is kept as .*openapi\.json\.bak\.1\n/);
   assert.equal(Object.keys(JSON.parse(read(dir, 'openapi.json.bak.1')).paths).length, 5, 'the description that was replaced is kept');
   assert.equal(Object.keys(JSON.parse(read(dir, 'openapi.json.bak')).paths).length, 2, 'and the copy made before is still the first one');
