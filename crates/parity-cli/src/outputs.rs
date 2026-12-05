@@ -68,14 +68,52 @@ fn identity(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether the file can be written, without changing it: a file that is there is opened for
-/// adding to and nothing is added; one that is not is made and removed again.
-fn writable(path: &Path) -> std::io::Result<()> {
-    if path.exists() {
-        return std::fs::OpenOptions::new().append(true).open(path).map(|_| ());
+/// Where a path leads when it is a symbolic link, followed link by link: the file that would
+/// be written. A chain that does not end is an error, as it is for the system.
+fn through_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        match at.symlink_metadata() {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&at)?;
+                at = match parent(&at) {
+                    Some(directory) if target.is_relative() => directory.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(at),
+        }
     }
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    std::fs::remove_file(path)
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
+/// Whether the file can be written, without changing it. A file that is there is opened for
+/// adding to and nothing is added; one that is not is made and removed again, at the end of
+/// the link when the path is one. Anything else that is there (a named pipe, a socket, a
+/// device) is not opened: opening a pipe and closing it tells its reader that all was
+/// written, and the report would then wait for a reader that has left. It is written to
+/// once, when the run is over.
+fn writable(path: &Path) -> std::io::Result<()> {
+    match path.metadata() {
+        Ok(metadata) if metadata.is_file() => std::fs::OpenOptions::new().append(true).open(path).map(|_| ()),
+        Ok(_) => Ok(()),
+        Err(_) => {
+            let file = through_links(path)?;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&file)?;
+            std::fs::remove_file(&file)
+        }
+    }
+}
+
+/// A file name for the output a flag asks for, to name in place of a directory.
+fn example_name(asked: &str) -> &'static str {
+    match asked {
+        "--html" => "report.html",
+        "--junit" => "junit.xml",
+        "--summary" => "summary.md",
+        "--outputs" => "outputs.txt",
+        _ => "report.json",
+    }
 }
 
 /// Checks every target, in the order given, and makes the directories they are in. The first
@@ -101,7 +139,7 @@ fn check_each<'a>(targets: &'a [Target], made: &mut Vec<PathBuf>) -> Result<(), 
             return Err(
                 ConfigError::new(format!("{} is a directory, not a file", target.named())).hint(format!(
                     "name a file, for example {}; {NOTHING_SENT}",
-                    shown(&path.join("report.json"))
+                    shown(&path.join(example_name(&target.asked)))
                 )),
             );
         }
@@ -131,7 +169,8 @@ fn check_each<'a>(targets: &'a [Target], made: &mut Vec<PathBuf>) -> Result<(), 
                 .hint(NOTHING_SENT)
             })?;
         }
-        let file = identity(path);
+        // The file at the end of a link is the file: two links to it are one output.
+        let file = identity(&through_links(path).unwrap_or_else(|_| path.clone()));
         if let Some((_, other)) = seen.iter().find(|(earlier, _)| *earlier == file) {
             return Err(
                 ConfigError::new(format!("{} and {} would both write {}", other.asked, target.asked, shown(path)))
@@ -165,6 +204,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "earlier step\n");
         assert!(!fresh.exists(), "the file is not made by checking it");
         assert!(fresh.parent().unwrap().is_dir(), "its directory is");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_checked_where_it_leads_and_what_is_not_a_file_is_not_opened() {
+        let dir = scratch("links");
+        std::os::unix::fs::symlink("target.json", dir.join("link.json")).unwrap();
+        std::os::unix::fs::symlink("link.json", dir.join("again.json")).unwrap();
+        check(&[Target::flag("--output", &dir.join("again.json"))]).unwrap();
+        assert!(!dir.join("target.json").exists(), "nothing is left where the links lead");
+        assert!(dir.join("link.json").symlink_metadata().unwrap().file_type().is_symlink());
+        // A link into a directory that is not there, and one that leads to itself.
+        std::os::unix::fs::symlink("nowhere/target.json", dir.join("lost.json")).unwrap();
+        assert!(check(&[Target::flag("--output", &dir.join("lost.json"))]).is_err());
+        std::os::unix::fs::symlink("loop.json", dir.join("loop.json")).unwrap();
+        assert!(check(&[Target::flag("--output", &dir.join("loop.json"))]).is_err());
+        // A device is there and is not a file: it is left alone, and written to after the run.
+        check(&[Target::flag("--html", Path::new("/dev/null"))]).unwrap();
     }
 
     #[test]

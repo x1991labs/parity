@@ -4,9 +4,9 @@
 // started here on loopback. Run with `npm run test:e2e` after `cargo build`.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, cpSync, realpathSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, cpSync, realpathSync, rmSync, readdirSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -214,9 +214,9 @@ test('outputs: every file a comparison is asked to write is checked before the f
   // Under something that is not a directory: the directory cannot be made.
   await refused(['-o', 'requests.yaml/r.json'], /^error: --output requests\.yaml\/r\.json cannot be written: cannot create the directory requests\.yaml: /);
   await refused(['--html', 'requests.yaml/deep/r.html'], /^error: --html requests\.yaml\/deep\/r\.html cannot be written: cannot create the directory requests\.yaml\/deep: /);
-  // A directory where a file is named.
-  for (const flag of ['--output', '--html', '--junit', '--summary', '--outputs']) {
-    await refused([flag, 'a-directory'], new RegExp(`^error: ${flag} a-directory is a directory, not a file`));
+  // A directory where a file is named. The name it is given as an example is one for that output.
+  for (const [flag, example] of [['--output', 'report.json'], ['--html', 'report.html'], ['--junit', 'junit.xml'], ['--summary', 'summary.md'], ['--outputs', 'outputs.txt']]) {
+    await refused([flag, 'a-directory'], new RegExp(`^error: ${flag} a-directory is a directory, not a file\\n {2}hint: name a file, for example a-directory/${example.replace('.', '\\.')}; nothing was sent`));
   }
   // Two outputs on one file, however the file is spelled.
   await refused(['-o', 'same.json', '--html', 'same.json'], /^error: --output and --html would both write same\.json/);
@@ -248,6 +248,53 @@ test('outputs: a directory that cannot be written in is found before the first r
   assert.equal(run.code, 3, run.all);
   assert.match(run.stderr, /^error: --output locked\/r\.json cannot be written: /);
   assert.equal(a.log.length + b.log.length, 0);
+});
+
+// review: output-fifo-hangs, output-dangling-symlink-refused
+test('outputs: a named pipe is written to once, when the run is over, and the reader gets the report', { skip: !POSIX || spawnSync('mkfifo', ['--version']).error }, async () => {
+  const { dir } = await orders();
+  assert.equal(spawnSync('mkfifo', [path.join(dir, 'pipe')]).status, 0);
+  // A reader that waits for the report, as `cat pipe | jq` does.
+  const reader = spawn('sh', ['-c', 'cat pipe > got.json'], { cwd: dir });
+  const read = new Promise((resolve) => reader.on('close', resolve));
+  // Checking the pipe before the run used to open and close it: the reader left with nothing,
+  // and the report then waited for a reader for ever.
+  const run = await new Promise((resolve, reject) => collect(spawn(BIN, ['compare', '-q', '-o', 'pipe'], { cwd: dir, env: ENV(), timeout: 20000, killSignal: 'SIGKILL' }), resolve, reject));
+  if (run.code === null) spawnSync('sh', ['-c', ': < pipe & : > pipe'], { cwd: dir, timeout: 2000 });
+  assert.equal(run.code, 4, `the run did not end: ${run.all}`);
+  await read;
+  assert.equal(readReport(dir, 'got.json').summary.total, 1);
+  assert.ok(lstatSync(path.join(dir, 'pipe')).isFIFO(), 'the pipe is still a pipe');
+});
+
+test('outputs: a link to a file that is not there yet is written through, and the check leaves nothing where the link points', { skip: !POSIX }, async () => {
+  const { dir, a, b } = await orders();
+  mkdirSync(path.join(dir, 'out'));
+  symlinkSync('out/target.json', path.join(dir, 'link.json'));
+  // Refused for another output: the check made nothing at the end of the link.
+  const refused = await parity(['compare', '-o', 'link.json', '--html', 'out'], { cwd: dir });
+  assert.equal(refused.code, 3, refused.all);
+  assert.equal(a.log.length + b.log.length, 0);
+  assert.ok(!existsSync(path.join(dir, 'out/target.json')), 'the check leaves no file behind');
+  assert.ok(lstatSync(path.join(dir, 'link.json')).isSymbolicLink());
+  // Written through, as before the check existed.
+  const run = await parity(['compare', '-q', '-o', 'link.json'], { cwd: dir });
+  assert.equal(run.code, 4, run.all);
+  assert.equal(readReport(dir, 'out/target.json').summary.total, 1);
+  assert.ok(lstatSync(path.join(dir, 'link.json')).isSymbolicLink(), 'the link is still a link');
+  // And once more, now that the file is there; and through a link to a link.
+  symlinkSync('link.json', path.join(dir, 'again.json'));
+  assert.equal((await parity(['compare', '-q', '-o', 'again.json'], { cwd: dir })).code, 4);
+  // A link into a directory that does not exist cannot be written: said before anything is sent.
+  symlinkSync('nowhere/target.json', path.join(dir, 'lost.json'));
+  const before = a.log.length + b.log.length;
+  const lost = await parity(['compare', '-o', 'lost.json'], { cwd: dir });
+  assert.equal(lost.code, 3, lost.all);
+  assert.match(lost.stderr, /^error: --output lost\.json cannot be written: /);
+  assert.equal(a.log.length + b.log.length, before);
+  // A link that leads back to itself is refused too, and nothing waits on it.
+  symlinkSync('loop.json', path.join(dir, 'loop.json'));
+  assert.equal((await parity(['compare', '-o', 'loop.json'], { cwd: dir })).code, 3);
 });
 
 // An output that passes the check and still cannot be written when the run is over (a disk that
