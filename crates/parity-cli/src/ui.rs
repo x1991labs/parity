@@ -184,6 +184,11 @@ impl Style {
         }
     }
 
+    /// A line under an error that was just printed: what follows from it.
+    pub fn hint(&self, hint: &str) {
+        err(&format!("  {} {}", self.dim("hint:"), guarded(hint)));
+    }
+
     pub fn warn(&self, message: &str) {
         err(&format!("{} {}", self.paint("33", "warning:"), guarded(message)));
     }

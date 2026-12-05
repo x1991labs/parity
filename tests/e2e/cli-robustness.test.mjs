@@ -185,9 +185,76 @@ test('pipe: a report that cannot be written to standard output is an error, not 
     assert.match(run.stderr, /^error: cannot write to standard output: /, run.stderr);
     assert.ok(!/panicked/.test(run.stderr));
   }
-  // A comparison keeps the code of what it found; its report is in the file.
+  // A comparison says what it found; its report is in the file.
   const run = await full(['compare', '--json']);
-  assert.equal(run.code, 4, run.all);
+  assert.equal(run.code, 3, run.all);
   assert.match(run.stderr, /error: cannot write to standard output: /);
+  assert.match(run.stderr, /hint: the comparison itself ended with exit code 4 /);
   assert.equal(readReport(dir).summary.inconclusive, 1);
+});
+
+// ───────────────────────────── outputs are checked before anything is sent ─────────────────────────────
+
+// cli-output-unwritable-exit-and-late-check
+test('outputs: every file a comparison is asked to write is checked before the first request, and one that cannot be written is exit 3', async () => {
+  const { dir, a, b } = await orders();
+  mkdirSync(path.join(dir, 'a-directory'));
+  const sent = () => a.log.length + b.log.length;
+  const refused = async (args, message) => {
+    const run = await parity(['compare', ...args], { cwd: dir });
+    assert.equal(run.code, 3, `${args.join(' ')}: ${run.all}`);
+    assert.match(run.stderr, message, `${args.join(' ')}: ${run.stderr}`);
+    assert.match(run.stderr, /hint: .*nothing was sent/, run.stderr);
+    assert.equal(run.stdout, '', 'nothing of a run is printed');
+    assert.equal(sent(), 0, `${args.join(' ')}: no request was sent`);
+    assert.ok(!existsSync(path.join(dir, '.parity')), 'and no report was written');
+  };
+  // Under something that is not a directory: the directory cannot be made.
+  await refused(['-o', 'requests.yaml/r.json'], /^error: --output requests\.yaml\/r\.json cannot be written: cannot create the directory requests\.yaml: /);
+  await refused(['--html', 'requests.yaml/deep/r.html'], /^error: --html requests\.yaml\/deep\/r\.html cannot be written: cannot create the directory requests\.yaml\/deep: /);
+  // A directory where a file is named.
+  for (const flag of ['--output', '--html', '--junit', '--summary', '--outputs']) {
+    await refused([flag, 'a-directory'], new RegExp(`^error: ${flag} a-directory is a directory, not a file`));
+  }
+  // Two outputs on one file, however the file is spelled.
+  await refused(['-o', 'same.json', '--html', 'same.json'], /^error: --output and --html would both write same\.json/);
+  await refused(['--junit', 'out/x.xml', '--summary', './out/../out/x.xml'], /^error: --junit and --summary would both write /);
+  await refused(['--html', '.parity/report.json'], /^error: `report\.output` \(\.parity\/report\.json\) and --html would both write /);
+  assert.ok(!existsSync(path.join(dir, 'same.json')), 'the check leaves no file behind');
+  // The report path the configuration names is checked the same way.
+  writeFileSync(path.join(dir, 'parity.yaml'), `${read(dir, 'parity.yaml')}report:\n  output: a-directory\n`);
+  await refused([], /^error: `report\.output` \(a-directory\) is a directory, not a file/);
+  // Told another place, the run goes ahead: every output is written, each to its own file.
+  const run = await parity(['compare', '-o', 'out/deep/r.json', '--html', 'out/deep/r.html', '--junit', 'j.xml', '--summary', 's.md', '--outputs', 'o.txt'], { cwd: dir });
+  assert.equal(run.code, 4, run.all);
+  assert.ok(sent() > 0);
+  assert.equal(readReport(dir, 'out/deep/r.json').summary.total, 1);
+  assert.match(read(dir, 'out/deep/r.html'), /^<!doctype html>/i);
+  assert.match(read(dir, 'j.xml'), /<testsuite/);
+  assert.ok(read(dir, 's.md').length > 0);
+  assert.match(read(dir, 'o.txt'), /^exit_code=4$/m);
+  // A summary and an outputs file are added to, as before: checking them does not empty them.
+  const again = await parity(['compare', '-o', 'out/deep/r.json', '--summary', 's.md', '--outputs', 'o.txt'], { cwd: dir });
+  assert.equal(again.code, 4, again.all);
+  assert.equal(read(dir, 'o.txt').match(/^exit_code=4$/gm).length, 2);
+});
+
+test('outputs: a directory that cannot be written in is found before the first request', { skip: !POSIX || process.getuid?.() === 0 }, async () => {
+  const { dir, a, b } = await orders();
+  mkdirSync(path.join(dir, 'locked'), { mode: 0o555 });
+  const run = await parity(['compare', '-o', 'locked/r.json'], { cwd: dir });
+  assert.equal(run.code, 3, run.all);
+  assert.match(run.stderr, /^error: --output locked\/r\.json cannot be written: /);
+  assert.equal(a.log.length + b.log.length, 0);
+});
+
+// An output that passes the check and still cannot be written when the run is over (a disk that
+// filled up meanwhile): the run exits 3, as the documentation says, and says what the comparison found.
+test('outputs: an output that fails after the run is exit 3, with the code the comparison itself ended on', { skip: !existsSync('/dev/full') }, async () => {
+  const { dir } = await orders();
+  const run = await parity(['compare', '-o', 'r.json', '--html', '/dev/full'], { cwd: dir });
+  assert.equal(run.code, 3, run.all);
+  assert.match(run.stderr, /error: cannot write \/dev\/full: /);
+  assert.match(run.stderr, /hint: the comparison itself ended with exit code 4 .*; this run exits 3 because an output that was asked for was not written/);
+  assert.equal(readReport(dir, 'r.json').summary.inconclusive, 1, 'the outputs that could be written were');
 });

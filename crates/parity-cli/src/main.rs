@@ -6,6 +6,7 @@
 
 mod import;
 mod init;
+mod outputs;
 mod project;
 mod propose;
 mod rules;
@@ -673,6 +674,34 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     };
     // From here on nothing this process prints holds a secret the configuration names.
     ui::guard(redactor.clone());
+
+    // Every file this run is asked to write is checked now, before the first request: a run
+    // changes the environments, and its report must not be what turns out to be missing.
+    let output = args.output.clone().unwrap_or_else(|| config.resolve_path(&config.report.output));
+    {
+        let mut targets = Vec::new();
+        // A plan of what would be sent leaves the report of the last run where it is.
+        if args.output.is_some() || !(args.dry_run && holds_a_run(&output)) {
+            targets.push(match &args.output {
+                Some(path) => outputs::Target::flag("--output", path),
+                None => outputs::Target::configured(&config.report.output, &output),
+            });
+        }
+        for (flag, path) in [
+            ("--html", &args.html),
+            ("--junit", &args.junit),
+            ("--summary", &args.summary),
+            ("--outputs", &args.outputs),
+        ] {
+            if let Some(path) = path {
+                targets.push(outputs::Target::flag(flag, path));
+            }
+        }
+        if let Err(e) = outputs::check(&targets) {
+            style.config_error(&e);
+            return exit::CONFIG;
+        }
+    }
     for warning in &loaded.warnings {
         style.caution(warning);
     }
@@ -778,7 +807,6 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     ui::print_report(&style, &report, args.verbose);
 
     // Artefacts.
-    let output = args.output.clone().unwrap_or_else(|| config.resolve_path(&config.report.output));
     // The report of a run is what `parity rules` and `parity report` read. A plan of what
     // would be sent, or a run that selected nothing, does not take its place unless told
     // where to write with --output.
@@ -903,10 +931,31 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         }
     }
 
-    if failed && report.policy.exit_code == exit::PASS {
+    // An output that was asked for and is not there is exit 3, whatever the comparison found:
+    // what reads the outputs afterwards must not take the run for one that left them. What
+    // the comparison found is said beside it. A cancelled run stays a cancelled run.
+    if failed && report.policy.exit_code != exit::CANCELLED {
+        style.hint(&format!(
+            "the comparison itself ended with exit code {} ({}); this run exits {} because an output that was asked for was not written",
+            report.policy.exit_code,
+            exit_meaning(report.policy.exit_code),
+            exit::CONFIG
+        ));
         return exit::CONFIG;
     }
     report.policy.exit_code
+}
+
+/// What an exit code of a comparison means, in the words of `parity --help`.
+fn exit_meaning(code: i32) -> &'static str {
+    match code {
+        exit::PASS => "no policy violation",
+        exit::CHANGES => "behavioural changes",
+        exit::ENVIRONMENT => "environment errors",
+        exit::CONFIG => "invalid configuration or usage",
+        exit::CANCELLED => "cancelled",
+        _ => "inconclusive, or nothing was compared",
+    }
 }
 
 // ───────────────────────────── validate ─────────────────────────────
