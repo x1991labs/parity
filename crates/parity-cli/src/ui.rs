@@ -1,9 +1,38 @@
 //! Terminal presentation. Quiet by default, dense when something changed.
 
 use parity_engine::config::ConfigError;
+use parity_engine::redact::{self, Redactor};
 use parity_engine::render;
 use parity_engine::report::{Outcome, Report, ScenarioResult, Verdict};
 use std::io::{IsTerminal, Write};
+use std::sync::RwLock;
+
+/// What every line this process prints is passed through. Until a configuration is loaded it
+/// knows no secret values, and still removes credentials from URLs and credentials that are
+/// recognisable by their shape; once one is loaded, [`guard`] gives it that run's redactor.
+static GUARD: RwLock<Option<Redactor>> = RwLock::new(None);
+
+/// From here on, nothing this process prints holds a secret the configuration names.
+pub fn guard(redactor: Redactor) {
+    if let Ok(mut current) = GUARD.write() {
+        *current = Some(redactor);
+    }
+}
+
+/// The text as it may be printed. If the guard cannot be consulted, nothing of it is.
+pub fn guarded(text: &str) -> String {
+    let text = redact::without_url_credentials(text);
+    match GUARD.read() {
+        Ok(current) => match current.as_ref() {
+            Some(redactor) => redactor.text(&text),
+            None => match Redactor::new(&Default::default(), &[]) {
+                Ok(redactor) => redactor.text(&text),
+                Err(_) => redact::REDACTED.to_string(),
+            },
+        },
+        Err(_) => redact::REDACTED.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
@@ -67,6 +96,7 @@ impl Style {
     }
 
     pub fn line(&self, text: &str) {
+        let text = guarded(text);
         if self.to_stderr {
             eprintln!("{text}");
         } else {
@@ -83,6 +113,7 @@ impl Style {
     /// Rewrites the current line (interactive terminals only).
     pub fn progress(&self, text: &str) {
         if self.interactive && !self.quiet {
+            let text = guarded(text);
             let mut err = std::io::stderr();
             let _ = write!(err, "\r\x1b[2K{text}");
             let _ = err.flush();
@@ -98,14 +129,22 @@ impl Style {
     }
 
     pub fn error(&self, message: &str, hint: Option<&str>) {
-        eprintln!("{} {message}", self.paint("1;31", "error:"));
+        eprintln!("{} {}", self.paint("1;31", "error:"), guarded(message));
         if let Some(hint) = hint {
-            eprintln!("  {} {hint}", self.dim("hint:"));
+            eprintln!("  {} {}", self.dim("hint:"), guarded(hint));
         }
     }
 
     pub fn warn(&self, message: &str) {
-        eprintln!("{} {message}", self.paint("33", "warning:"));
+        eprintln!("{} {}", self.paint("33", "warning:"), guarded(message));
+    }
+
+    /// A warning about the run itself. Left out when only the outcome was asked for: what it
+    /// says is in the full output and, where it bears on the result, in the report.
+    pub fn caution(&self, message: &str) {
+        if !self.quiet {
+            self.warn(message);
+        }
     }
 
     pub fn config_error(&self, error: &ConfigError) {
@@ -296,6 +335,16 @@ pub fn summary_line(style: &Style, report: &Report) -> String {
 
 /// The full human-readable result.
 pub fn print_report(style: &Style, report: &Report, verbose: bool) {
+    // Quiet: the outcome line and nothing else. It is the line the full output ends on.
+    if style.quiet {
+        let headline = style.bold(&render::headline(report));
+        style.line(&match (report.run.dry_run, report.policy.verdict) {
+            (true, _) => format!("  {headline}"),
+            (false, Verdict::Pass) => format!("  {} {headline}", style.green("✓")),
+            (false, Verdict::Fail) => format!("  {} {headline}", style.red("✗")),
+        });
+        return;
+    }
     let of = |outcome: Outcome| report.scenarios.iter().filter(move |s| s.outcome == outcome);
 
     if report.run.dry_run {
@@ -376,21 +425,28 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         style.line("");
     }
 
-    let unexercised: Vec<_> = report
-        .scenarios
-        .iter()
-        .filter(|s| s.matched == Some(parity_engine::report::Matched::UnexpectedError))
-        .collect();
+    let unexercised: Vec<_> = report.scenarios.iter().filter(|s| render::not_exercised(s)).collect();
     if !unexercised.is_empty() {
+        let redirects = unexercised
+            .iter()
+            .any(|s| s.matched == Some(parity_engine::report::Matched::Redirect));
+        let errors = unexercised
+            .iter()
+            .any(|s| s.matched == Some(parity_engine::report::Matched::UnexpectedError));
         style.line(&format!(
             "  {} {}",
             style.amber("!"),
             style.bold(&format!(
-                "{} matched only on an error response — not exercised",
+                "{} matched only on {} — not exercised",
                 if unexercised.len() == 1 {
                     "1 scenario".to_string()
                 } else {
                     format!("{} scenarios", unexercised.len())
+                },
+                match (errors, redirects) {
+                    (true, true) => "an error response or a redirect",
+                    (false, true) => "a redirect",
+                    _ => "an error response",
                 }
             ))
         ));
@@ -467,6 +523,9 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     if let Some(state) = render::state_line(report) {
         style.line(&format!("  {}", style.dim(&format!("starting state: {state}"))));
     }
+    if let Some(credentials) = render::credentials_line(report) {
+        style.line(&format!("  {}", style.dim(&format!("credentials: {credentials}"))));
+    }
     style.line(&format!(
         "  {}",
         style.dim(&format!(
@@ -528,9 +587,12 @@ pub fn github_annotations(report: &Report) {
             .map(|f| format!("file={},", property(f)))
             .unwrap_or_default();
         println!(
-            "::{level} {file}title={}::{}",
-            property(&truncate(&title, 120)),
-            data(&render::annotation(scenario))
+            "{}",
+            guarded(&format!(
+                "::{level} {file}title={}::{}",
+                property(&truncate(&title, 120)),
+                data(&render::annotation(scenario))
+            ))
         );
         emitted += 1;
     }

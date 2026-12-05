@@ -1,0 +1,36 @@
+{
+ "id": "F55",
+ "title": "Unknown value-taking curl options make the next word the URL and it is echoed",
+ "severity": "medium",
+ "criterion": "H5 (terminal output)",
+ "area": "disclosure",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "the_value_of_a_curl_option_is_never_taken_for_the_address_or_repeated",
+   "an import leaves every credential of a recording out of what it writes and says"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "`--proxy-user u:p` prints 'command 15: `puser:PROXYPASS-...` is not a URL and was skipped'; `--oauth2-bearer TOKEN` becomes the host in the hosts note and the real URL is lost. Split from the h5-secrets composite (F11).",
+ "mechanism": "import.rs:499-513; notes at :527 and :571-576.",
+ "rig_exposure": "No: the call lists use none of these options.",
+ "fix_direction": "Consume known credential options; never treat an option's value as a URL or echo unparsed words.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "not_carried": [
+  {
+   "origin": "h5-secrets/03-import-keeps-query-credentials.mjs",
+   "why": "The review lists it for this finding, which was split from F11, but it uses neither `--proxy-user` nor `--oauth2-bearer`: nothing in it or in its output shows this finding. It is F11's script."
+  }
+ ],
+ "scripts": [
+  {
+   "path": "unknown-curl-options.mjs",
+   "note": "Not one of the review's scripts. It exits 0 when any of its four checks reproduces.",
+   "origin": "written for this suite from the input the review left in h5-secrets/work-x3b/calls.sh"
+  }
+ ]
+}

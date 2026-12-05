@@ -1,0 +1,33 @@
+{
+ "id": "F91",
+ "title": "The configuration fingerprint does not cover settings that change outcomes",
+ "severity": "low",
+ "criterion": "RULES (review decisions scoped to the fingerprint)",
+ "area": "other",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`execution.nondeterminism_check: off`, `experimental_rules` and `execution.infrastructure_statuses` leave the fingerprint unchanged while outcome and exit code change.",
+ "mechanism": "`config_fingerprint` (runner.rs:93-107) omits them.",
+ "rig_exposure": "No.",
+ "fix_direction": "Hash every outcome-affecting setting; table-driven test.",
+ "lenses": [
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "10-seed-and-fingerprint.mjs",
+   "origin": "h4-stability/10-seed-and-fingerprint.mjs"
+  },
+  {
+   "path": "../F17-paired-list-always-nondeterministic/08-identical-reports-across-processes.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 30,
+    "of": "separate processes for each of five configurations, at concurrency 1, 8 and 32 in turn",
+    "chance": "a search for per-process randomness reaching the report; it found none, so it does not reproduce and is kept as evidence"
+   },
+   "note": "A check that found nothing: the reports, the fingerprint included, are identical across processes. It exits 1 and decides nothing here.",
+   "origin": "h4-stability/08-identical-reports-across-processes.mjs"
+  }
+ ]
+}

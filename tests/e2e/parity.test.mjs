@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, cpSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -232,11 +232,16 @@ test('an unreachable environment is an environment error, not a behavioural chan
   }
   assert.match(run.stdout, /infrastructure failure, not a\s+behavioural result/);
 
-  // Policy decides whether that fails the build — but a run that compared nothing never passes silently.
+  // Policy decides whether that fails the build — but a run that compared nothing never passes,
+  // whatever the policies are set to (F87): `inconclusive=ignore` is about scenarios, not about a
+  // run with nothing in it.
   const warned = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=warn'], { cwd: dir });
   assert.equal(warned.code, 4);
   const ignored = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=ignore', '--policy', 'inconclusive=ignore'], { cwd: dir });
-  assert.equal(ignored.code, 0);
+  assert.equal(ignored.code, 4);
+  assert.equal(readReport(dir).policy.verdict, 'fail');
+  assert.match(ignored.stdout, /✗ \d+ scenarios could not be executed/);
+  assert.match(ignored.stdout, /no scenario produced a comparison/);
 });
 
 test('timeouts are environment errors', async () => {
@@ -347,9 +352,14 @@ test('malformed configuration fails fast with a location and exit code 3', async
   assert.match(run.stderr, /parity init/);
 
   dir = scratch({ 'parity.yaml': 'version: 1\nenvironments:\n  baseline: { url: http://localhost:1, auth: { bearer: "${MISSING_TOKEN}" } }\n' });
+  // F95: a variable is needed where a request is about to carry it. Checking the configuration
+  // sends nothing: it names the variable and goes on. The comparison stops before it sends.
   run = await parity(['validate'], { cwd: dir });
+  assert.equal(run.code, 0);
+  assert.match(run.stderr, /warning: .*MISSING_TOKEN/);
+  run = await parity(['compare', '--candidate', 'http://localhost:1'], { cwd: dir });
   assert.equal(run.code, 3);
-  assert.match(run.stderr, /MISSING_TOKEN/);
+  assert.match(run.stderr, /error: .*MISSING_TOKEN.*the baseline environment needs/);
 
   dir = scratch({ 'parity.yaml': 'version: 1\nsources:\n  - workflows: ./flows\n', });
   run = await parity(['validate'], { cwd: dir });
@@ -385,9 +395,21 @@ test('CI failure policies map to exit codes', async () => {
   assert.equal((await parity([...args, '--policy', 'unexpected_changes=warn'], { cwd: dir })).code, 0);
   assert.equal(readReport(dir).policy.verdict, 'pass');
   assert.ok(readReport(dir).policy.warnings.length > 0);
-  // Only the nondeterministic endpoint: inconclusive warns by default, fails on request.
+  // The nondeterministic endpoint beside a read that matches: inconclusive warns by default, is
+  // ignored on request, fails on request.
+  const mixed = [...args, '--filter', 'openapi:GET /health#valid', '--filter', 'request:admin-statistics'];
+  assert.equal((await parity([...mixed, '--policy', 'inconclusive=ignore'], { cwd: dir })).code, 0);
+  // (A run without warnings has no `warnings` in its report.)
+  assert.deepEqual((readReport(dir).policy.warnings ?? []).filter((w) => /inconclusive/.test(w)), []);
+  assert.equal((await parity(mixed, { cwd: dir })).code, 0);
+  assert.ok(readReport(dir).policy.warnings.some((w) => /1 scenario was inconclusive/.test(w)));
+  assert.equal((await parity([...mixed, '--policy', 'inconclusive=fail'], { cwd: dir })).code, 4);
+  // The nondeterministic endpoint alone is a run that compared nothing. No policy makes that a
+  // pass (F87): it exited 0 under `inconclusive=ignore`, with a pass mark beside "Nothing was compared".
   const only = [...args, '--filter', 'openapi:GET /health#valid'];
-  assert.equal((await parity([...only, '--policy', 'inconclusive=ignore'], { cwd: dir })).code, 0);
+  const empty = await parity([...only, '--policy', 'inconclusive=ignore'], { cwd: dir });
+  assert.equal(empty.code, 4);
+  assert.match(empty.stdout, /✗ Nothing was compared/);
   assert.equal((await parity([...only, '--policy', 'inconclusive=fail'], { cwd: dir })).code, 4);
   assert.equal((await parity([...args, '--policy', 'nonsense=fail'], { cwd: dir })).code, 3);
 });
@@ -1066,4 +1088,454 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.equal((report.suggestions ?? []).length, 0, 'a refused proposal is not made again');
   assert.equal(report.scenarios[0].outcome, 'inconclusive', 'and refusing it settles nothing');
   assert.match((await run(['rules'])).stdout, /Refused \(1\)/);
+});
+
+// F71: a single request that creates a resource, whatever file it came from. Each environment
+// issues its own identifier and no later request confirms either one.
+test('F71: a lone create whose identifier differs is explained as that, from curl as from a description, and pairs nothing', async () => {
+  const api = (start, status = 'pending') => new Promise((resolve) => {
+    let next = start;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        const [code, body] = req.method === 'POST' && req.url === '/orders' ? [201, { id: `ord_${++next}`, status, quantity: 1 }]
+          : req.method === 'GET' && req.url === '/health' ? [200, { ok: true }]
+          : [404, { error: 'no such route' }];
+        res.writeHead(code, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(body));
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      servers.push(server);
+      resolve(`http://127.0.0.1:${server.address().port}`);
+    });
+  });
+  const calls = "curl https://shop.example.test/health\ncurl -X POST https://shop.example.test/orders -H 'content-type: application/json' -d '{\"sku\":\"BOOK-001\",\"quantity\":1}'\n";
+  const created = (report) => report.scenarios.find((s) => s.steps.some((step) => step.baseline?.request?.method === 'POST'));
+
+  // The same code on both sides, each numbering its orders from its own start.
+  let dir = scratch({ 'calls.sh': calls });
+  let run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(7300), '--curl', 'calls.sh'], { cwd: dir });
+  let order = created(readReport(dir));
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(order.outcome, 'inconclusive', 'not a change in behaviour, and not a match');
+  assert.equal(order.reason_code, 'identity_unresolved');
+  assert.match(order.reason, /created a resource in each environment/);
+  assert.match(order.reason, /nothing confirms/);
+  assert.deepEqual(diffs(order).map((d) => [d.path, d.unsettled]), [['$.id', 'identity']]);
+  assert.match(run.stdout, /created a resource in each environment/, 'and the terminal says why');
+
+  // Generated from a description, the same request gets the same answer.
+  dir = scratch({
+    'openapi.yaml': "openapi: 3.0.0\ninfo: { title: t, version: '1' }\npaths:\n  /orders:\n    post:\n      requestBody:\n        required: true\n        content:\n          application/json:\n            schema: { type: object, required: [sku, quantity], properties: { sku: { type: string, example: BOOK-001 }, quantity: { type: integer, example: 1 } } }\n      responses:\n        '201':\n          description: created\n          content:\n            application/json:\n              schema: { type: object, properties: { id: { type: string }, status: { type: string } } }\n",
+  });
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\nenvironments:\n  baseline: { url: "${await api(1000)}" }\n  candidate: { url: "${await api(7300)}" }\nsources:\n  - openapi: ./openapi.yaml\n`);
+  await parity(['compare'], { cwd: dir });
+  order = byId(readReport(dir), 'openapi:POST /orders#valid');
+  assert.equal(`${order.outcome}:${order.reason_code}`, 'inconclusive:identity_unresolved');
+
+  // Nothing was paired: a difference beside the identifier is still a change,
+  dir = scratch({ 'calls.sh': calls });
+  run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(7300, 'queued'), '--curl', 'calls.sh'], { cwd: dir });
+  order = created(readReport(dir));
+  assert.equal(run.code, 1, run.stdout + run.stderr);
+  assert.equal(order.outcome, 'changed');
+  assert.deepEqual(diffs(order).filter((d) => !d.unsettled).map((d) => d.path), ['$.status']);
+
+  // and the same identifier from both is simply equal.
+  dir = scratch({ 'calls.sh': calls });
+  run = await parity(['compare', '--baseline', await api(1000), '--candidate', await api(1000), '--curl', 'calls.sh'], { cwd: dir });
+  order = created(readReport(dir));
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(`${order.outcome} (${order.equivalence})`, 'unchanged (observed)');
+});
+
+// ───────────────────────────── what a run may call a pass ─────────────────────────────
+// Review findings F14, F16, F61, F78, F87, F89: the exit code and the headline of runs in which
+// nothing of substance was compared. Each server here answers on loopback only.
+
+/** A server that answers every request through `answer(req) -> [status, headers, body]`. */
+function answering(answer) {
+  return createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const [status, headers, body] = answer(req);
+      res.writeHead(status, headers);
+      res.end(body);
+    });
+  });
+}
+const SIGN_IN = '<!doctype html><title>Sign in</title><form method="post" action="/login"></form>';
+const things = (req) => {
+  const known = { '/things': [{ id: 1 }], '/things/1': { id: 1 }, '/health': { status: 'ok' } }[req.url];
+  return known ? [200, { 'content-type': 'application/json' }, JSON.stringify(known)] : [404, { 'content-type': 'application/json' }, '{"error":"no such route"}'];
+};
+const THINGS = 'requests:\n  - { name: things, path: /things }\n  - { name: one thing, path: /things/1 }\n  - { name: health, path: /health }\n';
+const project = (b, c, sources, files) => scratch({ ...files, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n${sources}` });
+const lastMarked = (stdout) => stdout.split('\n').filter((line) => /^\s*[✓✗] /.test(line)).pop()?.trim();
+
+// F14, F16
+test('a redirect or a sign-in page from both environments is not a pass, whatever the scenarios came from', async () => {
+  const wall = await serve(answering(() => [302, { location: '/login' }, '']));
+  const wall2 = await serve(answering(() => [302, { location: '/login' }, '']));
+  let dir = project(wall, wall2, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was verified: 3 scenarios matched only on a redirect');
+  assert.match(run.stdout, /3 scenarios matched only on a redirect — not exercised/);
+  assert.match(run.stdout, /unchanged: 0 on a successful response · 3 on a redirect nothing declares \(not exercised\)/);
+  let report = readReport(dir);
+  assert.deepEqual(report.summary.matched, { success: 0, expected_error: 0, unsettled_error: 0, unexpected_error: 0, redirect: 3 });
+  assert.ok(report.scenarios.every((s) => s.outcome === 'unchanged' && s.matched === 'redirect'));
+
+  // The same wall as a page with status 200, for a recording, cURL commands and a workflow.
+  const page = await serve(answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]));
+  const page2 = await serve(answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]));
+  const har = JSON.stringify({ log: { version: '1.2', entries: ['/things', '/things/1'].map((p) => ({ request: { method: 'GET', url: `http://api.example.test${p}`, headers: [] }, response: { status: 200, content: { mimeType: 'application/json', text: '{"ok":true}' } } })) } });
+  const sources = {
+    har: [{ 'session.har': har }, '  - har: ./session.har\n', /where the recording this request was imported from saw JSON/],
+    curl: [{ 'calls.sh': 'curl http://api.example.test/things\ncurl http://api.example.test/things/1\n' }, '  - curl: ./calls.sh\n', /it was sent asking for JSON/],
+    workflows: [{ 'flows/read.yaml': 'name: read\nsteps:\n  - request: GET /things\n  - request: GET /things/1\n' }, '  - workflows: ./flows\n', /it was sent asking for JSON/],
+  };
+  for (const [name, [files, source, said]] of Object.entries(sources)) {
+    dir = project(page, page2, source, {});
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    }
+    run = await parity(['compare'], { cwd: dir });
+    assert.equal(run.code, 4, `${name}: ${run.stdout}`);
+    assert.equal(lastMarked(run.stdout), '✗ Nothing was compared', name);
+    report = readReport(dir);
+    assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'not_the_operation'), name);
+    assert.match(report.scenarios[0].reason, said, name);
+    assert.ok(report.policy.warnings.some((w) => /web page/.test(w)), name);
+  }
+
+  // `parity import` writes what the recording saw as the kind of answer to expect, and nothing else of it.
+  dir = scratch({ 'session.har': har });
+  const imported = await parity(['import', 'session.har', '--stdout'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.stdout + imported.stderr);
+  assert.match(imported.stdout, /recorded:\n\s+status: 200\n\s+type: application\/json/);
+  assert.doesNotMatch(imported.stdout, /expect:/);
+});
+
+// F61, F87
+test('a run in which nothing matched on a successful response is not a pass under any policy', async () => {
+  const dead = () => answering(() => [404, { 'content-type': 'text/html' }, '<html><body><h1>404 Not Found</h1><hr>nginx</body></html>']);
+  const [b, c] = [await serve(dead()), await serve(dead())];
+  const spec = JSON.stringify({
+    openapi: '3.0.3',
+    info: { title: 't', version: '1' },
+    paths: { '/users': { get: { parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } }], responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', items: { type: 'object' } } } } } } } } },
+  });
+  const dir = project(b, c, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+  // Only requests built to be rejected: equal 404s are "the expected error" for each of them.
+  let run = await parity(['compare', '--tag', 'invalid_type'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.match(lastMarked(run.stdout), /^✗ Nothing was verified: \d+ scenarios? matched only on the errors they were built to provoke$/);
+  let report = readReport(dir);
+  assert.equal(report.summary.matched.success, 0);
+  assert.equal(report.summary.matched.expected_error, report.summary.total);
+  assert.ok(report.policy.violations.some((v) => /no scenario matched on a successful response/.test(v)));
+
+  // `inconclusive=ignore` does not make it a pass, with every scenario or with none.
+  for (const extra of [[], ['--tag', 'invalid_type'], ['--filter', 'nothing-is-called-this']]) {
+    run = await parity(['compare', ...extra, '--policy', 'inconclusive=ignore', '--policy', 'environment_errors=ignore'], { cwd: dir });
+    assert.equal(run.code, 4, `${extra.join(' ')}: ${run.stdout}`);
+    assert.equal(readReport(dir).policy.verdict, 'fail');
+    assert.doesNotMatch(run.stdout, /✓/, 'no pass mark on a run that verified nothing');
+  }
+
+  // What its author declared as the behaviour under test is what lets such a run pass, and the report records it.
+  const declared = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': 'requests:\n  - { name: gone, path: /users, expect: { status: 404 } }\n' });
+  run = await parity(['compare'], { cwd: declared });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(declared);
+  assert.equal(report.summary.declared, 1);
+  assert.deepEqual(report.scenarios[0].steps[0].expected_status, [404]);
+});
+
+// F78
+test('an environment that answers every request with the same "not found" is named, and every difference is reported as the change it is', async () => {
+  const [b, c] = [await serve(answering(things)), await serve(answering(things))];
+  const dir = project(b, `${c}/v2`, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  let run = await parity(['compare'], { cwd: dir });
+  // One environment answers and the other does not: a difference between them, whatever its cause.
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 3 of 3 scenarios');
+  // What was missing is said, before anything else the run warns about: which environment, what it answered
+  // every request with, and what to check.
+  const said = /the candidate environment answered all 3 requests, to 3 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong, or it serves none of what this run asks for\. The differences are reported as they compared\. Check `environments\.candidate\.url` \(and `base_path` on the source\) before reading them as a change in behaviour/;
+  assert.match(run.stdout, said);
+  let report = readReport(dir);
+  assert.equal(report.summary.changed, 3);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'changed' && !s.reason_code));
+  assert.deepEqual(report.policy.violations, ['3 scenarios with behavioural changes']);
+  assert.match(report.policy.warnings[0], said);
+  assert.equal(report.policy.verdict, 'fail');
+
+  // A project that lets changes through exits as its policy says, with the same statement.
+  run = await parity(['compare', '--policy', 'unexpected_changes=warn'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  assert.match(run.stdout, said);
+  assert.equal(readReport(dir).summary.changed, 3);
+
+  // The right address again: a clean pass.
+  const right = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  const clean = await parity(['compare'], { cwd: right });
+  assert.equal(clean.code, 0, clean.stdout);
+  assert.equal(lastMarked(clean.stdout), '✓ No behavioural changes across 3 scenarios');
+  assert.doesNotMatch(clean.stdout, /answered all/);
+});
+
+// F89
+test('baseline and candidate at one address are never a pass, and the report says why', async () => {
+  const one = await serve(answering(things));
+  const dir = project(one, one, '  - requests: ./calls.yaml\n', { 'calls.yaml': THINGS });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.match(run.stderr, /baseline and candidate are the same environment/);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was compared');
+  const report = readReport(dir);
+  assert.equal(report.policy.verdict, 'fail');
+  assert.match(report.policy.violations[0], /baseline and candidate are one environment: the same address/);
+  assert.equal(report.summary.unchanged, 0);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_environment'));
+  const markdown = (await parity(['report', '--format', 'markdown'], { cwd: dir })).stdout;
+  assert.match(markdown, /the same address/);
+  // Asked for the outcome alone (-q), that line is all there is: the notice is a warning about
+  // the run, and what it says is in the report and in the exit code.
+  const quiet = await parity(['compare', '-q'], { cwd: dir });
+  assert.equal(quiet.code, 4);
+  assert.equal(quiet.stdout.trim(), '✗ Nothing was compared');
+  assert.equal(quiet.stderr, '');
+
+  // One address reached as two environments (a header selects the version) is compared as two.
+  const two = scratch({ 'calls.yaml': THINGS, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${one}" }\n  candidate: { url: "${one}", headers: { X-Version: next } }\nsources:\n  - requests: ./calls.yaml\n` });
+  const compared = await parity(['compare'], { cwd: two });
+  assert.equal(compared.code, 0, compared.stdout + compared.stderr);
+  assert.doesNotMatch(compared.stderr, /same environment/);
+});
+
+// ───────────────────────────── the same, as it was found again ─────────────────────────────
+// What an independent check of the fixes above found (F16, F29, F78): the forms the first tests
+// did not use. Loopback only.
+
+// F16
+test('a sign-in page is not a pass for commands copied from a browser, for a status named with expect, or for a collection that accepts anything', async () => {
+  const page = () => answering(() => [200, { 'content-type': 'text/html; charset=utf-8' }, SIGN_IN]);
+  const [b, c] = [await serve(page()), await serve(page())];
+  const copied = (accept) => ['/things', '/things/1', '/health'].map((p) => `curl 'http://api.example.test${p}' -H 'accept: ${accept}' -H 'user-agent: Mozilla/5.0' --compressed`).join('\n') + '\n';
+  const item = (p) => ({ name: `GET ${p}`, request: { method: 'GET', header: [{ key: 'Accept', value: '*/*' }], url: { raw: `{{baseUrl}}${p}`, host: ['{{baseUrl}}'], path: p.split('/').filter(Boolean) } } });
+  const collection = JSON.stringify({ info: { name: 'c', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: ['/things', '/things/1'].map(item) });
+  const cases = {
+    'a browser\'s script (accept: */*)': [{ 'calls.sh': copied('*/*') }, '  - curl: ./calls.sh\n'],
+    'an HTTP library (application/json, text/plain, */*)': [{ 'calls.sh': copied('application/json, text/plain, */*') }, '  - curl: ./calls.sh\n'],
+    'a collection whose requests accept anything': [{ 'c.json': collection }, '  - postman: ./c.json\n'],
+    'a request whose expect names the status': [{ 'calls.yaml': 'requests:\n  - { name: things, path: /things, expect: { status: 200 } }\n  - { name: one thing, path: /things/1, expect: { status: [200, 201] } }\n' }, '  - requests: ./calls.yaml\n'],
+  };
+  for (const [name, [files, source]] of Object.entries(cases)) {
+    const dir = project(b, c, source, files);
+    const run = await parity(['compare'], { cwd: dir });
+    assert.equal(run.code, 4, `${name}: ${run.stdout}`);
+    assert.equal(lastMarked(run.stdout), '✗ Nothing was compared', name);
+    const report = readReport(dir);
+    assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'not_the_operation'), name);
+    assert.equal(report.summary.matched.success, 0, name);
+    assert.equal(report.summary.declared, undefined, name);
+  }
+
+  // A cURL command's own Accept header is not imported: the request file carries none, and the
+  // request goes out asking for JSON as every imported request does.
+  const dir = scratch({ 'calls.sh': copied('*/*') });
+  const imported = await parity(['import', 'calls.sh', '--stdout'], { cwd: dir });
+  assert.equal(imported.code, 0, imported.stdout + imported.stderr);
+  assert.doesNotMatch(imported.stdout, /accept/i);
+});
+
+// F16, H6
+test('commands copied from a browser are still asked as JSON, so the credential check sees a refusal', async () => {
+  const GOOD = 'good-token-1234567890';
+  // Answers by the Accept header: a JSON 401 to a client that puts JSON first, a redirect to the
+  // sign-in page to everyone else.
+  const application = () => answering((req) => {
+    const jsonFirst = /json/.test(String(req.headers.accept ?? '').split(',')[0]);
+    if (req.headers.authorization !== `Bearer ${GOOD}`) return jsonFirst ? [401, { 'content-type': 'application/json' }, '{"message":"Unauthenticated."}'] : [302, { location: '/login' }, ''];
+    return [200, { 'content-type': 'application/json' }, JSON.stringify({ path: req.url })];
+  });
+  const [b, c] = [await serve(application()), await serve(application())];
+  const calls = ['/things', '/things/1', '/health'].map((p) => `curl 'http://api.example.test${p}' -H 'accept: */*' -H 'authorization: Bearer ${GOOD}' --compressed`).join('\n') + '\n';
+  const configured = (candidateToken) => scratch({ 'calls.sh': calls, 'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}", auth: { bearer: "${GOOD}" } }\n  candidate: { url: "${c}", auth: { bearer: "${candidateToken}" } }\nsources:\n  - curl: ./calls.sh\n` });
+
+  let dir = configured('wrong-token-000000000');
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 2, run.stdout);
+  let report = readReport(dir);
+  assert.equal(report.credentials.baseline, 'accepted');
+  assert.equal(report.credentials.candidate, 'rejected');
+  assert.ok(report.preflight, 'stopped by the credential check');
+  assert.match(run.stdout, /the candidate environment rejects the credentials/);
+  assert.doesNotMatch(run.stdout, /Behaviour changed/);
+  assert.doesNotMatch(run.stdout + run.stderr + JSON.stringify(report), /good-token-1234567890|wrong-token-000000000/);
+
+  dir = configured(GOOD);
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(dir);
+  assert.equal(report.credentials.candidate, 'accepted');
+  assert.equal(report.summary.matched.success, 3);
+});
+
+// F16
+test('two different pages where a recording saw JSON are a change, as they were', async () => {
+  const pages = (version) => answering((req) => (req.url === '/api/ok' ? [200, { 'content-type': 'application/json' }, '{"ok":true}'] : [200, { 'content-type': 'text/html' }, `<!doctype html><title>App ${version}</title><div id="app"></div>`]));
+  const [b, c] = [await serve(pages(1)), await serve(pages(2))];
+  const har = JSON.stringify({ log: { version: '1.2', entries: ['/api/ok', '/api/a', '/api/b'].map((p) => ({ request: { method: 'GET', url: `http://api.example.test${p}`, headers: [] }, response: { status: 200, content: { mimeType: 'application/json', text: '{"ok":true}' } } })) } });
+  const dir = project(b, c, '  - har: ./session.har\n', { 'session.har': har });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 2 of 3 scenarios');
+  const report = readReport(dir);
+  assert.deepEqual(report.scenarios.map((s) => s.outcome).sort(), ['changed', 'changed', 'unchanged']);
+});
+
+// F29
+test('a description whose response key is not a status is read, not crashed on', async () => {
+  const [b, c] = [await serve(answering(things)), await serve(answering(things))];
+  for (const key of ['✓', 'éx', '默', 'x-note']) {
+    const spec = JSON.stringify({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/things': { get: { responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'array', items: { type: 'object' } } } } }, [key]: { description: 'something else' } } } } } });
+    const dir = project(b, c, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+    const validated = await parity(['validate'], { cwd: dir });
+    assert.equal(validated.code, 0, `${key}: ${validated.stdout}${validated.stderr}`);
+    const run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
+    assert.equal(run.code, 0, `${key}: ${run.stdout}${run.stderr}`);
+    assert.doesNotMatch(run.stderr, /panicked/, key);
+  }
+});
+
+// F78
+test('a wrong base path is named whatever its "not found" looks like: as one and the same response, or as nothing but "not found" where it repeats the path', async () => {
+  const api = (echo) => answering((req) => {
+    const known = { '/a': { id: 'a' }, '/b': { id: 'b' }, '/c': [1, 2, 3] }[req.url];
+    if (known) return [200, { 'content-type': 'application/json' }, req.method === 'HEAD' ? '' : JSON.stringify(known)];
+    // As a framework's own "not found": the path it was asked for is in the body. Or one document for everything.
+    return echo
+      ? [404, { 'content-type': 'text/html; charset=utf-8' }, `<pre>Cannot ${req.method} ${req.url}</pre>`]
+      : [404, { 'content-type': 'application/json' }, req.method === 'HEAD' ? '' : '{"error":"no such route"}'];
+  });
+  const json = { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } } };
+  const spec = JSON.stringify({ openapi: '3.0.3', info: { title: 't', version: '1' }, paths: { '/a': { get: { responses: json }, head: { responses: { 200: { description: 'exists' } } } }, '/b': { get: { responses: json } }, '/c': { get: { responses: json } } } });
+
+  // One document for every address, and nothing to HEAD: one and the same response. Every difference is
+  // reported as it compared, and the run names the environment first.
+  let [b, c] = [await serve(api(false)), await serve(api(false))];
+  let dir = project(b, `${c}/v2`, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+  let run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 4 of 4 scenarios');
+  assert.match(run.stdout, /the candidate environment answered all 4 requests, to 4 different addresses, with one and the same response \(404 Not Found, `application\/json`, \d+ bytes\), while the baseline answered them differently: its URL or base path looks wrong/);
+  let report = readReport(dir);
+  assert.equal(report.summary.changed, 4);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'changed'));
+  assert.deepEqual(report.policy.violations, ['4 scenarios with behavioural changes']);
+
+  // The path repeated in each answer: the candidate told the requests apart, as an API that lost its records
+  // does. Every difference is reported, and the run says what it saw and where to look.
+  [b, c] = [await serve(api(true)), await serve(api(true))];
+  dir = project(b, `${c}/v2`, '  - openapi: ./openapi.json\n', { 'openapi.json': spec });
+  run = await parity(['compare', '--tag', 'valid'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 4 of 4 scenarios');
+  assert.match(run.stdout, /warning: the candidate environment answered all 4 requests, to 4 different addresses, with 404 Not Found and nothing else, while the baseline answered them differently\. The differences are reported as they compared\. If they are not the change under test, check `environments\.candidate\.url` \(and `base_path` on the source\): this is also what a wrong address looks like/);
+  report = readReport(dir);
+  assert.equal(report.summary.changed, 4);
+  assert.deepEqual(report.policy.violations, ['4 scenarios with behavioural changes']);
+});
+
+// F78
+test('an answer that is asked for is not held against an environment: two copies of a site pass, a changed page and a regression behind an expected 404 are changes', async () => {
+  const html = { 'content-type': 'text/html; charset=utf-8' };
+  const site = (price) => answering((req) => ({
+    '/': [200, html, '<!doctype html><title>Home</title><h1>Welcome</h1>'],
+    '/about': [200, html, '<!doctype html><title>About</title><p>About us</p>'],
+    '/pricing': [200, html, `<!doctype html><title>Pricing</title><p>Plan: ${price}</p>`],
+  }[req.url] ?? [404, html, '<!doctype html><title>Not found</title>']));
+  const PAGES = 'requests:\n  - { name: home, path: /, headers: { Accept: text/html } }\n  - { name: about, path: /about, headers: { Accept: text/html } }\n  - { name: pricing, path: /pricing, headers: { Accept: text/html } }\n';
+  const [b, same, changed] = [await serve(site('9.99')), await serve(site('9.99')), await serve(site('19.99'))];
+  const said = /URL or base path|wrong address|environment answered all/;
+
+  // Identical copies, every page asked for: a pass, under the default policy.
+  let dir = project(b, same, '  - requests: ./calls.yaml\n', { 'calls.yaml': PAGES });
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✓ No behavioural changes across 3 scenarios');
+  assert.doesNotMatch(run.stdout, said);
+  let report = readReport(dir);
+  assert.ok(report.scenarios.every((s) => s.outcome === 'unchanged' && s.matched === 'success'));
+  assert.deepEqual(report.policy.violations, []);
+  assert.equal(report.policy.verdict, 'pass');
+  const markdown = (await parity(['report', '--format', 'markdown'], { cwd: dir })).stdout;
+  assert.match(markdown, /✓ Parity — No behavioural changes across 3 scenarios/);
+  assert.doesNotMatch(markdown, /Policy violated/);
+
+  // The same with the header on the environments instead of the requests.
+  dir = scratch({
+    'calls.yaml': 'requests:\n  - { name: home, path: / }\n  - { name: about, path: /about }\n',
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}", headers: { Accept: text/html } }\n  candidate: { url: "${same}", headers: { Accept: text/html } }\nsources:\n  - requests: ./calls.yaml\n`,
+  });
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✓ No behavioural changes across 2 scenarios');
+
+  // One page changed in the candidate: a change, and nobody's address is questioned.
+  dir = project(b, changed, '  - requests: ./calls.yaml\n', { 'calls.yaml': PAGES });
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 1 of 3 scenarios');
+  assert.doesNotMatch(run.stdout, said);
+  report = readReport(dir);
+  assert.deepEqual(report.scenarios.map((s) => s.outcome), ['unchanged', 'unchanged', 'changed']);
+
+  // Requests that expect "not found": the baseline answers it, the candidate now answers 200.
+  const json = { 'content-type': 'application/json' };
+  const [rejects, leaks] = [
+    await serve(answering((req) => [404, json, JSON.stringify({ error: 'not found', path: req.url })])),
+    await serve(answering((req) => [200, json, JSON.stringify({ id: 999999, kind: req.url.split('/')[1] })])),
+  ];
+  const NEGATIVE = 'requests:\n  - { name: missing order, path: /orders/999999, expect: { status: 404 } }\n  - { name: missing user, path: /users/999999, expect: { status: 404 } }\n  - { name: missing item, path: /items/999999, expect: { status: 404 } }\n';
+  dir = project(rejects, leaks, '  - requests: ./calls.yaml\n', { 'calls.yaml': NEGATIVE });
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 1, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Behaviour changed in 3 of 3 scenarios');
+  assert.doesNotMatch(run.stdout, said);
+  assert.equal(readReport(dir).summary.changed, 3);
+});
+
+// H2
+test('a body left out of the comparison is matched on the status alone, and a status the step names is still a status alone', async () => {
+  // A real baseline, and a candidate that answers every request with `200 {}`.
+  const [b, c] = [await serve(answering(things)), await serve(answering(() => [200, { 'content-type': 'application/json' }, '{}']))];
+  const calls = (expect) => `requests:\n  - { name: things, path: /things${expect}, compare: { body: ignore } }\n`;
+  let dir = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': calls('') });
+  let run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 4, run.stdout);
+  assert.equal(lastMarked(run.stdout), '✗ Nothing was verified: 1 scenario matched on a status alone');
+  let report = readReport(dir);
+  assert.equal(report.scenarios[0].matched, 'status_only');
+  assert.match(report.scenarios[0].reason, /leave the body out of the comparison/);
+  assert.equal(report.summary.matched.success, 0);
+
+  // Naming the status says that the status is the behaviour under test. The report records that, and the run
+  // may pass on it; what matched is still the status, and it is never counted as a success: the stand-in
+  // answers with that status as well.
+  dir = project(b, c, '  - requests: ./calls.yaml\n', { 'calls.yaml': calls(', expect: { status: 200 }') });
+  run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.stdout);
+  report = readReport(dir);
+  assert.equal(report.scenarios[0].matched, 'status_only');
+  assert.equal(report.summary.matched.success, 0);
+  assert.equal(report.summary.declared, 1);
+  assert.deepEqual(report.scenarios[0].steps[0].expected_status, [200]);
+  assert.match(report.scenarios[0].reason, /The status is the one the step names/);
 });

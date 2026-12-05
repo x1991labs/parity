@@ -1,0 +1,26 @@
+{
+ "id": "F94",
+ "title": "The bundled example server starts nothing and prints nothing through a symlinked path or a directory with a space",
+ "severity": "low",
+ "criterion": "Usability",
+ "area": "cli-usability",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "837a614fa34b1383a37057f771c457b9bcfc924a",
+  "test": "F94: the example server starts whatever path it is run by, and says why when it cannot start"
+ },
+ "verification": "unverified",
+ "statement": "`node /tmp/.../server.mjs` exits 0 silently on macOS; the resolved path works.",
+ "mechanism": "examples/shop-api/server.mjs:320 compares `import.meta.url` with `file://${process.argv[1]}`.",
+ "rig_exposure": "No.",
+ "fix_direction": "Compare `fileURLToPath(import.meta.url)` with the real path of argv[1].",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "20-example-server-exits-silently.mjs",
+   "origin": "cli-usability/20-example-server-exits-silently.mjs"
+  }
+ ]
+}

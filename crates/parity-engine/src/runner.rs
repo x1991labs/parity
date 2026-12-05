@@ -9,6 +9,7 @@
 //! * Mutating requests are only sent where that has been authorised.
 //! * Nothing leaves this module un-redacted.
 
+use crate::answer::{self, Answer, Asked};
 use crate::config::{Auth, CompiledComparison, Config, Environment, NondeterminismCheck};
 use crate::diff::{self, Correlation, Difference, DifferenceKind, Location, Observed, ObservedBody};
 use crate::redact::Redactor;
@@ -65,6 +66,68 @@ struct Ctx<'a, T: Transport> {
     nonce: String,
     now: String,
     requests: AtomicUsize,
+    /// Per environment: the check made before the run showed it accepting its credentials
+    /// (answered with them, refused without). A refusal from it afterwards is not put down
+    /// to its credentials.
+    accepts_credentials: [bool; 2],
+    /// What the scenarios were answered with, for what can only be said of a run as a whole.
+    seen: std::sync::Mutex<Seen>,
+}
+
+/// The answers of a run, across its scenarios.
+#[derive(Default)]
+struct Seen {
+    /// Per environment, baseline first.
+    sides: [SideSeen; 2],
+    /// One entry per scenario that did not reach its operation.
+    not_reached: Vec<Unreached>,
+}
+
+/// What a scenario that did not reach its operation was answered with.
+#[derive(Debug, Clone, Copy)]
+struct Unreached {
+    /// What answered instead of the operation.
+    kind: Answer,
+    /// The source of the step promises JSON for the answer (a description, a recording).
+    promised: bool,
+    /// Both environments gave such an answer. Otherwise one did, and the two compared equal
+    /// all the same: the step's own `compare` rules leave out what differs, or only the other
+    /// environment's headers ask for a page.
+    both: bool,
+    /// Both gave one, and the two are not the same content.
+    differ: bool,
+}
+
+/// What one environment answered the scenarios' requests with: every answer it gave to a
+/// request of a scenario, whatever became of the step afterwards. A step that ends early
+/// (the other environment refused it or did not answer, a status that says nothing about
+/// behaviour, a request made to clean up) was answered all the same, and what is said of
+/// "every request" counts it.
+#[derive(Default)]
+struct SideSeen {
+    answers: usize,
+    /// Method and path of every request answered, the query left out.
+    addresses: std::collections::BTreeSet<String>,
+    /// The status of every answer.
+    statuses: std::collections::BTreeSet<u16>,
+    /// Status, media type and content of every answer that could have content: every answer
+    /// but those to `HEAD`, which have none whatever the server would have sent. For a
+    /// redirect, where it leads as well.
+    responses: std::collections::BTreeSet<(u16, String, String)>,
+    /// The addresses of requests meant to work that were given their operation's own answer
+    /// (content as promised, or none where none is).
+    answered: std::collections::BTreeSet<String>,
+    /// The first answer that could have content, or failing that the first: to describe the
+    /// one response by, when there was one. Status, media type as it was sent, length.
+    first: Option<(u16, String, usize, bool)>,
+    /// How many answers were of each kind a server gives a request it has no operation for
+    /// (`answer::unserved`), whether or not something names that answer.
+    unserved: std::collections::BTreeMap<answer::Unserved, usize>,
+    /// Of those, the addresses of the ones nothing names as the operation's own answer, given
+    /// to a request of a scenario's own steps (not one made to clean up after it).
+    unnamed: std::collections::BTreeSet<String>,
+    /// Of those again, the ones held against the environment: the request was meant to work.
+    held: std::collections::BTreeSet<String>,
 }
 
 pub fn now_rfc3339() -> String {
@@ -93,7 +156,7 @@ fn random_hex(bytes: usize) -> String {
 pub fn config_fingerprint(config: &Config) -> String {
     // Everything that decides which scenarios exist and what counts as a difference: the
     // sources with their filters and scoped rules, the global rules, generation and state.
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "version": config.version,
         "comparison": config.comparison,
         "identity": config.identity,
@@ -103,6 +166,12 @@ pub fn config_fingerprint(config: &Config) -> String {
         "state": config.state,
         "replay_mutating": config.execution.replay_mutating,
     });
+    // What is redacted decides which values may fill an address, and so which requests are
+    // sent. A project that configures none has the fingerprint it always had.
+    let redaction = format!("{:?}", config.redaction);
+    if redaction != format!("{:?}", crate::config::Redaction::default()) {
+        doc["redaction"] = serde_json::Value::String(redaction);
+    }
     format!("sha256:{}", hex::encode(Sha256::digest(doc.to_string().as_bytes())))
 }
 
@@ -141,18 +210,30 @@ pub async fn run<T: Transport>(
         with_addresses
     };
     let nonce = options.nonce.clone().unwrap_or_else(|| random_hex(4));
+    // One redactor for the whole run: what it learns to be sensitive while the environments
+    // are prepared and identity is established is removed from the report like the rest.
+    let redactor = Redactor::for_config(config)?;
+    // What a person wrote under a credential's name is a secret whether or not the request is
+    // ever sent (a dry run writes what it would have sent).
+    for scenario in scenarios.iter().filter(|scenario| written_by_a_person(scenario)) {
+        for (_, step) in phases(scenario) {
+            redactor.learn_written(&step.request);
+        }
+    }
     // Preparation runs under the rules as written. What it learns about identity is then part
     // of the rules everything else is compared under.
     let preparing = Ctx {
         config,
         transport,
-        redactor: Redactor::new(&config.redaction, &config.secrets)?,
+        redactor: redactor.clone(),
         rules: config.comparison.compile()?,
         options,
         cancel,
         nonce: nonce.clone(),
         now: started_at.clone(),
         requests: AtomicUsize::new(0),
+        accepts_credentials: [false; 2],
+        seen: Default::default(),
     };
 
     let deadline = config.execution.max_duration_s.map(|s| {
@@ -203,13 +284,18 @@ pub async fn run<T: Transport>(
     let ctx = Ctx {
         config,
         transport,
-        redactor: Redactor::new(&config.redaction, &config.secrets)?,
+        redactor,
         rules: config.comparison.compile()?,
         options,
         cancel,
         nonce,
         now: started_at.clone(),
         requests: AtomicUsize::new(preparing.requests.load(Ordering::SeqCst)),
+        accepts_credentials: credentials.as_ref().map_or([false; 2], |check| {
+            use crate::report::CredentialOutcome::Accepted;
+            [check.baseline == Accepted, check.candidate == Accepted]
+        }),
+        seen: Default::default(),
     };
     let stopped: Option<(ReasonCode, String)> = state
         .as_ref()
@@ -281,19 +367,125 @@ pub async fn run<T: Transport>(
 
     let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
-    let (suggestions, applied_rules) = propose_rules(config, &mut scenarios, identity.as_deref());
+    let seen = std::mem::take(&mut *ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    // One environment under both names: every answer was compared with another answer from
+    // the same place. Whatever the two showed, it says nothing about a candidate.
+    let same = !options.dry_run && same_environment(&config.environments.baseline, &config.environments.candidate);
+    if same {
+        for scenario in scenarios
+            .iter_mut()
+            .filter(|scenario| matches!(scenario.outcome, Outcome::Unchanged | Outcome::Changed))
+        {
+            scenario.outcome = Outcome::Inconclusive;
+            scenario.reason_code = Some(ReasonCode::SameEnvironment);
+            scenario.reason = Some(
+                "Baseline and candidate are one environment, so this answer was compared with another answer from the same place. Whether the two are equal or not, that says nothing about a candidate."
+                    .to_string(),
+            );
+            scenario.matched = None;
+            scenario.on_named_status = false;
+            scenario.equivalence = None;
+        }
+    }
+    let (mut suggestions, applied_rules) = propose_rules(config, &mut scenarios, identity.as_deref());
+    // The boundary everything written goes through, as it stands now that nothing more will
+    // be learned. It knows the names given to pairs of resources, all of them and not only
+    // the ones a report lists.
+    let boundary = ctx
+        .redactor
+        .boundary(identity.as_deref().into_iter().flat_map(|map| map.labels()))
+        .map_err(|e| crate::config::ConfigError::new(e.to_string()))?;
+    // A rule is matched on its operation and its path exactly as they are written. One that
+    // holds something the boundary removes can be neither written as it is nor written
+    // without it, so it is not proposed, and the difference it would settle stays as reported.
+    let unwritable: Vec<String> = suggestions
+        .iter()
+        .filter(|s| {
+            [&s.rule.operation, &s.rule.path]
+                .into_iter()
+                .chain(&s.rule.key)
+                .chain(&s.rule.resource)
+                .any(|text| boundary.alters(text))
+        })
+        .map(|s| s.rule.id.clone())
+        .collect();
+    if !unwritable.is_empty() {
+        suggestions.retain(|s| !unwritable.contains(&s.rule.id));
+        for scenario in scenarios.iter_mut() {
+            let mut without = 0;
+            for difference in scenario.steps.iter_mut().flat_map(|s| &mut s.differences) {
+                if difference.proposal.as_ref().is_some_and(|id| unwritable.contains(id)) {
+                    difference.proposal = None;
+                    without += 1;
+                }
+            }
+            // The scenario was told that a rule is proposed for each of its differences
+            // before it was known that one cannot be. What it says is put right.
+            if without > 0 {
+                if let Some(reason) = scenario.reason.as_mut().filter(|reason| reason.ends_with(RULE_FOR_EACH)) {
+                    let others = scenario
+                        .steps
+                        .iter()
+                        .flat_map(|s| &s.differences)
+                        .any(|difference| difference.proposal.is_some());
+                    reason.truncate(reason.len() - RULE_FOR_EACH.len());
+                    reason.push_str(&if others {
+                        format!(
+                            "A rule is proposed for some of them (`parity rules`), and for {without} none can be: {NO_RULE_CAN_BE_WRITTEN}"
+                        )
+                    } else {
+                        format!("No rule is proposed: {NO_RULE_CAN_BE_WRITTEN}")
+                    });
+                }
+            }
+        }
+    }
+    // The verdict is decided from what became of the scenarios, and from nothing else: what a
+    // look across the answers of the run shows (`seen`) is said, and never decides.
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
     let policy = PolicyResult::evaluate(&config.policy, &summary, state.as_ref(), cancelled, options.dry_run);
     let mut policy = policy;
-    let pages = scenarios
+    // A match on a status alone that nobody asked for is said: it reads as a match and is not
+    // counted as one. Where the step names that status, the status is what its author set out
+    // to check; the scenario says what that shows, and there is nothing to warn about.
+    let status_only = scenarios
         .iter()
-        .filter(|s| s.reason_code == Some(ReasonCode::NotTheOperation))
+        .filter(|scenario| scenario.matched == Some(Matched::StatusOnly) && !scenario.as_declared())
         .count();
-    if pages > 0 {
+    if status_only > 0 {
         policy.warnings.push(format!(
-            "{pages} of {} scenarios were answered with a web page where the description says JSON, by both environments: those operations were not reached. The API is probably served under a different path than the requests were sent to",
-            scenarios.len()
+            "{status_only} {} matched on a status alone: nothing else of the answers was compared (a `HEAD` request, a request answered without content where nothing says it has none, a body the step's `compare` rules leave out, 304), so {} not counted as a successful match",
+            if status_only == 1 { "scenario" } else { "scenarios" },
+            if status_only == 1 { "it is" } else { "they are" }
         ));
+    }
+    if !unwritable.is_empty() {
+        let count = unwritable.len();
+        policy.warnings.push(format!(
+            "{count} {} not proposed: {NO_RULE_CAN_BE_WRITTEN}",
+            if count == 1 { "rule was" } else { "rules were" }
+        ));
+    }
+    // One environment under both names: said first, and never a pass.
+    if same {
+        policy
+            .violations
+            .insert(0, same_environment_message(&ctx.redactor, &config.environments.baseline));
+        if policy.exit_code == exit::PASS {
+            policy.exit_code = exit::INCONCLUSIVE;
+        }
+        policy.verdict = crate::report::Verdict::Fail;
+    }
+    // An environment that gave no request of the run its operation's answer, beside one that
+    // did: said before anything else the run warns about, and nothing more. The differences
+    // are what was observed between the two, and stay as they compared.
+    if let Some(said) = one_environment_serves_nothing(&seen, summary.changed) {
+        policy.warnings.insert(0, said);
+    }
+    policy.warnings.extend(not_reached_warnings(&seen.not_reached, scenarios.len()));
+    // Where to look, for a run in which nothing matched on a substantive success.
+    if summary.substantive() == 0 {
+        policy.warnings.extend(same_answer_from_both(&seen));
     }
     for rule in applied_rules.iter().filter(|r| r.applied == 0) {
         policy.warnings.push(format!(
@@ -316,9 +508,11 @@ pub async fn run<T: Transport>(
         ));
     }
     if let Some(check) = credentials.as_ref().filter(|_| preflight.is_none()) {
-        use crate::report::CredentialOutcome::NotEstablished;
-        let configured = config.environments.baseline.auth.is_some() || config.environments.candidate.auth.is_some();
-        if configured && (check.baseline == NotEstablished || check.candidate == NotEstablished) {
+        // Not established, for an environment that has credentials: said, never passed over.
+        // With none configured there is nothing to establish and nothing to warn about.
+        use crate::report::{CredentialOutcome::NotEstablished, CredentialReason::NoneConfigured};
+        let open = |outcome, reason| outcome == NotEstablished && reason != Some(NoneConfigured);
+        if open(check.baseline, check.baseline_reason) || open(check.candidate, check.candidate_reason) {
             policy.warnings.push(check.message.clone());
         }
     }
@@ -341,6 +535,7 @@ pub async fn run<T: Transport>(
             tool: ToolInfo {
                 name: "parity".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                revision: None,
             },
             config_fingerprint: config_fingerprint(config),
             cancelled,
@@ -384,7 +579,164 @@ pub async fn run<T: Transport>(
         state,
         scenarios,
     };
-    Ok(scrubbed(report, &ctx.redactor))
+    // The boundary. Whatever built a string of the report, no secret the run knows or learned
+    // is in what is returned; and if that cannot be established, nothing is returned.
+    boundary.seal(&report).map_err(|e| crate::config::ConfigError::new(e.to_string()))
+}
+
+/// Whether the two names stand for one environment: the same address, reached with the same
+/// headers, query parameters, credentials and variables. Two environments at one address
+/// that differ in any of those (a header that selects the version, another tenant's
+/// credentials) are two environments.
+pub fn same_environment(baseline: &Environment, candidate: &Environment) -> bool {
+    let address = |raw: &str| match url::Url::parse(raw) {
+        Ok(parsed) => format!(
+            "{}://{}:{}{}?{}",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or_default().to_ascii_lowercase(),
+            parsed.port_or_known_default().unwrap_or_default(),
+            parsed.path().trim_end_matches('/'),
+            parsed.query().unwrap_or_default()
+        ),
+        Err(_) => raw.trim_end_matches('/').to_string(),
+    };
+    let credentials = |env: &Environment| {
+        let (_, in_url) = split_credentials(&env.url);
+        format!("{:?} {:?}", env.auth, in_url)
+    };
+    address(&split_credentials(&baseline.url).0) == address(&split_credentials(&candidate.url).0)
+        && baseline.headers == candidate.headers
+        && baseline.query == candidate.query
+        && baseline.variables == candidate.variables
+        && credentials(baseline) == credentials(candidate)
+}
+
+fn same_environment_message(redactor: &Redactor, environment: &Environment) -> String {
+    format!(
+        "baseline and candidate are one environment: the same address ({}) with the same headers, query parameters, credentials and variables. Every answer was compared with another answer from the same place, so nothing was compared between two environments. Point `environments.candidate.url` (or `--candidate`) at the version to check",
+        display_url(redactor, &environment.url)
+    )
+}
+
+/// What a look across the run says of one environment at a wrong address.
+///
+/// **What is seen.** One environment gave no request of the run its operation's answer. Every
+/// one of its answers was of a kind a server gives a request it has no operation for ("not
+/// found", a method it does not take, a redirect, a web page); at least two of them, to two
+/// addresses, went to requests meant to work, with nothing naming that answer; and the other
+/// environment gave at least two such requests their operation's answer, and told its
+/// requests apart. Then that environment is not answering as the API: its URL or base path is
+/// wrong, or it serves none of what the run asks for (it lost its routes, or holds none of the
+/// resources the requests name). Which of these cannot be told from the answers.
+///
+/// Every answer the environment gave to a request of a scenario is counted, whatever became of
+/// the step: one that the other environment refused or did not answer, one that ended on a
+/// status that says nothing about behaviour, one made to clean up. An environment that
+/// answered any of them otherwise (it refused one, it accepted a deletion) told requests
+/// apart, and nothing is said of it.
+///
+/// An answer that something names is the operation's own, whatever its kind: a page the
+/// request asks for or the description names, a "not found" the step expects. It is never
+/// held against the environment (two copies of a site whose pages are asked for are two
+/// copies of a site), and it does not show that the environment serves the API either. The
+/// same goes for a "not found" given to a request that was built to be refused.
+///
+/// **What it changes: nothing.** One environment answering a request and the other answering
+/// "not found" is a difference between the two, whatever its cause, and it is reported as it
+/// compared: as a change. A candidate that lost every route the run asks for and a candidate
+/// at a mistyped address give the same answers, and the first is a regression that must be
+/// reported as one. So no outcome and no exit code depends on this look. The run says, before
+/// anything else it warns about, which environment answered every request alike, with what,
+/// and what to check.
+fn one_environment_serves_nothing(seen: &Seen, changed: usize) -> Option<String> {
+    let names = ["baseline", "candidate"];
+    let side = (0..2).find(|&side| {
+        let (one, other) = (&seen.sides[side], &seen.sides[1 - side]);
+        one.serves_nothing() && other.told_apart() && other.answered.len() >= 2
+    })?;
+    let (one, other) = (&seen.sides[side], names[1 - side]);
+    let answer = one.described("")?;
+    let name = names[side];
+    let seen_first = format!(
+        "the {name} environment answered all {} requests, to {} different addresses, with {answer}, while the {other} answered them differently",
+        one.answers,
+        one.addresses.len()
+    );
+    let check = format!("`environments.{name}.url` (and `base_path` on the source)");
+    Some(match (one.one_response(), changed) {
+        (true, 0) => format!("{seen_first}: its URL or base path looks wrong, or it serves none of what this run asks for. Check {check}"),
+        (true, _) => format!(
+            "{seen_first}: its URL or base path looks wrong, or it serves none of what this run asks for. The differences are reported as they compared. Check {check} before reading them as a change in behaviour"
+        ),
+        (false, 0) => format!("{seen_first}. Check {check}: this is also what a wrong address looks like"),
+        (false, _) => format!(
+            "{seen_first}. The differences are reported as they compared. If they are not the change under test, check {check}: this is also what a wrong address looks like"
+        ),
+    })
+}
+
+/// Both environments answered every request of the scenarios with "not found" or with a web
+/// page, and at least two of those answers, to two addresses, are named by nothing. No
+/// scenario is reclassified for it (each already says what it matched on, and such a run is
+/// not a pass); the run says what to check. A page that is asked for and a "not found" the
+/// step expects are not counted: two copies of a site whose pages are asked for are reaching
+/// what they ask for.
+fn same_answer_from_both(seen: &Seen) -> Option<String> {
+    if !seen.sides.iter().all(SideSeen::nothing_but_not_found_or_a_page) {
+        return None;
+    }
+    Some(format!(
+        "both environments answered every request ({} requests to {} different addresses) with {}: the requests are probably not reaching the API. Check the environment URLs and `base_path` on the source",
+        seen.sides[0].answers,
+        seen.sides[0].addresses.len(),
+        seen.sides[0].described(" in the baseline")?
+    ))
+}
+
+/// What the run says about scenarios that were answered with something other than their
+/// operation's answer: by both environments, or by one where the comparison left out what
+/// would have told the two apart.
+fn not_reached_warnings(not_reached: &[Unreached], total: usize) -> Vec<String> {
+    let count = |wanted: &dyn Fn(&Unreached) -> bool| not_reached.iter().filter(|found| wanted(found)).count();
+    let mut out = Vec::new();
+    let pages = count(&|found| found.both && found.kind == Answer::Page && found.promised);
+    if pages > 0 {
+        let differing = count(&|found| found.both && found.kind == Answer::Page && found.promised && found.differ);
+        out.push(format!(
+            "{pages} of {total} scenarios were answered with a web page where the description or the recording says JSON, by both environments: those operations were not reached{}. The API is probably served under a different path than the requests were sent to",
+            match differing {
+                0 => String::new(),
+                1 => " (in 1 of them the two pages are not identical)".to_string(),
+                n => format!(" (in {n} of them the two pages are not identical)"),
+            }
+        ));
+    }
+    let pages = count(&|found| found.both && found.kind == Answer::Page && !found.promised);
+    if pages > 0 {
+        out.push(format!(
+            "{pages} of {total} scenarios were answered with the same web page by both environments, where nothing says the request returns a page: those operations were not reached. Check the environment URLs; a request that is meant to return a page says so with its own `Accept` header, a description by naming `text/html`"
+        ));
+    }
+    let empty = count(&|found| found.both && found.kind == Answer::Hollow);
+    let other = count(&|found| found.both && found.kind == Answer::NotJson);
+    if empty + other > 0 {
+        out.push(format!(
+            "{} of {total} scenarios were answered by both environments with a success status and {} where JSON is promised: those operations were not reached, and are not counted as successful",
+            empty + other,
+            match (empty > 0, other > 0) {
+                (true, true) => "an empty body, or content that is not JSON,",
+                (true, false) => "an empty body",
+                _ => "content that is not JSON",
+            }
+        ));
+    }
+    let one_sided = count(&|found| !found.both);
+    if one_sided > 0 {
+        out.push(format!(
+            "{one_sided} of {total} scenarios compared equal although one environment's answer was a web page, an empty body or content that is not JSON where an API answer is expected, and the other's was not (the step's `compare` rules leave out what differs, or only one environment's headers ask for a page). They are not counted as successful"
+        ));
+    }
+    out
 }
 
 /// An environment URL for display: credentials stripped, no trailing slash the user did not write.
@@ -397,252 +749,18 @@ pub fn display_url(redactor: &Redactor, raw: &str) -> String {
     }
 }
 
-/// Final pass: no known secret, and nothing shaped like a credential, survives serialisation,
-/// wherever it ended up (a scenario named after a URL that carries a key, for one).
-fn scrubbed(report: Report, redactor: &Redactor) -> Report {
-    if !redactor.scrubs() {
-        return report;
-    }
-    let Ok(mut value) = serde_json::to_value(&report) else {
-        return report;
-    };
-    redactor.scrub(&mut value);
-    serde_json::from_value(value).unwrap_or(report)
-}
-
 // ───────────────────────────── credentials, before anything else ─────────────────────────────
 
-/// Before any scenario: whether each environment accepts the configured credentials. At most
-/// six requests. Three answers are possible for an environment, and they are kept apart:
-///
-/// * **rejected**: it does not recognise the caller on what the run depends on. The run stops.
-///   That is: 401 to every operation known to need credentials, where those are most of the
-///   run or credentials are configured; or, where nothing says which operations need
-///   credentials, 401 to most of what was asked with credentials configured; or it refuses
-///   what the other environment accepts.
-/// * **accepted**: an operation that needs credentials was answered. Known to need them from
-///   the description or the recording, or shown to by the same request being refused without
-///   them.
-/// * **not established**: neither. An operation that answers anyone answering proves nothing
-///   about the credentials, and is never reported as a successful check.
-///
-/// A run is not stopped by 403 on both sides (signed in, not allowed: possibly the behaviour
-/// under test), nor when the protected operations are a minority of an API that is otherwise
-/// open and no credentials are configured.
-async fn check_credentials<T: Transport>(ctx: &Ctx<'_, T>, scenarios: &[Scenario]) -> Option<crate::report::CredentialCheck> {
-    use crate::report::{CredentialCheck, CredentialOutcome, PreflightProbe};
-    let environments = &ctx.config.environments;
-    let mut seen = std::collections::HashSet::new();
-    let mut reads: Vec<(&Scenario, &Step, String)> = scenarios
-        .iter()
-        .filter(|s| !s.is_mutating() && s.expects == crate::scenario::Expectation::Success && s.setup.is_empty() && s.bindings.is_empty())
-        .filter_map(|s| {
-            let step = s.steps.first()?;
-            if !step.request.method.eq_ignore_ascii_case("GET") || step.expect_status.is_some() {
-                return None;
-            }
-            let vars = initial_vars(ctx, s, &environments.baseline);
-            let built = build_request(ctx, s, step, &environments.baseline, &vars).ok()?;
-            seen.insert(built.prepared.url.clone()).then_some((s, step, built.prepared.url))
-        })
-        .collect();
-    if reads.is_empty() {
-        return None;
-    }
-    // What is known about an operation needing credentials: a description that declares it is
-    // evidence; a recording in which the request carried a credential is a hint (people send
-    // their token with every request, public ones included).
-    let declared = |s: &Scenario| s.secured && s.source.kind == crate::scenario::SourceKind::Openapi;
-    let rank = |s: &Scenario| {
-        if declared(s) {
-            0
-        } else if s.secured {
-            1
-        } else {
-            2
-        }
-    };
-    // Declared first, then hinted, then the rest; the shortest address among equals.
-    reads.sort_by(|a, b| rank(a.0).cmp(&rank(b.0)).then(a.2.len().cmp(&b.2.len())).then(a.2.cmp(&b.2)));
-    let knows = reads.iter().any(|r| declared(r.0));
-    let mostly_protected = reads.iter().filter(|r| declared(r.0)).count() * 2 > reads.len();
-    let configured = |env: &Environment| env.auth.is_some();
-    let any_configured = configured(&environments.baseline) || configured(&environments.candidate);
-
-    let mut requests = 0usize;
-    let mut probes: Vec<PreflightProbe> = Vec::new();
-    // Sends one read to both environments, with or without their credentials.
-    let ask = |scenario: &'_ Scenario, step: &'_ Step, with_credentials: bool| {
-        let (mut b_env, mut c_env) = (environments.baseline.clone(), environments.candidate.clone());
-        if !with_credentials {
-            b_env.auth = None;
-            c_env.auth = None;
-        }
-        let secured = declared(scenario);
-        let request = format!("{} {}", step.request.method, step.request.path);
-        let (scenario, step) = (scenario.clone(), step.clone());
-        async move {
-            let vars_b = initial_vars(ctx, &scenario, &environments.baseline);
-            let vars_c = initial_vars(ctx, &scenario, &environments.candidate);
-            let built_b = build_request(ctx, &scenario, &step, &b_env, &vars_b).ok()?;
-            let built_c = build_request(ctx, &scenario, &step, &c_env, &vars_c).ok()?;
-            let (raw_b, raw_c) = tokio::join!(
-                send(ctx, Side::Baseline, &built_b.prepared, false),
-                send(ctx, Side::Candidate, &built_c.prepared, false)
-            );
-            Some(PreflightProbe {
-                request,
-                with_credentials,
-                secured,
-                baseline: raw_b.ok().map(|r| r.status),
-                candidate: raw_c.ok().map(|r| r.status),
-            })
-        }
-    };
-    let answered = |status: Option<u16>| matches!(status, Some(s) if s < 400);
-
-    if knows || !any_configured {
-        // The description (or the recording) says which operations need credentials, or there
-        // are no credentials to learn anything about: ask up to three, protected ones first.
-        for (scenario, step, _) in reads.iter().take(3) {
-            if let Some(probe) = ask(scenario, step, true).await {
-                requests += 2;
-                probes.push(probe);
-            }
-        }
-    } else {
-        // Nothing says which operations need credentials. Ask one; if it answers, ask it again
-        // without credentials, to learn whether it answers anyone; then ask another.
-        let mut candidates = reads.iter();
-        let mut controlled = false;
-        while requests < 6 {
-            let Some((scenario, step, _)) = candidates.next() else { break };
-            let Some(probe) = ask(scenario, step, true).await else { continue };
-            requests += 2;
-            let worth_a_control = !controlled && requests < 6 && (answered(probe.baseline) || answered(probe.candidate));
-            probes.push(probe);
-            if worth_a_control {
-                if let Some(control) = ask(scenario, step, false).await {
-                    requests += 2;
-                    controlled = true;
-                    probes.push(control);
-                }
-            }
-        }
-    }
-    if probes.is_empty() {
-        return None;
-    }
-
-    let judge = |of: &dyn Fn(&PreflightProbe) -> Option<u16>,
-                 other: &dyn Fn(&PreflightProbe) -> Option<u16>,
-                 has_credentials: bool|
-     -> CredentialOutcome {
-        let with: Vec<&PreflightProbe> = probes.iter().filter(|p| p.with_credentials).collect();
-        let relevant: Vec<&PreflightProbe> = with.iter().copied().filter(|p| !knows || p.secured).collect();
-        if relevant.is_empty() {
-            return CredentialOutcome::NotEstablished;
-        }
-        // It refuses what the other environment accepts.
-        if relevant.iter().all(|p| matches!(of(p), Some(401 | 403)) && answered(other(p))) {
-            return CredentialOutcome::Rejected;
-        }
-        let unrecognised = relevant.iter().filter(|p| of(p) == Some(401)).count();
-        if knows {
-            // An operation declared to need credentials was answered, with credentials sent.
-            if has_credentials && relevant.iter().any(|p| answered(of(p))) {
-                return CredentialOutcome::Accepted;
-            }
-            if unrecognised == relevant.len() && (mostly_protected || has_credentials) {
-                return CredentialOutcome::Rejected;
-            }
-            return if has_credentials && unrecognised > 0 {
-                CredentialOutcome::Rejected
-            } else {
-                CredentialOutcome::NotEstablished
-            };
-        }
-        if has_credentials {
-            // Answered with credentials and refused without: the operation needs them, and has them.
-            let shown = with.iter().any(|p| {
-                answered(of(p))
-                    && probes
-                        .iter()
-                        .any(|control| !control.with_credentials && control.request == p.request && matches!(of(control), Some(401 | 403)))
-            });
-            if shown {
-                return CredentialOutcome::Accepted;
-            }
-            // Working credentials are never answered with "who are you?". One 401 with the
-            // credentials sent, and nothing showing them accepted anywhere, is a rejection:
-            // an operation that answers anyone answering as well does not change that.
-            return if unrecognised > 0 {
-                CredentialOutcome::Rejected
-            } else {
-                CredentialOutcome::NotEstablished
-            };
-        }
-        // No credentials configured, nothing known: only a wall of 401 says anything.
-        if unrecognised == relevant.len() {
-            CredentialOutcome::Rejected
-        } else {
-            CredentialOutcome::NotEstablished
-        }
-    };
-    let baseline = judge(&|p| p.baseline, &|p| p.candidate, configured(&environments.baseline));
-    let candidate = judge(&|p| p.candidate, &|p| p.baseline, configured(&environments.candidate));
-
-    let asked: Vec<String> = {
-        let mut seen: Vec<String> = Vec::new();
-        for probe in probes.iter().filter(|p| p.with_credentials) {
-            if !seen.contains(&probe.request) {
-                seen.push(probe.request.clone());
-            }
-        }
-        seen
-    };
-    let rejected: Vec<&str> = [("baseline", baseline), ("candidate", candidate)]
-        .into_iter()
-        .filter(|(_, outcome)| *outcome == CredentialOutcome::Rejected)
-        .map(|(name, _)| name)
-        .collect();
-    let message = if !rejected.is_empty() {
-        let who = match rejected.as_slice() {
-            [one] => format!("the {one} environment rejects"),
-            _ => "both environments reject".to_string(),
-        };
-        format!(
-            "{who} the credentials (asked: {}). No scenario was run. Check `auth` under `environments` for {}; an API that issues a token per installation needs a different one for each. To run anyway: `execution.preflight: false`.",
-            asked.join(", "),
-            if rejected.len() == 1 { format!("the {}", rejected[0]) } else { "each environment".to_string() }
-        )
-    } else if baseline == CredentialOutcome::Accepted && candidate == CredentialOutcome::Accepted {
-        format!(
-            "both environments accepted the credentials on an operation that needs them (asked: {})",
-            asked.join(", ")
-        )
-    } else if !any_configured {
-        format!(
-            "no credentials are configured, so there was nothing to check (asked: {}). Operations that need them will say so in their own results",
-            asked.join(", ")
-        )
-    } else {
-        format!(
-            "whether the credentials work was not established: {} answered, and nothing shows that {} credentials. An operation that answers anyone proves nothing about them. Scenarios that are refused will say so in their own results",
-            asked.join(", "),
-            if asked.len() == 1 { "it needs" } else { "they need" }
-        )
-    };
-    Some(CredentialCheck {
-        baseline,
-        candidate,
-        message,
-        probes,
-        requests,
-    })
-}
+mod credentials;
+use credentials::check_credentials;
 
 // ───────────────────────────── rules: what is in force, and what is proposed ─────────────────────────────
+
+/// How the reason of a scenario that needs a rule ends, while a rule is proposed for each of
+/// its differences.
+const RULE_FOR_EACH: &str = "A rule is proposed for each: `parity rules`.";
+/// And why one is not, when the rule itself is the obstacle.
+const NO_RULE_CAN_BE_WRITTEN: &str = "the operation or the location the rule would name is written with a value this run withholds (a secret of the configuration, a value read from the environment, or one an environment returned at a redacted place), and a rule can be neither written with that value nor matched without it. If the value is not a secret, take it out of what marks it as one (a variable named as a secret, `$env`, `redaction`), and the rule will be proposed.";
 
 /// Builds the proposals of a run from its differences, marks each difference with the rule
 /// that would settle it, and counts what the approved rules decided.
@@ -887,7 +1005,7 @@ async fn discover_identity<T: Transport>(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json: false,
+        promise: crate::answer::Promise::default(),
     };
     for (index, rule) in settings.resources.iter().enumerate() {
         let context = format!("identity.resources[{index}]");
@@ -909,6 +1027,7 @@ async fn discover_identity<T: Transport>(
         builder.note_request();
         match fetch_pair(ctx, &holder, &step_for(request, index)).await {
             Some((b, c)) => {
+                ctx.redactor.observe_listing(&rule.request, [&b, &c]);
                 if let Err(problem) = builder.observe_rule(rule, &b, &c) {
                     builder.problem(problem);
                 }
@@ -962,6 +1081,9 @@ async fn discover_identity<T: Transport>(
         for (source, answer) in answers {
             builder.note_request();
             if let Some((b, c)) = answer {
+                // Which members of the listed items sit at a redacted place: decided here,
+                // once, from this answer, before any scenario runs.
+                ctx.redactor.observe_listing(&source, [&b, &c]);
                 builder.observe(&source, &b, &c);
             }
         }
@@ -1019,6 +1141,7 @@ fn skeleton(scenario: &Scenario, outcome: Outcome, code: ReasonCode, reason: Str
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
         matched: None,
+        on_named_status: false,
         equivalence: None,
         noise_check: None,
         steps,
@@ -1040,6 +1163,7 @@ fn skipped_step(phase: Phase, step: &Step, reason: Option<String>) -> StepResult
         name: step.name.clone(),
         phase,
         compared: step.compare,
+        expected_status: step.expect_status.clone().unwrap_or_default(),
         outcome: Outcome::Skipped,
         reason,
         baseline: None,
@@ -1153,6 +1277,26 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         }
     }
 
+    // A read of one item that only a secret names: a token, a password, a member the
+    // configuration redacts. Parity does not move such a value into an address, and a made-up
+    // one would only be answered "not found" by both.
+    if let Some(identity) = &ctx.config.comparison.identity {
+        for binding in &scenario.bindings {
+            if identity.0.existing_for(&binding.collection, &binding.param).is_some() && withheld_binding(ctx, binding) {
+                return skeleton(
+                    scenario,
+                    Outcome::Inconclusive,
+                    ReasonCode::PrerequisiteMissing,
+                    format!(
+                        "Not sent: the only value `{}` offers for `{{{}}}` is one that is redacted (by its name, or under `redaction` in the configuration), and a redacted value is never put in an address. This operation is not covered.",
+                        binding.collection, binding.param
+                    ),
+                    Vec::new(),
+                );
+            }
+        }
+    }
+
     // A read of one item, when the list it belongs to was read and offers no item to ask for.
     if let Some(identity) = &ctx.config.comparison.identity {
         for binding in &scenario.bindings {
@@ -1202,14 +1346,18 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     let mut unmet: Vec<String> = Vec::new();
     let mut steps: Vec<StepResult> = Vec::new();
     let mut kept: Vec<Kept> = Vec::new();
+    // What each step's two answers are, in step order; `None` where a step was not answered.
+    let mut judged: Vec<Option<Judged>> = Vec::new();
 
     for (phase, step) in phases(scenario) {
         let teardown = phase == Phase::Teardown;
         if !teardown && (abort.is_some() || ctx.cancel.is_cancelled()) {
             steps.push(skipped_step(phase, step, None));
+            judged.push(None);
             continue;
         }
         let step_rules = compiled_for(ctx, scenario, Some(step));
+        corr.begin_step(steps.len(), created_uses(&step.request));
         let executed = execute_step(ctx, scenario, phase, step, &step_rules, &mut vars_b, &mut vars_c, &mut corr).await;
         if let Some(observed) = executed.baseline_observed {
             if step.compare {
@@ -1227,8 +1375,12 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             }
         }
         steps.push(executed.result);
+        judged.push(executed.judged);
     }
 
+    // An identifier the scenario created is the same resource in both environments once a
+    // later request has confirmed it, and stays unsettled when none did.
+    let created = settle_created(&corr, &mut steps);
     let cancelled_midway = ctx.cancel.is_cancelled() && steps.iter().any(|s| s.outcome == Outcome::Skipped && s.phase != Phase::Teardown);
     let mut difference_count: usize = steps.iter().map(|s| s.differences.len()).sum();
 
@@ -1312,6 +1464,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
     }
     difference_count = difference_count.max(deterministic);
 
+    let mut short: Option<NotReached> = None;
     let (outcome, code, reason) = if cancelled_midway {
         (
             Outcome::Skipped,
@@ -1382,7 +1535,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             Outcome::Inconclusive,
             Some(ReasonCode::RuleNeeded),
             Some(format!(
-                "The two answers differ at {}, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to compare those locations, so this is neither a match nor a change. A rule is proposed for each: `parity rules`.",
+                "The two answers differ at {}, in a way that two environments differ without any difference in their code (a secret, a clock, a recorded time). Nothing on record says how to compare those locations, so this is neither a match nor a change. {RULE_FOR_EACH}",
                 unsettled.join(", ")
             )),
         )
@@ -1408,11 +1561,46 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         (a.outcome, Some(a.code), Some(a.message))
     } else if !unmet.is_empty() {
         (Outcome::Inconclusive, Some(ReasonCode::ExpectationUnmet), Some(unmet.join(" ")))
+    } else if let Some(found) = not_reached(scenario, &steps, &judged, &kept) {
+        // Nothing differs, and what was compared is not the operation: equal answers that
+        // are not its answer, or no answer compared at all.
+        let result = (Outcome::Inconclusive, Some(found.code), Some(found.message.clone()));
+        short = Some(found);
+        result
     } else {
         (Outcome::Unchanged, None, None)
     };
+    if let Some(found) = short {
+        if let Some(step) = found.step.and_then(|index| steps.get_mut(index)) {
+            step.outcome = Outcome::Inconclusive;
+            step.reason = Some(found.message);
+        }
+        if let Some(kind) = found.kind {
+            ctx.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .not_reached
+                .push(kind);
+        }
+    }
 
-    let matched = (outcome == Outcome::Unchanged).then(|| classify_match(scenario, &steps));
+    let reason = match code {
+        Some(ReasonCode::IdentityUnresolved) if !created.is_empty() => Some(created_reason(&created, &unresolved, reason)),
+        _ => reason,
+    };
+
+    let (matched, on_named_status) = match outcome {
+        Outcome::Unchanged => {
+            let (matched, by_name) = classify_match(scenario, &steps, &judged);
+            (Some(matched), by_name)
+        }
+        _ => (None, false),
+    };
+    // An unchanged scenario that is not a success says why, and what would make it one.
+    let reason = match matched {
+        Some(Matched::Redirect | Matched::StatusOnly) => matched_reason(&steps, &judged).or(reason),
+        _ => reason,
+    };
     let equivalence = (outcome == Outcome::Unchanged).then(|| {
         let mut all = diff::Normalized::default();
         for step in &steps {
@@ -1452,53 +1640,216 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
         mutating: scenario.is_mutating(),
         state_verified: scenario.state_verified(),
         matched,
+        on_named_status,
         equivalence,
         noise_check,
         steps,
     }
 }
 
-/// What an unchanged scenario's environments agreed on. Judged per compared step:
-/// a status the step declared with `expect` is as intended; otherwise a 2xx/3xx is
-/// a success, and a 4xx/5xx is as intended only when the scenario was built to
-/// provoke one. One unexpected error makes the whole scenario unexpected, because
-/// whatever came after it was not exercised.
-fn classify_match(scenario: &Scenario, steps: &[StepResult]) -> Matched {
-    use crate::scenario::Expectation;
-    let declared: Vec<Option<&Vec<u16>>> = phases(scenario).map(|(_, step)| step.expect_status.as_ref()).collect();
-    let (mut successes, mut expected_errors, mut unsettled) = (0usize, 0usize, 0usize);
-    for (index, step) in steps.iter().enumerate() {
-        if step.phase != Phase::Step || !step.compared {
+/// A scenario in which nothing differs and nothing of its operation was compared.
+struct NotReached {
+    /// The step that was answered with something other than the operation's answer.
+    step: Option<usize>,
+    code: ReasonCode,
+    message: String,
+    /// What answered instead.
+    kind: Option<Unreached>,
+}
+
+/// Whether a step takes part in what a scenario is judged on: it is compared, and both
+/// environments answered it.
+fn judged_step<'a>(step: &StepResult, judged: &'a Option<Judged>) -> Option<&'a Judged> {
+    if !step.compared || step.phase == Phase::Teardown {
+        return None;
+    }
+    judged.as_ref()
+}
+
+/// For a scenario without differences: why it is not a comparison of its operation, if it is
+/// not one. Either no step is compared, or a compared step was answered with a success
+/// status and something that is not the operation's answer: by both environments, or by one
+/// of them where the comparison leaves out what would have told the two apart. A status the
+/// step names with `expect` does not exempt it: the status is what its author declared, and
+/// the content is not.
+///
+/// Not a scenario in which a request that was meant to work got the same undeclared error
+/// from both environments: that one is unchanged on an unexpected error, as it always was,
+/// whatever another of its steps was answered with. A scenario taken out of that count for
+/// its other step would let a run without a success pass beside it.
+fn not_reached(scenario: &Scenario, steps: &[StepResult], judged: &[Option<Judged>], kept: &[Kept]) -> Option<NotReached> {
+    if !steps.iter().zip(judged).any(|(step, judged)| judged_step(step, judged).is_some()) {
+        return Some(NotReached {
+            step: None,
+            code: ReasonCode::NothingCompared,
+            message: "No step of this scenario is compared (`compare: false` on every one), so nothing was compared and it says nothing about how the two environments answer. Compare the step whose answer matters.".to_string(),
+            kind: None,
+        });
+    }
+    // A request of the scenario that was meant to work got the same error from both
+    // environments, and nothing declares it. That is what the scenario matched on, whatever
+    // another of its steps was answered with: equal errors are counted as equal errors, so
+    // that a run in which nothing succeeded never passes beside them.
+    if classify_match(scenario, steps, judged).0 == Matched::UnexpectedError {
+        return None;
+    }
+    for (index, (step, judged)) in steps.iter().zip(judged).enumerate() {
+        let Some(judged) = judged_step(step, judged) else { continue };
+        let kind = judged.worse();
+        if !kind.not_the_operation() {
             continue;
         }
-        let statuses: Vec<u16> = [&step.baseline, &step.candidate]
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.response.as_ref().map(|r| r.status))
-            .collect();
-        let Some(worst) = statuses.iter().copied().max() else { continue };
-        let was_declared = declared
-            .get(index)
-            .copied()
-            .flatten()
-            .is_some_and(|list| statuses.iter().all(|s| list.contains(s)));
-        if worst < 400 {
-            successes += 1;
-        } else if was_declared || (worst < 500 && scenario.expects == Expectation::ClientError) {
-            expected_errors += 1;
-        } else if worst < 500 && scenario.expects == Expectation::Any {
-            unsettled += 1;
-        } else {
-            return Matched::UnexpectedError;
+        let Some(kept) = kept.iter().find(|kept| kept.step_index == index) else {
+            continue;
+        };
+        // Whose answer it is: both environments', or the one that gave it.
+        let (by, observed) = match (judged.baseline == kind, judged.candidate == kind, &kept.candidate) {
+            (true, true, _) => ("both environments", &kept.baseline),
+            (true, false, _) => ("the baseline", &kept.baseline),
+            (false, _, Some(candidate)) => ("the candidate", candidate),
+            (false, _, None) => continue,
+        };
+        let mut message = not_the_operation_message(&step.name, by, kind, judged.basis, observed);
+        if step.as_declared() {
+            message.push_str(" The step's `expect` names the status, which is what was answered; it says nothing about the content.");
+        }
+        return Some(NotReached {
+            step: Some(index),
+            code: ReasonCode::NotTheOperation,
+            message,
+            kind: Some(Unreached {
+                kind,
+                promised: judged.basis.promised(),
+                both: judged.baseline == kind && judged.candidate == kind,
+                differ: false,
+            }),
+        });
+    }
+    None
+}
+
+/// What an unchanged scenario's environments agreed on. Judged per compared step, from what
+/// each answer is (`answer::classify`), never from the status alone:
+///
+/// * the answer the operation promises, or no content where none is promised, is a success.
+///   A status the step names with `expect` is part of what is promised: a redirect or an
+///   answer without content under it is as its author declared (the classification is told,
+///   and says so). It is not a promise about content;
+/// * an error status the step names with `expect` is the error its author expected;
+/// * any other error, and the description's error document under a success status, is as
+///   intended only when the scenario was built to provoke one;
+/// * a redirect nothing names, and a status with nothing behind it to compare, are neither.
+///
+/// One unexpected error makes the whole scenario unexpected, because whatever came after it
+/// was not exercised; one undeclared redirect makes it a redirect, for the same reason.
+///
+/// The second value: the scenario is a success, and none of its steps is one by what its
+/// operation's source promises. Each is a success only because the step names the status
+/// (`Judged::by_name`).
+fn classify_match(scenario: &Scenario, steps: &[StepResult], judged: &[Option<Judged>]) -> (Matched, bool) {
+    use crate::scenario::Expectation;
+    let (mut successes, mut substantive, mut expected_errors, mut unsettled, mut redirects) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    for (step, judged) in steps.iter().zip(judged) {
+        let Some(judged) = judged_step(step, judged) else { continue };
+        match judged.worse() {
+            Answer::Substantive | Answer::NoContent => {
+                successes += 1;
+                substantive += usize::from(judged.substantive());
+            }
+            // Nothing to count: only the status was compared, or (never reached here, the
+            // scenario is inconclusive) the answer was not the operation's.
+            Answer::StatusOnly | Answer::Hollow | Answer::NotJson | Answer::Page => {}
+            Answer::Redirect => redirects += 1,
+            Answer::Refusal | Answer::ClientError | Answer::ServerError if step.as_declared() => expected_errors += 1,
+            Answer::ErrorDocument | Answer::Refusal | Answer::ClientError => match scenario.expects {
+                Expectation::ClientError => expected_errors += 1,
+                Expectation::Any => unsettled += 1,
+                Expectation::Success => return (Matched::UnexpectedError, false),
+            },
+            Answer::ServerError => return (Matched::UnexpectedError, false),
         }
     }
-    if successes == 0 && unsettled > 0 {
-        Matched::UnsettledError
-    } else if successes == 0 && expected_errors > 0 {
-        Matched::ExpectedError
+    if redirects > 0 {
+        (Matched::Redirect, false)
+    } else if successes > 0 {
+        (Matched::Success, substantive == 0)
+    } else if unsettled > 0 {
+        (Matched::UnsettledError, false)
+    } else if expected_errors > 0 {
+        (Matched::ExpectedError, false)
     } else {
-        Matched::Success
+        (Matched::StatusOnly, false)
     }
+}
+
+/// For a scenario matched on a redirect or on a status alone: what was seen, why it is not a
+/// success, and how to make it one.
+fn matched_reason(steps: &[StepResult], judged: &[Option<Judged>]) -> Option<String> {
+    let of = |wanted: Answer| {
+        steps
+            .iter()
+            .zip(judged)
+            .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == wanted))
+            .map(|(step, _)| step)
+    };
+    let response = |step: &StepResult| step.baseline.as_ref().and_then(|exchange| exchange.response.clone());
+    if let Some(step) = of(Answer::Redirect) {
+        let answer = response(step)?;
+        let target = answer
+            .headers
+            .get("location")
+            .map(|location| format!(", to `{location}`"))
+            .unwrap_or_default();
+        return Some(format!(
+            "Step `{}` was redirected by both environments to the same place ({}{target}), and nothing names a redirect as this operation's answer. Redirects are not followed, so the operation behind it was not exercised. If the redirect is the behaviour under test, declare it on the step: `expect: {{ status: {} }}` (cURL commands and recordings can carry it once `parity import` has written them as a request file).",
+            step.name, answer.status, answer.status
+        ));
+    }
+    let (step, promised, left_out) = steps
+        .iter()
+        .zip(judged)
+        .find(|(step, judged)| judged_step(step, judged).is_some_and(|judged| judged.worse() == Answer::StatusOnly))
+        .map(|(step, judged)| {
+            (
+                step,
+                judged.as_ref().is_some_and(|judged| judged.basis.promised()),
+                judged.as_ref().is_some_and(|judged| judged.body_left_out),
+            )
+        })?;
+    let answer = response(step)?;
+    let method = step
+        .baseline
+        .as_ref()
+        .and_then(|exchange| exchange.request.as_ref())
+        .map(|request| request.method.to_ascii_uppercase())
+        .unwrap_or_default();
+    // The step names the status both answered with: that is what was checked, and all of it.
+    let named = step.as_declared();
+    let why = if answer.status == 304 {
+        "304 says the content was not sent again. Send the request without its conditional headers".to_string()
+    } else if method == "HEAD" && named {
+        "the answer to `HEAD` has no content and no header is compared. The status is the one the step names (`expect`), and that both answer with it is all this shows: a server that knows nothing of the operation answers with it too. Name the headers that matter under `comparison.headers`".to_string()
+    } else if method == "HEAD" {
+        "the answer to `HEAD` has no content and no header is compared. Name the headers that matter under `comparison.headers`".to_string()
+    } else if left_out && named {
+        "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. The status is the one the step names (`expect`), and that both answer with it is all this shows: a server that knows nothing of the operation answers with it too. A header named under `comparison.headers` is compared as well".to_string()
+    } else if left_out {
+        format!(
+            "the step's `compare` rules leave the body out of the comparison (`body: ignore`), so the content of the two answers was not compared. If the status is what this step is meant to check, name it on the step (`expect: {{ status: {} }}`): a run can then pass on it, as a status and not as a successful match; a header named under `comparison.headers` is compared as well",
+            answer.status
+        )
+    } else if promised {
+        "the answer has no content, where a JSON document is promised for it, so the status is all there was. If the request does answer without content, the description (or the request's `recorded`) is what to correct".to_string()
+    } else {
+        format!(
+            "the answer has no content, and nothing says this request returns none. If that is what it returns, declare it on the step: `expect: {{ status: {} }}`",
+            answer.status
+        )
+    };
+    Some(format!(
+        "Step `{}` was answered by both environments with the same status ({}) and nothing else was compared: {why}. It is not counted as a successful match.",
+        step.name, answer.status
+    ))
 }
 
 fn one_sided_conflict(steps: &[StepResult]) -> bool {
@@ -1671,7 +2022,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                 comparison: None,
                 expect_status: None,
                 assertions: Vec::new(),
-                promises_json: false,
+                promise: crate::answer::Promise::default(),
             };
             let mut observed: [Option<Observed>; 2] = [None, None];
             for (slot, (side, env, transport_side)) in [
@@ -1789,6 +2140,15 @@ async fn run_command(command: &str, environment: &str, url: &str, dir: &std::pat
 
 fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Environment) -> Vars {
     let mut vars: Vars = env.variables.clone();
+    // A variable named as a secret holds one, wherever a request puts it.
+    for (name, value) in &env.variables {
+        if ctx.redactor.is_sensitive_field(name) {
+            if let Value::String(text) = value {
+                ctx.redactor.learn_secret(text);
+            }
+            crate::template::withhold(&mut vars, name);
+        }
+    }
     // A resource that exists in both environments, under each one's own identifier; failing
     // that, the value the description suggested.
     let baseline_side = std::ptr::eq(env, &ctx.config.environments.baseline);
@@ -1799,17 +2159,47 @@ fn initial_vars<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, env: &Envir
             .identity
             .as_ref()
             .and_then(|identity| identity.0.existing_for(&binding.collection, &binding.param))
+            // A value from a redacted place is never what an address is filled with.
+            .filter(|_| !withheld_binding(ctx, binding))
             .map(|(b, c)| if baseline_side { b } else { c });
+        // What does fill one was read from a place that is not redacted: it is an identifier,
+        // and stays one where an answer repeats it inside an object beneath a secret's name.
+        if let Some(identifier) = &found {
+            ctx.redactor.bound(&scalar_text(identifier));
+        }
         vars.insert(binding.var.clone(), found.unwrap_or_else(|| binding.fallback.clone()));
     }
     // Scenario variables may reference built-ins (`{{$run}}`) and earlier variables.
     for (name, value) in &scenario.variables {
         let scope = format!("{}\u{1f}vars\u{1f}{name}", scenario.id);
-        let rendered = {
-            let tctx = TemplateContext::new(&vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
-            tctx.render_json(value).unwrap_or_else(|_| value.clone())
+        let (rendered, withheld) = {
+            let tctx = template_context(scenario, &vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
+            let rendered = tctx.render_json_shown(value);
+            for secret in tctx.environment_values() {
+                ctx.redactor.learn_secret(&secret);
+            }
+            match rendered {
+                Ok(rendered) => (rendered.sent.clone(), rendered.shown != rendered.sent),
+                // The variable's own value is a place an import left a credential out of,
+                // and nothing was supplied for it. The text of the reference is not a value:
+                // what uses the variable is not sent, and says what has to be defined.
+                Err(TemplateError::LeftOut(missing)) => {
+                    crate::template::waits_for(&mut vars, name, &missing);
+                    continue;
+                }
+                Err(_) => (value.clone(), false),
+            }
         };
+        // A variable made from the process environment or from a withheld variable is withheld,
+        // and so is one named as a secret.
+        let named = ctx.redactor.is_sensitive_field(name);
+        if let (true, Value::String(text)) = (named, &rendered) {
+            ctx.redactor.learn(text);
+        }
         vars.insert(name.clone(), rendered);
+        if withheld || named {
+            crate::template::withhold(&mut vars, name);
+        }
     }
     vars
 }
@@ -1822,6 +2212,246 @@ struct Executed {
     unmet: Vec<String>,
     baseline_observed: Option<Observed>,
     candidate_observed: Option<Observed>,
+    /// What each environment's answer is, when both answered.
+    judged: Option<Judged>,
+}
+
+/// The two answers to one step, each measured against what the step's source knows of its
+/// operation.
+#[derive(Debug, Clone, Copy)]
+struct Judged {
+    baseline: Answer,
+    candidate: Answer,
+    /// What they were measured against.
+    basis: answer::Basis,
+    /// The answers have content, and the step's own `compare` rules leave it out.
+    body_left_out: bool,
+    /// The step is a success only because its `expect` names the status that was answered:
+    /// measured without that name, the answers are a redirect nothing names or a status with
+    /// nothing behind it.
+    by_name: bool,
+}
+
+impl Judged {
+    /// The lesser success of the two: what the step as a whole showed.
+    fn worse(&self) -> Answer {
+        answer::worse(self.baseline, self.candidate)
+    }
+
+    /// The step showed the answer its operation promises by what its source knows of it:
+    /// a success that does not rest on the step naming the status.
+    fn substantive(&self) -> bool {
+        success(self.worse()) && !self.by_name
+    }
+}
+
+/// An answer that is a success: the substance the operation promises, or no content where
+/// none is promised.
+fn success(answer: Answer) -> bool {
+    matches!(answer, Answer::Substantive | Answer::NoContent)
+}
+
+impl SideSeen {
+    /// Takes note of one answer to a scenario's request. `own_step`: the request is one of
+    /// the scenario's own steps, not one made to clean up after it. `meant_to_work`: the
+    /// scenario was not built to be refused.
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        request: &PreparedRequest,
+        raw: &RawResponse,
+        observed: &Observed,
+        asked: &Asked<'_>,
+        class: Answer,
+        own_step: bool,
+        meant_to_work: bool,
+    ) {
+        let path = url::Url::parse(&request.url)
+            .map(|parsed| parsed.path().to_string())
+            .unwrap_or_else(|_| request.url.split('?').next().unwrap_or_default().to_string());
+        let kind = observed.header("content-type").map(answer::essence).unwrap_or_default();
+        // An answer to `HEAD` has no content whatever the server would have sent, and need
+        // not say what type it would have had: it says nothing about whether the answers
+        // were the same response, beyond its status.
+        let head = request.method.eq_ignore_ascii_case("HEAD");
+        self.statuses.insert(raw.status);
+        // Where a redirect leads is part of what it is: one that sends each request somewhere
+        // of its own is not one response.
+        let target = match raw.status {
+            300..=399 => observed.header("location").unwrap_or_default(),
+            _ => "",
+        };
+        if !head || !target.is_empty() {
+            self.responses
+                .insert((raw.status, kind, format!("{} {target}", hex::encode(Sha256::digest(&raw.body)))));
+        }
+        let address = format!("{} {path}", request.method);
+        match answer::unserved(asked, observed) {
+            Some((unserved, named)) => {
+                *self.unserved.entry(unserved).or_default() += 1;
+                if !named && own_step {
+                    self.unnamed.insert(address.clone());
+                    if meant_to_work {
+                        self.held.insert(address.clone());
+                    }
+                }
+            }
+            None if own_step && meant_to_work && matches!(class, Answer::Substantive | Answer::NoContent) => {
+                self.answered.insert(address.clone());
+            }
+            None => {}
+        }
+        self.addresses.insert(address);
+        self.answers += 1;
+        match &self.first {
+            // Described by an answer that could have content, where there is one.
+            Some((.., true)) => {}
+            Some(_) if head => {}
+            _ => {
+                let shown = observed.header("content-type").map(answer::as_sent).unwrap_or_default();
+                self.first = Some((raw.status, shown, raw.body.len(), !head));
+            }
+        }
+    }
+
+    /// How many answers were of one of these kinds, named or not.
+    fn of_kinds(&self, kinds: &[answer::Unserved]) -> usize {
+        kinds.iter().filter_map(|kind| self.unserved.get(kind)).sum()
+    }
+
+    /// Every request was answered with "not found" or with a web page, across at least two
+    /// addresses, and at least two of those answers, to two addresses, are named by nothing:
+    /// the environment told none of them apart as an API does. A page that is asked for and a
+    /// "not found" the step expects are the operation's own answers, and answers of that sort
+    /// alone never add up to this.
+    fn nothing_but_not_found_or_a_page(&self) -> bool {
+        self.answers >= 2 && self.unnamed.len() >= 2 && self.of_kinds(&[answer::Unserved::NotFound, answer::Unserved::Page]) == self.answers
+    }
+
+    /// The environment gave no request of the run its operation's answer: every answer was
+    /// of a kind a server gives a request it has no operation for, and at least two of them,
+    /// to two addresses, were given to requests meant to work and are named by nothing. An
+    /// answer that is named (a page that is asked for, a "not found" the step expects) is not
+    /// held against the environment, so answers of that sort alone never add up to this.
+    fn serves_nothing(&self) -> bool {
+        self.unserved.values().sum::<usize>() == self.answers && self.held.len() >= 2
+    }
+
+    /// The answers were one response: one status, and for every answer that could have
+    /// content, one media type and one content.
+    fn one_response(&self) -> bool {
+        self.statuses.len() == 1 && self.responses.len() <= 1
+    }
+
+    /// The answers were not all one response: the environment told requests apart.
+    fn told_apart(&self) -> bool {
+        !self.one_response()
+    }
+
+    /// What every request was answered with, for an environment that gave them all answers of
+    /// the kinds a server gives a request it has no operation for: the one response, when it
+    /// was one and the same (`in_which` is added to its description), or else the kinds the
+    /// answers had.
+    fn described(&self, in_which: &str) -> Option<String> {
+        if self.one_response() {
+            let (status, kind, bytes, _) = self.first.clone()?;
+            return Some(format!(
+                "one and the same response ({}{}, {bytes} bytes{in_which})",
+                diff::status_label(status),
+                if kind.is_empty() { String::new() } else { format!(", `{kind}`") }
+            ));
+        }
+        let kinds: Vec<String> = self
+            .unserved
+            .keys()
+            .map(|kind| match kind {
+                answer::Unserved::NotFound => diff::status_label(404),
+                answer::Unserved::MethodNotAllowed => diff::status_label(405),
+                answer::Unserved::Redirect => "a redirect".to_string(),
+                answer::Unserved::Page => "a web page".to_string(),
+            })
+            .collect();
+        let (last, rest) = kinds.split_last()?;
+        Some(if rest.is_empty() {
+            format!("{last} and nothing else")
+        } else {
+            format!("{} or {last} and nothing else", rest.join(", "))
+        })
+    }
+}
+
+/// Why an answer with a success status is not the operation's answer, in words: who gave
+/// it (`by`: both environments, or one), what came back, what was expected and on what that
+/// expectation rests, and what to do.
+fn not_the_operation_message(step: &str, by: &str, kind: Answer, basis: answer::Basis, observed: &Observed) -> String {
+    let sent_as = observed.header("content-type").map(answer::as_sent).filter(|kind| !kind.is_empty());
+    let shown = match &sent_as {
+        Some(kind) => format!("{}, `{kind}`", observed.status),
+        None => format!("{}, no content type", observed.status),
+    };
+    let what = match kind {
+        Answer::Hollow => format!("an empty body ({shown}, 0 bytes)"),
+        Answer::NotJson => format!("content that is not JSON ({shown})"),
+        _ => format!("a web page ({shown})"),
+    };
+    let page = kind == Answer::Page;
+    let against = match basis {
+        answer::Basis::Description => "where the description says this operation returns JSON".to_string(),
+        answer::Basis::Recording => "where the recording this request was imported from saw JSON".to_string(),
+        answer::Basis::Undescribed => "which the description does not name among this operation's answers".to_string(),
+        answer::Basis::Accept => "which the request's own `Accept` header does not ask for".to_string(),
+        answer::Basis::Nothing => {
+            "where nothing says this request returns one: it was sent asking for JSON (`Accept: application/json`), as every request is that names nothing else (the `Accept` header of a cURL command or of a recorded request is not imported)".to_string()
+        }
+    };
+    let consequence = if page {
+        "That is what a server does with an address it has no operation for, so the operation was not exercised."
+    } else {
+        "That is not the operation's answer, so the operation was not exercised."
+    };
+    let advice = match basis {
+        answer::Basis::Description if page => {
+            "Check that the environment URLs and the description's base path (`base_path` on the source) lead to the API."
+        }
+        answer::Basis::Description => {
+            "Check that the environment URLs and the description's base path (`base_path` on the source) lead to the API, and that the request names a resource that exists; if the operation does answer this way, the description is what to correct."
+        }
+        answer::Basis::Recording => {
+            "Check that the environment URLs lead to the API; if the request now answers this way on purpose, remove `recorded` from it."
+        }
+        answer::Basis::Undescribed => {
+            "Check that the environment URLs and the description's base path (`base_path` on the source) lead to the API; if a page is what the operation returns, the description should name `text/html` for it."
+        }
+        _ => "Check that the environment URLs lead to the API. If a page is what this request returns, say so with an `Accept` header on the request (`headers: { Accept: text/html }`).",
+    };
+    // One environment only: the two answers compared equal because the comparison does not
+    // look at what tells them apart (or, for a page, because only the other environment's
+    // own headers ask for one).
+    let one_sided = if by == "both environments" {
+        ""
+    } else {
+        " The other environment's answer is not counted as one: it is another kind of answer, which the step's `compare` rules do not tell apart from this one, or a page that environment's own headers ask for."
+    };
+    format!("Step `{step}` was answered by {by} with {what}, {against}.{one_sided} {consequence} {advice}")
+}
+
+/// The `Accept` header a scenario itself gives a request: the step's own, or the one the
+/// environment's `headers` put on every request. `None` when neither names one and the
+/// request went out with the `Accept: application/json` every request gets. It is what
+/// `answer::Asked::accept` is given, for a scenario's step and for the credential check's
+/// requests alike.
+fn own_accept(step: &Step, env: &Environment, prepared: &PreparedRequest) -> Option<String> {
+    let named = step.request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        || env.headers.keys().any(|name| name.eq_ignore_ascii_case("accept"));
+    named
+        .then(|| {
+            prepared
+                .headers
+                .iter()
+                .find(|(name, _)| name == "accept")
+                .map(|(_, value)| value.clone())
+        })
+        .flatten()
 }
 
 struct Built {
@@ -1907,44 +2537,72 @@ fn build_request<T: Transport>(
     vars: &Vars,
 ) -> Result<Built, TemplateError> {
     let scope = format!("{}\u{1f}{}", scenario.id, step.id);
-    let tctx = TemplateContext::new(vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
+    let tctx = template_context(scenario, vars, &ctx.nonce, ctx.config.generation.seed, &ctx.now, &scope);
     let request = &step.request;
+    // What a request carries under a credential's name is learned from what a person wrote,
+    // not from what a description made up (see `written_by_a_person`).
+    let learns = written_by_a_person(scenario);
 
     // Where the scenario names a resource by the baseline's identifier, each environment is
     // asked for its own.
     let for_candidate = std::ptr::eq(env, &ctx.config.environments.candidate);
     let identity = ctx.config.comparison.identity.as_ref().map(|shared| shared.0.as_ref());
-    let (resolved_path, resolved_query, resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+    let (resolved_path, resolved_query, mut resolved, unresolved) = resolve_identifiers(identity, request, for_candidate);
+    // What is said about a resolved identifier never shows a value the address itself withholds.
+    for ((name, written), (_, sent)) in request.query.iter().zip(&resolved_query) {
+        if written != sent && ctx.redactor.is_sensitive_query(name) {
+            for value in [written, sent] {
+                for line in &mut resolved {
+                    *line = crate::redact::without_value(line, &scalar_text(value));
+                }
+            }
+        }
+    }
 
-    let path = tctx.render_text(&resolved_path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+    // Everything is rendered once, in two forms: what is sent, and what is written about it.
+    // They differ only where a value that is withheld was substituted (see `template::withhold`).
+    let encoded = |s: &str| utf8_percent_encode(s, PATH_VALUE).to_string();
+    let path = tctx.render_text_shown(&resolved_path, &encoded)?;
     let mut query: Vec<(String, String)> = env.query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut shown_query = query.clone();
     for (name, value) in &resolved_query {
         // A generated value never replaces a query parameter the environment configures (an API key, for one).
         if scenario.source.kind == crate::scenario::SourceKind::Openapi && env.query.contains_key(name) {
             continue;
         }
-        match tctx.render_json(value)? {
-            Value::Null => {}
-            Value::Array(items) => {
-                for item in items {
-                    query.push((name.clone(), scalar_text(&item)));
+        let rendered = tctx.render_json_shown(value)?;
+        for (form, out) in [(rendered.sent, &mut query), (rendered.shown, &mut shown_query)] {
+            match form {
+                Value::Null => {}
+                Value::Array(items) => {
+                    for item in items {
+                        out.push((name.clone(), scalar_text(&item)));
+                    }
                 }
+                other => out.push((name.clone(), scalar_text(&other))),
             }
-            other => query.push((name.clone(), scalar_text(&other))),
         }
     }
     // Credentials embedded in the environment URL are sent as Basic auth (unless `auth` is
     // configured) and never left in the request URL, where they would end up in logs.
     let (base_owned, url_credentials) = split_credentials(&env.url);
     let base = base_owned.trim_end_matches('/');
-    let mut url = format!("{base}{path}");
-    if !query.is_empty() {
-        let encoded: String = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(query.iter())
-            .finish();
-        url.push(if url.contains('?') { '&' } else { '?' });
-        url.push_str(&encoded);
-    }
+    let address = |path: &str, query: &[(String, String)]| {
+        let mut url = format!("{base}{path}");
+        if !query.is_empty() {
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query.iter())
+                .finish();
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&encoded);
+        }
+        url
+    };
+    let url = address(&path.sent, &query);
+    // A value that is data (an example of a description, a recorded address, something an
+    // environment returned) must not move the request out of the address the environment's
+    // URL gives it.
+    crate::template::check_destination(base, &path.sent, &path.shown, &url)?;
 
     let mut headers: Vec<(String, String)> = vec![("accept".to_string(), "application/json".to_string())];
     let mut set = |name: &str, value: String| {
@@ -1974,16 +2632,22 @@ fn build_request<T: Transport>(
     let body = match &request.body {
         Body::None => None,
         Body::Json(template) => {
-            let rendered = tctx.render_json(template)?;
+            let rendered = tctx.render_json_shown(template)?;
             set("content-type", "application/json".to_string());
-            let bytes = serde_json::to_vec(&rendered).unwrap_or_default();
-            record_body = Some(ctx.redactor.body(&rendered));
+            let bytes = serde_json::to_vec(&rendered.sent).unwrap_or_default();
+            if learns {
+                ctx.redactor.learn_body(&rendered.sent);
+            }
+            record_body = Some(ctx.redactor.body(&rendered.shown));
             Some(bytes)
         }
         Body::Text(template) => {
-            let rendered = tctx.render_text(template, &|s| s.to_string())?;
-            record_text = Some(ctx.redactor.text(&rendered));
-            Some(rendered.into_bytes())
+            let rendered = tctx.render_text_shown(template, &|s| s.to_string())?;
+            if learns {
+                ctx.redactor.learn_form(&rendered.sent);
+            }
+            record_text = Some(ctx.redactor.text(&rendered.shown));
+            Some(rendered.sent.into_bytes())
         }
     };
     // What the environment configures (credentials, fixed headers) is known to be right. A value
@@ -1997,25 +2661,46 @@ fn build_request<T: Transport>(
         None if url_credentials.is_some() => configured.push("authorization".to_string()),
         None => {}
     }
+    // Headers whose written form differs from what is sent.
+    let mut shown_headers: Vec<(String, String)> = Vec::new();
     for (name, value) in &request.headers {
         if generated && configured.contains(&name.to_ascii_lowercase()) {
             continue;
         }
-        let rendered = tctx.render_text(value, &|s| s.to_string())?;
-        set(name, rendered);
+        let rendered = tctx.render_text_shown(value, &|s| s.to_string())?;
+        if rendered.shown != rendered.sent {
+            shown_headers.push((name.to_ascii_lowercase(), rendered.shown));
+        }
+        set(name, rendered.sent);
     }
+    // What this request carries under a credential's name is not written anywhere else either,
+    // nor is anything it read from the process environment.
+    if learns {
+        ctx.redactor.learn_query(&query);
+        ctx.redactor.learn_headers(&headers);
+    }
+    for value in tctx.environment_values() {
+        ctx.redactor.learn_secret(&value);
+    }
+    let recorded_headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| match shown_headers.iter().rev().find(|(shown, _)| shown == name) {
+            Some((_, shown)) => (name.clone(), shown.clone()),
+            None => (name.clone(), value.clone()),
+        })
+        .collect();
 
     // The address exactly as the scenario wrote it, when what was sent differs.
     let written = if resolved.is_empty() {
         None
     } else {
-        let as_written = tctx.render_text(&request.path, &|s| utf8_percent_encode(s, PATH_VALUE).to_string())?;
+        let as_written = tctx.render_text_shown(&request.path, &encoded)?.shown;
         Some(ctx.redactor.url(&format!("{base}{as_written}")))
     };
     let record = RequestRecord {
         method: request.method.clone(),
-        url: ctx.redactor.url(&url),
-        headers: ctx.redactor.headers(&headers),
+        url: ctx.redactor.url(&address(&path.shown, &shown_query)),
+        headers: ctx.redactor.headers(&recorded_headers),
         body: record_body,
         body_text: record_text,
         written,
@@ -2031,6 +2716,53 @@ fn build_request<T: Transport>(
         record,
         unresolved,
     })
+}
+
+/// The context a scenario's templates are rendered in. Text that a person wrote for Parity (a
+/// workflow, a request file, parity.yaml) may read the process environment with `$env`. Text
+/// that came from an API description or a collection may not: it is data.
+fn template_context<'a>(scenario: &Scenario, vars: &'a Vars, run: &'a str, seed: u64, now: &'a str, scope: &'a str) -> TemplateContext<'a> {
+    let context = TemplateContext::new(vars, run, seed, now, scope);
+    match scenario.source.kind {
+        crate::scenario::SourceKind::Workflow | crate::scenario::SourceKind::Request => context,
+        crate::scenario::SourceKind::Openapi | crate::scenario::SourceKind::Postman => context.without_process_environment(),
+    }
+}
+
+/// Whether a request was written by a person for Parity (a workflow, a request file) or
+/// comes from a collection a person keeps, as opposed to being generated from an API
+/// description. What a description supplies (an example, a default, a value of an
+/// enumeration) is data and the vocabulary of the API: it is never read as a template, and
+/// it is not learned as a credential because of the name of the parameter it fills.
+fn written_by_a_person(scenario: &Scenario) -> bool {
+    scenario.source.kind != crate::scenario::SourceKind::Openapi
+}
+
+/// Whether the value an item of a list would give a path parameter is one that is never put
+/// in an address. It is decided by place, not by what the value is made of or by what the run
+/// has seen so far: the parameter is named as a secret, or the member of the listed item that
+/// would fill it sits at a redacted place of the list's own answer (a path the configuration
+/// lists, a member named as a secret, anything below either), as recorded once while identity
+/// was established. The place is the item's own: a member of the same name elsewhere in the
+/// answer holds another value and says nothing about it. A number, a short code and a long
+/// token are refused alike, and the answer is the same on every run, for both environments,
+/// and for every replay of the request. Besides: a value that is a credential the
+/// configuration gave the run, which is known before anything is sent.
+fn withheld_binding<T: Transport>(ctx: &Ctx<'_, T>, binding: &crate::scenario::Binding) -> bool {
+    if ctx.redactor.is_sensitive_field(&binding.param) {
+        return true;
+    }
+    let Some(identity) = &ctx.config.comparison.identity else {
+        return false;
+    };
+    let Some(member) = identity.0.existing_member_for(&binding.collection, &binding.param) else {
+        return false;
+    };
+    let Some((b, c)) = identity.0.existing_for(&binding.collection, &binding.param) else {
+        return ctx.redactor.is_sensitive_field(member);
+    };
+    ctx.redactor.withholds_member_of(&binding.collection, member, [&b, &c])
+        || [b, c].iter().any(|value| ctx.redactor.is_configured_secret(&scalar_text(value)))
 }
 
 /// Splits `https://user:pass@host` into the bare URL and its credentials.
@@ -2153,9 +2885,9 @@ async fn send<T: Transport>(
     teardown: bool,
 ) -> Result<RawResponse, TransportError> {
     ctx.requests.fetch_add(1, Ordering::SeqCst);
-    if teardown {
+    let result = if teardown {
         // Teardown still runs after cancellation, but is not allowed to hang the exit.
-        return match tokio::time::timeout(
+        match tokio::time::timeout(
             TEARDOWN_GRACE.max(Duration::from_millis(ctx.config.execution.timeout_ms.min(5_000))),
             ctx.transport.send(side, request),
         )
@@ -2163,12 +2895,19 @@ async fn send<T: Transport>(
         {
             Ok(result) => result,
             Err(_) => Err(TransportError::new(TransportErrorKind::Timeout, "teardown request timed out")),
-        };
+        }
+    } else {
+        tokio::select! {
+            result = ctx.transport.send(side, request) => result,
+            _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
+        }
+    };
+    // Every answer, whoever asked for it: what it holds at a redacted place is a value the
+    // report must not carry anywhere else either.
+    if let Ok(raw) = &result {
+        ctx.redactor.learn_response(&raw.headers, &raw.body);
     }
-    tokio::select! {
-        result = ctx.transport.send(side, request) => result,
-        _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
-    }
+    result
 }
 
 fn transport_abort(baseline: Option<&TransportError>, candidate: Option<&TransportError>) -> Abort {
@@ -2254,6 +2993,7 @@ async fn execute_step<T: Transport>(
         name: step.name.clone(),
         phase,
         compared: step.compare,
+        expected_status: step.expect_status.clone().unwrap_or_default(),
         outcome: Outcome::Unchanged,
         reason: None,
         baseline: None,
@@ -2268,7 +3008,21 @@ async fn execute_step<T: Transport>(
         unmet: Vec::new(),
         baseline_observed: None,
         candidate_observed: None,
+        judged: None,
     };
+
+    // A step that needs the identifier of a resource an earlier request of the scenario may
+    // create, where that request created none (the application rejected it): there is nothing
+    // to read back or to clean up, and that is not a failure of the scenario.
+    if let Some(name) = uncreated(scenario, step, &|name| vars_b.contains_key(name) && vars_c.contains_key(name)) {
+        let nowhere = !vars_b.contains_key(name) && !vars_c.contains_key(name);
+        result.outcome = Outcome::Skipped;
+        result.reason = Some(format!(
+            "Not sent: no identifier of a created resource came back from {}, so there is no `{name}` to ask for.",
+            if nowhere { "either environment" } else { "one of the environments" }
+        ));
+        return done(result, None);
+    }
 
     // 1. Build each side's request from its own context.
     let built_b = build_request(ctx, scenario, step, &environments.baseline, vars_b);
@@ -2368,9 +3122,68 @@ async fn execute_step<T: Transport>(
     // the secret itself, with no member name to mark it. It is withheld like one.
     let secret_text = secret_endpoint(&step.request.path);
     if secret_text {
+        for observed in [&observed_b, &observed_c].into_iter().flatten() {
+            if let ObservedBody::Text(text) = &observed.body {
+                ctx.redactor.learn(text.trim());
+            }
+        }
         for side in [&mut result.baseline, &mut result.candidate] {
             if let Some(text) = side.as_mut().and_then(|e| e.response.as_mut()).and_then(|r| r.body_text.as_mut()) {
                 *text = crate::redact::REDACTED.to_string();
+            }
+        }
+    }
+
+    // What each answer is measured against: what the step's source knows of its operation,
+    // and what the step itself says. The one classification every judgement of "success"
+    // below rests on.
+    let expected = |status: u16| step.expect_status.as_ref().is_some_and(|list| list.contains(&status));
+    let accepts = [
+        own_accept(step, &environments.baseline, &built_b.prepared),
+        own_accept(step, &environments.candidate, &built_c.prepared),
+    ];
+    // A header named for comparison that both answers carry: something of the answer besides
+    // its status was compared.
+    let headers_compared = match (&observed_b, &observed_c) {
+        (Some(b), Some(c)) => rules
+            .headers
+            .iter()
+            .any(|name| b.header(name).is_some() && c.header(name).is_some()),
+        _ => false,
+    };
+    let asked = |side: usize, status: u16| Asked {
+        method: &step.request.method,
+        accept: accepts[side].as_deref(),
+        promise: &step.promise,
+        headers_compared,
+        body_compared: rules.body != crate::config::BodyMode::Ignore,
+        named: expected(status),
+    };
+    // Every answer is taken note of here, for what can only be said of the run as a whole,
+    // before anything decides what becomes of the step. A step that ends below without being
+    // compared (one environment refused it and the check made before the run did not show it
+    // accepting its credentials, one did not answer, a status that says nothing about
+    // behaviour, a request made to clean up) was answered all the same: an environment that
+    // refused one request and gave the rest one "not found" did not give every request one
+    // response.
+    {
+        let meant_to_work = scenario.expects == crate::scenario::Expectation::Success;
+        let mut seen = ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (side, prepared, raw, observed) in [
+            (0, &built_b.prepared, &raw_b, &observed_b),
+            (1, &built_c.prepared, &raw_c, &observed_c),
+        ] {
+            if let (Ok(raw), Some(observed)) = (raw, observed) {
+                let asked = asked(side, observed.status);
+                // What the answer is, whether or not the step compares its content: an
+                // environment that answers with the operation's document serves the
+                // operation, also where the step looks at the status alone.
+                let whole = Asked {
+                    body_compared: true,
+                    ..asked
+                };
+                let class = answer::classify(&whole, observed);
+                seen.sides[side].record(prepared, raw, observed, &asked, class, !teardown, meant_to_work);
             }
         }
     }
@@ -2389,7 +3202,6 @@ async fn execute_step<T: Transport>(
     }
 
     // 3. Responses that say nothing about behaviour.
-    let expected = |status: u16| step.expect_status.as_ref().is_some_and(|list| list.contains(&status));
     let infra = |status: u16| ctx.config.execution.infrastructure_statuses.contains(&status) && !expected(status);
     if infra(observed_b.status) || infra(observed_c.status) {
         let which = match (infra(observed_b.status), infra(observed_c.status)) {
@@ -2451,7 +3263,10 @@ async fn execute_step<T: Transport>(
         );
     }
 
-    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) {
+    // Not where the check made before the run showed the refusing environment accepting its
+    // credentials: its refusal here is then a difference in what it does, and is compared as one.
+    let refusing = usize::from(rejected(observed_c.status));
+    if step.expect_status.is_none() && rejected(observed_b.status) != rejected(observed_c.status) && !ctx.accepts_credentials[refusing] {
         // One side lets the request in and the other does not. Far more often a credential or
         // permission that differs between the environments than a change in behaviour, and the
         // bodies behind it were never comparable. Declaring the status makes it the behaviour under test.
@@ -2477,21 +3292,64 @@ async fn execute_step<T: Transport>(
         );
     }
 
-    // A page where the description says JSON. Servers that also host a web application answer
-    // any address they do not know with its front page and a 200, so two identical pages say
-    // that the address is wrong (a base path, usually), and nothing about the operation.
-    let page = |observed: &Observed| {
-        (200..300).contains(&observed.status)
-            && matches!(observed.body, ObservedBody::Text(_))
-            && observed
-                .header("content-type")
-                .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+    let (asked_b, asked_c) = (asked(0, observed_b.status), asked(1, observed_c.status));
+    let (baseline, candidate) = (answer::classify(&asked_b, &observed_b), answer::classify(&asked_c, &observed_c));
+    // The same two answers, measured as if the step named no status: whether what makes them
+    // a success is the operation's own promise, or only the name.
+    let unnamed = |asked: &Asked<'_>, observed: &Observed| answer::classify(&Asked { named: false, ..*asked }, observed);
+    let judged = Judged {
+        baseline,
+        candidate,
+        basis: answer::basis(&asked_b, observed_b.status),
+        body_left_out: !asked_b.body_compared
+            && !(matches!(observed_b.body, ObservedBody::Empty) && matches!(observed_c.body, ObservedBody::Empty)),
+        by_name: success(answer::worse(baseline, candidate))
+            && !success(answer::worse(unnamed(&asked_b, &observed_b), unnamed(&asked_c, &observed_c))),
     };
-    if step.promises_json && step.expect_status.is_none() && page(&observed_b) && page(&observed_c) {
-        let message = format!(
-            "Step `{}` was answered by both environments with a web page (`text/html`), where the description says this operation returns JSON. That is what a server does with an address it has no operation for, so the operation was not exercised. Check that the environment URLs and the description's base path (`base_path` on the source) lead to the API.",
-            step.name
-        );
+
+    // A page from both environments where the description says the operation returns JSON.
+    // Servers that also host a web application answer any address they do not know with its
+    // front page and a 200, so two pages say that the address is wrong (a base path,
+    // usually), and nothing about the operation.
+    //
+    // The scenario stops here only where it always did: where the description gives the
+    // schema of the document the operation's first success returns, which is what the engine
+    // read of a description before it read every declared response. There, two pages have
+    // always been "not the operation" and never a change, whether or not they are the same
+    // page, and a page that carries a token of its own on every request must not become one.
+    //
+    // Everywhere else the step is compared, and the scenario goes on to its next step, as it
+    // always did. Two pages that differ are reported as differing: a recording saw one answer
+    // from one environment once, where nothing is known nothing is promised, and a
+    // description that names JSON in another way was never read as a reason to pass over a
+    // difference. The same page from both compares equal, and the scenario is found not to be
+    // a comparison of its operation once all of it has run (`not_reached`): a step after the
+    // page that fails alike in both environments is then seen, as it always was, and counted
+    // as the equal error it is.
+    let both_pages_where_json_is_described = judged.baseline == Answer::Page
+        && judged.candidate == Answer::Page
+        && judged.basis == answer::Basis::Description
+        && answer::basis(&asked_c, observed_c.status) == answer::Basis::Description;
+    if both_pages_where_json_is_described && step.promise.schema_of_first_success {
+        let differ = match (&raw_b, &raw_c) {
+            (Ok(raw_b), Ok(raw_c)) => raw_b.body != raw_c.body,
+            _ => false,
+        };
+        let mut message = not_the_operation_message(&step.name, "both environments", Answer::Page, judged.basis, &observed_b);
+        // Not compared, and still said: the two pages are not one page.
+        if differ {
+            message.push_str(" The two pages are not identical; they were not compared, because neither is this operation's answer.");
+        }
+        ctx.seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .not_reached
+            .push(Unreached {
+                kind: Answer::Page,
+                promised: true,
+                both: true,
+                differ,
+            });
         result.outcome = Outcome::Inconclusive;
         result.reason = Some(message.clone());
         return done(
@@ -2508,17 +3366,76 @@ async fn execute_step<T: Transport>(
     let mut unmet = Vec::new();
 
     let mut extraction_failure: Option<String> = None;
+    // A request built from an identifier this scenario created, answered by both environments
+    // with success, is what confirms that identifier: each environment has used its own.
+    let succeeded = |observed: &Observed| (200..300).contains(&observed.status);
+    if succeeded(&observed_b) && succeeded(&observed_c) {
+        corr.confirm();
+    }
+    // Where the resource a request created is addressed in each environment: below the
+    // address the request was sent to, under the identifier that environment issued.
+    let addresses = |b: &Value, c: &Value| {
+        let address = |prepared: &PreparedRequest, env: &Environment, id: &Value| {
+            request_path(prepared, env).map(|path| format!("{}/{}", path.trim_end_matches('/'), scalar_text(id)))
+        };
+        address(&built_b.prepared, &environments.baseline, b).zip(address(&built_c.prepared, &environments.candidate, c))
+    };
     // 4. Extract variables — each side from its own response, into its own context. This happens
     //    before comparing so the values generated by this very step are already correlated.
     if !step.extract.is_empty() {
         let mut extracted = Extracted::default();
         let mut missing: Vec<String> = Vec::new();
         for (name, spec) in &step.extract {
-            let value_b = extract_value(&spec.from, &observed_b);
-            let value_c = extract_value(&spec.from, &observed_c);
+            // The identifier of a created resource exists only where the request succeeded.
+            let take = |observed: &Observed| match &spec.created {
+                Some(_) if !succeeded(observed) => None,
+                _ => extract_value(&spec.from, observed),
+            };
+            let value_b = take(&observed_b);
+            let value_c = take(&observed_c);
+            // Where the value comes from decides whether it may be written: a redacted place
+            // of the answer, a redacted header, an answer that is itself a secret, or a
+            // variable named as one. From here on the variable is withheld wherever it is used.
+            let withheld = |observed: &Observed| {
+                secret_text
+                    || ctx.redactor.is_sensitive_field(name)
+                    || match &spec.from {
+                        ExtractFrom::Body(path) => observed
+                            .json()
+                            .is_some_and(|body| path.first(body) != path.first(&ctx.redactor.body(body))),
+                        ExtractFrom::Header(header) => ctx.redactor.is_sensitive_header(header),
+                        ExtractFrom::Status => false,
+                    }
+            };
+            let withheld = withheld(&observed_b) || withheld(&observed_c);
             if let (Some(b), Some(c)) = (&value_b, &value_c) {
-                if spec.correlate {
-                    corr.add(name, b, c);
+                match &spec.created {
+                    _ if !spec.correlate => {}
+                    // What a workflow captured: the same value wherever the two meet.
+                    None => corr.add(name, b, c),
+                    // What this request created: the same resource where its identifier is
+                    // expected, once a later request confirms it. A value the request itself
+                    // supplied was created by neither environment, and is compared as it is;
+                    // the resource it names was still created from whatever this request was
+                    // built from, and a later request for it is built from that too. Where
+                    // only one environment answered with a number the request carried, it
+                    // is in doubt which of the two this is.
+                    Some(kind) => {
+                        let pointer = match &spec.from {
+                            ExtractFrom::Body(path) => path.to_concrete().unwrap_or_default(),
+                            _ => Vec::new(),
+                        };
+                        let given = (supplied(&pointer, &built_b.prepared, b), supplied(&pointer, &built_c.prepared, c));
+                        match Origin::of(given) {
+                            Origin::Given => corr.chosen(name),
+                            Origin::Issued => {
+                                corr.created(name, b, c, pointer, Some(kind), addresses(b, c));
+                            }
+                            Origin::Doubt(by_baseline) => {
+                                corr.doubted(name, b, c, pointer, Some(kind), addresses(b, c), by_baseline);
+                            }
+                        }
+                    }
                 }
             }
             for (side, value, vars, out) in [
@@ -2527,7 +3444,11 @@ async fn execute_step<T: Transport>(
             ] {
                 match value {
                     Some(v) => {
-                        let shown = if ctx.redactor.is_sensitive_field(name) {
+                        let shown = if withheld {
+                            if let Value::String(text) = &v {
+                                ctx.redactor.learn(text);
+                            }
+                            crate::template::withhold(vars, name);
                             Value::String(crate::redact::REDACTED.to_string())
                         } else {
                             ctx.redactor.body(&v)
@@ -2547,6 +3468,48 @@ async fn execute_step<T: Transport>(
                 step.name,
                 missing.join(" and ")
             ));
+        }
+    }
+    // A request that both environments answered `201 Created` created a resource in each,
+    // whatever source the scenario came from. Where each issued its own identifier and the
+    // scenario captures it nowhere, no later request can confirm it: the two are recorded as
+    // what this request created, so that they are reported as that and not as a change of
+    // behaviour. Nothing else in the scenario is settled by them, and a pair that is
+    // established for the identifier (stated, declared, in the identity map) comes before
+    // them. An environment that answered with an identifier its own request carried issued
+    // none: one that is a segment of its address, one its body held at the same member, or
+    // one its query or body carried as one of the scenario's variables. Where both did, or
+    // what was carried is a text that cannot match by chance, nothing is recorded, and the
+    // answer is compared as it is. Where only one environment answered with a number it was sent, that
+    // is the resource the request named or a new one whose number happens to match, and it
+    // is recorded as that doubt: neither a create each environment numbered for itself, nor
+    // a change. (A segment of the address is taken as proof by itself.)
+    if step.compare && step.request.method.eq_ignore_ascii_case("POST") && observed_b.status == 201 && observed_c.status == 201 {
+        if let (Some(Value::Object(b)), Some(Value::Object(c))) = (observed_b.json(), observed_c.json()) {
+            if let Ok(Some(member)) = crate::identity::id_member(b, &ctx.config.identity.fields) {
+                let pointer = vec![crate::jsonpath::PathElem::Key(member.to_string())];
+                let captured = step
+                    .extract
+                    .values()
+                    .any(|spec| matches!(&spec.from, ExtractFrom::Body(path) if path.to_concrete().as_deref() == Some(pointer.as_slice())));
+                if let (false, Some(x), Some(y)) = (captured, b.get(member), c.get(member)) {
+                    let addressed = addressed_with(&built_b.prepared, &environments.baseline, x)
+                        || addressed_with(&built_c.prepared, &environments.candidate, y);
+                    let given = |prepared: &PreparedRequest, value: &Value| {
+                        supplied(&pointer, prepared, value).max(named_with(&step.request, prepared, value))
+                    };
+                    match Origin::of((given(&built_b.prepared, x), given(&built_c.prepared, y))) {
+                        _ if addressed => {}
+                        Origin::Given => {}
+                        Origin::Issued => {
+                            corr.created("", x, y, pointer, None, addresses(x, y));
+                        }
+                        Origin::Doubt(by_baseline) => {
+                            corr.doubted("", x, y, pointer, None, addresses(x, y), by_baseline);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2667,7 +3630,315 @@ async fn execute_step<T: Transport>(
         unmet,
         baseline_observed: Some(observed_b),
         candidate_observed: Some(observed_c),
+        judged: Some(judged),
     }
+}
+
+// ───────────────────────────── identifiers a scenario creates ─────────────────────────────
+
+/// The variable a text is, when it is exactly one `{{variable}}`.
+fn sole_variable(text: &str) -> Option<String> {
+    let inner = text.trim().strip_prefix("{{")?.strip_suffix("}}")?;
+    let name = inner.trim();
+    (!name.is_empty() && !name.starts_with('$') && !name.contains(['{', '}', '.'])).then(|| name.to_string())
+}
+
+/// How a request is built from the scenario's variables.
+fn created_uses(request: &crate::scenario::RequestSpec) -> diff::Uses {
+    // Each scalar a request carries, under the member that holds it: one variable, or a value
+    // of the scenario's own.
+    fn members(value: &Value, under: Option<&str>, uses: &mut diff::Uses) {
+        match (value, under) {
+            (Value::Array(items), _) => items.iter().for_each(|item| members(item, under, uses)),
+            (Value::Object(map), _) => map.iter().for_each(|(key, item)| members(item, Some(key), uses)),
+            (Value::String(text), Some(member)) => match sole_variable(text) {
+                Some(variable) => uses.sent.push((member.to_string(), variable)),
+                None => uses.stated.push((member.to_string(), value.clone())),
+            },
+            (Value::Null, _) | (_, None) => {}
+            (_, Some(member)) => uses.stated.push((member.to_string(), value.clone())),
+        }
+    }
+    let mut uses = diff::Uses::default();
+    let address = request.path.split(['?', '#']).next().unwrap_or_default();
+    uses.target = address.trim_end_matches('/').rsplit('/').next().and_then(sole_variable);
+    crate::template::references(&request.path, &mut uses.all);
+    for (name, value) in &request.query {
+        members(value, Some(name), &mut uses);
+        crate::template::references_json(value, &mut uses.all);
+    }
+    match &request.body {
+        Body::Json(body) => {
+            members(body, None, &mut uses);
+            crate::template::references_json(body, &mut uses.all);
+        }
+        Body::Text(text) => crate::template::references(text, &mut uses.all),
+        Body::None => {}
+    }
+    uses
+}
+
+/// The variable a step needs that an earlier request of the scenario would have created and,
+/// by `has`, did not: the identifier of a resource a generated request creates only when the
+/// application accepts it.
+fn uncreated<'s>(scenario: &'s Scenario, step: &Step, has: &dyn Fn(&str) -> bool) -> Option<&'s str> {
+    let mut optional = scenario
+        .all_steps()
+        .flat_map(|s| s.extract.iter())
+        .filter(|(_, spec)| spec.optional && spec.created.is_some())
+        .map(|(name, _)| name.as_str())
+        .peekable();
+    optional.peek()?;
+    let uses = created_uses(&step.request);
+    optional.find(|name| uses.all.iter().any(|used| used == name) && !has(name))
+}
+
+/// The address a request was sent to, without the environment's own address before it and
+/// without its query: `/orders` for `POST https://staging.example.test/api/orders?dry=1` where
+/// the environment is `https://staging.example.test/api`.
+fn request_path(prepared: &PreparedRequest, env: &Environment) -> Option<String> {
+    let (base, _) = split_credentials(&env.url);
+    let sent = url::Url::parse(&prepared.url).ok()?;
+    let own = url::Url::parse(&base).ok()?;
+    let path = sent.path().strip_prefix(own.path().trim_end_matches('/'))?;
+    path.starts_with('/').then(|| path.to_string())
+}
+
+/// Whether a request was addressed with `value`: one segment of the address it was sent to
+/// is exactly that value.
+fn addressed_with(prepared: &PreparedRequest, env: &Environment, value: &Value) -> bool {
+    let wanted = scalar_text(value);
+    request_path(prepared, env).is_some_and(|path| {
+        path.split('/')
+            .any(|segment| !segment.is_empty() && percent_encoding::percent_decode_str(segment).decode_utf8_lossy() == wanted.as_str())
+    })
+}
+
+/// Whether an answer holds a value its own request carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Carried {
+    No,
+    /// A number, or digits, that the request carried: the request's own value coming back,
+    /// or what a counter issued and happens to match.
+    Perhaps,
+    /// What the request carried, in a form that does not match by chance: a text with a
+    /// letter in it.
+    Surely,
+}
+
+/// Where the identifier in the two answers to one request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Each environment issued its own.
+    Issued,
+    /// The request gave it: both environments answered with what they were sent, or one did
+    /// and it cannot be chance. Neither environment issued anything.
+    Given,
+    /// One environment (the baseline when `true`) answered with a number its request carried
+    /// and the other did not: given, and answered differently by the other, or issued by
+    /// both, one number matching by chance.
+    Doubt(bool),
+}
+
+impl Origin {
+    fn of(carried: (Carried, Carried)) -> Self {
+        match carried {
+            (Carried::No, Carried::No) => Origin::Issued,
+            (Carried::Surely, _) | (_, Carried::Surely) | (Carried::Perhaps, Carried::Perhaps) => Origin::Given,
+            (Carried::Perhaps, Carried::No) => Origin::Doubt(true),
+            (Carried::No, Carried::Perhaps) => Origin::Doubt(false),
+        }
+    }
+}
+
+/// Whether a request named a resource by `value` outside its address: a query parameter, or
+/// a member of its JSON body at any depth, where the scenario put one of its variables, was
+/// sent with exactly that value. A variable holds an identifier an earlier answer gave; a
+/// value the scenario wrote itself (a quantity, a number in a request file) is not counted.
+/// A text with a letter in it is surely the one that was sent; a number, or digits alone,
+/// can be what a counter issued for a new row.
+fn named_with(request: &crate::scenario::RequestSpec, prepared: &PreparedRequest, value: &Value) -> Carried {
+    fn holds(at: &Value, under: Option<&str>, names: &dyn Fn(&str) -> bool, wanted: &str) -> bool {
+        match at {
+            Value::Array(items) => items.iter().any(|item| holds(item, under, names, wanted)),
+            Value::Object(map) => map.iter().any(|(key, item)| holds(item, Some(key), names, wanted)),
+            Value::Null | Value::Bool(_) => false,
+            scalar => under.is_some_and(names) && scalar_text(scalar) == wanted,
+        }
+    }
+    let uses = created_uses(request);
+    if uses.sent.is_empty() {
+        return Carried::No;
+    }
+    let names = |member: &str| uses.sent.iter().any(|(sent, _)| sent == member);
+    let wanted = scalar_text(value);
+    let in_query =
+        url::Url::parse(&prepared.url).is_ok_and(|url| url.query_pairs().any(|(name, text)| names(&name) && text == wanted.as_str()));
+    let named = in_query
+        || prepared
+            .body
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .is_some_and(|body| holds(&body, None, &names, &wanted));
+    match value {
+        _ if !named => Carried::No,
+        Value::String(text) if text.chars().any(char::is_alphabetic) => Carried::Surely,
+        _ => Carried::Perhaps,
+    }
+}
+
+/// A text without its capitals and whatever stands between its letters and digits.
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether two texts are the same letters and digits in the same order, whatever their
+/// capitals and whatever stands between them: `New Checkout`, `new-checkout`, `NEW_CHECKOUT`.
+fn same_letters(one: &str, other: &str) -> bool {
+    let (one, other) = (letters(one), letters(other));
+    !one.is_empty() && one == other
+}
+
+/// Whether what an answer holds at `pointer` is a value its request itself supplied: a key
+/// the caller chose is not an identifier either environment created, however the answer
+/// spells it. That is so when the environment answered
+///
+/// * with what its request's JSON body held at the same place, exactly or written its own
+///   way (other capitals, other separators); or
+/// * with a text its request's body held under some other member, written its own way: a
+///   `slug` made from the `title` that was sent.
+///
+/// A text with a letter in it is surely the request's. Digits alone, and a number, are what a
+/// counter issues as well: at the same place they are perhaps the request's, and under any
+/// other member they are not looked for.
+fn supplied(pointer: &[crate::jsonpath::PathElem], prepared: &PreparedRequest, answered: &Value) -> Carried {
+    fn texts<'v>(at: &'v Value, out: &mut Vec<&'v str>) {
+        match at {
+            Value::String(text) => out.push(text),
+            Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
+            Value::Object(map) => map.values().for_each(|item| texts(item, out)),
+            _ => {}
+        }
+    }
+    let Some(body) = prepared
+        .body
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .filter(|_| !pointer.is_empty())
+    else {
+        return Carried::No;
+    };
+    let sent = pointer.iter().try_fold(&body, |at, elem| match elem {
+        crate::jsonpath::PathElem::Key(key) => at.get(key),
+        crate::jsonpath::PathElem::Index(index) => at.get(index),
+    });
+    let worded = matches!(answered, Value::String(text) if text.chars().any(char::is_alphabetic));
+    let there = match (sent, answered) {
+        (Some(Value::String(sent)), Value::String(answered)) => sent == answered || same_letters(sent, answered),
+        (Some(sent), answered) => sent == answered,
+        (None, _) => false,
+    };
+    let elsewhere = || {
+        let Value::String(answered) = answered else { return false };
+        let mut carried = Vec::new();
+        texts(&body, &mut carried);
+        carried.iter().any(|sent| same_letters(sent, answered))
+    };
+    match (there, worded) {
+        (true, true) => Carried::Surely,
+        (true, false) => Carried::Perhaps,
+        (false, true) if elsewhere() => Carried::Surely,
+        (false, _) => Carried::No,
+    }
+}
+
+/// What a scenario's steps left open about identifiers the scenario created, by location.
+#[derive(Default)]
+struct OpenCreated {
+    /// Created identifiers that no later request confirmed.
+    unconfirmed: Vec<String>,
+    /// The two created identifiers, at a member nothing ties to the created resource, or
+    /// inside a text nothing ties to it.
+    referred: Vec<String>,
+    /// Identifiers of which one environment answered with a number its own request carried
+    /// and the other did not: given by the request, or issued by each environment.
+    doubted: Vec<String>,
+}
+
+impl OpenCreated {
+    fn is_empty(&self) -> bool {
+        self.unconfirmed.is_empty() && self.referred.is_empty() && self.doubted.is_empty()
+    }
+}
+
+/// Settles what the steps reported about identifiers the scenario created. Where a later
+/// request confirmed the identifier, the difference recorded when it was first met is taken
+/// away and counted as verified correspondence. Where none did it stays, unsettled; and so
+/// does one at a member nothing ties to the created resource, which no confirmation settles.
+/// Returns the locations left either way.
+fn settle_created(corr: &Correlation, steps: &mut [StepResult]) -> OpenCreated {
+    let mut open = OpenCreated::default();
+    for met in corr.met() {
+        let Some(step) = steps.get_mut(met.step) else { continue };
+        let Some(at) = step
+            .differences
+            .iter()
+            .position(|d| d.location == met.location && d.path == met.path && d.unresolved_identity)
+        else {
+            continue;
+        };
+        if met.reference {
+            open.referred.push(generalise(&met.path));
+            continue;
+        }
+        if met.doubted {
+            open.doubted.push(generalise(&met.path));
+            continue;
+        }
+        if !met.confirmed {
+            open.unconfirmed.push(generalise(&met.path));
+            continue;
+        }
+        step.differences.remove(at);
+        step.normalized.get_or_insert_with(Default::default).created += 1;
+        if step.differences.is_empty() && step.outcome == Outcome::Changed {
+            step.outcome = Outcome::Unchanged;
+        }
+    }
+    for paths in [&mut open.unconfirmed, &mut open.referred, &mut open.doubted] {
+        paths.sort();
+        paths.dedup();
+    }
+    open
+}
+
+/// Why a scenario whose open question is an identifier it created is inconclusive.
+fn created_reason(open: &OpenCreated, unresolved: &[String], general: Option<String>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    // Other identifiers in the scenario are unresolved for the usual reason.
+    let elsewhere = unresolved
+        .iter()
+        .any(|path| !open.unconfirmed.contains(path) && !open.referred.contains(path) && !open.doubted.contains(path));
+    parts.extend(general.filter(|_| elsewhere));
+    if !open.unconfirmed.is_empty() {
+        parts.push(format!(
+            "A request of this scenario created a resource in each environment, and each issued its own identifier (at {}). No later request of the scenario was answered by both environments under those identifiers, so nothing confirms that either names what was created, and this is neither a match nor a change. To have it compared, read the resource back by the identifier (a workflow that captures it with `extract` and requests the resource), or leave the member out of the comparison (`ignore`).",
+            open.unconfirmed.join(", ")
+        ));
+    }
+    if !open.doubted.is_empty() {
+        parts.push(format!(
+            "A request of this scenario was answered by the two environments with a different identifier each (at {}). One environment answered with an identifier its own request carried, and the other did not: either the identifier was the request's to give (a resource it named, a key it chose) and the other environment answers with another, which would be a change, or each environment issued an identifier of its own and one of them happens to be the one that was sent. Nothing in this run says which, so this is neither a match nor a change. Where the member need not be compared, leave it out of the comparison (`ignore`).",
+            open.doubted.join(", ")
+        ));
+    }
+    if !open.referred.is_empty() {
+        parts.push(format!(
+            "At {}, the two answers differ by exactly the identifiers a request of this scenario created, one in each environment, and nothing ties that member to the created resource: it is a reference to that resource in both environments, or two unrelated values that happen to match, and nothing in this run says which, so this is neither a match nor a change. Where it is a reference that need not be compared, leave the member out of the comparison (`ignore`).",
+            open.referred.join(", ")
+        ));
+    }
+    parts.join(" ")
 }
 
 /// Keeps a difference from carrying more than `report.max_body_bytes` per side.
@@ -2973,6 +4244,10 @@ async fn replay<T: Transport>(
         if !teardown && (!completed || ctx.cancel.is_cancelled()) {
             continue;
         }
+        // Nothing was created the first time either: there is nothing to ask for again.
+        if uncreated(scenario, step, &|name| vars.contains_key(name)).is_some() {
+            continue;
+        }
         let Ok(built) = build_request(ctx, scenario, step, env, &vars) else {
             completed = false;
             continue;
@@ -2986,6 +4261,10 @@ async fn replay<T: Transport>(
         }
         let replayed = observe(&raw);
         for (name, spec) in &step.extract {
+            // As in the first run: a request that did not succeed created nothing.
+            if spec.created.is_some() && !(200..300).contains(&replayed.status) {
+                continue;
+            }
             if let Some(value) = extract_value(&spec.from, &replayed) {
                 vars.insert(name.clone(), value);
             }

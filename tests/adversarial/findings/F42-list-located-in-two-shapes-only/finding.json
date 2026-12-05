@@ -1,0 +1,31 @@
+{
+ "id": "F42",
+ "title": "A list is located only as a bare array or an object's single array member: empty collections in other envelopes are not reported, the wrong array is counted, a made-up identifier is sent",
+ "severity": "high",
+ "criterion": "Owner item 6; S4",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`{users: [], errors: []}`, `{count: 0, results: [], facets: []}`, `{data: {users: []}}` and one-sided empties send `/users/1` or `/users/string` to both sides (`unchanged`, unexpected_error); `{tags, messages}` with per-environment identifiers sends `/message/string`; `{errors: [], data: {items: [...]}}` and `{data: {users: [...]}, warnings: []}` yield a false 'lists nothing'. h2-fabricated rated medium; r4-r6-requests high.",
+ "mechanism": "identity.rs:1012-1025 (confirmed); runner.rs:1156-1190 withholds only on `(0,0)` or listed plus none in common, else sends `binding.fallback` (openapi.rs:811).",
+ "rig_exposure": "No hard criterion; S4 gain does not materialise; reasons wrong or missing.",
+ "fix_direction": "Locate the list once, by the rule the item lookup uses (the schema's array, or the array holding the identified objects); report 'located and empty' for every envelope and either side; when not locatable, say so instead of sending a constant.",
+ "lenses": [
+  "h2-fabricated",
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "10-item-read-and-list-shapes.mjs",
+   "origin": "h2-fabricated/10-item-read-and-list-shapes.mjs"
+  },
+  {
+   "path": "04-empty-collection-not-reported-as-missing-prerequisite.mjs",
+   "origin": "r4-r6-requests/04-empty-collection-not-reported-as-missing-prerequisite.mjs"
+  },
+  {
+   "path": "../F41-nonempty-list-reported-empty/03-nonempty-list-reported-as-empty.mjs",
+   "origin": "r4-r6-requests/03-nonempty-list-reported-as-empty.mjs"
+  }
+ ]
+}

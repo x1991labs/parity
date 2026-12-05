@@ -1,0 +1,22 @@
+{
+ "id": "F48",
+ "title": "`clock` with an unbounded `seconds` is `recorded_time` under another name",
+ "severity": "medium",
+ "criterion": "Owner item 1",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A clock rule with `seconds: 18446744073709551615` validates and reports the rig's three-day shift_time as `unchanged (approved)`, while `recorded_time` is refused by name.",
+ "mechanism": "`Rule.seconds` is an unbounded `Option<u64>` (rules.rs:139-141); `Rule::check` and `load_rules` (config.rs:1113-1129) ignore it.",
+ "rig_exposure": "Not observed: the proposer writes 60.",
+ "fix_direction": "Bound the allowance at load.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "07-clock-unbounded-allowance.mjs",
+   "origin": "h1-rules/07-clock-unbounded-allowance.mjs"
+  }
+ ]
+}

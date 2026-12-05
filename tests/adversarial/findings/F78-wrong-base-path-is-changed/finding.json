@@ -1,0 +1,23 @@
+{
+ "id": "F78",
+ "title": "A wrong base path on one environment is 'Behaviour changed in N of N scenarios', exit 1",
+ "severity": "medium",
+ "criterion": "Outcome classes; usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "When the candidate answers every request with the same 404, each scenario is `changed` and nothing suggests the URL may be wrong.",
+ "mechanism": "No run-level check for one environment answering everything with the same error (only runner.rs:288-297); each status difference is a change (report.rs:523-529).",
+ "rig_exposure": "No.",
+ "fix_direction": "Run-level diagnosis naming the environment; classify as environment or inconclusive.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "10-wrong-base-path-is-changed-behaviour.mjs",
+   "note": "Stopped on what the finding states was missing, and no longer on an outcome. The four scenarios are `changed` and the run ends with exit code 1, as before the success package: one environment answering a request and the other answering \"not found\" is a difference between the two whatever its cause, and a candidate that lost its routes gives the same answers as one at a wrong base path, so the difference is reported as it compared. What the finding says nothing did, the run now does: the first thing it warns about names the candidate, says that it answered all four requests, to four different addresses, with one and the same response, and that its URL or base path looks wrong or it serves none of what the run asks for. Guarded by `one_environment_answering_everything_with_the_same_not_found_is_named_and_every_difference_reported`, `a_wrong_address_is_seen_whatever_its_not_found_looks_like`, `a_lost_route_answered_with_one_not_found_is_a_change`, `a_server_that_refuses_writes_or_redirects_everything_is_named_and_every_difference_reported`, `every_answer_of_a_run_is_seen_whatever_became_of_its_step`, `both_environments_are_not_said_to_answer_everything_alike_when_one_refused_what_the_other_took` and the end-to-end test `an environment that answers every request with the same \"not found\" is named, and every difference is reported as the change it is`. The two things an earlier note left are settled. A filtered run of item reads on a route the candidate lost, answered with one \"not found\", is `changed` with exit code 1 (it was inconclusive with exit code 4 for a while, which lost the detection). And what the run says of \"every request\" counts every answer an environment gave to a request of a scenario, also where the step ended early: refused by one environment where the credential check did not show it accepting, rate limited, a gateway status, no answer from the other environment, a request made to clean up. The finding stays open and is recorded as not reproducing, because its title is still literally so (\"Behaviour changed in N of N scenarios\", exit code 1): whether naming the environment under that line is enough, or the line itself should say it, is the owner's decision. It is decided by `one_environment_serves_nothing` and `SideSeen::record` in crates/parity-engine/src/runner.rs.",
+   "origin": "cli-usability/10-wrong-base-path-is-changed-behaviour.mjs"
+  }
+ ]
+}

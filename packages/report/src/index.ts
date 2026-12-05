@@ -107,6 +107,8 @@ export interface StepResult {
   phase: 'setup' | 'step' | 'teardown';
   /** False for steps that execute but are not compared (setup, teardown, `compare: false`). */
   compared: boolean;
+  /** The statuses the step's author named with `expect` as the behaviour under test. Absent when none. */
+  expected_status?: number[];
   outcome: Outcome;
   reason?: string;
   baseline?: Exchange;
@@ -136,7 +138,18 @@ export type ReasonCode =
   | 'credentials_rejected'
   /** The environments did not start from the same state, so nothing was compared. */
   | 'state_differs'
-  | 'state_preparation_failed';
+  | 'state_preparation_failed'
+  /**
+   * A compared step was answered with a success status and something other than what the
+   * operation gives: a web page where an API answer is expected, no content or content that is not
+   * JSON where JSON is promised. By both environments, or by one where the step's own `compare`
+   * rules leave out what differs. A status the step names with `expect` does not change this.
+   */
+  | 'not_the_operation'
+  /** No step of the scenario is compared. */
+  | 'nothing_compared'
+  /** Baseline and candidate are one and the same environment. */
+  | 'same_environment';
 
 export interface ScenarioSource {
   kind: 'openapi' | 'workflow' | 'request' | 'postman';
@@ -163,6 +176,12 @@ export interface ScenarioResult {
   state_verified?: boolean;
   /** For an unchanged scenario: what the two environments agreed on. Absent in reports from older CLIs. */
   matched?: Matched;
+  /**
+   * For a scenario matched on a success: it is one only because a step's `expect` names the status
+   * both environments answered with (a redirect, an answer without content). What matched is what
+   * its author declared, and not the substance of an operation. Written when true.
+   */
+  on_named_status?: boolean;
   /** For a scenario with differences: whether they were checked against the baseline's own variation. */
   noise_check?: NoiseCheck;
   steps: StepResult[];
@@ -173,14 +192,26 @@ export interface ScenarioResult {
  * but they are not evidence that the behaviour behind them is the same.
  */
 export type Matched =
-  /** Both environments answered successfully and identically. */
+  /**
+   * Both environments gave the answer the operation promises (its content, or none where none is),
+   * and the two are equal. Or the answer the step's `expect` names where the status is all that
+   * names it (a redirect, an answer without content): the scenario then has `on_named_status`.
+   */
   | 'success'
   /** Both returned the same error, and an error is what the scenario asked for. */
   | 'expected_error'
   /** Both returned the same client error for an edge case whose validity the source does not settle. */
   | 'unsettled_error'
   /** Both returned the same error where the request was meant to work: not exercised. */
-  | 'unexpected_error';
+  | 'unexpected_error'
+  /** Both redirected to the same place, and nothing names a redirect as the operation's answer: not exercised. */
+  | 'redirect'
+  /**
+   * Both answered with the same status and nothing else was compared (`HEAD`, an empty answer
+   * nothing declares, a body the step's `compare` rules leave out, 304). Never a success, whether
+   * or not the step names the status.
+   */
+  | 'status_only';
 
 export type NoiseCheck = 'checked' | 'not_run_mutating' | 'failed' | 'off';
 
@@ -236,8 +267,26 @@ export interface Summary {
   skipped: number;
   differences: number;
   requests: number;
-  /** How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older CLIs. */
-  matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number };
+  /**
+   * How the unchanged scenarios break down; `unchanged` is their sum. Absent in reports from older
+   * CLIs. `redirect` and `status_only` are written only when they are not zero.
+   */
+  matched?: { success: number; expected_error: number; unsettled_error?: number; unexpected_error: number; redirect?: number; status_only?: number };
+  /**
+   * Unchanged scenarios in which a compared step answered with a status its `expect` names,
+   * matched on a success, on an expected error or on that status alone. A run in which nothing
+   * matched on a substantive success can pass only on these, and does not when a request that was
+   * meant to work got the same error or redirect from both environments. Naming a status says
+   * nothing about content: a page under a named status is `not_the_operation`, and is not counted
+   * here. Written when not zero.
+   */
+  declared?: number;
+  /**
+   * Of `matched.success`, the scenarios that are a success only because a step's `expect` names
+   * the status that was answered (`on_named_status` on the scenario). They are among `declared`;
+   * the rest are the substantive successes. Written when not zero.
+   */
+  success_on_named_status?: number;
 }
 
 export type PolicyAction = 'fail' | 'warn' | 'ignore';

@@ -1,0 +1,17 @@
+{
+ "id": "F75",
+ "title": "The item-6 tests do not cover the owner's section 6",
+ "severity": "medium",
+ "criterion": "Owner item 6; test coverage",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "The seven tests (tests/identity.rs:1385-1602) use `variations: [valid]`, an example on every parameter, no query parameters, the nondeterminism check and preflight off, one envelope and no binary-level case; they pass while F06, F12, F41, F42, F43, F72, F74 reproduce on the same revision. Established by reading.",
+ "mechanism": "Helper `described` (:1413) and `config` (:222-230); tests/e2e/parity.test.mjs has no item-read case.",
+ "rig_exposure": "None directly.",
+ "fix_direction": "Add each finding's regression test; run with default generation and the check on; one e2e case.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": []
+}

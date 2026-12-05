@@ -1,0 +1,35 @@
+{
+ "id": "F32",
+ "title": "An accepted rule is reported as possibly obsolete, with the removal command, whenever the two values happened to be equal in that run",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "Owner: 'show what it changes'; usability",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, and broader than claimed. Every approved rule whose `applied` count is 0 in a run gets the warning \"approved rule <id> (...) decided nothing in this run; the operation or the location it names may no longer exist (`parity rules remove <id>`)\" in the terminal, the Markdown summary and `policy.warnings`. `applied` counts only differences the rule settled, so the warning fires although the operation ran and the location was present on both sides in all of these cases:\n\n- a `clock` rule on a run where the two stamps were equal (the claim);\n- an `unordered` rule on a run where the list came back in the same order;\n- a `clock` rule that was reached and refused (5 minutes apart): the warning appears beside the reported change;\n- a member the candidate dropped: the warning appears beside the reported change;\n- a run narrowed with `--filter`, where the rule's operation was never run.\n\nObeying the warning removes the rule (exit 0), and the next run in which the stamps differ is `inconclusive: rule_needed` again with the same rule id proposed.\n\nOne figure needs correcting. \"4 of 6 in the last run\" is a single timing-dependent sample. On the bundled example with real clocks I saw 3 of 6 in the last run of the reviewer's script, and between 2 and 5 rules told to remove per run in mine (5 of 5 in two runs). All 36 such warnings over 11 runs were false: both environments had answered the rule's operation with `created_at` present in that same run.\n\nIt is text only. Verdict, exit code, outcomes and the scenario's equivalence class (`observed`) are correct and unaffected. The warning is correct when the operation or the member really is gone.",
+ "mechanism": "runner.rs:298-307 warns for every approved rule with `applied == 0`; `applied` counts only values that differed and were settled (diff.rs:718-721).",
+ "rig_exposure": "Text only.",
+ "fix_direction": "Count separately how often the rule's location was reached and how often it settled a difference; warn only when never reached.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "04-accepted-rule-told-to-remove.mjs",
+   "origin": "cli-usability/04-accepted-rule-told-to-remove.mjs"
+  },
+  {
+   "path": "../F31-rule-promised-none-proposed/17-accept-everything-three-times.mjs",
+   "decides": false,
+   "statistical": {
+    "trials": 14,
+    "of": "comparisons of the bundled example at most, until everything proposed has been accepted three times",
+    "chance": "which rules are proposed in which run depends on real clocks; the facts the exit code asserts did not vary"
+   },
+   "note": "Its exit code asserts F31 (no rule is ever offered for `$.api_key`). For this finding only its printed rows count (the rules told to remove per run).",
+   "origin": "cli-usability/17-accept-everything-three-times.mjs"
+  }
+ ]
+}

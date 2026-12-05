@@ -59,7 +59,11 @@ pub enum ReasonCode {
     StatePreparationFailed,
     /// Identifiers differ between the environments and could not be paired.
     IdentityUnresolved,
-    /// Both environments answered with a web page where the description says JSON.
+    /// A compared step was answered with a success status and something other than what the
+    /// operation gives: a web page where an API answer is expected, no content or content that
+    /// is not JSON where JSON is promised. By both environments, or by one where the step's
+    /// own `compare` rules leave out what differs. The request did not reach the operation,
+    /// and a status the step names with `expect` does not change that.
     NotTheOperation,
     /// The only differences are of a kind that exists between any two environments (a secret,
     /// a clock, a recorded time), and no approved rule settles them.
@@ -68,6 +72,11 @@ pub enum ReasonCode {
     PreflightRejected,
     /// The request reads one item of a list that holds nothing in either environment.
     PrerequisiteMissing,
+    /// No step of the scenario is compared, so it says nothing about the two environments.
+    NothingCompared,
+    /// Baseline and candidate are one and the same environment: the answer was compared
+    /// with another answer from the same place.
+    SameEnvironment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +163,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Exchange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,6 +197,10 @@ pub struct StepResult {
     pub name: String,
     pub phase: Phase,
     pub compared: bool,
+    /// The statuses the step's author named with `expect`: what was said to be the behaviour
+    /// under test. Empty when the step names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_status: Vec<u16>,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -221,6 +238,14 @@ pub struct ScenarioResult {
     /// For an unchanged scenario: what the two environments agreed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<Matched>,
+    /// For a scenario unchanged on a success: it is one only because a step's `expect` names
+    /// the status both environments answered with (a redirect, an answer without content, "not
+    /// modified"). Nothing its operation's source promises was compared. What matched is what
+    /// its author declared, as with an error a step expects: it is counted with those
+    /// (`summary.declared`), and it is not the success a run passes on whatever else it holds
+    /// (`Summary::hollow`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_named_status: bool,
     /// For an unchanged scenario: on what the two answers were found equivalent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equivalence: Option<Equivalence>,
@@ -236,7 +261,11 @@ pub struct ScenarioResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Matched {
-    /// Both environments answered successfully and identically.
+    /// Both environments gave the answer the operation promises, and the two are equal: its
+    /// content as promised, or no content where none is. Or the answer the step's `expect`
+    /// names where the status is all that names it (a redirect, an answer without content):
+    /// the scenario then says so (`on_named_status`), and it counts toward a pass as a
+    /// declared status does and not as a substantive success.
     Success,
     /// Both returned the same error, and an error is what the scenario asked for.
     ExpectedError,
@@ -246,6 +275,15 @@ pub enum Matched {
     UnsettledError,
     /// Both returned the same error where the scenario meant the request to work.
     UnexpectedError,
+    /// Both redirected to the same place, and nothing names a redirect as the operation's
+    /// answer. Redirects are not followed, so the operation behind it was not exercised.
+    Redirect,
+    /// Both answered with the same status and nothing else was compared: a `HEAD` request
+    /// with no header compared, a read answered without content where nothing says it has
+    /// none, content the step's own `compare` rules leave out, a write acknowledged without
+    /// the document promised for it, 304. Never a success, and not where the step names the
+    /// status either: a server that knows nothing of the operation matches a status as well.
+    StatusOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,9 +299,44 @@ pub enum NoiseCheck {
     Off,
 }
 
+impl StepResult {
+    /// Both environments answered with a status the step's `expect` names.
+    pub fn as_declared(&self) -> bool {
+        let statuses: Vec<u16> = [&self.baseline, &self.candidate]
+            .into_iter()
+            .flatten()
+            .filter_map(|exchange| exchange.response.as_ref().map(|response| response.status))
+            .collect();
+        statuses.len() == 2 && statuses.iter().all(|status| self.expected_status.contains(status))
+    }
+}
+
 impl ScenarioResult {
     pub fn difference_count(&self) -> usize {
         self.steps.iter().map(|s| s.differences.len()).sum()
+    }
+
+    /// The compared steps that were answered.
+    fn answered(&self) -> impl Iterator<Item = &StepResult> {
+        self.steps
+            .iter()
+            .filter(|step| step.compared && step.phase != Phase::Teardown && step.baseline.as_ref().is_some_and(|e| e.response.is_some()))
+    }
+
+    /// Unchanged, and every compared step answered with a status its `expect` names: what
+    /// matched is what the scenario's author said the behaviour under test is, and nothing
+    /// else.
+    pub fn as_declared(&self) -> bool {
+        let mut compared = self.answered().peekable();
+        self.outcome == Outcome::Unchanged && compared.peek().is_some() && compared.all(StepResult::as_declared)
+    }
+
+    /// Unchanged, and a compared step answered with a status its `expect` names: something
+    /// of what matched is what the scenario's author said to expect. (Another compared step
+    /// may name nothing: a `HEAD` request matched on its status beside a "not found" that is
+    /// expected.)
+    pub fn names_what_matched(&self) -> bool {
+        self.outcome == Outcome::Unchanged && self.answered().any(StepResult::as_declared)
     }
 }
 
@@ -297,6 +370,10 @@ impl GitInfo {
 pub struct ToolInfo {
     pub name: String,
     pub version: String,
+    /// The source revision the program was built from, where the program that ran the
+    /// comparison records one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -333,6 +410,20 @@ pub struct Summary {
     /// How the unchanged scenarios break down. `unchanged` is their sum.
     #[serde(default)]
     pub matched: MatchedCounts,
+    /// Unchanged scenarios in which a compared step answered with a status its `expect` names,
+    /// matched on a success, on an expected error, or on that status alone. Without a
+    /// substantive success a run can pass only on these (`Summary::hollow`): the author said
+    /// what the behaviour under test is, and that is what both environments did. Naming a
+    /// status says nothing about content: a scenario answered with a page under a named status
+    /// is inconclusive, and not counted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub declared: usize,
+    /// Of the scenarios matched on a success (`matched.success`), those that are one only
+    /// because a step's `expect` names the status that was answered (`on_named_status` on the
+    /// scenario). They are among `declared`. The rest are the substantive successes: the
+    /// answer the operation promises by what its source knows of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub success_on_named_status: usize,
     /// The unchanged scenarios again, by what their equivalence rests on.
     #[serde(default)]
     pub equivalence: EquivalenceCounts,
@@ -371,6 +462,18 @@ pub struct MatchedCounts {
     #[serde(default)]
     pub unsettled_error: usize,
     pub unexpected_error: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub redirect: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub status_only: usize,
+}
+
+impl MatchedCounts {
+    /// Unchanged scenarios that say nothing about the operation they name: the same
+    /// undeclared error, or the same undeclared redirect, from both environments.
+    pub fn not_exercised(&self) -> usize {
+        self.unexpected_error + self.redirect
+    }
 }
 
 /// Whether the two environments started from the same state.
@@ -431,11 +534,28 @@ impl Summary {
                         Some(Equivalence::Verified) => s.equivalence.verified += 1,
                         _ => s.equivalence.observed += 1,
                     }
+                    // Every class by name: one added later is not counted as a success by default.
                     match scenario.matched {
                         Some(Matched::ExpectedError) => s.matched.expected_error += 1,
                         Some(Matched::UnsettledError) => s.matched.unsettled_error += 1,
                         Some(Matched::UnexpectedError) => s.matched.unexpected_error += 1,
-                        _ => s.matched.success += 1,
+                        Some(Matched::Redirect) => s.matched.redirect += 1,
+                        Some(Matched::StatusOnly) => s.matched.status_only += 1,
+                        // A report written before the classes existed says only "unchanged".
+                        Some(Matched::Success) | None => s.matched.success += 1,
+                    }
+                    // Declared, and matched on what was declared: an answer that is not the
+                    // operation's under a named status is not what its author named.
+                    if scenario.names_what_matched()
+                        && matches!(
+                            scenario.matched,
+                            Some(Matched::Success | Matched::ExpectedError | Matched::StatusOnly) | None
+                        )
+                    {
+                        s.declared += 1;
+                    }
+                    if scenario.on_named_status && matches!(scenario.matched, Some(Matched::Success)) {
+                        s.success_on_named_status += 1;
                     }
                 }
                 Outcome::Changed => s.changed += 1,
@@ -497,6 +617,97 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Why a run that no policy fails is still not a pass: what its scenarios add up to is not a
+/// comparison of the two environments' behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hollow {
+    /// There were no scenarios.
+    NoScenarios,
+    /// No scenario was compared: every one was inconclusive, an error or skipped.
+    NothingCompared,
+    /// Nothing matched on a substantive success, and requests that were meant to work were
+    /// answered by both environments with the same error, or the same redirect that nothing
+    /// names.
+    NotExercised,
+    /// Nothing matched on a substantive success or on a status its author named: only errors
+    /// the scenarios were generated to provoke, or statuses with nothing behind them.
+    NothingVerified,
+}
+
+impl Hollow {
+    fn said(self, summary: &Summary) -> String {
+        const NOTHING: &str = "no scenario matched on a successful response; nothing about working behaviour was verified";
+        match self {
+            Hollow::NoScenarios => "no scenarios were found — nothing was compared".to_string(),
+            Hollow::NothingCompared => "no scenario produced a comparison — nothing was verified".to_string(),
+            Hollow::NotExercised if summary.declared > 0 => format!(
+                "{NOTHING}. {} matched on a status {} (`expect`), and {} that {} meant to work got the same error or redirect from both environments: what was expected of the first does not show that the API is served",
+                plural(summary.declared, "scenario", "scenarios"),
+                if summary.declared == 1 { "its step names" } else { "their steps name" },
+                plural(summary.matched.not_exercised(), "request", "requests"),
+                if summary.matched.not_exercised() == 1 { "was" } else { "were" },
+            ),
+            Hollow::NotExercised | Hollow::NothingVerified => NOTHING.to_string(),
+        }
+    }
+}
+
+impl Summary {
+    /// Unchanged scenarios matched on a substantive success: both environments gave the
+    /// answer the operation promises by what its source knows of it (its content, or none
+    /// where none is promised), and the two are equal. A success that is one only because a
+    /// step's `expect` names the status is not among them: it is a declared expectation.
+    pub fn substantive(&self) -> usize {
+        self.matched.success.saturating_sub(self.success_on_named_status)
+    }
+
+    /// The pass rule: whether what the scenarios add up to may be called a pass, once no
+    /// policy has failed the run. A run passes only when something substantive was compared
+    /// and matched, and nothing says that the comparison is hollow.
+    ///
+    /// It is decided from what became of the scenarios and from nothing else: not from the
+    /// bytes of any answer, and not from how the answers to different requests compare with
+    /// each other. Two runs in which every scenario ends the same end the same.
+    ///
+    /// Read from the top; the first line that applies decides.
+    ///
+    /// | What the run holds | May it pass |
+    /// |---|---|
+    /// | scenarios reported as changed | yes: the run compared something and reported it, and whether changes fail a run is what `policy.unexpected_changes` says |
+    /// | no scenarios | no |
+    /// | no scenario unchanged (all inconclusive, errors or skipped) | no: nothing was compared |
+    /// | a scenario unchanged on a substantive success | yes |
+    /// | a scenario unchanged on an error, or a redirect, that nothing declares, where the request was meant to work | no: equal errors never add up to a pass, whatever else matched on a status its author named |
+    /// | no scenario unchanged on a status its author named (`expect`) | no: errors the scenarios were generated to provoke, and statuses with nothing behind them, verify nothing on their own |
+    /// | otherwise: scenarios unchanged on statuses their steps name (an error, a redirect, an answer without content), and no request that was meant to work answered alike with an error or a redirect | yes: what was compared is what the author said the behaviour under test is |
+    ///
+    /// The last line is what the rule cannot see behind: two servers that serve nothing answer
+    /// a request that expects "not found" exactly as two working copies do, with the same
+    /// status and often the same document. Such a run passes, as it always did; it is told
+    /// from a working pair only by a request that both environments answer successfully.
+    ///
+    /// No policy changes any "no": `inconclusive: ignore` is about scenarios, not about a run
+    /// with nothing in it. Inconclusive scenarios and environment errors beside a pass are
+    /// what `policy.inconclusive` and `policy.environment_errors` are for.
+    pub fn hollow(&self) -> Option<Hollow> {
+        if self.changed > 0 {
+            None
+        } else if self.total == 0 {
+            Some(Hollow::NoScenarios)
+        } else if self.unchanged == 0 {
+            Some(Hollow::NothingCompared)
+        } else if self.substantive() > 0 {
+            None
+        } else if self.matched.not_exercised() > 0 {
+            Some(Hollow::NotExercised)
+        } else if self.declared == 0 {
+            Some(Hollow::NothingVerified)
+        } else {
+            None
+        }
+    }
+}
+
 impl PolicyResult {
     /// Applies `policy` to a summary. Behavioural changes take precedence over
     /// environment errors, which take precedence over inconclusive results, so
@@ -555,6 +766,17 @@ impl PolicyResult {
             exit::INCONCLUSIVE,
             &mut exit_code,
         );
+        apply(
+            policy.unexpected_errors,
+            summary.matched.redirect,
+            format!(
+                "{} matched only on a redirect that nothing names as the operation's answer; redirects are not followed, so the operation behind {} was not exercised",
+                plural(summary.matched.redirect, "scenario", "scenarios"),
+                if summary.matched.redirect == 1 { "it" } else { "them" }
+            ),
+            exit::INCONCLUSIVE,
+            &mut exit_code,
+        );
         match state {
             Some(s) if s.status == StateStatus::Differs => {
                 violations.push("the two environments did not start from the same state, so nothing was compared".to_string());
@@ -575,33 +797,13 @@ impl PolicyResult {
         }
         let state_stopped = state.is_some_and(|s| matches!(s.status, StateStatus::Differs | StateStatus::Failed));
         if !dry_run && !state_stopped {
-            // Equal error responses must never add up to a pass on their own.
-            if summary.changed == 0 && summary.matched.success == 0 && summary.matched.unexpected_error > 0 && exit_code == exit::PASS {
-                let text = "no scenario matched on a successful response; nothing about working behaviour was verified".to_string();
-                match policy.inconclusive {
-                    PolicyAction::Ignore => warnings.push(text),
-                    _ => {
-                        violations.push(text);
-                        exit_code = exit::INCONCLUSIVE;
-                    }
-                }
+            // What no policy decides: whether the run compared anything a pass can rest on.
+            let hollow = if exit_code == exit::PASS { summary.hollow() } else { None };
+            if let Some(hollow) = hollow {
+                violations.push(hollow.said(summary));
+                exit_code = exit::INCONCLUSIVE;
             }
-            let compared = summary.unchanged + summary.changed;
-            if compared == 0 && exit_code == exit::PASS {
-                // "0 changes" from a run that compared nothing must never look like a pass.
-                let text = if summary.total == 0 {
-                    "no scenarios were found — nothing was compared".to_string()
-                } else {
-                    "no scenario produced a comparison — nothing was verified".to_string()
-                };
-                match policy.inconclusive {
-                    PolicyAction::Ignore => warnings.push(text),
-                    _ => {
-                        violations.push(text);
-                        exit_code = exit::INCONCLUSIVE;
-                    }
-                }
-            } else if summary.skipped > 0 {
+            if summary.skipped > 0 && !matches!(hollow, Some(Hollow::NoScenarios | Hollow::NothingCompared)) {
                 warnings.push(format!("{} skipped", plural(summary.skipped, "scenario was", "scenarios were")));
             }
         }
@@ -675,13 +877,93 @@ pub struct Preflight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialOutcome {
-    /// The environment does not recognise the caller. The run stops.
+    /// The environment refuses the credentials where it refuses a caller that has none. The
+    /// run stops.
     Rejected,
-    /// An operation that needs credentials was answered: they work.
+    /// The same request is answered with the credentials and refused without them, by this
+    /// environment: they work.
     Accepted,
-    /// Neither. Only operations that answer anyone were reached, or nothing is known about
-    /// which operations need credentials. This is not a successful check.
+    /// Neither. What was asked, and why it decided nothing, is in the reason. This is not a
+    /// successful check.
     NotEstablished,
+}
+
+/// Why the check ended as it did for one environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialReason {
+    /// Accepted: an operation it refuses without the credentials, it answers with them.
+    AnsweredWithRefusedWithout,
+    /// Rejected: refused on two or more operations, and nothing it was asked accepted them.
+    RefusedTwice,
+    /// Rejected: refused on an operation the other environment answers to its own credentials
+    /// and refuses without them.
+    RefusedWhereTheOtherAccepts,
+    /// Rejected: answered 401 with its credentials on an operation that is there to be had:
+    /// one it answers itself to a caller without any or, for the candidate, one the baseline
+    /// answers.
+    UnauthorizedWhereAnswered,
+    /// Rejected: answered 401 on the one read the run has, or on the only operation the run
+    /// says needs credentials.
+    RefusedOnTheOnlyOperation,
+    /// Rejected: no credentials are configured for it, and it refuses what was asked.
+    NoneConfiguredAndRefused,
+    /// Not established: no credentials are configured for it. Nothing to check.
+    NoneConfigured,
+    /// Not established: no scenario is a read that can be asked on its own.
+    NoOperationToAsk,
+    /// Not established: everything that was asked answers a caller without credentials.
+    OnlyOpenOperations,
+    /// Not established: it was answered the same with and without the credentials, in a way
+    /// that is not a plain refusal (a redirect, a page, an error document, "not found").
+    NoDifference,
+    /// Not established: it was refused, and that alone decides nothing (one refusal with
+    /// more to ask and no request left, or operations that also refuse credentials another
+    /// environment has had accepted).
+    RefusedNotDecisive,
+    /// Not established: the credentials changed the answer (401 without, 403 or 404 with),
+    /// and nothing was answered.
+    RecognisedNotAnswered,
+    /// Not established: answered with the credentials, with no request left to ask it the
+    /// same without them.
+    Unconfirmed,
+    /// Not established: it answers without credentials what the other environment refuses.
+    AnswersAnyone,
+    /// Not established: it did not answer (a server error, too many requests, no response).
+    NoAnswer,
+}
+
+/// What one answer was, as the check reads it. A status alone does not say: a `200` may be
+/// the operation's answer, a sign-in page or an error document. Whether an answer with a
+/// success status is the operation's own is what the run's one classification of answers
+/// says of it (`answer::classify`), as for every scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerKind {
+    /// A 2xx with the content the operation promises: not a page, not an error document,
+    /// and JSON where JSON is promised.
+    Answered,
+    /// 401.
+    Unauthorized,
+    /// 403.
+    Forbidden,
+    /// 3xx. Redirects are not followed.
+    Redirect,
+    /// A 2xx whose body is a web page.
+    Page,
+    /// A 2xx with no body.
+    Empty,
+    /// A 2xx whose content is not the JSON document that a description or a recording
+    /// promises for it.
+    NotJson,
+    /// A 2xx whose body is an error document.
+    ErrorDocument,
+    /// 404 or 410.
+    NotFound,
+    /// Another 4xx.
+    ClientError,
+    /// A server error, 429, or no response at all: evidence of nothing.
+    NoAnswer,
 }
 
 /// The credential check of a run, whatever it found.
@@ -689,13 +971,21 @@ pub enum CredentialOutcome {
 pub struct CredentialCheck {
     pub baseline: CredentialOutcome,
     pub candidate: CredentialOutcome,
-    /// In words: what was asked, what answered, and what that does and does not show.
+    /// Why, for each environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_reason: Option<CredentialReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_reason: Option<CredentialReason>,
+    /// In words: what was asked, what that showed and did not show, and what can be done.
     pub message: String,
     pub probes: Vec<PreflightProbe>,
     /// Requests the check sent (never more than six).
     pub requests: usize,
 }
 
+/// One operation as the check asked it: with the configured credentials, or with everything
+/// that identifies the caller taken off. An environment that was not asked has no status and
+/// no answer here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreflightProbe {
     pub request: String,
@@ -710,6 +1000,12 @@ pub struct PreflightProbe {
     pub baseline: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate: Option<u16>,
+    /// What each answer was. Present for an environment that was asked, also when it gave
+    /// no response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_answer: Option<AnswerKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_answer: Option<AnswerKind>,
 }
 
 impl Report {
@@ -738,6 +1034,8 @@ mod tests {
             skipped,
             differences: changed,
             requests: 0,
+            declared: 0,
+            success_on_named_status: 0,
             matched: MatchedCounts {
                 success: unchanged,
                 ..Default::default()

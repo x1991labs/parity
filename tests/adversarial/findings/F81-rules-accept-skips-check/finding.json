@@ -1,0 +1,27 @@
+{
+ "id": "F81",
+ "title": "`rules accept` writes an entry from the report or `rejected:` without `Rule::check` or the kind filter",
+ "severity": "low",
+ "criterion": "Owner item 1",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A clock rule at `$` under `rejected:` validates; `rules accept` promotes it (exit 0); the next load exits 3 (then F76). No concealment results.",
+ "mechanism": "`RuleFile::load` checks `file.rules` only (rules.rs:298-300); crates/parity-cli/src/rules.rs:296-306.",
+ "rig_exposure": "Not observed.",
+ "fix_direction": "Run the check and kind filter in `accept` and on `rejected:`.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "../F47-rule-check-tests-spelling/13-loader-checks-spelling-only.mjs",
+   "origin": "h1-rules/13-loader-checks-spelling-only.mjs"
+  },
+  {
+   "path": "accept-promotes-an-unchecked-entry.mjs",
+   "note": "Not one of the review's scripts. It exits 0 while any part of this finding still holds and its control does, and asserts no other finding. Nothing in it depends on what the commands do once the file has stopped loading (F76).",
+   "origin": "written for this record from part (a) of h1-rules/13-loader-checks-spelling-only.mjs"
+  }
+ ]
+}

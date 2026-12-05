@@ -1,0 +1,22 @@
+{
+ "id": "F74",
+ "title": "Ordinary list shapes for which no listed item is found, so a made-up identifier is sent",
+ "severity": "medium",
+ "criterion": "S4; owner item 6",
+ "area": "requests",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "Trailing-slash collections, bare identifier lists, items identified by `code` only, `/people` beside `/person/{id}`, and a first item with a null member all send `1` or `string` (404 both sides).",
+ "mechanism": "openapi.rs:962-981 (exact path after trimming one side; equal singulars); identity.rs:1624-1646 keeps lists of objects with id/_id/uuid; :450 consults `items.first()`.",
+ "rig_exposure": "S4 on applications publishing trailing-slash addresses or non-id members.",
+ "fix_direction": "Trim slashes on both sides; fill a same-named parameter from any list item; take the first item that has the member; document irregular plurals.",
+ "lenses": [
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "10-listed-item-not-found-made-up-identifier-sent.mjs",
+   "origin": "r4-r6-requests/10-listed-item-not-found-made-up-identifier-sent.mjs"
+  }
+ ]
+}

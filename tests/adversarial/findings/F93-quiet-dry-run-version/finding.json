@@ -1,0 +1,23 @@
+{
+ "id": "F93",
+ "title": "`-q` removes 8 of 150 lines; `--dry-run` overwrites the last report; the footer points at the wrong report after `-o`; `--version` has no commit",
+ "severity": "low",
+ "criterion": "Usability",
+ "area": "cli-usability",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "As titled; after a dry run `rules accept <id>` fails; per-scenario notes repeat 13 and 5 times; inconclusive scenarios are not grouped by reason.",
+ "mechanism": "ui.rs:298-498 with `Style::line` ignoring `quiet` (:69-75); main.rs:659-670; :721-723; :27-29.",
+ "rig_exposure": "No criterion.",
+ "fix_direction": "Quiet-aware printer grouped by cause; keep the last real report; name the file; embed the revision.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "15-quiet-version-and-overwritten-report.mjs",
+   "note": "Decides the four parts of the title and the `rules accept` that failed after a dry run. All of them stopped with the command line package: `-q` prints the outcome line, a dry run keeps the last report, the footer names the file given with `-o`, the version carries the commit. They are guarded by the end-to-end tests whose titles begin `F93:` and by `version: `parity --version` names the commit the binary was built from, and the report carries the same`. The rest of the statement is printed by this script and not decided by it, and still holds: against that build the bundled example prints `Not checked for nondeterminism` 13 times and `never reads state back` 5 times, and inconclusive scenarios are not grouped by reason. That is layout the fix left alone, so the finding stays open and is recorded as not reproducing.",
+   "origin": "cli-usability/15-quiet-version-and-overwritten-report.mjs"
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "id": "F69",
+ "title": "The fixed 60-second allowance makes the outcome depend on when the run was made",
+ "severity": "medium",
+ "criterion": "H4, S1, S2",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "For a value each copy refreshes on its own schedule (80 s period, 15 s out of phase): default 26x `rule_needed`, 6x `changed`; with the proposed rule accepted 26x unchanged, 6x changed.",
+ "mechanism": "diff.rs:773, :862 and an accepted rule (runner.rs:718-720, diff.rs:712) share the 60 s limit; a replay cannot see the phase.",
+ "rig_exposure": "Only with such a member: H4 both blocks, S1, S2.",
+ "fix_direction": "Owner decision: leave a gap over the allowance unsettled when either value is recent; name the rule and gap when an allowance is exceeded.",
+ "lenses": [
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "04-sixty-second-threshold.mjs",
+   "note": "32 comparisons 2.6 s apart, so that one whole 80-second schedule of the servers is covered: it takes about a minute and a half by design and its verdict does not rest on chance.",
+   "origin": "h4-stability/04-sixty-second-threshold.mjs"
+  }
+ ]
+}

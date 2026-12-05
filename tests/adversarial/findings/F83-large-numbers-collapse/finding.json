@@ -1,0 +1,22 @@
+{
+ "id": "F83",
+ "title": "Numbers that do not fit a 64-bit float exactly are equal when they differ",
+ "severity": "low",
+ "criterion": "H1 class; not round 2",
+ "area": "other",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "`12345678901234567890123` vs `...124` and `1000000000000000.12` vs `.13` are `unchanged (observed)`.",
+ "mechanism": "serde_json without `arbitrary_precision` (Cargo.toml:22); runner.rs:2080; diff.rs:841-843.",
+ "rig_exposure": "No: the proxy loses the same precision.",
+ "fix_direction": "Compare number tokens as written when either side does not round-trip.",
+ "lenses": [
+  "h1-default"
+ ],
+ "scripts": [
+  {
+   "path": "07-large-numbers-collapse.mjs",
+   "origin": "h1-default/07-large-numbers-collapse.mjs"
+  }
+ ]
+}

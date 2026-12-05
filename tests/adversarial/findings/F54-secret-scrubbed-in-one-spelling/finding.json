@@ -1,0 +1,36 @@
+{
+ "id": "F54",
+ "title": "A known secret is scrubbed in one spelling only",
+ "severity": "medium",
+ "criterion": "H5; docs/security.md layer 3",
+ "area": "disclosure",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "a_secret_is_found_in_every_spelling",
+   "a_configured_credential_is_withheld_in_every_spelling",
+   "a_secret_is_withheld_in_every_spelling_it_travels_in",
+   "no secret of a deployment is in anything the binary writes or prints, for any source"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "A key with `+`, `/`, `=` or a space placed in a path or an unlisted query name is written percent-encoded to report.json, HTML and the `outline` upload; a percent-encoded URL password is recorded in clear when an answer quotes the decoded form; a credential in use bound into an address by item 6 survives percent-encoded.",
+ "mechanism": "redact.rs:123-129 replaces exact substrings; `Redactor::url` (:168-186) re-serialises then calls `text`; the path is percent-encoded at runner.rs:1919; config.rs:1187 registers the encoded `Url::password()` while runner.rs:2037-2045 decodes it.",
+ "rig_exposure": "No, and it could not: acceptance.mjs:340 tests the literal.",
+ "fix_direction": "Register derived spellings; scrub URLs on decoded components; have the rig search the same spellings.",
+ "lenses": [
+  "h5-secrets",
+  "r4-r6-requests"
+ ],
+ "scripts": [
+  {
+   "path": "07-encoded-secret-survives-in-urls.mjs",
+   "origin": "h5-secrets/07-encoded-secret-survives-in-urls.mjs"
+  },
+  {
+   "path": "../F12-secret-member-fills-path-parameter/01-secret-member-in-request-address.mjs",
+   "origin": "r4-r6-requests/01-secret-member-in-request-address.mjs"
+  }
+ ]
+}

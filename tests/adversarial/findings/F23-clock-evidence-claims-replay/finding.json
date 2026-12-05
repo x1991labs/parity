@@ -1,0 +1,34 @@
+{
+ "id": "F23",
+ "title": "A proposed clock rule's evidence asserts a repeated observation that was never made",
+ "severity": "medium",
+ "claimed_severity": "high",
+ "criterion": "Owner items 1 and 2 (evidence); D4",
+ "area": "rules-and-time",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds as stated, and the defect is wider than stated.\n\nFor a `clock` proposal the evidence sentence is chosen on `difference.nondeterministic` alone (crates/parity-engine/src/runner.rs:724-729). That flag is false whenever the baseline was not seen to vary, whether or not it was asked again. So \"The baseline gives the same value every time it is asked, so this is a time each environment recorded once, a moment apart, not the time of the request.\" is written in every one of these cases I ran:\n\n1. **Mutating scenario, default configuration** (`noise_check: not_run_mutating`): the baseline received the POST exactly once, and the value was the time of the request. This is the claim.\n2. **`execution.nondeterminism_check: off`** (`noise_check: off`): baseline asked exactly once.\n3. **Replay could not be made** (`noise_check: failed`): baseline answered exactly once.\n4. **Replayed and steady, but the stamp has one-second grain**: the replays all land within 5-7 ms (`REPLAY_PAUSE` is 3 ms, runner.rs:2764), so a request-time stamp to the second with the candidate clock 2 s ahead got \"not the time of the request\" in 10 of 10 default runs. Here the observation is true and the conclusion is false.\n5. **One rule covering two scenarios** (same operation, different `query`): the evidence is that of whichever difference came first (`or_insert_with`, runner.rs:717). With the steady scenario first, the rule says the baseline gives the same value every time, while the same run marked the other difference under that rule as varying.\n\nThe same POST with `execution.replay_mutating: true` gets the opposite sentence (\"it is the time of the request\").\n\nThe sentence is stored in `report.suggestions[].rule.evidence`, written to `parity.rules.yaml` on `rules accept`, and shown by `rules show` and `rules review`. `parity rules` and `parity rules accept` do not print evidence at all.\n\nIt changes no verdict, proposal, rule id or count: evidence is only written at runner.rs:721 and 786 and only printed at crates/parity-cli/src/rules.rs:110. The texts were introduced by the round 2 item 1 commit 6aab12c, replacing \"Both values are valid timestamps, no more than a minute apart in this run.\", which was true in every state. docs/rules.md:92 and :114 still show the old sentence.\n\nNot by design. I rate it medium, not high.",
+ "mechanism": "runner.rs:724-729 chooses the text on `difference.nondeterministic` alone; false also covers not replayed (runner.rs:1241-1242), check off or failed.",
+ "rig_exposure": "No: the rig accepts by id.",
+ "fix_direction": "Three texts for three NoiseCheck states (varied; replayed and steady; not replayed, with why). Test per state.",
+ "lenses": [
+  "h1-rules",
+  "h4-stability",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "09-proposal-statements-false.mjs",
+   "origin": "h1-rules/09-proposal-statements-false.mjs"
+  },
+  {
+   "path": "12-evidence-claims-a-replay.mjs",
+   "origin": "h4-stability/12-evidence-claims-a-replay.mjs"
+  },
+  {
+   "path": "18-rule-evidence-and-semantics-misstated.mjs",
+   "origin": "cli-usability/18-rule-evidence-and-semantics-misstated.mjs"
+  }
+ ]
+}

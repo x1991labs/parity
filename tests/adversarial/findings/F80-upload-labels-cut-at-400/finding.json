@@ -1,0 +1,26 @@
+{
+ "id": "F80",
+ "title": "The upload reduces pair labels from a list cut at 400 pairs",
+ "severity": "medium",
+ "criterion": "docs/identity.md:120; H5-adjacent",
+ "area": "disclosure",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "test": "an_upload_names_no_pair_however_many_there_are"
+ },
+ "verification": "unverified",
+ "statement": "With 450 pairs, a difference message naming pair 430 is uploaded at the default level with two e-mail addresses. Predates round 2.",
+ "mechanism": "`REPORTED_MAPPINGS = 400` (identity.rs:357, :726-728); upload.rs:39-46 collects labels from the truncated list; :75-90 replaces only those.",
+ "rig_exposure": "No.",
+ "fix_direction": "Reference pairs structurally, or give `disclose()` the full label set.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "12-upload-label-reduction-stops-at-400-pairs.mjs",
+   "origin": "h5-secrets/12-upload-label-reduction-stops-at-400-pairs.mjs"
+  }
+ ]
+}

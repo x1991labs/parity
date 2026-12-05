@@ -1,0 +1,36 @@
+{
+ "id": "F79",
+ "title": "`parity init` reports success or a next step that does not hold",
+ "severity": "medium",
+ "criterion": "S5; usability",
+ "area": "cli-usability",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "b319b02ad539eb62d0a5aecb00070e4f6a64c19e",
+  "tests": [
+   "F79: init does not find a description that is not there",
+   "F79: init says how many scenarios a description gives, and says so when the configuration it wrote does not load",
+   "F79: with nothing to compare from, the next step init names is an import, and following its steps works",
+   "F79: when the baseline does not answer, the step init names asks it again later and keeps the imports and edits made since",
+   "F79: init --force keeps every file it replaces, says which sources it left out, and keeps the addresses of the project",
+   "F79: an import made before init is listed by init, each file as what it is",
+   "F79: the command init names for reading the description with credentials leaves the configuration as it is",
+   "F79: the command init names when the server asks for credentials works on the configuration init just wrote"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "(a) a missing `--openapi` file is 'Found'; (b) 'Next: parity compare' with no source (exit 4); (c) an earlier import under tests/parity/requests/ is not registered; (d) its own `--force` hint rewrites parity.yaml, dropping imported sources and hand edits.",
+ "mechanism": "init.rs:209, :348; :366-371 with :349-363; :195-201 against import.rs:217; :277-279 with :322-325.",
+ "rig_exposure": "No.",
+ "fix_direction": "Check the file; choose 'Next' from the sources written; scan recursively; non-destructive re-read.",
+ "lenses": [
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "02-init-success-without-effect.mjs",
+   "note": "It exits 0 only when all four parts reproduce. In part (d) it passes `--force` and both addresses itself; `init` no longer names `--force` in any hint, and (d) stops on that. Two things in (d) no longer do what they did: its hand edit replaces an active `- $.timestamp` line, which `init` no longer writes (F04), so no edit is made, and `hand-written ignore present: true` before the command is printed whatever the file holds. The command the hint names is run exactly as printed, with a real hand edit, by the end-to-end tests the finding is closed with.",
+   "origin": "cli-usability/02-init-success-without-effect.mjs"
+  }
+ ]
+}

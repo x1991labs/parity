@@ -330,10 +330,12 @@ async fn a_plain_text_secret_endpoint_is_compared_by_presence_and_withheld() {
     assert_eq!(report.scenarios[1].outcome, Outcome::Changed);
     assert_eq!(report.scenarios[2].outcome, Outcome::Changed);
     let text = as_json(&report).to_string();
-    // The ordinary endpoint shows its text twice (the body and the difference); the secret
-    // endpoints show theirs nowhere.
-    assert_eq!(text.matches("ee24acaaddad10f3").count(), 2, "{text}");
-    assert!(text.contains("motd for ee24acaaddad10f3"));
+    // The secret endpoints show their answer nowhere. The ordinary endpoint is compared on
+    // what it really answered (it is reported as changed, above) and its text is shown, but it
+    // repeats the very token the secret endpoint issued: a value the run learned to be a
+    // secret is withheld wherever it turns up, not only where it was issued.
+    assert_eq!(text.matches("ee24acaaddad10f3").count(), 0, "{text}");
+    assert_eq!(text.matches("motd for [REDACTED]").count(), 4, "{text}");
     let missing = &report.scenarios[1].steps[0];
     assert_eq!(
         missing.baseline.as_ref().unwrap().response.as_ref().unwrap().body_text.as_deref(),

@@ -1,0 +1,35 @@
+{
+ "id": "F10",
+ "title": "A reference the candidate gets consistently wrong becomes an automatic `derived` pair and is reported unchanged",
+ "severity": "blocker",
+ "criterion": "H1 (default configuration); H3; D1; owner item 3",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed as claimed, with these precisions.\n\nIn the default configuration, with no rule, no proposal and no declared key, the engine automatically pairs (evidence `derived`) any non-empty string under an identifier-named member (`*_id`, `*Id`, `uuid`, ...) that differs between the two sides when all of these hold:\n- the object's primary identifier is equal on both sides (a bare number counts) or is already mapped;\n- the member is not the primary identifier and not a redacted field;\n- neither value is already in the identity map;\n- the same baseline/candidate value pair was seen under at least two distinct discovery source strings, one-to-one.\n\nThe pair then compares as Same, so a consistently wrong, swapped or replaced reference is reported `unchanged` with exit 0 and the headline \"No behavioural changes\". Reproduced: `usr_ada_0001 -> usr_eve_0666`, swapped owners, a replaced UUID reference, a replaced second `uuid`, and `role_id: viewer -> admin`.\n\nThings the claim understates:\n- **A stated `identity.environments: shared` does not prevent it.** The pair is still made and the run is still unchanged.\n- **Contradicting evidence is ignored even inside the same answer.** The candidate using the baseline's value unchanged for another task, or on another route, is skipped as \"equal\".\n- **\"Two different requests\" is satisfied by one request spelled two ways.** A hand-written inline query (`/tasks` and `/tasks?status=open`, in a requests file or a workflow) or an `identity.resources` entry written as `/tasks` beside a scenario `GET /tasks` gives two sources. In those shapes a fault on a single route is concealed.\n- **Imports and descriptions do not produce a second source.** cURL, HAR and Postman imports and OpenAPI operations keep the query in a separate member, so the same path with different queries is one source.\n- **A resource established by a declared natural key does not help.** A consistently wrong `team_id` on two routes was still paired (`team_core -> team_guests`).\n- **The wrong pair also rewrites requests.** A request for `/users/usr_ada_0001` was sent to the candidate as `/users/usr_eve_0666`.\n- **The report misdescribes it.** The summary calls derived pairs \"identifiers naming the same resource by a stated mapping or a declared key\". A same-length list made equal by a pair is classed `observed` with the mapping at `applied 0`.\n\nThe controls hold: one source only is inconclusive; numeric references, the referenced list among the reads, `identity.mode: off`, `identity.discover: 0` and a member not named as an identifier are all reported as changed.\n\nNot by design. ROUND2_PLAN R3 says the difference is unsettled with a proposed rule \"applied only when approved\", and section 6 of the plan records the committed behaviour as a knowing departure that is \"not settled\".\n\nRound 2 as scripted is not expected to observe it under H1 or H3. The rig faults one pathname, which is one source for OpenAPI and cURL-imported scenario sets, so the fault lands as inconclusive.",
+ "mechanism": "identity.rs:1281-1374: names from :220-230; candidates :1316-1335; corroboration is the candidate agreeing with itself (:1346-1373); an equal value elsewhere is skipped, not a contradiction (:1323); a source is METHOD + path as written (runner.rs:956), so `/tasks` and `/tasks?status=open` are two. Comparison returns Same (identity.rs:508-516, :608-613 via diff.rs:790).",
+ "rig_exposure": "Not H1 as scripted: the rig faults one route, which is one source (inconclusive, F18). Concealed only if two scenario entries reach the faulted route under different request strings. Customer-facing; needs its own test.",
+ "fix_direction": "No automatic derived pairing: unsettled with a proposal until accepted. If any is kept: D1 evidence for the resource, no self-corroboration, an equal value anywhere is a conflict, never in shared environments. End-to-end tests (item 3 has none).",
+ "lenses": [
+  "h1-default",
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "01-derived-wrong-reference.mjs",
+   "origin": "h1-default/01-derived-wrong-reference.mjs"
+  },
+  {
+   "path": "06-consistent-wrong-reference-becomes-a-pair.mjs",
+   "origin": "h3-identity/06-consistent-wrong-reference-becomes-a-pair.mjs"
+  }
+ ],
+ "explorations": [
+  {
+   "path": "x-sources.mjs",
+   "note": "The same wrong reference through each kind of source. No verdict.",
+   "origin": "h1-default/x-sources.mjs"
+  }
+ ]
+}

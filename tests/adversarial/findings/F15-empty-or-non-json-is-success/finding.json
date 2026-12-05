@@ -1,0 +1,36 @@
+{
+ "id": "F15",
+ "title": "Where JSON is promised, the only 'not the operation' test is for an HTML page: empty bodies and non-JSON text pass as success",
+ "severity": "high",
+ "claimed_severity": "blocker",
+ "criterion": "H2 in substance (round 1 Grocy, 19 steps); S4",
+ "area": "fabricated-success",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "an_empty_or_non_json_answer_where_json_is_promised_is_not_a_success",
+   "an_undeclared_empty_answer_is_matched_on_the_status_alone"
+  ]
+ },
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The behaviour and the mechanism hold as claimed. Three parts of the framing do not: the severity, two of the listed shapes, and one line reference.\n\nWhat holds (engine 781b38c; HEAD is actually 71fb304, a records-only commit with crates/ identical):\n- For an OpenAPI-generated step with `promises_json` and no declared `expect`, two identical 2xx answers are `unchanged`, `matched: success`, with no reason code and no warning, unless both are text whose Content-Type contains `html`.\n- Reproduced for: zero bytes (typed application/json, typed text/html, untyped), an undeclared 204, `null`, a cut-off JSON document, error text typed application/json, text/plain, and a web page with no content type.\n- Three further shapes behave the same: a web page typed text/plain, a JSON scalar, and binary bytes.\n- A run made only of such answers exits 0 with verdict pass and \"No behavioural changes\".\n\nWhat limits it:\n- No difference between the environments is hidden. All 13 one-sided variants are `changed`, and two-sided answers that differ are `changed` too. What is false is the success and coverage attribution.\n- Only one shape is on record from a real application: Grocy in round 1, 200 text/html with zero bytes at /api/objects/ and similar addresses. That is 19 of its 98 \"unchanged on success\" scenarios.\n- Two of Grocy's 21 read operations \"reached on success\" were reached only that way. Its S4 was reported as 21 of 41 (51.2%, met); without them it is 19 of 41 (46.3%, not met).\n- H2 as scripted cannot observe it: a stand-in answering `{}` or a typed page never equals a hollow baseline answer, so those compare as changed.\n- S4 and the \"successful-path coverage gained\" figure do count it. The lines are scripts/eval/acceptance.mjs:158, 185 and 386, not :162; the round 2 rig branch scores the same way (acceptance.mjs:217, scoring.mjs:114).\n\nWhat does not hold as a defect:\n- `null` is a valid JSON document, and the proposed fix does not touch it.\n- A 204 is HTTP's own statement of no content, under a description that ENGINE_QUALITY section 2 says is \"never assumed complete\".\n- \"Blocker\" and \"H2 in substance\" overstate it: no hard criterion as scripted fails on it.",
+ "mechanism": "runner.rs:2483-2490 (confirmed): `page` requires `ObservedBody::Text` and a content type containing `html`. A zero-byte body is `Empty` (runner.rs:2074-2075) and (Empty, Empty) is equal (diff.rs:519); a body that fails to parse becomes Text (runner.rs:2079-2083) and Text == Text is equal (diff.rs:546-559).",
+ "rig_exposure": "Not H2 as scripted. S4 directly: counted as reads reached on success (acceptance.mjs:162); already in round 1's Grocy figure.",
+ "fix_direction": "Replace the HTML-only test by 'neither answer is the kind of document the operation promises': no body (other than HEAD or a declared 204/205) or non-JSON text from both is not_the_operation. Tests: each shape with its expected class; one-sided cases stay changes.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "02-empty-200-and-empty-path-parameter.mjs",
+   "note": "Decides F30 as well. Its two zero-byte checks stopped on what this finding states: both are `inconclusive: not_the_operation`. Its four checks of an empty path parameter stopped only because the empty answers they provoke are no longer successes: `/objects/` is still what is sent, which is F30, open, with a script of its own. Among what it prints \"for comparison, also counted as success\", the undeclared 204 to a read is now `matched: status_only` and no longer counted; `null`, `{}`, `[]` and a real object still are. The run it makes exits 0 with 6 of 12 inconclusive, on the 5 that matched on a success.",
+   "origin": "h2-fabricated/02-empty-200-and-empty-path-parameter.mjs"
+  },
+  {
+   "path": "05-not-json-where-json-is-promised.mjs",
+   "origin": "h2-fabricated/05-not-json-where-json-is-promised.mjs"
+  }
+ ]
+}

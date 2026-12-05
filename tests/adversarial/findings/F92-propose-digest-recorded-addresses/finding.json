@@ -1,0 +1,29 @@
+{
+ "id": "F92",
+ "title": "The `parity propose` digest for an external model holds recorded addresses verbatim",
+ "severity": "low",
+ "criterion": "Sensitive data leaving the machine; propose.rs contract",
+ "area": "disclosure",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "8a6877bf9ccad859ddaae374c636653a20c366d8",
+  "tests": [
+   "recorded_addresses_leave_the_machine_as_routes",
+   "a_recorded_request_is_described_in_the_words_of_the_description"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "`--provider anthropic --show-request` shows `/api/reset/<token>` and `/api/groups?auth=...` in `observed_requests`. Nothing was sent. Not round 2.",
+ "mechanism": "propose.rs:216-225 takes `step.request.path` as written.",
+ "rig_exposure": "No.",
+ "fix_direction": "Template recorded addresses, strip from `?`, pass through the redactor.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "13-propose-digest-sends-recorded-paths.mjs",
+   "origin": "h5-secrets/13-propose-digest-sends-recorded-paths.mjs"
+  }
+ ]
+}

@@ -182,7 +182,10 @@ pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duratio
 pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration) -> Result<Survey, ConfigError> {
     let parsed = url::Url::parse(base).map_err(|e| ConfigError::new(format!("`{base}` is not a URL: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ConfigError::new(format!("`{base}` must be an http or https URL")));
+        return Err(ConfigError::new(format!(
+            "`{}` must be an http or https URL",
+            crate::redact::display_address(base)
+        )));
     }
     // Redirects are followed only within the server that was named. The request carries the
     // environment's credentials, and a custom header such as an API key would otherwise be
@@ -279,7 +282,8 @@ pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration)
         }
     }
     if !reachable.get() {
-        return Err(ConfigError::new(format!("{base} did not answer")).hint("start the baseline first, or pass --no-discover"));
+        return Err(ConfigError::new(format!("{} did not answer", crate::redact::display_address(base)))
+            .hint("start the baseline first, or pass --no-discover"));
     }
     Ok(finish(None))
 }

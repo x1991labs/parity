@@ -1,0 +1,24 @@
+{
+ "id": "F40",
+ "title": "A member under `redaction.paths` is written in clear by the identity code",
+ "severity": "high",
+ "criterion": "Owner: redaction mandatory; H5 for path-listed credential-like values",
+ "area": "disclosure",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Confirmed, and wider than stated. The identity builder receives only the member-name test, so `redaction.paths` never reaches it. A value the project lists by path is withheld from every recorded body and is still written in clear:\n\n1. Natural-key value (e-mail): `identity.mappings[].label` and `.basis`, `candidate.request.resolved`, the terminal \"such as\" line, the `--summary` Markdown, and `report --format markdown|html|pretty` (not junit). Not in the claim: also `identity.ambiguous[].shared` (plus its terminal and Markdown lines) when two resources share the key, and the message of a changed difference that names the pairs (\"... is users[email=ada...] ... which is users[email=bob...]\").\n2. Further identifier (derived pair): the label (first 24 characters) and the mapping's `baseline` and `candidate` values, the terminal and the Markdown. Not in the claim: this needs no identity configuration at all when the primary identifiers are the same in both environments; `redaction.paths` on an `*_id` member is enough.\n3. Not in the claim: through `request.resolved` the key value also leaves the machine in an upload at the default `differences` level and at `outline`.\n\nThe same members under `redaction.fields` leave zero occurrences in all of these outputs, as claimed.\n\nQualifications:\n- Proposals carry member names only, never values.\n- H5 as scripted does not count this; it searches for the rig's in-use credentials, which are scrubbed as literals.\n- Round 2 as scripted cannot observe it under any criterion: neither `parity init` nor the rig writes a `redaction` block.\n- The two forms of redaction already give different verdicts on identical data: by `fields` the derived pairing is skipped (3 changed, exit 1); by `paths` it is applied (3 unchanged, exit 0).\n- HEAD is 71fb304, not 781b38c; it differs from 781b38c only in five record documents, and the engine source and binary are the ones named.",
+ "mechanism": "The identity builder gets a name test only (runner.rs:857; redact.rs:109-112); identity.rs:1164-1172, :1200-1202, :1317, :1364-1368; `redaction.paths` (redact.rs:114-120, :225-230) is consulted only when a body or difference is walked.",
+ "rig_exposure": "No: nothing sets `redaction`.",
+ "fix_direction": "One redactor question for every consumer (request, path, member), asked by the identity builder for keys, derived pairs and proposals.",
+ "lenses": [
+  "h5-secrets"
+ ],
+ "scripts": [
+  {
+   "path": "02-redaction-paths-ignored-by-identity.mjs",
+   "note": "Stopped with the secrets package, on what the finding states: with the members listed under `redaction.paths`, the label of each pair reads `users[email=[REDACTED]]`, its basis `natural key email = [REDACTED]`, the two values of a derived pair `[REDACTED]`, and the e-mail address and both badge numbers are written 0 times in report.json, on the terminal and in the Markdown summary. Guarded by `a_member_redacted_by_path_is_not_written_by_the_identity_code`, `a_further_identifier_at_a_redacted_path_is_not_written`, `a_numeric_key_redacted_by_path_is_not_written_by_the_identity_code`, `a_short_redacted_key_is_withheld_wherever_the_label_of_its_pair_is_quoted` and `ambiguity_and_a_wrong_reference_are_explained_without_the_redacted_value`. The finding stays open and is recorded as not reproducing: the package's reports call it partly fixed, because the values are withheld where a report is written and the identity code itself is as it was. What is left shows in this script's own lines (seen against the build this was recorded with): listed by `redaction.paths` the further identifier `badge_id` is still paired (four pairs, two of them `users.badge_id[[REDACTED]]`), listed by `redaction.fields` it is not (two pairs), so the two ways of redacting one member still give different pairs; the package's report adds that they give different verdicts for such an identifier. It names a second thing, which this script does not show: the items a list returned are kept in memory with their redacted members. Both are in crates/parity-engine/src/identity.rs, which the identity package rewrites.",
+   "origin": "h5-secrets/02-redaction-paths-ignored-by-identity.mjs"
+  }
+ ]
+}

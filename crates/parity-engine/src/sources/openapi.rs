@@ -761,6 +761,8 @@ struct OperationPlan {
     candidates: Vec<Candidate>,
     /// The JSON schema of the operation's success response, when it declares one.
     response: Option<Value>,
+    /// Every response the operation declares, as the kind of answer to expect.
+    promise: crate::answer::Promise,
     /// `x-parity-chain: false` on the operation: send it exactly as described.
     unchained: bool,
     /// The operation's own `security`, or the document's, asks for credentials.
@@ -784,7 +786,7 @@ fn build_scenario(
     candidate: &Candidate,
     chain: Option<&Chain>,
     existing: Option<&str>,
-    promises_json: bool,
+    promise: &crate::answer::Promise,
 ) -> Scenario {
     // A request that deliberately breaks the very value a chain would supply keeps its own value.
     let varies = |what: &str| candidate.category != Variation::Valid && candidate.label.contains(what);
@@ -808,11 +810,12 @@ fn build_scenario(
                             var: "existing_id".to_string(),
                             collection: format!("GET {collection}"),
                             param: name.clone(),
-                            fallback: Value::String(param_text(value)),
+                            // A variable's value is substituted, never rendered: as it was written.
+                            fallback: Value::String(crate::template::unliteral(&param_text(value))),
                         });
                         "{{existing_id}}".to_string()
                     }
-                    (None, None) => utf8_percent_encode(&param_text(value), PATH_VALUE).to_string(),
+                    (None, None) => utf8_percent_encode(&crate::template::unliteral(&param_text(value)), PATH_VALUE).to_string(),
                 };
                 path = path.replace(&format!("{{{name}}}"), &rendered);
             }
@@ -859,14 +862,20 @@ fn build_scenario(
         if let (Some(_), Some(body)) = (&chain.creates, body.as_mut()) {
             make_unique(body, &|member| varies(&format!("body.{member}")));
         }
-        if let (Some(created), true) = (&chain.creates, valid) {
-            // This request creates a resource: read it back, so what was stored is compared too.
+        if let Some(created) = &chain.creates {
+            // This request creates a resource, in whatever variation the application accepts.
+            // It is read back by the identifier the answer gave: what was stored is compared
+            // too, and the identifier is confirmed by a second answer from each environment,
+            // which is what lets two different identifiers be called the same resource. A
+            // variation the application rejects creates nothing: the identifier is then
+            // absent, and the steps that need it are not run.
             extract.insert(
                 created.var.clone(),
                 crate::scenario::Extract {
                     from: ExtractFrom::Body(created.pointer.clone()),
                     correlate: true,
-                    optional: false,
+                    optional: !valid,
+                    created: Some(created.kind.clone()),
                 },
             );
             after.push(plain_step("read-back", "GET", &created.read_path));
@@ -876,7 +885,9 @@ fn build_scenario(
                     ..plain_step("cleanup", "DELETE", path)
                 });
             }
-            tags.push("chained".to_string());
+            if valid {
+                tags.push("chained".to_string());
+            }
         } else if used && valid && !crate::scenario::is_safe_method(method) && method != "DELETE" {
             // A write to an existing resource: read the resource back afterwards.
             if let Some(read) = &chain.read_back {
@@ -888,23 +899,11 @@ fn build_scenario(
         }
     }
 
-    // A request that creates something returns an identifier that differs between the two
-    // environments by construction. Pair the two, when they are there, so the identifier is
-    // recognised wherever it reappears instead of being reported as a difference.
-    if extract.is_empty() && !crate::scenario::is_safe_method(method) && method != "DELETE" {
-        let pointer = match chain.and_then(|c| c.creates.as_ref()) {
-            Some(created) => created.pointer.clone(),
-            None => JsonPath::parse("$.id").expect("a valid path"),
-        };
-        extract.insert(
-            "created_id".to_string(),
-            crate::scenario::Extract {
-                from: ExtractFrom::Body(pointer),
-                correlate: true,
-                optional: true,
-            },
-        );
-    }
+    // Nothing is taken from the answer of any other write. An update, a request on a fixed
+    // address and an action create no resource, so an identifier in their answer is compared
+    // like any value; and a request that does create one, with no address to read it back at,
+    // has no later step that could use its identifier (the runner says so where the two
+    // environments answer with different ones).
 
     let mut steps = vec![Step {
         id: "request".to_string(),
@@ -924,7 +923,7 @@ fn build_scenario(
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json,
+        promise: promise.clone(),
     }];
     steps.extend(after);
     Scenario {
@@ -1013,6 +1012,8 @@ struct Chain {
 #[derive(Debug, Clone)]
 struct Created {
     var: String,
+    /// The kind of resource created: `order` for `POST /orders`.
+    kind: String,
     pointer: JsonPath,
     read_path: String,
     delete_path: Option<String>,
@@ -1034,7 +1035,7 @@ fn plain_step(id: &str, method: &str, path: &str) -> Step {
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json: false,
+        promise: crate::answer::Promise::default(),
     }
 }
 
@@ -1149,6 +1150,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
             from: ExtractFrom::Body(id_pointer(plan.response.as_ref(), &param, thing)),
             correlate: true,
             optional: false,
+            created: Some(thing.to_string()),
         },
     );
     out.setup.push(Step {
@@ -1166,7 +1168,7 @@ fn create_steps(plans: &Plans, thing: &str, out: &mut Chain, depth: usize, seen:
         comparison: None,
         expect_status: None,
         assertions: Vec::new(),
-        promises_json: false,
+        promise: crate::answer::Promise::default(),
     });
     if plan_at(plans, "DELETE", &format!("{collection}/{{{param}}}")).is_some() {
         out.teardown.insert(
@@ -1225,6 +1227,7 @@ fn chain_for(plans: &Plans, method: &str, path: &str) -> Option<Chain> {
             if plan_at(plans, "GET", &item).is_some() {
                 let var = format!("created_{thing}_id");
                 chain.creates = Some(Created {
+                    kind: thing.clone(),
                     pointer: id_pointer(own.response.as_ref(), &param, &thing),
                     read_path: format!("{collection}/{{{{{var}}}}}"),
                     delete_path: plan_at(plans, "DELETE", &item).map(|_| format!("{collection}/{{{{{var}}}}}")),
@@ -1247,6 +1250,110 @@ fn success_schema(spec: &Spec<'_>, operation: &Value) -> Option<Value> {
     let content = spec.deref(chosen).get("content")?.as_object()?;
     let (_, media) = content.iter().find(|(media, _)| is_json_media(media))?;
     media.get("schema").map(|schema| spec.schema(schema, 0))
+}
+
+/// What the description says the operation answers: every response it declares, with
+/// references followed, each as a kind of answer.
+///
+/// * A JSON media type is a promise of one JSON document, with or without a schema or an
+///   example. A stream of documents (`application/x-ndjson`) is not one document, and a
+///   schema of bytes (`format: binary`, Swagger 2's `type: file`) is not a document at all.
+/// * A media range (`*/*`, `application/*`) is such a promise only when its schema is that of
+///   an object or a list, which nothing but a document can be. Otherwise it admits content of
+///   any kind it covers, and names no web page: only `text/html` does.
+/// * A response converted from Swagger 2 carries the operation's `produces` as
+///   `x-parity-produces`, and those are its media types. One without a schema declares no
+///   content of its own: the types say what its content is if it has any.
+fn promise(spec: &Spec<'_>, operation: &Value) -> crate::answer::Promise {
+    use crate::answer::{essence, is_json_document, Origin, Promise, Promised, Statuses};
+    let structured = |schema: &Value| {
+        matches!(schema.get("type").and_then(Value::as_str), Some("object" | "array"))
+            || schema.get("properties").is_some()
+            || schema.get("items").is_some()
+    };
+    let bytes = |schema: &Value| {
+        schema.get("type").and_then(Value::as_str) == Some("file")
+            || matches!(schema.get("format").and_then(Value::as_str), Some("binary" | "byte"))
+    };
+    let mut answers = Vec::new();
+    for (code, response) in operation.get("responses").and_then(Value::as_object).into_iter().flatten() {
+        let statuses = match code.as_str() {
+            "default" => Statuses::Default,
+            // A key is whatever the description's author wrote: only one of three ASCII
+            // characters can be a class, and only such a one may be cut by bytes.
+            class if class.len() == 3 && class.is_ascii() && class[1..].eq_ignore_ascii_case("xx") => match class[..1].parse::<u16>() {
+                Ok(digit) => Statuses::Class(digit),
+                Err(_) => continue,
+            },
+            exact => match exact.parse::<u16>() {
+                Ok(status) => Statuses::Code(status),
+                Err(_) => continue,
+            },
+        };
+        let response = spec.deref(response);
+        let mut promised = Promised::new(statuses);
+        let content = response.get("content").and_then(Value::as_object);
+        // (media type, its schema as written) for everything the response names.
+        let mut named: Vec<(String, Option<&Value>)> = Vec::new();
+        match response.get("x-parity-produces").and_then(Value::as_array) {
+            Some(produces) => {
+                let schema = content.and_then(|content| content.values().find_map(|body| body.get("schema")));
+                promised.may_be_empty = schema.is_none();
+                named.extend(produces.iter().filter_map(Value::as_str).map(|kind| (essence(kind), schema)));
+            }
+            None => named.extend(
+                content
+                    .into_iter()
+                    .flatten()
+                    .map(|(media, body)| (essence(media), body.get("schema"))),
+            ),
+        }
+        for (kind, written) in named {
+            let schema = written.map(|schema| spec.schema(schema, 0));
+            let range = kind == "*/*" || kind == "application/*";
+            let document =
+                !schema.as_ref().is_some_and(bytes) && (is_json_document(&kind) || (range && schema.as_ref().is_some_and(structured)));
+            if !document {
+                // Bytes listed under a JSON media type are bytes: no document is promised, and
+                // no page either.
+                let kind = if is_json_document(&kind) {
+                    "application/octet-stream".to_string()
+                } else {
+                    kind
+                };
+                if !promised.other.contains(&kind) {
+                    promised.other.push(kind);
+                }
+                continue;
+            }
+            promised.json = true;
+            // The members one object must have. Alternatives (`oneOf`, `anyOf`) require
+            // nothing that every answer has.
+            let alternatives = written
+                .map(|schema| spec.deref(schema))
+                .is_some_and(|schema| schema.get("oneOf").is_some() || schema.get("anyOf").is_some());
+            let object = schema.as_ref().filter(|schema| {
+                !alternatives && (schema.get("type").and_then(Value::as_str) == Some("object") || schema.get("properties").is_some())
+            });
+            for member in object
+                .and_then(|schema| schema.get("required"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !promised.required.iter().any(|known| known == member) {
+                    promised.required.push(member.to_string());
+                }
+            }
+        }
+        answers.push(promised);
+    }
+    Promise {
+        origin: if answers.is_empty() { Origin::Nothing } else { Origin::Description },
+        answers,
+        schema_of_first_success: success_schema(spec, operation).is_some(),
+    }
 }
 
 /// Whether a generated request is meant to work. Only what the description itself
@@ -1430,6 +1537,11 @@ pub fn generate(
     filter: &Filter,
     extra_tags: &[String],
 ) -> Result<Vec<Scenario>, ConfigError> {
+    // Every value of a description is data. Generated requests are rendered as templates
+    // (the engine writes `{{variables}}` into them), so anything in the description that reads
+    // as a template is written here in the form that renders back to itself.
+    let literal = crate::template::literal_json(root);
+    let root = &literal;
     let version = root.get("openapi").and_then(Value::as_str).unwrap_or_default();
     if !version.starts_with("3.") {
         let hint = if root.get("swagger").is_some() {
@@ -1702,16 +1814,11 @@ pub fn generate(
                     tags,
                     candidates,
                     response: success_schema(&spec, operation),
+                    promise: promise(&spec, operation),
                     unchained: operation.get("x-parity-chain").and_then(Value::as_bool) == Some(false),
-                    secured: {
-                        let asks = |v: Option<&Value>| {
-                            v.and_then(Value::as_array)
-                                .map(|list| list.iter().any(|entry| entry.as_object().is_some_and(|o| !o.is_empty())))
-                        };
-                        asks(operation.get("security"))
-                            .or_else(|| asks(root.get("security")))
-                            .unwrap_or(false)
-                    },
+                    secured: requires_credentials(operation.get("security"))
+                        .or_else(|| requires_credentials(root.get("security")))
+                        .unwrap_or(false),
                 },
             ));
         }
@@ -1761,7 +1868,7 @@ pub fn generate(
                 candidate,
                 chain.as_ref(),
                 existing.as_deref(),
-                plan.response.is_some(),
+                &plan.promise,
             ));
             if let Some(last) = scenarios.last_mut() {
                 last.secured = plan.secured;
@@ -1769,6 +1876,23 @@ pub fn generate(
         }
     }
     Ok(scenarios)
+}
+
+/// What a `security` member says: `Some(true)` when credentials are required, `Some(false)`
+/// when the member is there and they are not, `None` when it is absent or not a list (the
+/// operation then takes the document's).
+///
+/// The list holds alternatives, and any one of them satisfies it. An empty list asks for
+/// nothing. So does a list with an empty alternative (`{}`) among the others: the operation
+/// may be called with credentials, and answers without them.
+fn requires_credentials(security: Option<&Value>) -> Option<bool> {
+    let alternatives = security.and_then(Value::as_array)?;
+    Some(
+        !alternatives.is_empty()
+            && alternatives
+                .iter()
+                .all(|entry| entry.as_object().is_some_and(|schemes| !schemes.is_empty())),
+    )
 }
 
 /// Applies `max_per_operation` and returns candidates in priority order:

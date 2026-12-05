@@ -200,42 +200,766 @@ impl Observed {
 
 // ───────────────────────────── correlation ─────────────────────────────
 
-/// Pairs of values that mean "the same thing" in each environment.
+/// Values that are one thing under a different value in each environment, for one scenario.
+/// Two kinds are kept, and they are never mixed.
 ///
-/// When a workflow extracts `order_id` and the baseline generated `ord_17`
-/// while the candidate generated `ord_9f3a`, a later response that echoes the
-/// ID differs textually but not behaviourally. A difference is suppressed only
-/// when the two values are exactly such a pair (or strings that become equal
-/// once the paired values are substituted) — never by pattern or by position.
-#[derive(Debug, Clone, Default)]
+/// **Captured by a workflow.** A workflow written by hand that captures `order_id` with
+/// `extract` has declared that the two captured values are one value: `ord_17` in the baseline
+/// and `ord_9f3a` in the candidate are equal wherever they meet as exactly that pair (or
+/// inside strings that become equal once the paired values are substituted), never by pattern
+/// or by position. That is what the documentation promises a workflow's author.
+///
+/// **Created by a request.** The identifier a request created in each environment was paired
+/// by nobody's declaration. It is honoured only where that resource's identifier is known to
+/// be (see [`Created`]), and it counts as equal only once a later request of the scenario has
+/// been answered by both environments under it. Until then it is neither equal nor a change.
+/// Where the two identifiers stand at a member that nothing ties to the created resource they
+/// are neither either: a reference to it cannot be told from a coincidence there.
+///
+/// Either way a pair is two values of the same JSON type, a string or a number: an identifier
+/// that changes type has changed, and nothing else is an identifier.
+#[derive(Debug, Default)]
 pub struct Correlation {
     strings: Vec<(String, String, String)>,
     others: Vec<(String, Value, Value)>,
+    created: Vec<Created>,
+    /// For each variable that holds the identifier of a created resource (whether or not the
+    /// two environments issued different ones): the variables its creating request was built
+    /// from, and theirs. `order_id` comes from a request that carried `customer_id`.
+    lineage: Vec<(String, Vec<String>)>,
+    /// How many created identifiers have been recorded: the next one's number.
+    issued: usize,
+    /// The step whose answers are being compared: its position among the scenario's results,
+    /// and how its request is built from the scenario's variables.
+    step: usize,
+    uses: Uses,
+    /// The values of its own that the scenario has sent, in any request so far, with the
+    /// member each was sent in. An answer that holds one of them under the same member holds
+    /// what the caller set there, and that is never read as a reference.
+    stated: Vec<(String, Value)>,
+    /// Where a comparison that is reported left a created identifier unsettled, with that
+    /// identifier's number.
+    met: std::sync::Mutex<Vec<(usize, Met)>>,
+}
+
+/// How the request of a step is built from the scenario's variables.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Uses {
+    /// The variable that is the last segment of the address, when one is: the request is
+    /// addressed to that resource itself (`/orders/{{order_id}}`).
+    pub target: Option<String>,
+    /// Members of the body, and query parameters, that hold exactly one variable, as
+    /// `(member, variable)`: `customer_id: "{{customer_id}}"`.
+    pub sent: Vec<(String, String)>,
+    /// Members of the body, and query parameters, that hold a value of the scenario's own,
+    /// with that value: `quantity: 3`.
+    pub stated: Vec<(String, Value)>,
+    /// Every variable the address, the query or the body is built from.
+    pub all: Vec<String>,
+}
+
+/// The identifier one request of the scenario created, as each environment issued it.
+///
+/// It is the same thing in both environments, and not a difference, in these places only:
+///
+/// * where the creating answer holds it;
+/// * in the creating answer, and in the answer to a later request built from it (directly, or
+///   from a resource that was itself created from it):
+///   * when the request is addressed to the created resource (`GET /orders/{{order_id}}`),
+///     where the creating answer held it: the answer's own identifier, and never the same
+///     member of something inside the answer (`maker.id`, `parts[0].id`, `data.id`);
+///   * at a member the scenario sent it in (`customer_id` in a request body), and at a member
+///     named as the identifier of that kind of resource (`customer_id`, `customerId`, the
+///     `id` of an object called `customer`; `todoListId` for what `/todo-lists` holds). A
+///     member that is only the kind's noun is not that: `level` in what `/levels` holds is a
+///     number the level has, and `customer: 17` a number under a word;
+///   * at any member, and inside a longer text (`/avatars/<id>.png`, `urn:user:<id>`, a
+///     sentence), when the two identifiers are of a form that names one thing whatever holds
+///     it (a UUID and the like, see [`unmistakable`]): an environment that answers with the
+///     identifier it issued refers to what was created there, and cannot do so by
+///     coincidence;
+/// * inside the address of the created resource (`/orders/17` against `/orders/23`).
+///
+/// Anywhere else in those answers, exactly these two identifiers at a member that could hold
+/// an identifier are a reference to the created resource or two unrelated values that happen
+/// to match, and nothing says which: that is neither equal nor a change
+/// ([`Open::Reference`]). A string could be one anywhere. A number could be one under a
+/// member named as an identifier; and, in the answer to a later request built from the
+/// identifier, under a member of any name. And a number under any other member of the
+/// creating answer is compared as a number.
+///
+/// The same holds for two texts that are one text but for these two identifiers, each
+/// environment quoting its own, where the identifiers are words of a form that does not name
+/// one thing by itself (`usr_17`, a short random key): the text quotes the created resource,
+/// or differs by coincidence, and that is neither equal nor a change ([`Open::Quoted`]).
+/// Digits are not words: `3 items` against `4 items` is a change whether or not the scenario
+/// created rows 3 and 4.
+///
+/// None of this holds where one environment answers with a value the scenario itself sent
+/// under that member: that is the scenario's value coming back, whatever the member is called,
+/// and the other environment has changed it. A size of 3 that was asked for and is stored as
+/// 4 is a change whether or not the scenario created rows 3 and 4.
+///
+/// It is also what each environment is held to, where the run itself says what the place
+/// holds. A request addressed to the created resource that one environment answers under the
+/// identifier it was asked for, and the other under a different one, is a change in the one
+/// that contradicts itself, whatever else is known about the two environments' identifiers;
+/// and so is an answer that holds, under a member the scenario sent the identifier in, what
+/// one environment was sent and not what the other was. (For that the identifier is kept even
+/// when both environments issued the same one.) Two answers that hold the same value there,
+/// where the two environments issued different identifiers, do not agree: one of them is not
+/// answering with its own. A member's name alone never makes two equal answers a change: that
+/// would take one value that happens to be a row's number for a contradiction.
+///
+/// One with no variable is the reading of a lone `201 Created`: each environment issued an
+/// identifier that no later request can confirm. It settles nothing, and says only that the
+/// difference is neither equal nor a change.
+///
+/// Either kind can be in doubt as a whole ([`Correlation::doubted`]): one environment
+/// answered with a number its own request carried, and the other did not. That is an
+/// identifier that was the request's to give (a resource it named, a key it chose), which the
+/// other environment answers differently, or an identifier each environment issued, one of
+/// which happens to be the number that was sent. Nothing says which, so such a pair is never
+/// equal, whatever confirms it, and never a change: the difference says what is in doubt.
+///
+/// Both of these open questions ([`Correlation::open_at`]) come after a pair that is
+/// established for that very identifier (stated, declared by a key, recorded in the identity
+/// map), which settles the matter either way, and before whatever else is known about the two
+/// values.
+#[derive(Debug, Clone)]
+struct Created {
+    /// Its number among the identifiers this scenario created.
+    id: usize,
+    /// The variable that holds it; empty when no later request can use it.
+    name: String,
+    baseline: Value,
+    candidate: Value,
+    /// Where the creating answer holds it.
+    pointer: Vec<PathElem>,
+    /// The kind of resource (`customer`), when the scenario's source names one, without its
+    /// capitals and separators.
+    kind: Option<String>,
+    /// The address of the created resource in each environment.
+    address: Option<(String, String)>,
+    /// The step that created it.
+    step: usize,
+    /// The request of the step being compared is built from it, directly or through a
+    /// resource created from it.
+    in_use: bool,
+    /// The request of the step being compared is addressed to the created resource itself.
+    target: bool,
+    /// Members the scenario has sent it in.
+    names: Vec<String>,
+    /// A later request built from it was answered by both environments with success.
+    confirmed: bool,
+    /// One environment (the baseline when `true`) answered with a number its own request
+    /// carried, and the other did not. Whether either environment issued this identifier is
+    /// then itself in doubt, and so is everything that rests on it.
+    carried: Option<bool>,
+}
+
+/// A created identifier found where it is expected: which one, whether a later request has
+/// confirmed it, and whether it is in doubt that it was issued at all (see [`Created`]).
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    id: usize,
+    confirmed: bool,
+    carried: Option<bool>,
+}
+
+/// A place where a created identifier was reported as unsettled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Met {
+    /// The step, by its position among the scenario's results.
+    pub step: usize,
+    pub location: Location,
+    pub path: String,
+    /// Whether the identifier has been confirmed since.
+    pub confirmed: bool,
+    /// The two identifiers stand at a member nothing ties to the created resource. No
+    /// confirmation settles that.
+    pub reference: bool,
+    /// It is in doubt that either environment issued the identifier: one answered with a
+    /// number its own request carried, and the other did not. No confirmation settles that.
+    pub doubted: bool,
+}
+
+/// One environment answers with the identifier it issued for a resource this scenario
+/// created, and the other with a different one.
+#[derive(Debug, Clone, Copy)]
+struct Contradiction {
+    /// It is the candidate that answers with another.
+    by_candidate: bool,
+    /// The request was addressed to the resource and this is its own identifier (as opposed
+    /// to: a member that refers to the resource).
+    asked: bool,
+}
+
+/// What a difference that no established pair explains has to do with an identifier this
+/// scenario created. Either way it is neither equal nor a change.
+#[derive(Debug, Clone, Copy)]
+enum Open {
+    /// The identifier a lone request created, or its address: nothing can confirm it.
+    Unconfirmed(Held),
+    /// Exactly the two created identifiers, at a member nothing ties to the created resource.
+    Reference(Held),
+    /// Two texts that are one text but for the created identifiers, each environment quoting
+    /// its own, where the identifiers are of a form that could be met by coincidence.
+    Quoted(Held),
+}
+
+/// An identifier is a string or a number, and a pair is two of the same type.
+fn pairable(baseline: &Value, candidate: &Value) -> bool {
+    matches!(
+        (baseline, candidate),
+        (Value::String(_), Value::String(_)) | (Value::Number(_), Value::Number(_))
+    )
+}
+
+/// Whether two values are identifiers of a form that names one thing whatever member holds
+/// it: both a UUID, both a ULID, both an object identifier, both a long prefixed token. A row
+/// number names a resource only relative to a kind of resource, and can be met by coincidence
+/// (a quantity, a row of another table); one of these cannot.
+fn unmistakable(baseline: &Value, candidate: &Value) -> bool {
+    match (baseline, candidate) {
+        (Value::String(b), Value::String(c)) => {
+            let shape = crate::identity::shape(b);
+            shape.is_some() && shape == crate::identity::shape(c)
+        }
+        _ => false,
+    }
+}
+
+/// A name without its capitals and separators: `todoList`, `todo_list` and `todo-list` are
+/// one name.
+fn squashed(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether a member is named as a reference to a resource of `kind` (already squashed):
+/// `customer_id`, `customerId`, `customerID`; `todoListId` for a `todo_list`.
+fn refers_to(member: &str, kind: &str) -> bool {
+    member
+        .strip_suffix("_id")
+        .or_else(|| member.strip_suffix("Id"))
+        .or_else(|| member.strip_suffix("ID"))
+        .is_some_and(|head| !head.is_empty() && squashed(head) == kind)
+}
+
+/// `text` with every whole occurrence of the address `from` replaced by `to`, or `None` when
+/// it holds none. An occurrence is whole when the identifier at its end is not the beginning
+/// of a longer one (`/orders/17` is not in `/orders/171`).
+fn readdressed(text: &str, from: &str, to: &str) -> Option<String> {
+    if from.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut found = false;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let whole = after
+            .chars()
+            .next()
+            .map_or(true, |c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '%' | '~')));
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { to } else { from });
+        found |= whole;
+        rest = after;
+    }
+    out.push_str(rest);
+    found.then_some(out)
+}
+
+/// `text` with every whole occurrence of the identifier `from` replaced by `to`, or `None`
+/// when it holds none. An occurrence is whole when no letter or digit stands directly before
+/// or after it: there it would be a piece of a longer word, and some other identifier.
+fn renamed(text: &str, from: &str, to: &str) -> Option<String> {
+    if from.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut found = false;
+    for (at, _) in text.match_indices(from) {
+        let end = at + from.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric) {
+            continue;
+        }
+        out.push_str(&text[copied..at]);
+        out.push_str(to);
+        copied = end;
+        found = true;
+    }
+    out.push_str(&text[copied..]);
+    found.then_some(out)
+}
+
+/// The member a value at `path` is under (for an element of a list, the list's member).
+fn member_of(path: &[PathElem]) -> Option<&str> {
+    path.iter().rev().find_map(|elem| match elem {
+        PathElem::Key(key) => Some(key.as_str()),
+        PathElem::Index(_) => None,
+    })
+}
+
+impl Created {
+    fn held(&self) -> Held {
+        Held {
+            id: self.id,
+            confirmed: self.confirmed,
+            carried: self.carried,
+        }
+    }
+
+    /// Whether the answers of step `step` are ones that may hold this identifier: the answer
+    /// of the request that created it, and of a later request built from it.
+    fn reached(&self, step: usize) -> bool {
+        step == self.step || self.in_use
+    }
+
+    /// Whether `path` of an answer of step `step` is this resource's own identifier: in the
+    /// creating answer, and in the answer to a request addressed to the resource, where the
+    /// creating answer held it. The run itself says so.
+    fn own_at(&self, step: usize, path: &[PathElem]) -> bool {
+        (step == self.step || self.target) && path == self.pointer.as_slice()
+    }
+
+    /// Whether the member at `path` of an answer of step `step` is one the scenario sent this
+    /// identifier in. The run itself says so.
+    fn sent_at(&self, step: usize, path: &[PathElem]) -> bool {
+        self.reached(step) && member_of(path).is_some_and(|member| self.names.iter().any(|name| name == member))
+    }
+
+    /// Whether the member at `path` of an answer of step `step` is named as the identifier of
+    /// this kind of resource: `customer_id`, `customerId`, or the identifier member of an
+    /// object called `customer`. Only its name says so. A member that is merely the kind's
+    /// noun (`level` in what `/levels` holds, `customer: 17`) is not named as an identifier,
+    /// and is not this.
+    fn named_at(&self, step: usize, path: &[PathElem]) -> bool {
+        if !self.reached(step) {
+            return false;
+        }
+        let mut keys = path.iter().rev().filter_map(|elem| match elem {
+            PathElem::Key(key) => Some(key.as_str()),
+            PathElem::Index(_) => None,
+        });
+        let Some(member) = keys.next() else { return false };
+        let parent = keys.next();
+        let own = matches!(self.pointer.last(), Some(PathElem::Key(key)) if key == member);
+        self.kind
+            .as_deref()
+            .is_some_and(|kind| refers_to(member, kind) || (own && parent.is_some_and(|parent| squashed(parent) == kind)))
+    }
+
+    /// Whether two texts are one text but for the address of this resource in each
+    /// environment; `moved` is the baseline's text behind the candidate's own address.
+    fn readdresses(&self, baseline: &str, candidate: &str, moved: Option<&str>) -> bool {
+        self.address.as_ref().is_some_and(|(from, to)| {
+            std::iter::once(baseline)
+                .chain(moved)
+                .any(|text| readdressed(text, from, to).as_deref() == Some(candidate))
+        })
+    }
 }
 
 impl Correlation {
+    /// Records a pair a workflow captured with `extract`. Two values that are equal, or that
+    /// are not two strings or two numbers, are no pair; whatever the name was paired with
+    /// before is forgotten.
     pub fn add(&mut self, name: &str, baseline: &Value, candidate: &Value) {
+        self.strings.retain(|(n, _, _)| n != name);
+        self.others.retain(|(n, _, _)| n != name);
+        self.created.retain(|pair| pair.name != name);
         if baseline == candidate {
             return;
         }
         match (baseline, candidate) {
             (Value::String(b), Value::String(c)) => {
-                self.strings.retain(|(n, _, _)| n != name);
                 self.strings.push((name.to_string(), b.clone(), c.clone()));
                 // Longest first so `ord_171` is replaced before `ord_17`.
                 self.strings
                     .sort_by(|a, b| b.1.len().max(b.2.len()).cmp(&a.1.len().max(a.2.len())).then(a.0.cmp(&b.0)));
             }
-            (b, c) if !b.is_object() && !b.is_array() && !c.is_object() && !c.is_array() => {
-                self.others.retain(|(n, _, _)| n != name);
-                self.others.push((name.to_string(), b.clone(), c.clone()));
-            }
+            (Value::Number(_), Value::Number(_)) => self.others.push((name.to_string(), baseline.clone(), candidate.clone())),
             _ => {}
         }
     }
 
+    /// Records the identifier the request of the current step created in each environment:
+    /// `name` is the variable later requests use it by (empty when there is none), `pointer`
+    /// where the answer holds it, `kind` the kind of resource and `address` the address of
+    /// the created resource in each environment, where the scenario's source says them.
+    /// Returns whether the two are a pair: different, and both strings or both numbers.
+    pub fn created(
+        &mut self,
+        name: &str,
+        baseline: &Value,
+        candidate: &Value,
+        pointer: Vec<PathElem>,
+        kind: Option<&str>,
+        address: Option<(String, String)>,
+    ) -> bool {
+        if !name.is_empty() {
+            self.taken(name);
+        }
+        self.record(name, baseline, candidate, pointer, kind, address, None)
+    }
+
+    /// Records what the request of the current step was answered with where an identifier is
+    /// expected, when it is in doubt that either environment issued it: one of them (the
+    /// baseline when `by_baseline`) answered with a number its own request carried, and the
+    /// other did not. `name` is the variable later requests use it by, empty when there is
+    /// none. It is recognised where a created identifier would be, and reported there as
+    /// that doubt: never equal, never a change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn doubted(
+        &mut self,
+        name: &str,
+        baseline: &Value,
+        candidate: &Value,
+        pointer: Vec<PathElem>,
+        kind: Option<&str>,
+        address: Option<(String, String)>,
+        by_baseline: bool,
+    ) -> bool {
+        if !name.is_empty() {
+            self.taken(name);
+        }
+        self.record(name, baseline, candidate, pointer, kind, address, Some(by_baseline))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        name: &str,
+        baseline: &Value,
+        candidate: &Value,
+        pointer: Vec<PathElem>,
+        kind: Option<&str>,
+        address: Option<(String, String)>,
+        carried: Option<bool>,
+    ) -> bool {
+        if !pairable(baseline, candidate) || pointer.is_empty() || (baseline == candidate && name.is_empty()) {
+            return false;
+        }
+        self.issued += 1;
+        self.created.push(Created {
+            id: self.issued,
+            name: name.to_string(),
+            baseline: baseline.clone(),
+            candidate: candidate.clone(),
+            pointer,
+            kind: kind.map(squashed),
+            address: address.filter(|(b, c)| b != c),
+            step: self.step,
+            in_use: false,
+            target: false,
+            names: Vec::new(),
+            confirmed: false,
+            carried,
+        });
+        baseline != candidate
+    }
+
+    /// Records that the request of the current step created a resource under a key the caller
+    /// chose, which later requests use by the variable `name`. Neither environment issued that
+    /// key, so there is no pair; but the resource was created from whatever its request was
+    /// built from, like any other, and a later request built from `name` is built from that.
+    pub fn chosen(&mut self, name: &str) {
+        if !name.is_empty() {
+            self.taken(name);
+        }
+    }
+
+    /// The variable `name` has just been taken from the answer to the request of the current
+    /// step: whatever it was paired with before is forgotten, and what that request was
+    /// itself built from is kept, whatever the two values are. A later request built from
+    /// this variable is built from those as well.
+    fn taken(&mut self, name: &str) {
+        self.strings.retain(|(n, _, _)| n != name);
+        self.others.retain(|(n, _, _)| n != name);
+        self.created.retain(|pair| pair.name != name);
+        let from = self.reach(&self.uses.all);
+        self.lineage.retain(|(n, _)| n != name);
+        self.lineage.push((name.to_string(), from));
+    }
+
+    /// Moves to the step at `index` of the scenario's results, whose request is built from the
+    /// scenario's variables as `uses` says.
+    pub fn begin_step(&mut self, index: usize, uses: Uses) {
+        self.step = index;
+        let reach = self.reach(&uses.all);
+        for pair in &mut self.created {
+            let named = !pair.name.is_empty();
+            pair.in_use = named && reach.contains(&pair.name);
+            pair.target = named && uses.target.as_ref() == Some(&pair.name);
+            for (member, variable) in &uses.sent {
+                if named && *variable == pair.name && !pair.names.contains(member) {
+                    pair.names.push(member.clone());
+                }
+            }
+        }
+        for said in &uses.stated {
+            if !self.stated.contains(said) {
+                self.stated.push(said.clone());
+            }
+        }
+        self.uses = uses;
+    }
+
+    /// The variables a request built from `variables` is built from: those, and whatever the
+    /// requests that created them were built from.
+    fn reach(&self, variables: &[String]) -> Vec<String> {
+        let mut reach: Vec<String> = Vec::new();
+        for variable in variables {
+            let from = self
+                .lineage
+                .iter()
+                .find(|(name, _)| name == variable)
+                .map(|(_, from)| from.as_slice());
+            for name in std::iter::once(variable).chain(from.unwrap_or_default()) {
+                if !reach.contains(name) {
+                    reach.push(name.clone());
+                }
+            }
+        }
+        reach
+    }
+
+    /// The request of the current step was answered by both environments with success: each
+    /// created identifier it was built from has been used by its own environment, which is
+    /// what confirms it.
+    pub fn confirm(&mut self) {
+        for pair in &mut self.created {
+            if !pair.name.is_empty() && self.uses.all.contains(&pair.name) {
+                pair.confirmed = true;
+            }
+        }
+    }
+
+    /// Every place a reported comparison left a created identifier unsettled, saying whether
+    /// the identifier has been confirmed since.
+    pub fn met(&self) -> Vec<Met> {
+        let Ok(met) = self.met.lock() else { return Vec::new() };
+        met.iter()
+            .map(|(id, place)| Met {
+                confirmed: self.created.iter().any(|pair| pair.id == *id && pair.confirmed),
+                ..place.clone()
+            })
+            .collect()
+    }
+
+    /// Whether a created identifier is still waiting for a later request to confirm it.
+    pub fn awaits_confirmation(&self) -> bool {
+        self.created.iter().any(|pair| pair.baseline != pair.candidate && !pair.confirmed)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.strings.is_empty() && self.others.is_empty()
+        self.strings.is_empty() && self.others.is_empty() && self.created.is_empty()
+    }
+
+    /// Whether one of the two values at `path` is a value the scenario itself sent under that
+    /// member: the scenario's value coming back, and no identifier of anything it created,
+    /// whatever the member is called.
+    fn stated_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> bool {
+        member_of(path).is_some_and(|member| {
+            self.stated
+                .iter()
+                .any(|(name, value)| name == member && (value == baseline || value == candidate))
+        })
+    }
+
+    /// The created identifier that `baseline` and `candidate` are: at the resource's own
+    /// identifier; at a member the scenario sent it in or one named as the identifier of its
+    /// kind, unless it is the scenario's own value that stands there; or anywhere, when the
+    /// two are of a form that names one thing wherever it stands.
+    fn created_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Held> {
+        let stated = self.stated_at(path, baseline, candidate);
+        self.created
+            .iter()
+            .filter(|pair| !pair.name.is_empty() && pair.baseline == *baseline && pair.candidate == *candidate)
+            .find(|pair| {
+                pair.own_at(self.step, path)
+                    || (!stated && (pair.sent_at(self.step, path) || pair.named_at(self.step, path)))
+                    || (pair.reached(self.step) && unmistakable(baseline, candidate))
+            })
+            .map(Created::held)
+    }
+
+    /// Whether one environment contradicts itself about a resource this scenario created: one
+    /// answer has the identifier that environment issued and the other has a different one,
+    /// at a place the run itself says holds that identifier. That is where the request was
+    /// addressed to the resource and the answer holds its identifier, and a member the
+    /// scenario sent the identifier in (unless what stands there is a value of the scenario's
+    /// own). The two values may well be equal: an environment that answers with the other's
+    /// identifier is not answering with its own. A place that only its name ties to the
+    /// resource is not asked about: one value that happens to be a row's number is no
+    /// contradiction.
+    fn contradicted_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value) -> Option<Contradiction> {
+        let stated = self.stated_at(path, baseline, candidate);
+        self.created.iter().find_map(|pair| {
+            if pair.name.is_empty() {
+                return None;
+            }
+            let asked = pair.target && path == pair.pointer.as_slice();
+            let sent = !stated && pair.sent_at(self.step, path);
+            if !asked && !sent {
+                return None;
+            }
+            let by_candidate = match (pair.baseline == *baseline, pair.candidate == *candidate) {
+                (true, false) if pairable(&pair.candidate, candidate) => true,
+                (false, true) if pairable(&pair.baseline, baseline) => false,
+                _ => return None,
+            };
+            Some(Contradiction { by_candidate, asked })
+        })
+    }
+
+    /// The created resource whose address makes two texts the same text: `/orders/17/items`
+    /// against `/orders/23/items`, also behind each environment's own address.
+    fn created_in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
+        self.in_address(baseline, candidate, rules, false)
+    }
+
+    /// The same for what a lone request created, in its own answer: consulted last, like
+    /// everything about it.
+    fn lone_in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
+        self.in_address(baseline, candidate, rules, true)
+    }
+
+    fn in_address(&self, baseline: &str, candidate: &str, rules: &CompiledComparison, lone: bool) -> Option<Held> {
+        let among = |pair: &&Created| pair.name.is_empty() == lone && (!lone || pair.step == self.step);
+        if baseline == candidate || self.created.iter().filter(among).all(|pair| pair.address.is_none()) {
+            return None;
+        }
+        let moved = rules.in_candidate_terms(baseline);
+        self.created
+            .iter()
+            .filter(among)
+            .find(|pair| pair.readdresses(baseline, candidate, moved.as_deref()))
+            .map(Created::held)
+    }
+
+    /// The created resource whose identifier makes two texts the same text, in the creating
+    /// answer and in the answer to a request built from it: each environment quotes the
+    /// identifier it issued inside a longer text (`/avatars/<id>.png`, `urn:user:<id>`, a
+    /// sentence), and the two are otherwise one text. Only for identifiers of a form that
+    /// names one thing wherever it stands (see [`unmistakable`]).
+    fn created_in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
+        self.in_text(baseline, candidate, rules, true)
+    }
+
+    /// The same for identifiers that are words of any form (`usr_17`, a short random key):
+    /// such a text quotes the created resource or differs by coincidence, and nothing says
+    /// which. Digits alone are no word: they are text like any other.
+    fn quoted_in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison) -> Option<Held> {
+        self.in_text(baseline, candidate, rules, false)
+    }
+
+    /// The created resource whose identifier two texts differ by and by nothing else. With
+    /// `certain`, only identifiers of a form that names one thing wherever it stands;
+    /// otherwise any that hold a letter. Where the texts quote several, the one returned is
+    /// one that still waits for confirmation, when there is one.
+    fn in_text(&self, baseline: &str, candidate: &str, rules: &CompiledComparison, certain: bool) -> Option<Held> {
+        let word = |value: &Value| matches!(value, Value::String(text) if text.chars().any(char::is_alphabetic));
+        let length = |pair: &Created| pair.baseline.as_str().map_or(0, str::len);
+        let mut quotable: Vec<&Created> = self
+            .created
+            .iter()
+            .filter(|pair| {
+                !pair.name.is_empty()
+                    && pair.baseline != pair.candidate
+                    && pair.reached(self.step)
+                    && (unmistakable(&pair.baseline, &pair.candidate) || (!certain && word(&pair.baseline) && word(&pair.candidate)))
+            })
+            .collect();
+        if baseline == candidate || quotable.is_empty() {
+            return None;
+        }
+        // Longest first, so that `usr_171` is not taken for `usr_17` and something after it.
+        quotable.sort_by_key(|pair| std::cmp::Reverse(length(pair)));
+        let moved = rules.in_candidate_terms(baseline);
+        std::iter::once(baseline).chain(moved.as_deref()).find_map(|text| {
+            let mut text = text.to_string();
+            let mut found: Vec<&Created> = Vec::new();
+            for pair in &quotable {
+                let (Value::String(from), Value::String(to)) = (&pair.baseline, &pair.candidate) else {
+                    continue;
+                };
+                if let Some(next) = renamed(&text, from, to) {
+                    text = next;
+                    found.push(pair);
+                }
+            }
+            (text == candidate)
+                .then(|| found.iter().find(|pair| !pair.confirmed).or(found.first()).map(|pair| pair.held()))
+                .flatten()
+        })
+    }
+
+    /// What a difference that no established pair explains has to do with an identifier this
+    /// scenario created. `named` says the member at `path` is named as holding an identifier.
+    ///
+    /// * The identifier a lone request created, in that request's own answer: where it was
+    ///   found, wherever else exactly those two stand, and inside the created resource's
+    ///   address.
+    /// * Exactly the two identifiers a request created, in its own answer or in the answer to
+    ///   a later request built from them, at a member that could hold an identifier (see
+    ///   [`Created`]) and that nothing ties to the created resource.
+    /// * In the same answers, two texts that are one text but for those identifiers, where
+    ///   they are words that could be met by coincidence.
+    fn open_at(&self, path: &[PathElem], baseline: &Value, candidate: &Value, named: bool, rules: &CompiledComparison) -> Option<Open> {
+        let could_be_one = baseline.is_string() || named;
+        // Where an environment answers with a value the scenario itself sent under this
+        // member, that is the scenario's value coming back, and no reference. A number under
+        // a member not named as an identifier could be a reference only in the answer to a
+        // request built from the identifier.
+        let unstated = member_of(path).is_some() && !self.stated_at(path, baseline, candidate);
+        let moved = match baseline {
+            Value::String(text) => rules.in_candidate_terms(text),
+            _ => None,
+        };
+        let about = self.created.iter().find_map(|pair| {
+            let exactly = pair.baseline == *baseline && pair.candidate == *candidate && pair.baseline != pair.candidate;
+            if !pair.name.is_empty() {
+                let here = if could_be_one { pair.reached(self.step) } else { pair.in_use };
+                return (exactly && here && unstated).then(|| Open::Reference(pair.held()));
+            }
+            if pair.step != self.step {
+                return None;
+            }
+            let in_address = match (baseline, candidate) {
+                (Value::String(b), Value::String(c)) => pair.readdresses(b, c, moved.as_deref()),
+                _ => false,
+            };
+            ((exactly && (could_be_one || path == pair.pointer.as_slice())) || in_address).then(|| Open::Unconfirmed(pair.held()))
+        });
+        about.or_else(|| match (baseline, candidate) {
+            (Value::String(b), Value::String(c)) if unstated => self.quoted_in_text(b, c, rules).map(Open::Quoted),
+            _ => None,
+        })
+    }
+
+    /// Notes that a reported comparison left the created identifier `held` unsettled at
+    /// `path`: waiting for a confirmation, or (`reference`) at a member nothing ties to the
+    /// created resource.
+    fn note(&self, held: Held, location: Location, path: String, reference: bool) {
+        if let Ok(mut met) = self.met.lock() {
+            met.push((
+                held.id,
+                Met {
+                    step: self.step,
+                    location,
+                    path,
+                    confirmed: false,
+                    reference,
+                    doubted: !reference && held.carried.is_some(),
+                },
+            ));
+        }
     }
 
     fn canon(&self, input: &str, baseline_side: bool) -> String {
@@ -471,9 +1195,31 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
                     tally(|t| t.points_at_baseline.push(format!("header {name}")));
                 }
             }
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.created_in_address(b, c, rules).is_some() => {
+                if let Some(held) = corr.created_in_address(b, c, rules) {
+                    created_address(corr, held, Location::Header, name, b, c, out);
+                }
+            }
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.created_in_text(b, c, rules).is_some() => {
+                if let Some(held) = corr.created_in_text(b, c, rules) {
+                    created_address(corr, held, Location::Header, name, b, c, out);
+                }
+            }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) => tally(|t| t.address += 1),
             (Some(b), Some(c)) if !corr.strings_equal(b, c) && identity_judgement(rules, b, c, false, true) == Judgement::Same => {
                 tally(|t| t.identity += 1)
+            }
+            // Last, and only where nothing else explains the difference: the address of what
+            // a lone request created.
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.lone_in_address(b, c, rules).is_some() => {
+                if let Some(held) = corr.lone_in_address(b, c, rules) {
+                    created_address(corr, held, Location::Header, name, b, c, out);
+                }
+            }
+            (Some(b), Some(c)) if !corr.strings_equal(b, c) && corr.quoted_in_text(b, c, rules).is_some() => {
+                if let Some(held) = corr.quoted_in_text(b, c, rules) {
+                    created_quote(corr, held, Location::Header, name, b, c, out);
+                }
             }
             (Some(b), Some(c)) if !corr.strings_equal(b, c) => out.push(Difference::new(
                 DifferenceKind::HeaderChanged,
@@ -501,6 +1247,107 @@ fn compare_headers(baseline: &Observed, candidate: &Observed, rules: &CompiledCo
             )),
             _ => {}
         }
+    }
+}
+
+/// What is said of two texts that differ only by identifiers this scenario created, where
+/// those could be met by coincidence.
+const QUOTED: &str = "is one text in both environments but for the identifiers a request of this scenario created, each environment with its own, and nothing ties this text to the created resource: it quotes that resource in both environments, or the two texts happen to differ by exactly those identifiers, and nothing in this run says which";
+
+/// Two texts (a header, a text body) that are one text but for identifiers this scenario
+/// created, of a form that could be met by coincidence: neither equal nor a change, and no
+/// confirmation settles it.
+fn created_quote(
+    corr: &Correlation,
+    held: Held,
+    location: Location,
+    path: &str,
+    baseline: &str,
+    candidate: &str,
+    out: &mut Vec<Difference>,
+) {
+    let (kind, what) = match location {
+        Location::Header => (DifferenceKind::HeaderChanged, format!("Header `{path}`")),
+        _ => (DifferenceKind::BodyChanged, "The response text".to_string()),
+    };
+    let mut difference = Difference::new(
+        kind,
+        location,
+        path.to_string(),
+        Some(Value::String(baseline.to_string())),
+        Some(Value::String(candidate.to_string())),
+        format!("{what} {QUOTED} ({} / {}).", quote(baseline), quote(candidate)),
+    );
+    difference.unsettled = Some(Unsettled::Identity);
+    difference.unresolved_identity = true;
+    out.push(difference);
+    if tallying() {
+        corr.note(held, location, path.to_string(), true);
+    }
+}
+
+/// What is said of an identifier where one environment (`by_baseline`: the baseline) answered
+/// with a number its own request carried, and the other did not.
+fn doubt(by_baseline: bool) -> String {
+    let (one, other) = if by_baseline {
+        ("baseline", "candidate")
+    } else {
+        ("candidate", "baseline")
+    };
+    format!(
+        "The {one}'s is an identifier the request it comes from carried itself, and the {other}'s is not one its request carried: either the identifier was the request's to give (a resource it named, a key it chose) and the {other} answers with another, or each environment issued an identifier of its own and the {one}'s happens to be the one it was sent. Nothing in this run says which."
+    )
+}
+
+/// What is said of a created identifier that no later request has confirmed.
+const UNCONFIRMED: &str = "No later request of the scenario was answered by both environments under these identifiers, so nothing confirms that each one names what was created.";
+
+/// Two texts (a header, a text body) that differ only by the address of the resource `held`,
+/// which this scenario created, or by its identifier where that names one thing wherever it
+/// stands. They are the same text once the created identifier is confirmed, and until then
+/// the difference is reported as unsettled: neither equal nor a change.
+fn created_address(
+    corr: &Correlation,
+    held: Held,
+    location: Location,
+    path: &str,
+    baseline: &str,
+    candidate: &str,
+    out: &mut Vec<Difference>,
+) {
+    if held.confirmed && held.carried.is_none() {
+        tally(|t| t.created += 1);
+        return;
+    }
+    let (kind, what) = match location {
+        Location::Header => (DifferenceKind::HeaderChanged, format!("Header `{path}`")),
+        _ => (DifferenceKind::BodyChanged, "The response text".to_string()),
+    };
+    let mut difference = Difference::new(
+        kind,
+        location,
+        path.to_string(),
+        Some(Value::String(baseline.to_string())),
+        Some(Value::String(candidate.to_string())),
+        match held.carried {
+            Some(by_baseline) => format!(
+                "{what} differs only by an identifier a request of this scenario was answered with, a different one in each environment ({} / {}). {}",
+                quote(baseline),
+                quote(candidate),
+                doubt(by_baseline)
+            ),
+            None => format!(
+                "{what} names a resource this scenario created, under the identifier each environment issued ({} / {}). {UNCONFIRMED}",
+                quote(baseline),
+                quote(candidate)
+            ),
+        },
+    );
+    difference.unsettled = Some(Unsettled::Identity);
+    difference.unresolved_identity = true;
+    out.push(difference);
+    if tallying() {
+        corr.note(held, location, path.to_string(), false);
     }
 }
 
@@ -544,9 +1391,17 @@ fn compare_bodies(
             }
         }
         (Text(b), Text(c)) => {
-            if !corr.strings_equal(b, c) && rules.same_but_for_address(b, c) {
+            if corr.strings_equal(b, c) {
+            } else if let Some(held) = corr.created_in_address(b, c, rules).or_else(|| corr.created_in_text(b, c, rules)) {
+                // The address of a resource this scenario created, or its identifier.
+                created_address(corr, held, Location::Body, "$", b, c, out);
+            } else if rules.same_but_for_address(b, c) {
                 tally(|t| t.address += 1);
-            } else if !corr.strings_equal(b, c) {
+            } else if let Some(held) = corr.lone_in_address(b, c, rules) {
+                created_address(corr, held, Location::Body, "$", b, c, out);
+            } else if let Some(held) = corr.quoted_in_text(b, c, rules) {
+                created_quote(corr, held, Location::Body, "$", b, c, out);
+            } else {
                 let at = first_difference(b, c);
                 out.push(Difference::new(
                     DifferenceKind::BodyChanged,
@@ -740,6 +1595,14 @@ impl Walker<'_> {
             self.unsettle(path, b, c, Unsettled::Secret, message);
             return;
         }
+        // Two answers that agree where each environment was to answer with its own identifier:
+        // one of them is answering with the other's.
+        if b == c && pairable(b, c) {
+            if let Some(found) = self.corr.contradicted_at(path, b, c) {
+                self.contradicted(found, path, b, c);
+                return;
+            }
+        }
         match (b, c) {
             (Value::Null, Value::Null) => {}
             (Value::Bool(x), Value::Bool(y)) => {
@@ -756,6 +1619,15 @@ impl Walker<'_> {
                     } else if x != y && !self.probe {
                         tally(|t| t.created += 1);
                     }
+                } else if let Some(held) = self
+                    .corr
+                    .created_at(path, b, c)
+                    .or_else(|| self.corr.created_in_address(x, y, self.rules))
+                    .or_else(|| self.corr.created_in_text(x, y, self.rules))
+                {
+                    self.held(held, path, b, c);
+                } else if let Some(found) = self.corr.contradicted_at(path, b, c) {
+                    self.contradicted(found, path, b, c);
                 } else if self.same_moment(x, y) {
                     // `normalize: [clock]` in the configuration.
                     if !self.probe {
@@ -793,6 +1665,10 @@ impl Walker<'_> {
                                 tally(|t| t.identity += 1);
                             }
                         }
+                        // Nothing is established about this very identifier. Only now is
+                        // it asked whether the difference is about one this scenario
+                        // created; what else is known about the two values comes after.
+                        _ if !self.paired(b) && self.open(path, b, c) => {}
                         Judgement::Different(why) => {
                             let message = format!("`{}` refers to a different resource: {why}.", render(path));
                             self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
@@ -808,9 +1684,8 @@ impl Walker<'_> {
             (Value::Array(x), Value::Array(y)) => self.array(path, x, y),
             (Value::Object(x), Value::Object(y)) => self.object(path, x, y),
             _ => {
-                if self.corr.scalars_paired(b, c) {
-                    return;
-                }
+                // Two values of different types are never a pair, whatever was captured or
+                // created: an identifier that changes type has changed.
                 let (bt, ct) = (type_name(b), type_name(c));
                 if b.is_null() || c.is_null() {
                     let message = format!("`{}` changed from {} to {}.", render(path), preview(b), preview(c));
@@ -851,6 +1726,19 @@ impl Walker<'_> {
             return;
         }
         if self.corr.scalars_paired(b, c) {
+            // Counted like a pair of strings, so that a scenario settled by it is reported as
+            // verified correspondence and not as observed equality.
+            if !self.probe {
+                tally(|t| t.created += 1);
+            }
+            return;
+        }
+        if let Some(held) = self.corr.created_at(path, b, c) {
+            self.held(held, path, b, c);
+            return;
+        }
+        if let Some(found) = self.corr.contradicted_at(path, b, c) {
+            self.contradicted(found, path, b, c);
             return;
         }
         // Two numbers under a member named as a time, both plausible as seconds (or both as
@@ -875,6 +1763,10 @@ impl Walker<'_> {
                     }
                     return;
                 }
+                // Nothing is established about this very identifier. Only now is it asked
+                // whether the difference is about one this scenario created; what else is
+                // known about the two numbers comes after.
+                _ if identity.counterpart(b).is_none() && self.open(path, b, c) => return,
                 Judgement::Different(why) => {
                     let message = format!("`{}` refers to a different resource: {why}.", render(path));
                     self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
@@ -886,6 +1778,8 @@ impl Walker<'_> {
                 }
                 Judgement::Unknown => {}
             }
+        } else if self.open(path, b, c) {
+            return;
         }
         let mut message = if representable {
             format!("`{}` changed from {x} to {y} (Δ {}).", render(path), format_delta(delta))
@@ -932,6 +1826,111 @@ impl Walker<'_> {
             .is_some_and(|key| crate::identity::identifier_named(key, identity.fields()))
     }
 
+    /// A created identifier where it is expected: equal once a later request has confirmed
+    /// it, and until then neither equal nor a change. One that is in doubt as a whole is
+    /// neither, whatever has confirmed it.
+    fn held(&mut self, held: Held, path: &[PathElem], b: &Value, c: &Value) {
+        if held.confirmed && held.carried.is_none() {
+            if !self.probe {
+                tally(|t| t.created += 1);
+            }
+            return;
+        }
+        let message = match held.carried {
+            Some(by_baseline) => format!(
+                "`{}` holds an identifier a request of this scenario was answered with, a different one in each environment ({} / {}). {}",
+                render(path),
+                preview(b),
+                preview(c),
+                doubt(by_baseline)
+            ),
+            None => format!(
+                "`{}` holds the identifier of a resource this scenario created, and each environment issued its own ({} / {}). {UNCONFIRMED}",
+                render(path),
+                preview(b),
+                preview(c)
+            ),
+        };
+        self.unsettle(path, b, c, Unsettled::Identity, message);
+        if !self.probe && tallying() {
+            self.corr.note(held, Location::Body, render(path), false);
+        }
+    }
+
+    /// Whether a pair is established for this very identifier of the baseline: stated,
+    /// declared by a key, or otherwise recorded in the identity map. (That the same value is
+    /// in use in both environments is not that.)
+    fn paired(&self, baseline: &Value) -> bool {
+        self.rules
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.counterpart(baseline).is_some())
+    }
+
+    /// Whether a difference that no established pair explains is about an identifier this
+    /// scenario created, reporting it as unsettled when it is: what a lone request created,
+    /// which nothing can confirm; or the two created identifiers at a member nothing ties to
+    /// the created resource.
+    fn open(&mut self, path: &[PathElem], b: &Value, c: &Value) -> bool {
+        let fields = self.rules.identity.as_ref().map(|identity| identity.fields()).unwrap_or_default();
+        let named = path
+            .iter()
+            .rev()
+            .find_map(|elem| match elem {
+                PathElem::Key(key) => Some(key),
+                PathElem::Index(_) => None,
+            })
+            .is_some_and(|key| crate::identity::identifier_named(key, fields));
+        match self.corr.open_at(path, b, c, named, self.rules) {
+            Some(Open::Unconfirmed(held)) => self.held(held, path, b, c),
+            Some(Open::Reference(held)) => {
+                let message = format!(
+                    "`{}` holds exactly the two identifiers a request of this scenario created, one in each environment ({} / {}), and nothing ties this member to the created resource: it is a reference to that resource in both environments, or two unrelated values that happen to match, and nothing in this run says which.",
+                    render(path),
+                    preview(b),
+                    preview(c)
+                );
+                self.unsettle(path, b, c, Unsettled::Identity, message);
+                if !self.probe && tallying() {
+                    self.corr.note(held, Location::Body, render(path), true);
+                }
+            }
+            Some(Open::Quoted(held)) => {
+                let message = format!("`{}` {QUOTED} ({} / {}).", render(path), preview(b), preview(c));
+                self.unsettle(path, b, c, Unsettled::Identity, message);
+                if !self.probe && tallying() {
+                    self.corr.note(held, Location::Body, render(path), true);
+                }
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// One environment answered with the identifier of the resource this scenario created
+    /// there (the one it was asked for, or the one it was sent), and the other with another.
+    fn contradicted(&mut self, found: Contradiction, path: &[PathElem], b: &Value, c: &Value) {
+        let (who, got, other) = if found.by_candidate {
+            ("candidate", c, "baseline")
+        } else {
+            ("baseline", b, "candidate")
+        };
+        let message = if found.asked {
+            format!(
+                "`{}`: the {who} was asked for the resource this scenario created there and answered with another identifier ({}); the {other} answered with the one it was asked for.",
+                render(path),
+                preview(got)
+            )
+        } else {
+            format!(
+                "`{}` refers to the resource this scenario created: the {other} answers with the identifier it issued for that resource, and the {who} answers with another ({}).",
+                render(path),
+                preview(got)
+            )
+        };
+        self.push(DifferenceKind::ValueChanged, path, Some(b), Some(c), message);
+    }
+
     /// Two identifiers that differ, with nothing established about either.
     fn unresolved(&mut self, path: &[PathElem], b: &Value, c: &Value) {
         let message = format!(
@@ -961,20 +1960,42 @@ impl Walker<'_> {
 
     /// What is established about two objects whose identifiers differ: the same resource, made
     /// separately by each environment (`Same`); or nothing (`Unresolved`).
-    fn resource(&self, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) -> Option<Judgement> {
+    fn resource(
+        &self,
+        path: &mut Vec<PathElem>,
+        b: &serde_json::Map<String, Value>,
+        c: &serde_json::Map<String, Value>,
+    ) -> Option<Judgement> {
         let identity = self.rules.identity.as_ref()?;
         // The member that identifies it, in the baseline's spelling, on both sides.
         let field = crate::identity::id_member(b, identity.fields()).ok().flatten()?;
         match (b.get(field), c.get(field)) {
             (Some(x), Some(y)) if x != y => {
-                Some(identity.judge(x, y, true, false)).filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
+                // The resource this scenario created is one resource, made by the same request
+                // in each environment, whether or not its identifier is confirmed yet: what
+                // differs inside it is compared as it is, and is not left as unsettled as the
+                // identifier may be.
+                path.push(PathElem::Key(field.to_string()));
+                let created = self.corr.created_at(path, x, y).is_some() || self.corr.contradicted_at(path, x, y).is_some();
+                // So is what a lone request created, unless a pair is established for the
+                // identifier.
+                let judgement = (!created).then(|| identity.judge(x, y, true, false));
+                let lone = !created
+                    && judgement != Some(Judgement::Same)
+                    && identity.counterpart(x).is_none()
+                    && matches!(self.corr.open_at(path, x, y, true, self.rules), Some(Open::Unconfirmed(_)));
+                path.pop();
+                if lone {
+                    return None;
+                }
+                judgement.filter(|j| matches!(j, Judgement::Same | Judgement::Unresolved))
             }
             _ => None,
         }
     }
 
     fn object(&mut self, path: &mut Vec<PathElem>, b: &serde_json::Map<String, Value>, c: &serde_json::Map<String, Value>) {
-        let resource = self.resource(b, c);
+        let resource = self.resource(path, b, c);
         match resource {
             Some(Judgement::Same) => self.separate += 1,
             Some(_) => self.unsettled += 1,
@@ -1916,6 +2937,1188 @@ mod tests {
             compare_json(&json!({"id": "ord_1001"}), &json!({"id": "ord_other"}), &r, &corr).len(),
             1
         );
+    }
+
+    /// F01: a pair is two values of one type, a string or a number. Captured as 17 against
+    /// "17", or as true against false, nothing is paired and the difference is reported.
+    #[test]
+    fn a_captured_pair_is_two_strings_or_two_numbers() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.add("seq", &json!(17), &json!("17"));
+        corr.add("enabled", &json!(true), &json!(false));
+        corr.add("gone", &json!("x"), &json!(null));
+        assert!(corr.is_empty());
+        let d = compare_json(
+            &json!({"seq": 17, "enabled": true, "gone": "x"}),
+            &json!({"seq": "17", "enabled": false, "gone": null}),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            kinds(&d),
+            vec![
+                (DifferenceKind::TypeChanged, "$.seq"),
+                (DifferenceKind::ValueChanged, "$.enabled"),
+                (DifferenceKind::ValueChanged, "$.gone"),
+            ]
+        );
+        // A pair of another type does not excuse a change of type either.
+        corr.add("seq", &json!(17), &json!(23));
+        let d = compare_json(&json!({"seq": 17}), &json!({"seq": "23"}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::TypeChanged, "$.seq")]);
+        // Capturing the name again replaces what it was paired with.
+        corr.add("seq", &json!(5), &json!(5));
+        assert!(corr.is_empty());
+    }
+
+    /// F01, F33: a captured pair of numbers is counted like a captured pair of strings.
+    #[test]
+    fn a_captured_pair_of_numbers_is_counted() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.add("seq", &json!(17), &json!(23));
+        let observed = |body: Value| Observed {
+            status: 200,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(&observed(json!({"seq": 17})), &observed(json!({"seq": 23})), &r, &corr);
+        assert!(d.is_empty());
+        assert_eq!(counts.created, 1);
+        assert_eq!(counts.verified(), 1);
+    }
+
+    /// F01: the identifier a request created is honoured where that resource's identifier is
+    /// expected, nowhere else, and only once a later request has confirmed it.
+    #[test]
+    fn a_created_identifier_is_scoped_and_waits_for_confirmation() {
+        let r = rules(Comparison::default());
+        let key = |name: &str| vec![PathElem::Key(name.to_string())];
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        // Not a pair: another type, a boolean, equal values.
+        assert!(!corr.created("order_id", &json!(17), &json!("17"), key("id"), Some("order"), None));
+        assert!(!corr.created("order_id", &json!(true), &json!(false), key("id"), Some("order"), None));
+        assert!(!corr.created("order_id", &json!(17), &json!(17), key("id"), Some("order"), None));
+        assert!(!corr.awaits_confirmation());
+        let address = Some(("/orders/17".to_string(), "/orders/23".to_string()));
+        assert!(corr.created("order_id", &json!(17), &json!(23), key("id"), Some("order"), address));
+
+        // The creating answer, before anything confirms the identifier: neither equal nor a
+        // change at the identifier, and an honest comparison everywhere else.
+        let d = compare_json(&json!({"id": 17, "quantity": 17}), &json!({"id": 23, "quantity": 23}), &r, &corr);
+        assert_eq!(
+            kinds(&d),
+            vec![(DifferenceKind::ValueChanged, "$.id"), (DifferenceKind::ValueChanged, "$.quantity")]
+        );
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert!(d[0].message.contains("created"), "{}", d[0].message);
+        assert_eq!(d[1].unsettled, None);
+        assert!(corr.awaits_confirmation());
+
+        // A later request addressed to the order, answered by both: confirmed.
+        let order = || vec!["order_id".to_string()];
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("order_id".to_string()),
+                sent: Vec::new(),
+                stated: Vec::new(),
+                all: order(),
+            },
+        );
+        corr.confirm();
+        assert!(!corr.awaits_confirmation());
+        fn same_under(corr: &Correlation, b: Value, c: Value) -> bool {
+            compare_json(&b, &c, &Comparison::default().compile().unwrap(), corr).is_empty()
+        }
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(same(json!({"id": 17}), json!({"id": 23})));
+        // The same member of something inside the answer is not the answer's own identifier:
+        // nothing says whose it is, so it is neither equal nor a change.
+        let d = compare_json(&json!({"data": {"id": 17}}), &json!({"data": {"id": 23}}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.data.id")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert!(same(
+            json!({"links": {"self": "/orders/17"}}),
+            json!({"links": {"self": "/orders/23"}})
+        ));
+        assert!(same(
+            json!({"items": "/api/orders/17/items?page=2"}),
+            json!({"items": "/api/orders/23/items?page=2"})
+        ));
+        // The identifier of another order is not the address of this one.
+        assert!(!same(json!({"next": "/orders/171"}), json!({"next": "/orders/231"})));
+        // The same two numbers, or the same two digits in a sentence, elsewhere.
+        assert!(!same(json!({"quantity": 17}), json!({"quantity": 23})));
+        assert!(!same(json!({"note": "order 17 stored"}), json!({"note": "order 23 stored"})));
+        // The pair is directional and exact, and never across types.
+        assert!(!same(json!({"id": 23}), json!({"id": 17})));
+        assert!(!same(json!({"id": 17}), json!({"id": 24})));
+        assert!(!same(json!({"id": 17}), json!({"id": "23"})));
+
+        // A later request that is not addressed to the order: its `id` is somebody else's,
+        // but a member named as the order's identifier, or one the scenario sent the
+        // identifier in, is a reference to it. A member that is only the word `order` is not
+        // named as an identifier: the two numbers there are a reference or a coincidence.
+        corr.begin_step(
+            2,
+            Uses {
+                sent: vec![("parent".to_string(), "order_id".to_string())],
+                all: order(),
+                ..Uses::default()
+            },
+        );
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(!same(json!({"id": 17}), json!({"id": 23})));
+        assert!(same(json!({"order_id": 17}), json!({"order_id": 23})));
+        assert!(same(json!({"lines": [{"orderId": 17}]}), json!({"lines": [{"orderId": 23}]})));
+        assert!(same(json!({"order": {"id": 17}}), json!({"order": {"id": 23}})));
+        let d = compare_json(&json!({"order": 17}), &json!({"order": 23}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.order")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        assert!(same(json!({"parent": 17}), json!({"parent": 23})));
+        assert!(!same(json!({"customer_id": 17}), json!({"customer_id": 23})));
+        assert!(!same(json!({"customer": {"id": 17}}), json!({"customer": {"id": 23}})));
+
+        // A resource created from the order carries it further: a request built from the
+        // line refers to the order as well. A request built from neither does not.
+        assert!(corr.created("line_id", &json!("ln_a"), &json!("ln_b"), key("id"), Some("line"), None));
+        let line = vec!["line_id".to_string()];
+        corr.begin_step(
+            3,
+            Uses {
+                all: line,
+                ..Uses::default()
+            },
+        );
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(same(json!({"order_id": 17}), json!({"order_id": 23})));
+        corr.begin_step(4, Uses::default());
+        let same = |b: Value, c: Value| same_under(&corr, b, c);
+        assert!(!same(json!({"order_id": 17}), json!({"order_id": 23})));
+        assert!(!same(json!({"parent": 17}), json!({"parent": 23})));
+        // The address of the created resource is its address wherever it is quoted.
+        assert!(same(json!({"see": "/orders/17"}), json!({"see": "/orders/23"})));
+        corr.begin_step(
+            5,
+            Uses {
+                all: order(),
+                ..Uses::default()
+            },
+        );
+
+        // Counted, as verified correspondence.
+        let observed = |body: Value| Observed {
+            status: 200,
+            headers: vec![("location".to_string(), body["at"].as_str().unwrap_or_default().to_string())],
+            body: ObservedBody::Json(body),
+        };
+        let with_header = rules(Comparison {
+            headers: vec!["Location".into()],
+            ..Default::default()
+        });
+        let (d, counts) = compare_tallied(
+            &observed(json!({"order_id": 17, "at": "/orders/17"})),
+            &observed(json!({"order_id": 23, "at": "/orders/23"})),
+            &with_header,
+            &corr,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(
+            counts.created, 3,
+            "the member, the address in the body and the address in the header"
+        );
+    }
+
+    /// F01: each environment is held to the identifier it issued. A request addressed to the
+    /// created resource that one environment answers under the identifier it was asked for,
+    /// and the other under a different one, is a change, also where both issued the same one.
+    #[test]
+    fn an_environment_that_answers_under_another_identifier_contradicts_itself() {
+        let r = rules(Comparison::default());
+        for (b, c) in [(json!(17), json!(23)), (json!(17), json!(17)), (json!("ord_a"), json!("ord_b"))] {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses::default());
+            corr.created("order_id", &b, &c, vec![PathElem::Key("id".into())], Some("order"), None);
+            let order = vec!["order_id".to_string()];
+            corr.begin_step(
+                1,
+                Uses {
+                    target: Some("order_id".to_string()),
+                    all: order.clone(),
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+            let other = if b.is_string() { json!("ord_z") } else { json!(1) };
+            // The candidate answers under another identifier; then the baseline does.
+            for (left, right, who) in [
+                (b.clone(), other.clone(), "the candidate was asked"),
+                (other.clone(), c.clone(), "the baseline was asked"),
+            ] {
+                let d = compare_json(&json!({"id": left, "name": "a"}), &json!({"id": right, "name": "a"}), &r, &corr);
+                assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.id")], "{b} {c}");
+                assert_eq!(d[0].unsettled, None);
+                assert!(d[0].message.contains(who), "{}", d[0].message);
+            }
+            // Only where the request is addressed to the resource itself, and only at the
+            // member that holds its identifier.
+            let d = compare_json(
+                &json!({"owner": {"id": b.clone()}}),
+                &json!({"owner": {"id": other.clone()}}),
+                &r,
+                &corr,
+            );
+            assert!(!d[0].message.contains("was asked"), "{}", d[0].message);
+            corr.begin_step(
+                2,
+                Uses {
+                    all: order,
+                    ..Uses::default()
+                },
+            );
+            let d = compare_json(&json!({"id": b.clone()}), &json!({"id": other}), &r, &corr);
+            assert!(!d[0].message.contains("was asked"), "{}", d[0].message);
+        }
+    }
+
+    /// F01: two answers that hold the same value where each environment was to answer with
+    /// its own identifier do not agree. The scenario created 17 in the baseline and 23 in the
+    /// candidate: a candidate that answers 17 for the resource it was asked for, or under the
+    /// member it was sent 23 in, is answering with another identifier than its own. Those are
+    /// the places the run itself says hold the identifier. Where only a member's name says so
+    /// (`order_id`, `order.id`, `order`), two equal answers are equal: 17 in both is one
+    /// number that happens to be a row the baseline issued, and no contradiction.
+    #[test]
+    fn equal_answers_where_each_environment_has_its_own_identifier_are_a_change() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "order_id",
+            &json!(17),
+            &json!(23),
+            vec![PathElem::Key("id".into())],
+            Some("order"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("order_id".to_string()),
+                sent: vec![("parent".to_string(), "order_id".to_string())],
+                all: vec!["order_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        for (answer, who) in [(17, "the candidate was asked"), (23, "the baseline was asked")] {
+            let d = compare_json(&json!({"id": answer, "name": "a"}), &json!({"id": answer, "name": "a"}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.id")], "{answer}");
+            assert_eq!(d[0].unsettled, None);
+            assert!(d[0].message.contains(who), "{}", d[0].message);
+        }
+        // Under the member the scenario sent it in, equal or not.
+        for (b, c) in [(17, 17), (23, 23), (17, 5), (5, 23)] {
+            let d = compare_json(&json!({"parent": b}), &json!({"parent": c}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.parent")], "{b} {c}");
+            assert_eq!(d[0].unsettled, None);
+            assert!(
+                d[0].message.contains("refers to the resource this scenario created"),
+                "{}",
+                d[0].message
+            );
+        }
+        // A name alone does not make two equal answers a change, whichever environment's
+        // identifier the value happens to be.
+        for (member, answer) in [("order_id", 17), ("orderId", 23), ("order", 17), ("order", 23)] {
+            let d = compare_json(&json!({member: answer}), &json!({member: answer}), &r, &corr);
+            assert!(d.is_empty(), "{member} {answer}: {d:?}");
+        }
+        for answer in [17, 23] {
+            let d = compare_json(&json!({"order": {"id": answer}}), &json!({"order": {"id": answer}}), &r, &corr);
+            assert!(d.is_empty(), "{answer}: {d:?}");
+        }
+        // Two different values there are a difference as anywhere, and the pair itself is
+        // still the same order.
+        let d = compare_json(&json!({"order_id": 17}), &json!({"order_id": 5}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.order_id")]);
+        assert_eq!(d[0].unsettled, None);
+        assert!(compare_json(&json!({"order_id": 17}), &json!({"order_id": 23}), &r, &corr).is_empty());
+        // The scenario's own value coming back under the member it also sent the identifier
+        // in is the scenario's value: `parent: 17` was sent by a later request, as it is.
+        let mut again = Correlation::default();
+        again.begin_step(0, Uses::default());
+        again.created(
+            "order_id",
+            &json!(17),
+            &json!(23),
+            vec![PathElem::Key("id".into())],
+            Some("order"),
+            None,
+        );
+        again.begin_step(
+            1,
+            Uses {
+                sent: vec![("parent".to_string(), "order_id".to_string())],
+                all: vec!["order_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        again.begin_step(
+            2,
+            Uses {
+                stated: vec![("parent".to_string(), json!(17))],
+                all: vec!["order_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        assert!(compare_json(&json!({"parent": 17}), &json!({"parent": 17}), &r, &again).is_empty());
+        let d = compare_json(&json!({"parent": 17}), &json!({"parent": 23}), &r, &again);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.parent")]);
+        assert_eq!(d[0].unsettled, None, "sent as 17 and stored as 23: {}", d[0].message);
+        // Both answer with some third identifier: the same in both, and no difference.
+        assert!(compare_json(&json!({"id": 5, "parent": 5}), &json!({"id": 5, "parent": 5}), &r, &corr).is_empty());
+        // Nowhere else: the same number under another member is the same number.
+        assert!(compare_json(
+            &json!({"size": 17, "maker": {"id": 17}}),
+            &json!({"size": 17, "maker": {"id": 17}}),
+            &r,
+            &corr
+        )
+        .is_empty());
+        // And where both environments issued the same identifier, equal answers are equal.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "order_id",
+            &json!(17),
+            &json!(17),
+            vec![PathElem::Key("id".into())],
+            Some("order"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("order_id".to_string()),
+                all: vec!["order_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        assert!(compare_json(&json!({"id": 17}), &json!({"id": 17}), &r, &corr).is_empty());
+    }
+
+    /// F01: every place an unconfirmed created identifier was reported is remembered, so that
+    /// the runner can settle it once the scenario has run.
+    #[test]
+    fn unconfirmed_created_identifiers_are_remembered_where_they_were_met() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(3, Uses::default());
+        corr.created(
+            "thing_id",
+            &json!("a-1"),
+            &json!("b-9"),
+            vec![PathElem::Key("id".into())],
+            None,
+            None,
+        );
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(&observed(json!({"id": "a-1"})), &observed(json!({"id": "b-9"})), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.id")]);
+        assert!(d[0].unresolved_identity);
+        assert_eq!(counts.created, 0);
+        let met = corr.met();
+        assert_eq!(met.len(), 1);
+        assert_eq!((met[0].step, met[0].path.as_str(), met[0].confirmed), (3, "$.id", false));
+        // A comparison that is not reported (a probe, a replay) leaves no trace.
+        compare_json(&json!({"id": "a-1"}), &json!({"id": "b-9"}), &r, &corr);
+        assert_eq!(corr.met().len(), 1);
+        let thing = vec!["thing_id".to_string()];
+        corr.begin_step(
+            4,
+            Uses {
+                all: thing,
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        assert!(corr.met()[0].confirmed);
+        assert_eq!(corr.met()[0].step, 3, "where it was met, not where it was confirmed");
+    }
+
+    /// F01: the created resource's own identifier is the answer's own. The same two numbers
+    /// under the identifier member of something inside the answer are another resource's
+    /// identifier, for all the comparison knows: not settled by the pair, and not called a
+    /// change either, since nothing says whether they refer to what was created.
+    #[test]
+    fn a_created_identifier_is_not_the_identifier_of_something_inside_the_answer() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created(
+            "thing_id",
+            &json!(3),
+            &json!(4),
+            vec![PathElem::Key("id".into())],
+            Some("thing"),
+            None
+        ));
+        let thing = vec!["thing_id".to_string()];
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("thing_id".to_string()),
+                all: thing,
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let same = |b: Value, c: Value| compare_json(&b, &c, &r, &corr).is_empty();
+        assert!(same(json!({"id": 3, "name": "a"}), json!({"id": 4, "name": "a"})));
+        // Inside a member named for the kind of resource, it is that resource's.
+        assert!(same(json!({"thing": {"id": 3}}), json!({"thing": {"id": 4}})));
+        for (b, c, path) in [
+            (
+                json!({"id": 3, "maker": {"id": 3}}),
+                json!({"id": 4, "maker": {"id": 4}}),
+                "$.maker.id",
+            ),
+            (
+                json!({"id": 3, "parts": [{"id": 3}, {"id": 9}]}),
+                json!({"id": 4, "parts": [{"id": 4}, {"id": 9}]}),
+                "$.parts[0].id",
+            ),
+            (
+                json!({"name": "a", "maker": {"id": 3}}),
+                json!({"name": "a", "maker": {"id": 4}}),
+                "$.maker.id",
+            ),
+            (
+                json!({"data": {"id": 3}, "meta": {"page": 1}}),
+                json!({"data": {"id": 4}, "meta": {"page": 1}}),
+                "$.data.id",
+            ),
+            // A list is not the resource that was asked for.
+            (json!({"items": [{"id": 3}]}), json!({"items": [{"id": 4}]}), "$.items[0].id"),
+            // A member named as the identifier of some other kind of resource.
+            (
+                json!({"id": 3, "category_id": 3}),
+                json!({"id": 4, "category_id": 4}),
+                "$.category_id",
+            ),
+        ] {
+            let d = compare_json(&b, &c, &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, path)], "{b}");
+            assert_eq!(d[0].unsettled, Some(Unsettled::Identity), "{b}");
+            assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        }
+        // The request carried the identifier, and each environment answers with exactly the
+        // one it was sent under a member of some other name: what it was sent, or a number
+        // that happens to match.
+        let d = compare_json(&json!({"id": 3, "made_by": 3}), &json!({"id": 4, "made_by": 4}), &r, &corr);
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.made_by")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        // Other numbers at the same places are changes like any other.
+        let d = compare_json(
+            &json!({"id": 3, "maker": {"id": 3}}),
+            &json!({"id": 4, "maker": {"id": 5}}),
+            &r,
+            &corr,
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.maker.id")]);
+        assert_eq!(d[0].unsettled, None);
+    }
+
+    /// F01: where one environment answers with the value the scenario itself sent under a
+    /// member, that is the scenario's value coming back, not a reference: a size of 3 that
+    /// was asked for and is stored as 4 is a change, whether or not the scenario created rows
+    /// 3 and 4. A member the scenario sent some other value in (`rack_id: 1`) is not that.
+    /// And in the creating answer, whose request carried no identifier, a number is an
+    /// identifier only where it is named as one.
+    #[test]
+    fn a_number_the_scenario_sent_is_not_a_reference() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(
+            0,
+            Uses {
+                stated: vec![
+                    ("size".to_string(), json!(3)),
+                    ("shelf_id".to_string(), json!(3)),
+                    ("rack_id".to_string(), json!(1)),
+                ],
+                ..Uses::default()
+            },
+        );
+        corr.created(
+            "thing_id",
+            &json!(3),
+            &json!(4),
+            vec![PathElem::Key("id".into())],
+            Some("thing"),
+            None,
+        );
+        let plain = |d: &[Difference]| d.iter().map(|d| (d.path.clone(), d.unsettled)).collect::<Vec<_>>();
+        let d = compare_json(
+            &json!({"id": 3, "size": 3, "rank": 3, "group_id": 3, "shelf_id": 3, "rack_id": 3}),
+            &json!({"id": 4, "size": 4, "rank": 4, "group_id": 4, "shelf_id": 4, "rack_id": 4}),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            plain(&d),
+            vec![
+                ("$.id".to_string(), Some(Unsettled::Identity)),
+                ("$.size".to_string(), None),
+                ("$.rank".to_string(), None),
+                ("$.group_id".to_string(), Some(Unsettled::Identity)),
+                ("$.shelf_id".to_string(), None),
+                ("$.rack_id".to_string(), Some(Unsettled::Identity)),
+            ]
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("thing_id".to_string()),
+                all: vec!["thing_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let d = compare_json(
+            &json!({"id": 3, "size": 3, "rank": 3}),
+            &json!({"id": 4, "size": 4, "rank": 4}),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            plain(&d),
+            vec![("$.size".to_string(), None), ("$.rank".to_string(), Some(Unsettled::Identity))]
+        );
+    }
+
+    /// F01: a member named as the identifier of a kind of two words, however the two are
+    /// joined. The two words alone, however joined, are the kind's noun and no identifier's
+    /// name: the pair there is a reference or a coincidence.
+    #[test]
+    fn a_kind_of_two_words_is_one_name_however_it_is_joined() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "todo_list_id",
+            &json!(17),
+            &json!(23),
+            vec![PathElem::Key("id".into())],
+            Some("todo_list"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                all: vec!["todo_list_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        for member in ["todoListId", "todo_list_id", "TodoListID"] {
+            assert!(
+                compare_json(&json!({member: 17}), &json!({member: 23}), &r, &corr).is_empty(),
+                "{member}"
+            );
+        }
+        for member in ["todoList", "todo-list", "todo_list"] {
+            let d = compare_json(&json!({member: 17}), &json!({member: 23}), &r, &corr);
+            assert_eq!(d.len(), 1, "{member}");
+            assert_eq!(d[0].unsettled, Some(Unsettled::Identity), "{member}");
+        }
+        assert!(compare_json(&json!({"todoList": {"id": 17}}), &json!({"todoList": {"id": 23}}), &r, &corr).is_empty());
+        assert!(!compare_json(&json!({"listId": 17}), &json!({"listId": 23}), &r, &corr).is_empty());
+    }
+
+    /// F01: an identifier of a form that names one thing whatever holds it (a UUID) is the
+    /// created resource under any member of an answer to a request built from it, and under
+    /// none of an answer to a request that was not. A different identifier there is a change.
+    #[test]
+    fn an_identifier_that_names_one_thing_is_the_created_resource_under_any_member() {
+        let r = rules(Comparison::default());
+        let (b, c) = ("0b5e11e0-0000-4000-8000-000000000001", "0ca4d1d0-0000-4000-8000-000000000002");
+        let other = "0ca4d1d0-0000-4000-8000-00000000beef";
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created(
+            "user_id",
+            &json!(b),
+            &json!(c),
+            vec![PathElem::Key("id".into())],
+            Some("user"),
+            None
+        ));
+        // In the creating answer, before anything confirms it: unsettled wherever it stands.
+        let d = compare_json(&json!({"id": b, "owner": b}), &json!({"id": c, "owner": c}), &r, &corr);
+        assert_eq!(
+            kinds(&d),
+            vec![(DifferenceKind::ValueChanged, "$.id"), (DifferenceKind::ValueChanged, "$.owner")]
+        );
+        assert!(d
+            .iter()
+            .all(|d| d.unsettled == Some(Unsettled::Identity) && d.message.contains("created")));
+        corr.begin_step(
+            1,
+            Uses {
+                sent: vec![("user_id".to_string(), "user_id".to_string())],
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"written_by": b, "post": {"author": {"id": b}}, "seen_by": [b]})),
+            &observed(json!({"written_by": c, "post": {"author": {"id": c}}, "seen_by": [c]})),
+            &r,
+            &corr,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(counts.created, 3);
+        // Another identifier at the same member, on either side, is a change.
+        for (left, right) in [(b, other), (other, c), (c, b)] {
+            let d = compare_json(&json!({"written_by": left}), &json!({"written_by": right}), &r, &corr);
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.written_by")]);
+            assert_eq!(d[0].unsettled, None);
+        }
+        // Text that is not of such a form names nothing by itself: a reference or a coincidence.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created(
+            "user_id",
+            &json!("u-17"),
+            &json!("u-23"),
+            vec![PathElem::Key("id".into())],
+            Some("user"),
+            None,
+        );
+        corr.begin_step(
+            1,
+            Uses {
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert!(d[0].message.contains("nothing ties"), "{}", d[0].message);
+        // A request that was not built from it says nothing about it.
+        corr.begin_step(2, Uses::default());
+        let d = compare_json(&json!({"written_by": "u-17"}), &json!({"written_by": "u-23"}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+    }
+
+    /// F01: a member that is only the noun of the kind (`level` in what `/levels` holds) is a
+    /// property of the resource, not its identifier. Levels were created as rows 3 and 4. A
+    /// `level` of 3 in both answers is the same number, whichever row it happens to be; a
+    /// `level` of 3 against 4 is not the created pair, and where the scenario itself sent 3 it
+    /// is a change.
+    #[test]
+    fn a_member_that_is_only_the_kinds_noun_is_not_its_identifier() {
+        let r = rules(Comparison::default());
+        let created = |stated: Vec<(String, Value)>| {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses { stated, ..Uses::default() });
+            assert!(corr.created(
+                "created_level_id",
+                &json!(3),
+                &json!(4),
+                vec![PathElem::Key("id".into())],
+                Some("level"),
+                None
+            ));
+            corr
+        };
+        let read_back = |corr: &mut Correlation| {
+            corr.begin_step(
+                1,
+                Uses {
+                    target: Some("created_level_id".to_string()),
+                    all: vec!["created_level_id".to_string()],
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+        };
+        let plain = |d: &[Difference]| d.iter().map(|d| (d.path.clone(), d.unsettled)).collect::<Vec<_>>();
+        for stated in [Vec::new(), vec![("level".to_string(), json!(3))]] {
+            let sent = !stated.is_empty();
+            let mut corr = created(stated);
+            // The creating answer: the same level in both is no difference, whichever row's
+            // number it is; a different one is a change.
+            for level in [3, 4, 7] {
+                let d = compare_json(&json!({"id": 3, "level": level}), &json!({"id": 4, "level": level}), &r, &corr);
+                assert_eq!(plain(&d), vec![("$.id".to_string(), Some(Unsettled::Identity))], "{level}");
+            }
+            let d = compare_json(&json!({"id": 3, "level": 3}), &json!({"id": 4, "level": 4}), &r, &corr);
+            assert_eq!(
+                plain(&d),
+                vec![("$.id".to_string(), Some(Unsettled::Identity)), ("$.level".to_string(), None)]
+            );
+            // The read-back, addressed to the level and confirming its identifier.
+            read_back(&mut corr);
+            for level in [3, 4, 7] {
+                let d = compare_json(&json!({"id": 3, "level": level}), &json!({"id": 4, "level": level}), &r, &corr);
+                assert!(d.is_empty(), "sent {sent}, level {level}: {d:?}");
+            }
+            let d = compare_json(&json!({"id": 3, "level": 3}), &json!({"id": 4, "level": 4}), &r, &corr);
+            // Sent as 3 and stored as 4: a change. Not sent: exactly the two rows' numbers
+            // under a word, which is a reference or a coincidence, and never the same thing.
+            let expected = if sent { None } else { Some(Unsettled::Identity) };
+            assert_eq!(plain(&d), vec![("$.level".to_string(), expected)], "sent {sent}");
+        }
+        // The same under a member named as the kind's identifier, where the scenario itself
+        // sent the value: what comes back is the scenario's value, and 3 stored as 4 a change.
+        let mut corr = created(vec![("level_id".to_string(), json!(3))]);
+        read_back(&mut corr);
+        let d = compare_json(&json!({"id": 3, "level_id": 3}), &json!({"id": 4, "level_id": 4}), &r, &corr);
+        assert_eq!(plain(&d), vec![("$.level_id".to_string(), None)]);
+        assert!(compare_json(&json!({"id": 3, "level_id": 3}), &json!({"id": 4, "level_id": 3}), &r, &corr).is_empty());
+    }
+
+    /// F01: a resource created under a key the caller chose has no pair of its own, and is
+    /// still created from whatever its request was built from. A flag is created for the user
+    /// this scenario created and read back by its key: the flag's `user_id` is that user in
+    /// both environments, and another user there is a change.
+    #[test]
+    fn a_key_the_caller_chose_carries_what_its_request_was_built_from() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created(
+            "user_id",
+            &json!(17),
+            &json!(23),
+            vec![PathElem::Key("id".into())],
+            Some("user"),
+            None
+        ));
+        corr.begin_step(
+            1,
+            Uses {
+                sent: vec![("user_id".to_string(), "user_id".to_string())],
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        // The flag's key is the caller's: nothing is paired.
+        corr.chosen("created_flag_id");
+        assert!(!corr.awaits_confirmation());
+        corr.begin_step(
+            2,
+            Uses {
+                target: Some("created_flag_id".to_string()),
+                all: vec!["created_flag_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        let observed = |body: Value| Observed {
+            status: 200,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"key": "beta", "user_id": 17})),
+            &observed(json!({"key": "beta", "user_id": 23})),
+            &r,
+            &corr,
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(counts.created, 1);
+        let d = compare_json(
+            &json!({"key": "beta", "user_id": 17}),
+            &json!({"key": "beta", "user_id": 5}),
+            &r,
+            &corr,
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.user_id")]);
+        assert_eq!(d[0].unsettled, None);
+        // A request built from neither says nothing about the user.
+        corr.begin_step(3, Uses::default());
+        assert!(!compare_json(&json!({"user_id": 17}), &json!({"user_id": 23}), &r, &corr).is_empty());
+        // Choosing the key again forgets what the name was built from before.
+        corr.chosen("created_flag_id");
+        corr.begin_step(
+            4,
+            Uses {
+                all: vec!["created_flag_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        assert!(!compare_json(&json!({"user_id": 17}), &json!({"user_id": 23}), &r, &corr).is_empty());
+    }
+
+    /// F01: an identifier of a form that names one thing wherever it stands is the created
+    /// resource inside a longer text as well, in the answers that may hold it: each
+    /// environment quotes its own, and the two texts are otherwise one. A different text, a
+    /// different identifier and a piece of a longer word are compared as text. So are digits.
+    /// A word of another form (`u-17`) is the created resource quoted or a coincidence:
+    /// neither equal nor a change.
+    #[test]
+    fn an_identifier_that_names_one_thing_is_the_created_resource_inside_a_text() {
+        let r = rules(Comparison::default());
+        let (b, c) = ("0b5e11e0-0000-4000-8000-000000000001", "0ca4d1d0-0000-4000-8000-000000000002");
+        let (pb, pc) = ("0b5e11e0-0000-4000-8000-0000000000aa", "0ca4d1d0-0000-4000-8000-0000000000bb");
+        let other = "0ca4d1d0-0000-4000-8000-00000000beef";
+        let key = || vec![PathElem::Key("id".into())];
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        assert!(corr.created("user_id", &json!(b), &json!(c), key(), Some("user"), None));
+        // In the creating answer, before anything confirms the identifier: unsettled.
+        let d = compare_json(
+            &json!({"avatar": format!("/avatars/{b}.png")}),
+            &json!({"avatar": format!("/avatars/{c}.png")}),
+            &r,
+            &corr,
+        );
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.avatar")]);
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert_eq!(corr.met().len(), 0, "a comparison that is not reported leaves no trace");
+        corr.begin_step(
+            1,
+            Uses {
+                all: vec!["user_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        assert!(corr.created("post_id", &json!(pb), &json!(pc), key(), Some("post"), None));
+        let observed = |body: Value, header: &str| Observed {
+            status: 200,
+            headers: vec![("x-author".to_string(), header.to_string())],
+            body: ObservedBody::Json(body),
+        };
+        let with_header = rules(Comparison {
+            headers: vec!["X-Author".into()],
+            ..Default::default()
+        });
+        let texts = |user: &str, post: &str| {
+            json!({
+                "avatar": format!("/avatars/{user}.png"),
+                "note": format!("written by {user}"),
+                "search": format!("/comments?user_id={user}&page=2"),
+                "urn": format!("urn:user:{user}"),
+                "twice": format!("{user} follows {user}"),
+                "both": format!("post {post} of {user}"),
+            })
+        };
+        let (d, counts) = compare_tallied(
+            &observed(texts(b, pb), &format!("user:{b}")),
+            &observed(texts(c, pc), &format!("user:{c}")),
+            &with_header,
+            &corr,
+        );
+        // The post is not confirmed yet: the one text that quotes it waits for that.
+        assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.both")], "{d:?}");
+        assert_eq!(d[0].unsettled, Some(Unsettled::Identity));
+        assert_eq!(counts.created, 6, "five members and the header");
+        // Anything else that differs in the text is a change.
+        for (left, right) in [
+            (format!("written by {b}"), format!("signed by {c}")),
+            (format!("written by {b}"), format!("written by {other}")),
+            (format!("written by {b}"), format!("written by {b}")),
+            (format!("written by {c}"), format!("written by {b}")),
+            (format!("{b} follows {b}"), format!("{c} follows {b}")),
+            (format!("key {b}a"), format!("key {c}a")),
+            (format!("key x{b}"), format!("key x{c}")),
+        ] {
+            let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
+            if left == right {
+                assert!(d.is_empty());
+                continue;
+            }
+            assert_eq!(kinds(&d), vec![(DifferenceKind::ValueChanged, "$.note")], "{left} / {right}");
+            assert_eq!(d[0].unsettled, None, "{left} / {right}");
+        }
+        // A text body.
+        let text = |body: String| Observed {
+            status: 200,
+            headers: Vec::new(),
+            body: ObservedBody::Text(body),
+        };
+        assert!(compare(&text(format!("owner={b}\n")), &text(format!("owner={c}\n")), &r, &corr).is_empty());
+        assert_eq!(
+            compare(&text(format!("owner={b}\n")), &text(format!("owner={other}\n")), &r, &corr).len(),
+            1
+        );
+        // A request that was not built from the user says nothing about it.
+        corr.begin_step(2, Uses::default());
+        let d = compare_json(
+            &json!({"note": format!("written by {b}")}),
+            &json!({"note": format!("written by {c}")}),
+            &r,
+            &corr,
+        );
+        assert_eq!(d[0].unsettled, None);
+
+        // Digits are text, as a number and as a string. A word of a form that could be met
+        // by coincidence is neither equal nor a change, and no confirmation settles it.
+        for (b, c, expected) in [
+            (json!(17), json!(23), None),
+            (json!("17"), json!("23"), None),
+            (json!("u-17"), json!("u-23"), Some(Unsettled::Identity)),
+            (json!("aB3xY9_q"), json!("Zk81mPq0"), Some(Unsettled::Identity)),
+        ] {
+            let mut corr = Correlation::default();
+            corr.begin_step(
+                0,
+                Uses {
+                    stated: vec![("label".to_string(), json!("for u-17"))],
+                    ..Uses::default()
+                },
+            );
+            corr.created("user_id", &b, &c, key(), Some("user"), None);
+            corr.begin_step(
+                1,
+                Uses {
+                    all: vec!["user_id".to_string()],
+                    ..Uses::default()
+                },
+            );
+            corr.confirm();
+            let quote = |v: &Value| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            let observed = |body: Value, header: String| Observed {
+                status: 200,
+                headers: vec![("x-author".to_string(), header)],
+                body: ObservedBody::Json(body),
+            };
+            let (d, counts) = compare_tallied(
+                &observed(json!({"note": format!("written by {}", quote(&b))}), format!("user:{}", quote(&b))),
+                &observed(json!({"note": format!("written by {}", quote(&c))}), format!("user:{}", quote(&c))),
+                &with_header,
+                &corr,
+            );
+            assert_eq!(
+                d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+                vec![("x-author", expected), ("$.note", expected)],
+                "{b}"
+            );
+            assert_eq!(counts.created, 0, "never counted as the same thing");
+            if expected.is_some() {
+                assert!(d.iter().all(|d| d.message.contains("nothing ties")), "{d:?}");
+                assert!(corr.met().iter().all(|met| met.reference), "no confirmation settles it");
+                assert_eq!(corr.met().len(), 2);
+            }
+            // Anything else that differs in the text is a change, and so is a piece of a
+            // longer word.
+            for (left, right) in [
+                (format!("written by {}", quote(&b)), format!("signed by {}", quote(&c))),
+                (format!("written by {}x", quote(&b)), format!("written by {}x", quote(&c))),
+            ] {
+                let d = compare_json(&json!({"note": left}), &json!({"note": right}), &r, &corr);
+                assert_eq!(d[0].unsettled, None, "{left} / {right}");
+            }
+            // The scenario's own text coming back is the scenario's text.
+            let d = compare_json(&json!({"label": "for u-17"}), &json!({"label": "for u-23"}), &r, &corr);
+            assert_eq!(d[0].unsettled, None);
+            // A text body.
+            let d = compare(
+                &text(format!("owner={}\n", quote(&b))),
+                &text(format!("owner={}\n", quote(&c))),
+                &r,
+                &corr,
+            );
+            assert_eq!(d.iter().map(|d| d.unsettled).collect::<Vec<_>>(), vec![expected], "{b}");
+            // A request that was not built from the user says nothing about it.
+            corr.begin_step(2, Uses::default());
+            let d = compare_json(
+                &json!({"note": format!("written by {}", quote(&b))}),
+                &json!({"note": format!("written by {}", quote(&c))}),
+                &r,
+                &corr,
+            );
+            assert_eq!(d[0].unsettled, None);
+        }
+    }
+
+    #[test]
+    fn an_identifier_is_renamed_only_as_a_whole_word() {
+        assert_eq!(renamed("urn:user:abc", "abc", "xyz").as_deref(), Some("urn:user:xyz"));
+        assert_eq!(renamed("abc and abc.", "abc", "xyz").as_deref(), Some("xyz and xyz."));
+        assert_eq!(renamed("abc", "abc", "xyz").as_deref(), Some("xyz"));
+        assert_eq!(renamed("abcd xabc", "abc", "xyz"), None);
+        assert_eq!(renamed("abcd abc", "abc", "xyz").as_deref(), Some("abcd xyz"));
+        assert_eq!(renamed("nothing here", "abc", "xyz"), None);
+        assert_eq!(renamed("anything", "", "xyz"), None);
+        assert_eq!(renamed("é-abc-é", "abc", "xyz").as_deref(), Some("é-xyz-é"));
+    }
+
+    /// F71: what a lone request created settles nothing and is never confirmed. Its identifier
+    /// and its address are unsettled in that request's own answer, and nowhere else.
+    #[test]
+    fn what_a_lone_request_created_is_unsettled_in_its_own_answer_only() {
+        let r = rules(Comparison::default());
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        let address = Some(("/orders/ord_1001".to_string(), "/orders/ord_7301".to_string()));
+        assert!(corr.created(
+            "",
+            &json!("ord_1001"),
+            &json!("ord_7301"),
+            vec![PathElem::Key("id".into())],
+            None,
+            address
+        ));
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"id": "ord_1001", "url": "/orders/ord_1001", "status": "pending", "next": "/orders/ord_1002"})),
+            &observed(json!({"id": "ord_7301", "url": "/orders/ord_7301", "status": "paid", "next": "/orders/ord_7302"})),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+            vec![
+                ("$.id", Some(Unsettled::Identity)),
+                ("$.url", Some(Unsettled::Identity)),
+                ("$.status", None),
+                ("$.next", None)
+            ]
+        );
+        assert_eq!(counts.created, 0);
+        assert_eq!(corr.met().len(), 2);
+        assert!(corr.met().iter().all(|met| !met.confirmed && !met.reference));
+        // A later answer is not that request's.
+        corr.begin_step(1, Uses::default());
+        corr.confirm();
+        let d = compare_json(&json!({"id": "ord_1001"}), &json!({"id": "ord_7301"}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+        assert!(corr.met().iter().all(|met| !met.confirmed));
+    }
+
+    /// F01, F71: where one environment answered with a number its own request carried and
+    /// the other did not, it is in doubt that either issued the identifier. The difference
+    /// is neither equal nor a change, says which environment, and is remembered as that
+    /// doubt; what differs beside it is still a change. A later request that confirms such
+    /// an identifier does not make it equal.
+    #[test]
+    fn an_answer_with_a_number_its_request_carried_is_in_doubt() {
+        let r = rules(Comparison::default());
+        for by_baseline in [true, false] {
+            let mut corr = Correlation::default();
+            corr.begin_step(0, Uses::default());
+            let id = || vec![PathElem::Key("id".into())];
+            assert!(corr.doubted("", &json!(106), &json!(1), id(), None, None, by_baseline));
+            assert!(!corr.doubted("", &json!(106), &json!(106), id(), None, None, by_baseline));
+            let observed = |body: Value| Observed {
+                status: 201,
+                headers: Vec::new(),
+                body: ObservedBody::Json(body),
+            };
+            let (d, counts) = compare_tallied(
+                &observed(json!({"id": 106, "state": "published"})),
+                &observed(json!({"id": 1, "state": "draft"})),
+                &r,
+                &corr,
+            );
+            assert_eq!(
+                d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+                vec![("$.id", Some(Unsettled::Identity)), ("$.state", None)]
+            );
+            let (one, other) = if by_baseline {
+                ("baseline", "candidate")
+            } else {
+                ("candidate", "baseline")
+            };
+            assert!(
+                d[0].message
+                    .contains(&format!("The {one}'s is an identifier the request it comes from carried itself"))
+                    && d[0].message.contains(&format!("and the {other} answers with another")),
+                "{}",
+                d[0].message
+            );
+            assert!(!d[0].message.contains("issued its own"), "{}", d[0].message);
+            assert_eq!(counts.created, 0);
+            let met = corr.met();
+            assert_eq!(met.len(), 1);
+            assert!(met[0].doubted && !met[0].reference && !met[0].confirmed);
+            // No later request settles it, and a later answer is not that request's.
+            corr.begin_step(1, Uses::default());
+            corr.confirm();
+            assert!(!corr.met()[0].confirmed);
+            let d = compare_json(&json!({"id": 106}), &json!({"id": 1}), &r, &corr);
+            assert_eq!(d[0].unsettled, None);
+        }
+        // The same of an identifier later requests use: read back under each environment's
+        // own number by both, and still not the same thing.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        let id = || vec![PathElem::Key("id".into())];
+        assert!(corr.doubted("created_thing_id", &json!(1), &json!(2), id(), Some("thing"), None, true));
+        corr.begin_step(
+            1,
+            Uses {
+                target: Some("created_thing_id".to_string()),
+                all: vec!["created_thing_id".to_string()],
+                ..Uses::default()
+            },
+        );
+        corr.confirm();
+        let observed = |body: Value| Observed {
+            status: 200,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, counts) = compare_tallied(
+            &observed(json!({"id": 1, "name": "a"})),
+            &observed(json!({"id": 2, "name": "a"})),
+            &r,
+            &corr,
+        );
+        assert_eq!(
+            d.iter().map(|d| (d.path.as_str(), d.unsettled)).collect::<Vec<_>>(),
+            vec![("$.id", Some(Unsettled::Identity))]
+        );
+        assert!(d[0].message.contains("happens to be the one it was sent"), "{}", d[0].message);
+        assert_eq!(counts.created, 0);
+        assert!(
+            corr.met().iter().all(|met| met.doubted && met.confirmed),
+            "confirmed, and no less in doubt"
+        );
+        // An environment that answers the read with another number than its own has changed.
+        let d = compare_json(&json!({"id": 1}), &json!({"id": 7}), &r, &corr);
+        assert_eq!(d[0].unsettled, None);
+
+        // What a lone request created with nothing of the kind is not in doubt.
+        let mut corr = Correlation::default();
+        corr.begin_step(0, Uses::default());
+        corr.created("", &json!(106), &json!(1), vec![PathElem::Key("id".into())], None, None);
+        let observed = |body: Value| Observed {
+            status: 201,
+            headers: Vec::new(),
+            body: ObservedBody::Json(body),
+        };
+        let (d, _) = compare_tallied(&observed(json!({"id": 106})), &observed(json!({"id": 1})), &r, &corr);
+        assert!(d[0].message.contains("each environment issued its own"), "{}", d[0].message);
+        assert!(!corr.met()[0].doubted);
     }
 
     #[test]

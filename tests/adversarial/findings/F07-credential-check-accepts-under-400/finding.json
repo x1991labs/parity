@@ -1,0 +1,50 @@
+{
+ "id": "F07",
+ "title": "The credential check reports `accepted` on any answer under 400 from a declared operation: redirects, sign-in pages, 200 error bodies, and a stand-in that answers anyone",
+ "severity": "blocker",
+ "criterion": "H6 first half; owner item 5",
+ "area": "preflight",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "Every factual part of F07 reproduced; the claimed exposure in the round needs narrowing and the fix direction has defects of its own.\n\nWhat holds at 781b38c (main HEAD is 71fb304, which differs only in records; no file under crates/ changed, and the binary is newer than runner.rs):\n\nWhen a read comes from a description that declares security and `auth` is configured, the check sends up to three declared reads with credentials to both environments and none without. It reports an environment `accepted` as soon as one of them answers with any status under 400.\n\nWrong credentials in both environments, description source:\n- **302, 303 or 307 to /login:** `accepted/accepted`, message \"both environments accepted the credentials on an operation that needs them\", every scenario `unchanged matched=success`, verdict pass, exit 0, no warning.\n- **200 `{\"error\":\"unauthorized\"}`:** the same, exit 0, no warning.\n- **200 sign-in page:** `accepted/accepted` and not stopped, but exit 4 (\"Nothing was compared\", scenarios `inconclusive:not_the_operation`). This one is not a pass.\n- **404 or 403:** `not_established/not_established`, not stopped, exit 4. These come from lines 547 and 550, not from the under-400 threshold.\n\nWrong credentials in the candidate only, answered 302, 200 page or 200 error: `accepted/accepted`, every scenario `changed`, exit 1, the candidate is not named. With 401 or 403 the candidate is stopped and named correctly.\n\nStand-in candidate (200 `{}` or a page to anyone), working credentials: `accepted/accepted`, and the stand-in received 0 requests without credentials. If the baseline answers 403 on all three probes, the run is stopped naming the baseline as rejecting credentials that work, and all scenarios are skipped.\n\nImported requests marked `credentials: true`, wrong credentials answered 302, 200 page or 200 error: `not_established/not_established`, one warning, exit 0, no stop.\n\nModel figures: the port agrees with the binary on 4368 of 4368 cells against a matrix I re-ran myself, and my matrix is identical to the reviewer's. Counted directly from the binary's results, 593 cells have an unearned `accepted`. They are a mix of mechanisms:\n- 297: wrong credentials answered 302, 200 page or 200 error.\n- 204: the stand-in.\n- 54: wrong credentials on 401/403/404-style applications where another declared probe answered (a public operation under a global security declaration).\n- 38: nothing in the API is protected.\n\nExposure, corrected: it is conditional, and \"unknown for the six\" can be narrowed. The rig's own verification record on the unmerged branch `t3/prepare-round-two-targets` (plain fetch, no Parity) shows all ten round 2 targets answering 401 to both missing and wrong credentials on the one route checked per target. Nothing recorded shows a redirect, 200 page, 200 error or 404 style. The path that remains open in the round is the \"one answered probe\" rule on the four description targets (Jellyfin, Komga, Weaviate, InfluxDB): if a read that answers anyone is declared as secured and sorts among the three shortest declared reads, wrong credentials give `accepted/accepted` and no stop on a 401-style application. Whether their descriptions do that is not known and was not probed.\n\nThe simulated figures for the proposal (947/1806, 276/1680, 0 unearned; variant B 1129/1806 and 297/1680) reproduce as arithmetic of sim.mjs. No implementation exists to check them against.",
+ "mechanism": "runner.rs:502 `answered` = status < 400 (confirmed); redirects are not followed (transport.rs:86); with `knows`, no uncredentialed request is sent (:504-512) and :551-555 returns Accepted on one answered probe; the one-sided rule needs literal 401/403 on every probe (:547) and `unrecognised` counts only 401 (:550).",
+ "rig_exposure": "H6 first half fails on any round application that answers an unrecognised caller with a redirect, a 200 page, a 200 error body or 404 (unknown for the six). Stand-in runs show `accepted` but no criterion reads it; when the baseline refuses every probe the stand-in run is stopped and H2 counts zero without measuring.",
+ "fix_direction": "Consolidates the h6-preflight design entry (sim.mjs; not a separate defect). Procedure within six requests: order candidates by evidence only (declared, recorded with a credential, the rest; made-up-identifier reads last); send up to four single-environment CONTROLS without anything that authenticates until one is refused; ask the refused operation with credentials in both; ACCEPT only when the control was refused and the credentials got 2xx; confirm a candidate ACCEPT with its own control; a 401 beside an ACCEPT elsewhere is behaviour, not rejection; otherwise not_established with a named reason. Simulated: wrong credentials stopped 947/1806 against 749/1806 now, working stopped 276/1680 against 482/1680, unearned accepted 0 against 593; variant B (stop on 403/redirect) 1129/1806 and 297/1680. Undecidable cases u1-u6 must be worded. Minimum before the freeze: no `accepted` without a refused control, 3xx is not an answer; control first; a second operation before rejecting on one 401. Covers F07, F25-F29, F62, F63, F88.",
+ "lenses": [
+  "h6-preflight",
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "03-expired-session-redirect-accepted-and-all-unchanged.mjs",
+   "note": "It exits 0 only when both of its halves reproduce. With the credential check that decides by difference its description half stopped: the expired session is `not_established` for both environments, with a warning, where it was `accepted`. Its imported half still prints REPRODUCED, and that is two things. The check saying `not_established` there is right: a redirect with and without the credentials shows no difference, and the warning says so. The four protected scenarios being `unchanged` on a successful response on 302/302 was F14, which this script also decides; with the success package they are `matched: redirect`, that half prints NOT REPRODUCED as well, and F14 is closed. This finding stays open and is recorded as not reproducing, because one part of it is left: a wrong token answered 200 with a body the check does not take for an error document (`{\"success\":false,\"message\":\"invalid token\"}`, `{}`), by an application that answers 401 to a caller with no token, is reported `accepted` for both environments and the run exits 0 (seen against the build this was recorded with; `{\"error\":\"invalid token\"}` is recognised and gives `not_established`). No script of this record reaches that shape; it is decided by `is_error_document` and `reading` in crates/parity-engine/src/runner/credentials.rs. What the three scripts assert is guarded by `an_answer_without_substance_is_never_an_acceptance`, `a_stand_in_is_never_credited_with_accepting_credentials`, `no_answer_without_credentials_gives_no_acceptance`, `a_candidate_that_answers_anyone_is_not_evidence_against_the_baseline`, `the_decision_table` and the end-to-end test `an expired session answered with a redirect to the sign-in page is never \"accepted\", and the terminal says what was seen`. With the success package merged, whether an answer with a success status is the operation's own is asked of the run's one classification of answers (`kind_of` calls `answer::classify`), so the part that is left is narrower: content that is not the JSON a description or a recording promises is `not_json` and no acceptance (`the_check_counts_as_an_answer_what_the_run_counts_as_one`), and `{\"success\":false,\"message\":\"invalid token\"}` is `error_document` and `not_established` where the description requires members of the 200 answer that it lacks and of a failure that it has. It is still `accepted` where the description requires nothing, and `{}` is `accepted` either way (seen against the build this was recorded with).",
+   "origin": "h6-preflight/03-expired-session-redirect-accepted-and-all-unchanged.mjs"
+  },
+  {
+   "path": "13-credentials-accepted-on-a-redirect-or-page.mjs",
+   "origin": "h2-fabricated/13-credentials-accepted-on-a-redirect-or-page.mjs"
+  },
+  {
+   "path": "11-stand-in-candidate-credited-with-accepting-credentials.mjs",
+   "origin": "h6-preflight/11-stand-in-candidate-credited-with-accepting-credentials.mjs"
+  }
+ ],
+ "explorations": [
+  {
+   "path": "sim.mjs",
+   "note": "A port of the credential check as it was at 781b38c beside a proposed procedure, scored on both halves of H6; with --validate it compares the port with the table matrix.mjs wrote. Its exit code says whether port and binary agree, not whether a defect reproduces.",
+   "origin": "h6-preflight/sim.mjs"
+  },
+  {
+   "path": "matrix.mjs",
+   "note": "Maps the decision table of the credential check with the real binary: 4,368 cells, each run with the check on and off. Writes the table to the file MATRIX_JSON names. Long. No verdict.",
+   "origin": "h6-preflight/matrix.mjs"
+  },
+  {
+   "path": "table.mjs",
+   "note": "Prints the decision table matrix.mjs wrote (MATRIX_JSON), marking misses, false stops and unearned \"accepted\". No verdict.",
+   "origin": "h6-preflight/table.mjs"
+  }
+ ]
+}

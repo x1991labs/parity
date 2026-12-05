@@ -1,0 +1,33 @@
+{
+ "id": "F61",
+ "title": "A run of only negative or 'validity not settled' scenarios passes on 404 from both sides",
+ "severity": "medium",
+ "criterion": "RULES; report.rs:578",
+ "area": "fabricated-success",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "tests": [
+   "a_run_of_only_negative_scenarios_does_not_pass_on_equal_errors",
+   "an_error_the_author_declared_is_what_lets_a_run_without_successes_pass",
+   "a_declared_error_does_not_rescue_a_run_in_which_requests_meant_to_work_failed_alike",
+   "the_verdict_of_a_run_of_declared_errors_does_not_depend_on_what_the_error_documents_hold",
+   "a run in which nothing matched on a successful response is not a pass under any policy"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "With no valid scenario selected, two servers answering an nginx 404 to everything give verdict pass, exit 0 (3 selections); the default selection exits 4.",
+ "mechanism": "`classify_match` accepts any 4xx as the expected client error (runner.rs:1487) or unsettled (:1489-1490); the guard needs `unexpected_error > 0` (report.rs:579; render.rs:81).",
+ "rig_exposure": "No.",
+ "fix_direction": "Apply the guard whenever `matched.success == 0` and no declared status matched; do not count 404/405 as the expected error unless the valid request was answered.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "06-only-negative-scenarios-pass-on-404.mjs",
+   "note": "Stopped on what the finding states: each of the three selections ends with exit code 4 and \"Nothing was verified\". The rule that stops it is wider than the script's case: a selection of nothing but negative scenarios also exits 4 against two working environments that reject them alike, unless a step names the status it expects (`expect`), which is what lets such a run pass (`an_error_the_author_declared_is_what_lets_a_run_without_successes_pass`). A status one step names does not let every run pass, though. A run in which nothing matched on a success and a request that was meant to work got the same error from both environments is never a pass, whatever another step names (the guard the engine had before the package, which the package had dropped: `a_declared_error_does_not_rescue_a_run_in_which_requests_meant_to_work_failed_alike`). That holds where the status that is named is not an error (a redirect, an answer without content): such an answer is a success only by its step naming it, which is a declared status and not the success a run passes on beside requests that failed alike (`a_status_that_is_named_does_not_rescue_a_run_in_which_requests_meant_to_work_were_not_exercised`). And it holds where another step of the failing scenario was answered with a page: the scenario is counted as the equal error it is (`a_scenario_in_which_a_request_failed_alike_is_counted_as_that_whatever_its_other_steps_were_answered_with`). What the rule does not see behind: a run of nothing but errors their steps expect passes against two servers that serve nothing as it does against two working copies, as it did before the package. The answers are the same in both cases. A clause that read them (one and the same error to every request is no pass) made the exit code of one project differ between identical runs, because whether the documents were \"the same\" turned on bytes that are not behaviour, and was taken out (`the_verdict_of_a_run_of_declared_errors_does_not_depend_on_what_the_error_documents_hold`). Whether a run without any success may pass at all is the owner's to decide. The whole rule is one function, `Summary::hollow` in crates/parity-engine/src/report.rs, asserted cell by cell by `the_pass_rule_cell_by_cell` and, through the binary, by tests/e2e/pass-rule.test.mjs.",
+   "origin": "h2-fabricated/06-only-negative-scenarios-pass-on-404.mjs"
+  }
+ ]
+}

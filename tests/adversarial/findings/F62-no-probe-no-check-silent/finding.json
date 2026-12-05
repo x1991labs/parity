@@ -1,0 +1,34 @@
+{
+ "id": "F62",
+ "title": "When no scenario qualifies as a probe, no check is made and nothing says so",
+ "severity": "medium",
+ "criterion": "H6; owner item 5",
+ "area": "preflight",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "55fd24b2ba82380b4c73692f4c77728c8f87e985",
+  "tests": [
+   "a_run_with_nothing_to_ask_says_that_no_check_was_made",
+   "a run with nothing the check can ask says that no check was made"
+  ]
+ },
+ "verification": "unverified",
+ "statement": "Requests declaring `expect: {status: 200}` and workflows that write are excluded; the report has no `credentials` block and no warning, and every scenario runs against rejected credentials. `credentials: true` on a request with `expect` has no effect until the expectation is deleted.",
+ "mechanism": "runner.rs:436-451 (:438, :441) admits only non-mutating scenarios whose first step is a GET with no declared status, setup or bindings.",
+ "rig_exposure": "Not observed.",
+ "fix_direction": "Admit reads declaring a 2xx; always emit the block with the reason.",
+ "lenses": [
+  "h6-preflight",
+  "cli-usability"
+ ],
+ "scripts": [
+  {
+   "path": "10-no-eligible-read-no-check-and-nothing-says-so.mjs",
+   "origin": "h6-preflight/10-no-eligible-read-no-check-and-nothing-says-so.mjs"
+  },
+  {
+   "path": "../F27-probes-spent-on-public-operations/12-credentials-warning-on-the-example.mjs",
+   "origin": "cli-usability/12-credentials-warning-on-the-example.mjs"
+  }
+ ]
+}

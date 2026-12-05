@@ -1,0 +1,26 @@
+{
+ "id": "F60",
+ "title": "A scenario in which no step is compared ends `unchanged`, `matched: success`",
+ "severity": "medium",
+ "criterion": "RULES 'never a pass'; H2 as counted",
+ "area": "fabricated-success",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "3e6ad5728065d1fe2676c81b8154f66ab483ef97",
+  "test": "a_scenario_in_which_no_step_is_compared_is_inconclusive"
+ },
+ "verification": "unverified",
+ "statement": "A workflow whose steps are all `compare: false` passes with exit 0 against a web-page candidate.",
+ "mechanism": "`classify_match` skips uncompared steps (runner.rs:1471-1473) and falls to Success (:1495-1501); Unchanged at :1411-1412; policy counts scenarios (report.rs:589).",
+ "rig_exposure": "Only with a hand-written all-uncompared workflow.",
+ "fix_direction": "Give it its own outcome; exit 4 for a run of only such scenarios.",
+ "lenses": [
+  "h2-fabricated"
+ ],
+ "scripts": [
+  {
+   "path": "07-nothing-compared-is-a-pass.mjs",
+   "origin": "h2-fabricated/07-nothing-compared-is-a-pass.mjs"
+  }
+ ]
+}

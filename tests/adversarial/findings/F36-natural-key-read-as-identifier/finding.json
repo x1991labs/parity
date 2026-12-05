@@ -1,0 +1,28 @@
+{
+ "id": "F36",
+ "title": "A declared natural key whose value equals a paired identifier is translated before comparison, pairing resources whose keys differ",
+ "severity": "high",
+ "criterion": "H3 (declared key); owner item 3",
+ "area": "identity",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The claim holds as stated, and the defect is wider than stated.\n\nIn `Builder::finish` (crates/parity-engine/src/identity.rs:1121-1151) every member of a declared or accepted natural key is looked up by value alone in the single global baseline-to-candidate map (`forward`) and replaced by its counterpart before keys are compared (:1133-1142). That map holds pairs of every resource kind, plus `identity.map` entries and per-environment variables (:814-848). So the lookup is not limited to references, to another declared resource, or to a second pass.\n\nPrecondition in every case: a key member's baseline value equals, with the same JSON type, a baseline value already paired with a different candidate value.\n\nWhat I reproduced:\n1. **The claimed case.** With `key: [number]`, baseline issue number 1 (id 2) is paired with candidate issue number 7 (id 9) under `issues[number=7]`. There is no conflict, one-sided counts are 0/0 instead of 1/1, and `GET /issues/2` is sent to the candidate as `/issues/9`.\n2. **Concealment with a hand-declared key.** The candidate has lost issue number 1; `GET /issues/2/comments` is sent as `/issues/9/comments` and reported `unchanged (observed)`, exit 0. The no-collision control reports `changed` (404).\n3. **Concealment with only an accepted proposal.** With string identifiers and the proposed key `code` accepted by `parity rules accept`, a candidate that changed one resource's `code` from \"1\" to \"7\" is reported all `unchanged (verified)`, exit 0. The control (changed to \"8\") reports `changed`.\n4. **Identical copies.** With users keyed by email (ids 1..3 / 2..4) and issues keyed by number 1..3, nothing differs but generated ids. Declared users-first, the engine applies two wrong pairs (101->202, 102->203) and reports three false `changed`. Declared issues-first, it raises two false conflicts, withdraws two correct pairs and reports three `inconclusive`.\n5. **One pass via a variable.** A per-environment variable `user_id: 1 / 7` produces the wrong pair in the first pass, and a false ambiguity on identical data.\n\nTwo limits in the claim are wrong:\n- No numeric or composite hand-declared key is needed. An accepted proposed single string key suffices when identifiers are strings that `shape()` does not recognise (for example \"1\", \"2\").\n- The resources need not exist on one side only.\n\nPresent at engine-freeze-1 (95de69f, line 989); introduced by 347b213.",
+ "mechanism": "identity.rs:1128-1147: the `tuple` closure looks every key member's baseline value up in `forward`; the loop runs up to four passes (:1121). Present at engine-freeze-1.",
+ "rig_exposure": "Unlikely: needs a numeric or composite key declared by hand; then H3.",
+ "fix_direction": "Translate only members that are references, or only on explicit declaration.",
+ "lenses": [
+  "h3-identity"
+ ],
+ "scripts": [
+  {
+   "path": "11-key-member-read-as-an-identifier.mjs",
+   "origin": "h3-identity/11-key-member-read-as-an-identifier.mjs"
+  },
+  {
+   "path": "11-default-execution.mjs",
+   "note": "Written during verification: 11-key-member-read-as-an-identifier.mjs without `execution: { nondeterminism_check: off }`, to show the wrong pair at default execution settings.",
+   "origin": "verify-F36/11-default-execution.mjs"
+  }
+ ]
+}

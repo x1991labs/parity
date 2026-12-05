@@ -1,0 +1,22 @@
+{
+ "id": "F51",
+ "title": "A natural key is proposed for a list at any depth but records no path; accepted, it applies to the first list only",
+ "severity": "medium",
+ "criterion": "Owner item 1; S3/coverage after rules",
+ "area": "identity",
+ "status": "open",
+ "verification": "unverified",
+ "statement": "A key proposed for `$.included.users` pairs no user after acceptance; the scenario stays `identity_unresolved` and the inert rule reports `applied 2` from another rule's pairs. Round 1 Planka shows it.",
+ "mechanism": "identity.rs:1532-1589 proposes per collection; proposal and rule carry request and key only (:1565-1573, runner.rs:782); `observe_rule` uses `first_list` (identity.rs:1048, :1599-1607); `applied` is summed by request (runner.rs:831-836).",
+ "rig_exposure": "Soft: such scenarios stay unresolved in the with-rules block.",
+ "fix_direction": "Carry the collection's path, apply the key there, count pairs per rule.",
+ "lenses": [
+  "h1-rules"
+ ],
+ "scripts": [
+  {
+   "path": "16-natural-key-wrong-list.mjs",
+   "origin": "h1-rules/16-natural-key-wrong-list.mjs"
+  }
+ ]
+}

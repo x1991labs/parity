@@ -1287,7 +1287,10 @@ impl Config {
 }
 
 fn validate_url(name: &str, raw: &str) -> Result<(), ConfigError> {
-    let parsed = url::Url::parse(raw).map_err(|e| ConfigError::new(format!("environments.{name}.url `{raw}` is not a valid URL: {e}")))?;
+    // What is shown of the address: never the credentials it may carry.
+    let shown = crate::redact::display_address(raw);
+    let parsed =
+        url::Url::parse(raw).map_err(|e| ConfigError::new(format!("environments.{name}.url `{shown}` is not a valid URL: {e}")))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(ConfigError::new(format!(
             "environments.{name}.url must use http or https (got `{}`)",
@@ -1295,7 +1298,7 @@ fn validate_url(name: &str, raw: &str) -> Result<(), ConfigError> {
         )));
     }
     if parsed.host_str().is_none() {
-        return Err(ConfigError::new(format!("environments.{name}.url `{raw}` has no host")));
+        return Err(ConfigError::new(format!("environments.{name}.url `{shown}` has no host")));
     }
     Ok(())
 }

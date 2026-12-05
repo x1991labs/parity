@@ -1,0 +1,31 @@
+{
+ "id": "F06",
+ "title": "Item 6's new `prerequisite_missing` outcome differs between run 1 and later runs when a list goes from empty to non-empty",
+ "severity": "high",
+ "claimed_severity": "blocker",
+ "criterion": "H4 as counted by acceptance.mjs:131-156",
+ "area": "requests",
+ "status": "open",
+ "verification": "confirmed",
+ "fix_before_freeze": true,
+ "statement": "The behaviour is real, but it is state drift made visible by item 6, not an engine verdict that varies for the same input.\n\nA generated read of one item that is bound to a list (not chained to a creating POST) is `inconclusive:prerequisite_missing` and not sent when the discovery read of that list returns nothing in both environments. Once the list holds an item in both, it is sent and compared: `unchanged` (matched: success) where both copies use the same identifiers, `inconclusive:identity_unresolved` where each generates its own.\n\nBetween runs of the same command against the same two servers, the outcome changes exactly when the servers' state changed in between. With state constant, or restored before each run, the outcome is the same every run (0 unstable).\n\nThe rig compares `outcome:reason_code` over a block of runs with nothing restored (scripts/eval/acceptance.mjs:131-156) and counts 2 scenarios per affected operation as H4-unstable: `#valid` and `#valid:random-1`.\n\nThree corrections to the claim:\n\n1. The third scenario in \"2-3\" is not item 6's. It is the list read itself (`GET /events#valid`: `unchanged` then `inconclusive:identity_unresolved`). It has no binding and never enters runner.rs:1156-1193. The same flip occurs on a plain create/read/delete API with per-installation identifiers, where item 6 plays no part (1 of 14 unstable).\n2. Plain CRUD is not exposed to F06. With a POST on the collection and the item path below it, the item read is chained (create, read, delete) and is stable. Exposure needs a bound item read: a list with no creating POST in the conventional shape (a side-effect list such as events, or `/message/{ID}` beside `/messages`).\n3. The proposed engine-side fix (every creating variation deletes what it created) does not remove the flip in any reproduced F06 shape.\n\nRun 1's outcome is what the owner's round 2 authorization section 6 requires. No binding text exempts the cross-run difference from H4.",
+ "mechanism": "runner.rs:1156-1193 decides from the list at discovery time. Only the scenario labelled `valid` deletes what it creates (openapi.rs:854-879). At engine-freeze-1 both states gave `unchanged` (by reading; not run). r4-r6 adds that a list read failing once (429) flips it the same way (see F38).",
+ "rig_exposure": "Yes, default block, on an application where the run changes state, a list bound to some `GET .../{id}` starts empty in both copies and nothing deletes what was added. Not tested against the six.",
+ "fix_direction": "Owner decision: restore state between identical runs, or extend the H4 exemption in writing / report state drift beside H4, or switch withholding off for the round. Engine side: every creating variation deletes what it created.",
+ "lenses": [
+  "r4-r6-requests",
+  "h4-stability"
+ ],
+ "scripts": [
+  {
+   "path": "02-item-read-verdict-differs-between-identical-runs.mjs",
+   "note": "3 comparisons in a row against the same two servers; run 1 against the later runs decides, not chance.",
+   "origin": "r4-r6-requests/02-item-read-verdict-differs-between-identical-runs.mjs"
+  },
+  {
+   "path": "06-empty-list-then-not.mjs",
+   "note": "30 comparisons in a row against the same two servers, per variant; run 1 against the later runs decides, not chance.",
+   "origin": "h4-stability/06-empty-list-then-not.mjs"
+  }
+ ]
+}
