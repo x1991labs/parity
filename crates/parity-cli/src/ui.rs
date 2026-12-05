@@ -816,11 +816,30 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
     }
     if verbose {
         for scenario in of(Outcome::Unchanged) {
-            style.line(&format!(
-                "  {} {}",
-                glyph(style, scenario.outcome),
-                style.dim(&clean(&scenario.name))
-            ));
+            // A tick is for what matched on what it was meant to check. The same error from
+            // both where the request was meant to work, the same redirect nothing names, or a
+            // status with nothing behind it that nobody asked for, compared equal and showed
+            // nothing: marked as the summary below marks them.
+            let status_alone = scenario.matched == Some(parity_engine::report::Matched::StatusOnly) && !scenario.as_declared();
+            if render::not_exercised(scenario) || status_alone {
+                let why = if status_alone {
+                    "a status alone · nothing else compared".to_string()
+                } else {
+                    format!("{} · not exercised", render::matched_statuses(scenario))
+                };
+                style.line(&format!(
+                    "  {} {}  {}",
+                    style.amber("!"),
+                    style.dim(&clean(&scenario.name)),
+                    style.dim(&why)
+                ));
+            } else {
+                style.line(&format!(
+                    "  {} {}",
+                    glyph(style, scenario.outcome),
+                    style.dim(&clean(&scenario.name))
+                ));
+            }
         }
         style.line("");
     }

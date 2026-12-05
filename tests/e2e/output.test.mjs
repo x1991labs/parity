@@ -490,3 +490,31 @@ test('ending: one difference is "1 difference", and changes the policy lets thro
   const quiet = await parity(['compare', '-q', '--policy', 'unexpected_changes=warn'], { cwd: dir });
   assert.equal(quiet.stdout, '  ! Behaviour changed in 1 of 2 scenarios\n');
 });
+
+// ───────────────────────────── the same mark in both views ─────────────────────────────
+
+test('verbose: a scenario that matched only on an error response is not under a tick', async () => {
+  const api = () => serve((method, pathname) => {
+    if (pathname === '/items') return [200, { items: [{ sku: 'a' }] }];
+    if (pathname === '/broken') return [400, { error: 'bad request' }];
+    if (pathname === '/moved') return [404, { error: 'not found' }];
+    return undefined;
+  });
+  const [b, c] = [await api(), await api()];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests:\n      - { name: list items, path: /items }\n      - { name: broken filter, path: /broken }\n      - { name: moved away, path: /moved }\n      - { name: gone as expected, path: /moved, expect: { status: 404 } }\n`,
+  });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  assert.match(run.stdout, /^ {2}! 2 scenarios matched only on an error response — not exercised$/m);
+  for (const shown of [await parity(['report', '--verbose'], { cwd: dir }), await parity(['compare', '--verbose'], { cwd: dir })]) {
+    const marked = (name) => lines(shown.stdout).filter((line) => /^ {2}\S /.test(line) && line.slice(4).startsWith(name));
+    // What matched on what it was meant to check has its tick: an answer, and an error its step expects.
+    assert.deepEqual(marked('list items'), ['  ✓ list items']);
+    assert.deepEqual(marked('gone as expected'), ['  ✓ gone as expected']);
+    // What matched on an error nobody expected is marked as the normal output marks it.
+    assert.deepEqual(marked('broken filter'), ['  ! broken filter  400 / 400 · not exercised']);
+    assert.deepEqual(marked('moved away'), ['  ! moved away  404 / 404 · not exercised']);
+    assert.equal(lines(shown.stdout).filter((line) => line.startsWith('  ✓ ')).length, 3, 'two scenarios and the outcome');
+  }
+});
