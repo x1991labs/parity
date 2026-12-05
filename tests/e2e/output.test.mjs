@@ -196,7 +196,7 @@ async function comparedExample() {
 /** The header of the scenario's block and the lines under it. */
 function block(stdout, name) {
   const all = lines(stdout);
-  const at = all.findIndex((line) => /^ {2}\S /.test(line) && line.slice(4).startsWith(`${name}  `));
+  const at = all.findIndex((line) => /^ {2}\S /.test(line) && (line.slice(4) === name || line.slice(4).startsWith(`${name}  `)));
   assert.ok(at >= 0, `no block for ${name} in\n${stdout}`);
   const rest = all.slice(at + 1);
   const end = rest.findIndex((line) => !line.startsWith('      '));
@@ -243,6 +243,7 @@ test('steps: a step that is named after its request is printed once, with the ad
   }
 });
 
+// F93 (the notes that were repeated under 13 and 5 scenarios), cli-step-labels-inconsistent
 test('notes: what holds for many changed scenarios is said once, with their number; --verbose says it under each', async () => {
   const { run, verbose, report } = await comparedExample();
   const changed = report.scenarios.filter((s) => s.outcome === 'changed');
@@ -400,11 +401,12 @@ test('ending: counts, verdict, policy, the report and what to do next, and nothi
     '  report   .parity/report.json',
     '  view     parity report --open',
     '  next     view shows each difference with both answers. A change that is intended is reported until',
-    '           the baseline has it too, or its path is under `comparison.ignore` in parity.yaml.',
+    '           the baseline has it too, or its path is ignored (`compare.ignore` on its source or step in',
+    '           parity.yaml).',
   ]);
   assert.ok(!lines(run.stdout).some((line) => LABELLED.test(line)), run.stdout);
-  // The bundled example, start to finish: 81 lines, about half of the 154 it took.
-  assert.ok(run.stdout.trimEnd().split('\n').length <= 81, `${run.stdout.trimEnd().split('\n').length} lines`);
+  // The bundled example, start to finish: 82 lines, little more than half of the 154 it took.
+  assert.ok(run.stdout.trimEnd().split('\n').length <= 82, `${run.stdout.trimEnd().split('\n').length} lines`);
 
   // All of it is still there for whoever asks.
   const full = flat(verbose.stdout);
@@ -435,8 +437,8 @@ test('ending: a pass ends on two lines and the next step; what weakens a pass is
     '  report   .parity/report.json',
     '  view     parity report --open',
     '  next     the 2 inconclusive scenarios differ only where the baseline differs from itself between two',
-    '           runs: add the fields named above to `ignore` (under `comparison` in parity.yaml, or under',
-    '           `compare` on their source) and run again.',
+    '           runs: ignore the fields named above where they vary (`compare.ignore` on that source,',
+    '           request or step in parity.yaml) and run again.',
   ]);
 
   // Without a `state` section nothing shows that the two started alike: said, in the line that is about it.
@@ -517,4 +519,39 @@ test('verbose: a scenario that matched only on an error response is not under a 
     assert.deepEqual(marked('moved away'), ['  ! moved away  404 / 404 · not exercised']);
     assert.equal(lines(shown.stdout).filter((line) => line.startsWith('  ✓ ')).length, 3, 'two scenarios and the outcome');
   }
+});
+
+// F93 (inconclusive scenarios were not grouped by reason)
+test('inconclusive scenarios that give one reason are listed once, with their number and the first of their names', async () => {
+  // Four orders whose recorded time differs by a second between the environments, and one request that varies by itself.
+  const T0 = Date.parse('2026-11-01T10:00:00.000Z');
+  let served = 0;
+  const api = (ahead) => serve((method, pathname) => {
+    if (/^\/orders\/\d+$/.test(pathname)) return [200, { number: Number(pathname.split('/')[2]), created_at: new Date(T0 + ahead).toISOString() }];
+    if (pathname === '/health') return [200, { ok: true, served: (served += 1) }];
+    return pathname === '/items' ? [200, { items: [{ sku: 'a' }] }] : undefined;
+  });
+  const [b, c] = [await api(0), await api(1000)];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': `requests:\n${[41, 42, 43, 44].map((n) => `  - { name: order ${n}, path: /orders/${n} }`).join('\n')}\n  - { name: health, path: /health }\n  - { name: items, path: /items }\n`,
+  });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 0, run.all);
+  const report = readReport(dir);
+  const waiting = report.scenarios.filter((s) => s.reason_code === 'rule_needed');
+  assert.equal(waiting.length, 4);
+  assert.equal(new Set(waiting.map((s) => s.reason)).size, 1, 'the four give one reason');
+  const group = block(run.stdout, '4 scenarios inconclusive');
+  assert.equal(group[0], '? 4 scenarios inconclusive');
+  assert.equal(group.slice(1, -1).join(' '), waiting[0].reason);
+  assert.equal(group.at(-1), 'order 41; order 42; order 43; and 1 more (--verbose names them)');
+  assert.equal((run.stdout.match(/The two answers differ at/g) ?? []).length, 1, run.stdout);
+  // A scenario with a reason of its own is listed by name, as before.
+  const alone = block(run.stdout, 'health');
+  assert.equal(alone[0], '? health');
+  assert.match(alone.slice(1).join(' '), /^Every difference also appears between two runs of the baseline/);
+  // In full, every one of them is named.
+  const verbose = await parity(['report', '--verbose'], { cwd: dir });
+  assert.equal(block(verbose.stdout, '4 scenarios inconclusive').at(-1), 'order 41; order 42; order 43; order 44');
 });

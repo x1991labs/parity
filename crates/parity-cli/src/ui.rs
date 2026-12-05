@@ -1069,7 +1069,7 @@ pub fn next_steps(report: &Report, shown: &str, config: &str) -> Option<String> 
     // Changes: where each is shown in full, and what makes an intended one stop being reported.
     if report.summary.changed > 0 {
         return Some(format!(
-            "{shown} shows each difference with both answers. A change that is intended is reported until the baseline has it too, or its path is under `comparison.ignore` in {config}."
+            "{shown} shows each difference with both answers. A change that is intended is reported until the baseline has it too, or its path is ignored (`compare.ignore` on its source or step in {config})."
         ));
     }
     // Inconclusive scenarios: the one thing that resolves the most of them.
@@ -1104,7 +1104,7 @@ pub fn next_steps(report: &Report, shown: &str, config: &str) -> Option<String> 
                 "differ only where the baseline differs from itself between two runs",
             ),
             format!(
-                "add the fields named above to `ignore` (under `comparison` in {config}, or under `compare` on their source) and run again"
+                "ignore the fields named above where they vary (`compare.ignore` on that source, request or step in {config}) and run again"
             ),
         ),
         Some(ReasonCode::RuleNeeded) => (
@@ -1114,7 +1114,7 @@ pub fn next_steps(report: &Report, shown: &str, config: &str) -> Option<String> 
             ),
             match &proposed {
                 Some(rules) => format!("`parity rules` shows {rules} proposed for {them}, each with what it could hide"),
-                None => format!("no rule could be proposed; a path under `comparison.ignore` in {config} is left out of the comparison"),
+                None => format!("no rule could be proposed for {them}; `compare.ignore` on that source, request or step in {config} leaves a path out of the comparison there"),
             },
         ),
         Some(ReasonCode::IdentityUnresolved) => (
