@@ -107,6 +107,14 @@ fn inside(dir: &Path, root: &Path) -> bool {
 }
 
 pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
+    // What the command line leaves out is said before anything is read.
+    if args.provider == Provider::Recorded && args.from.is_none() {
+        style.error(
+            "--provider recorded needs --from FILE",
+            Some("FILE is an answer saved earlier with --save-response"),
+        );
+        return exit::CONFIG;
+    }
     let config = match crate::load_config(&args.source, "propose").map(|project| project.config) {
         Ok(config) => config,
         Err(error) => {
@@ -192,13 +200,26 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
     }
 
     let size = serde_json::to_string(&digest).map_or(0, |text| text.len());
+    // A provider that fails is an environment that could not be reached (exit 2). What is
+    // wrong with the command line or with a file it names is not: that is exit 3.
+    let unreached = |problem: String| (exit::ENVIRONMENT, problem);
+    let usage = |problem: String| (exit::CONFIG, problem);
     let answer = match args.provider {
-        Provider::Rules => Heuristic.propose(&digest).await.map(|answer| (Heuristic.label(), answer)),
+        Provider::Rules => Heuristic
+            .propose(&digest)
+            .await
+            .map(|answer| (Heuristic.label(), answer))
+            .map_err(unreached),
         Provider::Recorded => match &args.from {
-            None => Err("--provider recorded needs --from <file>".to_string()),
+            None => Err(usage("--provider recorded needs --from FILE".to_string())),
             Some(file) => {
                 let provider = Recorded { file: file.clone() };
-                provider.propose(&digest).await.map(|answer| (provider.label(), answer))
+                // A file that cannot be read, or that holds no proposal, is a file named wrongly.
+                provider
+                    .propose(&digest)
+                    .await
+                    .map(|answer| (provider.label(), answer))
+                    .map_err(usage)
             }
         },
         Provider::Anthropic => {
@@ -212,7 +233,7 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
                 return exit::CONFIG;
             }
             match std::env::var("ANTHROPIC_API_KEY").ok().filter(|key| !key.is_empty()) {
-                None => Err("ANTHROPIC_API_KEY is not set".to_string()),
+                None => Err(usage("ANTHROPIC_API_KEY is not set".to_string())),
                 Some(api_key) => {
                     let provider = Anthropic {
                         api_key,
@@ -229,16 +250,20 @@ pub async fn run(args: ProposeArgs, style: &Style) -> i32 {
                             provider.model
                         ))
                     ));
-                    provider.propose(&digest).await.map(|answer| (provider.label(), answer))
+                    provider
+                        .propose(&digest)
+                        .await
+                        .map(|answer| (provider.label(), answer))
+                        .map_err(unreached)
                 }
             }
         }
     };
     let (label, answer) = match answer {
         Ok(found) => found,
-        Err(problem) => {
+        Err((code, problem)) => {
             style.error(&problem, None);
-            return exit::ENVIRONMENT;
+            return code;
         }
     };
     if let Some(path) = &args.save_response {

@@ -311,3 +311,53 @@ test('filter: a --filter or --tag that selects none of the scenarios says so by 
   const untagged = await parity(['compare', '--tag', 'smoke'], { cwd: dir });
   assert.match(untagged.stderr, /^error: --tag 'smoke' is not on the only scenario\n {2}hint: no scenario has a tag; /);
 });
+
+// ───────────────────────────── mistakes on the command line are exit 3 ─────────────────────────────
+
+// cli-propose-usage-error-exit-2. Exit 2 says the environments could not be reached; a flag that
+// is missing, or a file that is named and is not what the flag takes, says nothing about them.
+test('usage: what `propose` cannot do for what is on its command line is exit 3, before anything else is done', async () => {
+  const dir = scratch({
+    'parity.yaml': 'version: 1\nenvironments:\n  baseline:\n    url: http://127.0.0.1:9\n  candidate:\n    url: http://127.0.0.1:9\nsources:\n  - requests: ./requests.yaml\n',
+    'requests.yaml': 'requests:\n  - name: list items\n    path: /items\n',
+    'not-a-proposal.json': '{"workflows": "none"}',
+  });
+  const cases = [
+    [['--provider', 'recorded'], /^error: --provider recorded needs --from FILE\n {2}hint: FILE is an answer saved earlier with --save-response/],
+    [['--provider', 'recorded', '--from', 'missing.json'], /^error: cannot read missing\.json: /],
+    [['--provider', 'recorded', '--from', 'not-a-proposal.json'], /^error: not-a-proposal\.json is not a proposal: /],
+    [['--provider', 'anthropic', '--allow-external'], /^error: ANTHROPIC_API_KEY is not set/],
+  ];
+  for (const [args, message] of cases) {
+    const run = await parity(['propose', ...args], { cwd: dir });
+    assert.equal(run.code, 3, `parity propose ${args.join(' ')}: ${run.all}`);
+    assert.match(run.stderr, message);
+    assert.ok(!existsSync(path.join(dir, '.parity')), 'nothing was written');
+  }
+  // The flag that was missing is noticed before the configuration is read.
+  const nowhere = await parity(['propose', '--provider', 'recorded'], { cwd: scratch() });
+  assert.equal(nowhere.code, 3);
+  assert.match(nowhere.stderr, /^error: --provider recorded needs --from FILE/);
+});
+
+// cli-nonce-unvalidated
+test('usage: --nonce takes the nonce a report records and nothing else', async () => {
+  const api = () => serve((p) => (p === '/items' ? { items: [] } : undefined));
+  const [a, b] = [await api(), await api()];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline:\n    url: ${a.url}\n  candidate:\n    url: ${b.url}\nsources:\n  - requests: ./requests.yaml\n`,
+    'requests.yaml': 'requests:\n  - name: list items\n    path: /items\n',
+  });
+  for (const nonce of ['x y/../z', 'abc', 'C3565316', '0123456789', 'c356531g', '']) {
+    const run = await parity(['compare', '--nonce', nonce], { cwd: dir });
+    assert.equal(run.code, 3, `--nonce '${nonce}': ${run.all}`);
+    assert.match(run.stderr, /^error: invalid value '.*' for '--nonce <NONCE>': a nonce is the 8 characters, 0-9 and a-f, that a report records as `run\.nonce` \(for example c3565316\)/, run.stderr);
+    assert.equal(a.log.length + b.log.length, 0, 'nothing was sent');
+  }
+  assert.equal((await parity(['compare'], { cwd: dir })).code, 0);
+  const nonce = readReport(dir).run.nonce;
+  assert.match(nonce, /^[0-9a-f]{8}$/, 'what the engine generates is what the flag takes');
+  const again = await parity(['compare', '--nonce', nonce, '-o', 'again.json'], { cwd: dir });
+  assert.equal(again.code, 0, again.all);
+  assert.equal(readReport(dir, 'again.json').run.nonce, nonce);
+});

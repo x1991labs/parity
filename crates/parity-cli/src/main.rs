@@ -200,8 +200,8 @@ struct CompareArgs {
     #[arg(long, value_name = "NAME=ACTION")]
     policy: Vec<String>,
 
-    /// Reuse a previous run's nonce to reproduce it exactly
-    #[arg(long, value_name = "NONCE")]
+    /// Reuse a previous run's nonce to reproduce it exactly (`run.nonce` in its report)
+    #[arg(long, value_name = "NONCE", value_parser = parse_nonce)]
     nonce: Option<String>,
 
     /// Pull request number to record in the report
@@ -297,6 +297,17 @@ fn parse_disclosure(text: &str) -> Result<Disclosure, String> {
         "differences" => Ok(Disclosure::Differences),
         "outline" => Ok(Disclosure::Outline),
         other => Err(format!("`{other}` is not one of: differences, full, outline")),
+    }
+}
+
+/// A nonce is what the engine generates for a run and records in its report: eight lower-case
+/// hexadecimal characters. It is put into the values a run makes up, so anything else would
+/// change what is sent, and with it what the run finds, without saying so.
+fn parse_nonce(text: &str) -> Result<String, String> {
+    if text.len() == 8 && text.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        Ok(text.to_string())
+    } else {
+        Err("a nonce is the 8 characters, 0-9 and a-f, that a report records as `run.nonce` (for example c3565316)".to_string())
     }
 }
 
