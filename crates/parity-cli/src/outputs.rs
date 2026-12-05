@@ -4,6 +4,7 @@
 //! found before any of them is sent, not after the last: the directory can be made, the name
 //! is not a directory, no two outputs share a file, and the file can be opened for writing.
 
+use crate::plain as shown;
 use parity_engine::config::ConfigError;
 use std::path::{Path, PathBuf};
 
@@ -44,12 +45,6 @@ impl Target {
             format!("{} {}", self.asked, shown(&self.path))
         }
     }
-}
-
-/// A path as it is said: without the `./` a path taken from the configuration starts with.
-fn shown(path: &Path) -> String {
-    let text = path.display().to_string();
-    text.strip_prefix("./").map(str::to_string).unwrap_or(text)
 }
 
 const NOTHING_SENT: &str = "nothing was sent: the files a comparison writes are checked before its first request";

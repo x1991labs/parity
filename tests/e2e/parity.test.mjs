@@ -1306,11 +1306,10 @@ test('baseline and candidate at one address are never a pass, and the report say
   assert.ok(report.scenarios.every((s) => s.outcome === 'inconclusive' && s.reason_code === 'same_environment'));
   const markdown = (await parity(['report', '--format', 'markdown'], { cwd: dir })).stdout;
   assert.match(markdown, /the same address/);
-  // Asked for the outcome alone (-q), that line is all there is: the notice is a warning about
-  // the run, and what it says is in the report and in the exit code.
+  // Asked for the outcome alone (-q), the notice before the run is not printed: it is a warning
+  // about the run, and what it says is in the report, in the exit code and in the line under the outcome.
   const quiet = await parity(['compare', '-q'], { cwd: dir });
   assert.equal(quiet.code, 4);
-  // The outcome, and under it the line that says why: a run that ends 4 does not leave that out.
   const [outcome, why, ...more] = quiet.stdout.trim().split('\n');
   assert.equal(outcome, '✗ Nothing was compared');
   assert.match(why, /^\s+policy: baseline and candidate are one environment: .+ → exit 4$/);

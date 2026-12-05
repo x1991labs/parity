@@ -54,6 +54,12 @@ struct Context {
     path: PathBuf,
     file: RuleFile,
     report: Option<Report>,
+    /// Where the report was looked for.
+    report_path: PathBuf,
+    /// Whether there is a configuration: the one that was named, or `parity.yaml` here.
+    configured: bool,
+    /// `parity compare`, as it has to be typed here to run this project.
+    compare: String,
 }
 
 fn today() -> String {
@@ -61,8 +67,18 @@ fn today() -> String {
 }
 
 fn context(args: &RulesArgs, style: &Style) -> Result<Context, i32> {
+    // Every `parity rules` named from here on reaches the same rules file and the same report.
+    let config_flag = crate::config_flag(args.config.as_deref());
+    crate::ui::rules_flags(&format!(
+        "{config_flag}{}",
+        args.report
+            .as_deref()
+            .map(|path| format!(" --report {}", crate::typed(path)))
+            .unwrap_or_default()
+    ));
     let config_path = args.config.clone().unwrap_or_else(|| PathBuf::from("parity.yaml"));
-    let config = if config_path.exists() {
+    let configured = config_path.exists();
+    let config = if configured {
         match crate::project::load(&config_path).map(|project| project.config) {
             Ok(config) => config,
             Err(error) => {
@@ -85,7 +101,14 @@ fn context(args: &RulesArgs, style: &Style) -> Result<Context, i32> {
     let report = std::fs::read_to_string(&report_path)
         .ok()
         .and_then(|text| Report::from_json(&text).ok());
-    Ok(Context { path, file, report })
+    Ok(Context {
+        path,
+        file,
+        report,
+        report_path,
+        configured,
+        compare: format!("parity compare{config_flag}"),
+    })
 }
 
 fn describe(style: &Style, rule: &Rule) -> String {
@@ -240,9 +263,20 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
             }
             style.line("");
             if context.report.is_none() {
+                let looked = crate::plain(&context.report_path);
                 style.line(&format!(
                     "  {}",
-                    style.dim("No report was found, so there are no proposals to show. Run `parity compare` first.")
+                    style.dim(&if context.configured {
+                        format!(
+                            "No report at {looked}, so there are no proposals to show. Run `{}` first.",
+                            context.compare
+                        )
+                    } else {
+                        // Run beside a project instead of in it, the command finds nothing, and says what it looked for.
+                        format!(
+                            "No report at {looked}, and no parity.yaml in this directory. If the project is somewhere else, name its configuration: parity rules --config DIR/parity.yaml"
+                        )
+                    })
                 ));
             } else if !proposed.is_empty() {
                 style.line(&format!(
@@ -314,7 +348,10 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
                 }
             }
             let code = save(&context, style);
-            style.line("  Run `parity compare` again: the rules apply from the next run, and each run says what they decided.");
+            style.line(&format!(
+                "  Run `{}` again: the rules apply from the next run, and each run says what they decided.",
+                context.compare
+            ));
             code
         }
         Action::Reject { ids } => {

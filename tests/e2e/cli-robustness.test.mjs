@@ -441,3 +441,85 @@ test('quiet: the options every command takes are under a heading of their own, a
   const help = await parity(['compare', '--help']);
   assert.match(help.stdout.replace(/\s+/g, ' '), /-q, --quiet Print only the outcome: one line from `compare`, `report` and `validate`, nothing from a command that only writes files\. Errors are still printed/);
 });
+
+// ───────────────────────────── the next step, as it has to be typed here ─────────────────────────────
+
+/** Splits a command as a shell would: words, and words in single quotes. */
+const words = (command) => [...command.matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)].map((m) => (m[1] !== undefined ? m[1].replaceAll("'\\''", "'") : m[2]));
+/** The `parity …` commands a piece of output names: in backquotes, or after `view`, `rules` or `Review:`. */
+const named = (out) => [...out.matchAll(/`(parity [^`]+)`|(?:^\s+(?:view|rules)\s+|Review: )(parity .+)$/gm)].map((m) => (m[1] ?? m[2]).trim());
+
+// cli-next-step-fails-with-config-elsewhere
+test('next step: with the configuration somewhere else, every command a comparison names works as it is printed', async () => {
+  const { dir: project } = await orders();
+  const parent = scratch();
+  cpSync(project, path.join(parent, 'shop'), { recursive: true });
+  const run = await parity(['compare', '-c', 'shop/parity.yaml'], { cwd: parent });
+  assert.equal(run.code, 4, run.all);
+  const id = /r-[0-9a-f]{8}/.exec(run.stdout)?.[0];
+  const footer = (out) => out.split('\n').filter((line) => /^\s+(report|view|rules)\s/.test(line)).map((line) => line.trim().replace(/\s+/g, ' '));
+  assert.deepEqual(footer(run.stdout), ['report shop/.parity/report.json', 'view parity report shop/.parity/report.json --open', 'rules parity rules --config shop/parity.yaml']);
+  // Every mention of `parity rules`, whoever wrote the sentence, is the command for this project.
+  const commands = named(run.stdout);
+  assert.ok(commands.length >= 3, run.stdout);
+  for (const command of commands.filter((c) => c.startsWith('parity rules'))) assert.ok(command.startsWith('parity rules --config shop/parity.yaml'), command);
+  assert.match(run.stdout, /Review: parity rules --config shop\/parity\.yaml$/m);
+  // Each works when pasted where the comparison was run. (`--open` starts a browser; the same command without it reads the same file.)
+  for (const command of new Set(commands)) {
+    const pasted = await parity(words(command).slice(1).filter((word) => word !== '--open'), { cwd: parent });
+    assert.equal(pasted.code, 0, `${command}: ${pasted.all}`);
+    if (command.startsWith('parity rules')) assert.ok(pasted.stdout.includes(id), `${command}: ${pasted.stdout}`);
+  }
+  // And so does what those commands name in turn: the rule is accepted where the project is.
+  const listed = await parity(['rules', '--config', 'shop/parity.yaml'], { cwd: parent });
+  const accept = /^\s+(parity rules .*accept r-[0-9a-f]{8}) {3}/m.exec(listed.stdout)?.[1];
+  assert.equal(accept, `parity rules --config shop/parity.yaml accept ${id}`, listed.stdout);
+  const accepted = await parity(words(accept).slice(1), { cwd: parent });
+  assert.equal(accepted.code, 0, accepted.all);
+  assert.ok(read(parent, 'shop/parity.rules.yaml').includes(id));
+  assert.ok(!existsSync(path.join(parent, 'parity.rules.yaml')), 'no rules file where there is no project');
+  const again = named(accepted.stdout).find((command) => command.startsWith('parity compare'));
+  assert.equal(again, 'parity compare --config shop/parity.yaml', accepted.stdout);
+  assert.equal((await parity(words(again).slice(1), { cwd: parent })).code, 0);
+
+  // Without the flag, in a directory that has no project, the two commands say what they looked for.
+  const bare = await parity(['rules'], { cwd: parent });
+  assert.match(bare.stdout, /No report at \.parity\/report\.json, and no parity\.yaml in this directory\. If the project is somewhere else, name its configuration: parity rules --config DIR\/parity\.yaml/);
+  const report = await parity(['report'], { cwd: parent });
+  assert.equal(report.code, 3);
+  assert.match(report.stderr, /hint: run `parity compare` first, or name the report: parity report FILE/);
+
+  // A saved report says the same, read from wherever it is read.
+  writeFileSync(path.join(parent, 'shop/parity.rules.yaml'), '');
+  assert.equal((await parity(['compare', '-c', 'shop/parity.yaml'], { cwd: parent })).code, 4);
+  const saved = await parity(['report', 'shop/.parity/report.json'], { cwd: parent });
+  assert.match(saved.stdout, /Review: parity rules --config shop\/parity\.yaml$/m);
+  const inside = await parity(['report'], { cwd: path.join(parent, 'shop') });
+  assert.match(inside.stdout, /Review: parity rules$/m);
+});
+
+test('next step: with --output, or a report path of its own in the configuration, the commands named read the report that was written', async () => {
+  const { dir } = await orders();
+  const parent = scratch();
+  cpSync(dir, path.join(parent, 'shop'), { recursive: true });
+  const footer = (out) => out.split('\n').filter((line) => /^\s+(report|view|rules)\s/.test(line)).map((line) => line.trim().replace(/\s+/g, ' '));
+  // Both: the configuration elsewhere, and the report somewhere of its own.
+  const both = await parity(['compare', '-c', 'shop/parity.yaml', '-o', 'out/r.json'], { cwd: parent });
+  assert.deepEqual(footer(both.stdout), ['report out/r.json', 'view parity report out/r.json --open', 'rules parity rules --config shop/parity.yaml --report out/r.json']);
+  const id = /r-[0-9a-f]{8}/.exec(both.stdout)?.[0];
+  const listed = await parity(['rules', '--config', 'shop/parity.yaml', '--report', 'out/r.json'], { cwd: parent });
+  assert.ok(listed.stdout.includes(`parity rules --config shop/parity.yaml --report out/r.json accept ${id}`), listed.stdout);
+  const saved = await parity(['report', 'out/r.json'], { cwd: parent });
+  assert.match(saved.stdout, /Review: parity rules --report out\/r\.json$/m);
+  // The configuration names where its report goes.
+  writeFileSync(path.join(dir, 'parity.yaml'), `${read(dir, 'parity.yaml')}report:\n  output: reports/last.json\n`);
+  const own = await parity(['compare'], { cwd: dir });
+  assert.deepEqual(footer(own.stdout), ['report reports/last.json', 'view parity report reports/last.json --open']);
+  assert.match(own.stdout, /Review: parity rules$/m);
+  assert.equal((await parity(['report', 'reports/last.json'], { cwd: dir })).code, 0);
+  assert.ok((await parity(['rules'], { cwd: dir })).stdout.includes(id), '`parity rules` reads the report the configuration names');
+  // A filter that selects nothing names the listing for this project.
+  const none = await parity(['compare', '-c', 'shop/parity.yaml', '--filter', 'nomatch'], { cwd: parent });
+  assert.match(none.stderr, /`parity validate --list --config shop\/parity\.yaml` shows/);
+  assert.equal((await parity(['validate', '--list', '--config', 'shop/parity.yaml'], { cwd: parent })).code, 0);
+});

@@ -256,7 +256,7 @@ enum ReportFormat {
 #[derive(Args)]
 struct ReportArgs {
     /// Report file
-    #[arg(value_name = "FILE", default_value = ".parity/report.json")]
+    #[arg(value_name = "FILE", default_value = DEFAULT_REPORT)]
     file: PathBuf,
 
     #[arg(short, long, value_enum, default_value = "pretty")]
@@ -503,13 +503,51 @@ fn holds_a_run(path: &Path) -> bool {
     }
 }
 
+/// A path as it is said: without the `./` a path taken from the configuration starts with.
+pub(crate) fn plain(path: &Path) -> String {
+    let text = path.display().to_string();
+    text.strip_prefix("./").map(str::to_string).unwrap_or(text)
+}
+
+/// ` --config api/parity.yaml`, when the configuration a command was given is not the
+/// `parity.yaml` of the working directory: what a command named as a next step needs after
+/// it to reach the same project from here.
+pub(crate) fn config_flag(config: Option<&Path>) -> String {
+    match config {
+        Some(config) if plain(config) != DEFAULT_CONFIG_FILE => format!(" --config {}", typed(Path::new(&plain(config)))),
+        _ => String::new(),
+    }
+}
+
+/// Where `parity report` looks when no file is named.
+const DEFAULT_REPORT: &str = ".parity/report.json";
+
+/// What `parity rules` needs after it to decide on the proposals of the report in `file`,
+/// when the file is all that is known: the configuration whose report it is, when one of the
+/// directories above the file holds it, and otherwise the file.
+fn rules_flags_for(file: &Path) -> String {
+    if plain(file) == DEFAULT_REPORT {
+        return String::new();
+    }
+    let same = |one: &Path, other: &Path| matches!((one.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    for directory in file.ancestors().skip(1).take(4) {
+        let config_path = directory.join(DEFAULT_CONFIG_FILE);
+        if !config_path.is_file() {
+            continue;
+        }
+        if let Ok(project) = project::load(&config_path) {
+            if same(&project.config.resolve_path(&project.config.report.output), file) {
+                return config_flag(Some(&config_path));
+            }
+        }
+    }
+    format!(" --report {}", typed(Path::new(&plain(file))))
+}
+
 /// The flags that say where a command's scenarios come from, as they were given: what a
 /// command that is named as a next step needs after it to read the same project.
 fn source_flags(args: &SourceArgs) -> String {
-    let mut flags = String::new();
-    if let Some(config) = &args.config {
-        flags.push_str(&format!(" --config {}", typed(config)));
-    }
+    let mut flags = config_flag(args.config.as_deref());
     for (flag, values) in [
         ("--openapi", &args.openapi),
         ("--workflows", &args.workflows),
@@ -811,6 +849,17 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             return exit::CONFIG;
         }
     }
+    // `parity rules`, as it reaches this project and this report from here: the rules file is
+    // beside the configuration, and the proposals are in the report.
+    let rules_flags = format!(
+        "{}{}",
+        config_flag(args.source.config.as_deref()),
+        args.output
+            .as_deref()
+            .map(|path| format!(" --report {}", typed(path)))
+            .unwrap_or_default()
+    );
+    ui::rules_flags(&rules_flags);
     for warning in &loaded.warnings {
         style.caution(warning);
     }
@@ -992,16 +1041,18 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
                 ))
             ));
         }
-        // What is named here reads the report that was just written, wherever that is.
-        let named = args.output.as_deref().map(|path| format!(" {}", typed(path))).unwrap_or_default();
+        // What is named here reads the report that was just written, wherever that is: the
+        // commands work as printed, from the directory this one was run in.
+        let named = match plain(&output) {
+            path if path == DEFAULT_REPORT => String::new(),
+            path => format!(" {}", typed(Path::new(&path))),
+        };
         if args.html.is_none() && !args.ci && !args.dry_run && !kept {
             style.line(&format!("  {}", style.dim(&format!("view     parity report{named} --open"))));
         }
-        if let Some(path) = args.output.as_deref().filter(|_| !report.suggestions.is_empty()) {
-            style.line(&format!(
-                "  {}",
-                style.dim(&format!("rules    parity rules --report {}", typed(path)))
-            ));
+        // (The flags `parity rules` needs here are added to every line that names it.)
+        if !rules_flags.is_empty() && !report.suggestions.is_empty() && !kept {
+            style.line(&format!("  {}", style.dim("rules    parity rules")));
         }
         style.line("");
     }
@@ -1095,8 +1146,9 @@ fn validate(args: ValidateArgs, color: ColorChoice, quiet: bool) -> i32 {
     if !unset.is_empty() {
         let (it_is, it) = if unset.len() == 1 { ("it is", "it") } else { ("they are", "them") };
         warnings.push(format!(
-            "{}. `parity compare` stops until {it_is} set{}",
+            "{}. `parity compare{}` stops until {it_is} set{}",
             project::unset_message(&unset),
+            source_flags(&args.source),
             if unset.iter().any(project::Unset::beyond_environments) {
                 format!("; the fingerprint shown is of the configuration without {it}")
             } else {
@@ -1212,7 +1264,7 @@ fn read_report(path: &Path, style: &Style) -> Result<Report, i32> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         style.error(
             &format!("cannot read {}: {e}", path.display()),
-            Some("run `parity compare` first, or pass the path to a report"),
+            Some("run `parity compare` first, or name the report: parity report FILE"),
         );
         exit::CONFIG
     })?;
@@ -1229,6 +1281,8 @@ fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
         Err(code) => return code,
     };
     let done = if args.exit_code { report.policy.exit_code } else { exit::PASS };
+    // What this report proposes is decided with `parity rules`, typed for where the report is.
+    ui::rules_flags(&rules_flags_for(&args.file));
 
     if args.open {
         let path = args.output.clone().unwrap_or_else(|| args.file.with_extension("html"));

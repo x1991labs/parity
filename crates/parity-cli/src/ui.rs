@@ -88,6 +88,28 @@ pub fn guarded(text: &str) -> String {
     }
 }
 
+/// What `parity rules` needs after it to reach the project this command is working on, from
+/// the directory it was run in: ` --config api/parity.yaml`, ` --report out/run.json`.
+static RULES_FLAGS: RwLock<String> = RwLock::new(String::new());
+
+/// From here on, every `parity rules` this process prints is the command as it has to be
+/// typed here: the sentences that name it are written in several places, some of them by the
+/// engine, which does not know where the command was run.
+pub fn rules_flags(flags: &str) {
+    if let Ok(mut current) = RULES_FLAGS.write() {
+        *current = flags.to_string();
+    }
+}
+
+/// A line as it is printed: guarded, and with the commands it names typed for this directory.
+fn printed(text: &str) -> String {
+    let text = guarded(text);
+    match RULES_FLAGS.read() {
+        Ok(flags) if !flags.is_empty() => text.replace("parity rules", &format!("parity rules{flags}")),
+        _ => text,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
     pub color: bool,
@@ -150,7 +172,7 @@ impl Style {
     }
 
     pub fn line(&self, text: &str) {
-        let text = guarded(text);
+        let text = printed(text);
         if self.to_stderr {
             err(&text);
         } else {
@@ -178,19 +200,19 @@ impl Style {
     }
 
     pub fn error(&self, message: &str, hint: Option<&str>) {
-        err(&format!("{} {}", self.paint("1;31", "error:"), guarded(message)));
+        err(&format!("{} {}", self.paint("1;31", "error:"), printed(message)));
         if let Some(hint) = hint {
-            err(&format!("  {} {}", self.dim("hint:"), guarded(hint)));
+            self.hint(hint);
         }
     }
 
     /// A line under an error that was just printed: what follows from it.
     pub fn hint(&self, hint: &str) {
-        err(&format!("  {} {}", self.dim("hint:"), guarded(hint)));
+        err(&format!("  {} {}", self.dim("hint:"), printed(hint)));
     }
 
     pub fn warn(&self, message: &str) {
-        err(&format!("{} {}", self.paint("33", "warning:"), guarded(message)));
+        err(&format!("{} {}", self.paint("33", "warning:"), printed(message)));
     }
 
     /// A warning about the run itself. Left out when only the outcome was asked for: what it
