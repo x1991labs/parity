@@ -563,6 +563,9 @@ pub(crate) fn config_flag(config: Option<&Path>) -> String {
     }
 }
 
+/// How often a comparison that cannot draw its progress line says how far it is.
+const STILL_RUNNING: Duration = Duration::from_secs(10);
+
 /// Where `parity report` looks when no file is named.
 const DEFAULT_REPORT: &str = ".parity/report.json";
 
@@ -956,12 +959,32 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         });
     }
 
+    // Where the progress line cannot be drawn (a pipe, a file, a CI log), a run that takes
+    // long still says that it is running: a plain line on standard error, every ten seconds.
+    let finished = std::sync::Arc::new(AtomicUsize::new(0));
+    let still_running = (!style.interactive && !style.quiet && !args.dry_run).then(|| {
+        let (finished, total) = (finished.clone(), scenarios.len());
+        tokio::spawn(async move {
+            let started = tokio::time::Instant::now();
+            let mut every = tokio::time::interval_at(started + STILL_RUNNING, STILL_RUNNING);
+            loop {
+                every.tick().await;
+                ui::err(&ui::guarded(&format!(
+                    "  … {} of {} finished after {}s",
+                    finished.load(Ordering::Relaxed),
+                    count(total, "scenario", "scenarios"),
+                    started.elapsed().as_secs()
+                )));
+            }
+        })
+    });
     let (changed, errors) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let on_event = |event: Event| {
         if let Event::ScenarioFinished {
             completed, total, outcome, ..
         } = event
         {
+            finished.store(completed, Ordering::Relaxed);
             match outcome {
                 Outcome::Changed => {
                     changed.fetch_add(1, Ordering::Relaxed);
@@ -988,7 +1011,11 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         nonce: args.nonce.clone(),
         git: git_info(args.pull_request),
     };
-    let mut report = match runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await {
+    let outcome = runner::run(&config, scenarios, &transport, &options, &cancel, &on_event).await;
+    if let Some(still_running) = still_running {
+        still_running.abort();
+    }
+    let mut report = match outcome {
         Ok(r) => r,
         Err(e) => {
             style.clear_progress();
@@ -1091,7 +1118,12 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
             path if path == DEFAULT_REPORT => String::new(),
             path => format!(" {}", typed(Path::new(&path))),
         };
-        if args.html.is_none() && !args.ci && !args.dry_run && !kept {
+        // A run in which an environment never answered has nothing to look at: what to do
+        // is to start it.
+        let unanswered = ui::next_for_unanswered(&report, &plain(&config_file(&args.source)));
+        if let Some(next) = &unanswered {
+            style.line(&format!("  {}", style.dim(&format!("next     {next}"))));
+        } else if args.html.is_none() && !args.ci && !args.dry_run && !kept {
             style.line(&format!("  {}", style.dim(&format!("view     parity report{named} --open"))));
         }
         // (The flags `parity rules` needs here are added to every line that names it.)

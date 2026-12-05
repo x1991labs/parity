@@ -67,6 +67,9 @@ pub fn headline(report: &Report) -> String {
     if report.run.cancelled {
         return "Run cancelled".to_string();
     }
+    if let Some(said) = unanswered(report) {
+        return said.to_string();
+    }
     match report.state.as_ref().map(|s| s.status) {
         Some(StateStatus::Differs) => return "The environments did not start from the same state; nothing was compared".to_string(),
         Some(StateStatus::Failed) => return "The environments could not be prepared; nothing was compared".to_string(),
@@ -121,6 +124,26 @@ pub fn headline(report: &Report) -> String {
         }
         text
     }
+}
+
+/// A run in which nothing was compared because an environment could not be reached: the one
+/// sentence every scenario that could not be executed gives as its reason (which environment,
+/// and how it failed). `None` for any other run: one in which something was compared, or in
+/// which the scenarios failed in more than one way, says how many could not be executed.
+pub fn unanswered(report: &Report) -> Option<&str> {
+    use crate::report::ReasonCode::{BaselineUnreachable, BothUnreachable, CandidateUnreachable};
+    let s = &report.summary;
+    if s.errors == 0 || s.unchanged + s.changed + s.inconclusive > 0 {
+        return None;
+    }
+    let mut errors = report.scenarios.iter().filter(|scenario| scenario.outcome == Outcome::Error);
+    let first = errors.next()?;
+    let said = first.reason.as_deref()?;
+    (matches!(
+        first.reason_code,
+        Some(BaselineUnreachable | CandidateUnreachable | BothUnreachable)
+    ) && errors.all(|scenario| scenario.reason_code == first.reason_code && scenario.reason.as_deref() == Some(said)))
+    .then_some(said)
 }
 
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on a

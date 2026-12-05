@@ -230,6 +230,137 @@ async fn transport_errors_name_the_failing_side() {
     assert!(report.scenarios[0].steps[0].candidate.as_ref().unwrap().response.is_some());
 }
 
+/// Twelve reads, one after another.
+fn twelve_reads() -> Vec<Scenario> {
+    let names: Vec<String> = (0..12)
+        .map(|i| format!("  - {{ name: \"read {i:02}\", path: /r/{i} }}\n"))
+        .collect();
+    parse_requests(&format!("requests:\n{}", names.concat()), Path::new("r.yaml"), "r.yaml").unwrap()
+}
+
+/// The scenarios' own requests and no other: nothing is asked before them.
+const ONE_AT_A_TIME: &str = "execution:\n  concurrency: 1\n  preflight: false\nidentity:\n  mode: off\n";
+
+#[tokio::test]
+async fn an_environment_that_never_answers_stops_the_run_after_three_requests() {
+    let refused = || TransportError::new(TransportErrorKind::Connect, "connection refused");
+    let transport = Scripted::new(move |side, _| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        Side::Candidate => Err(refused()),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    // Three requests in a row without an answer, and none before them: no fourth is sent,
+    // to either environment.
+    assert_eq!(transport.requests(Side::Candidate).len(), 3);
+    assert_eq!(transport.requests(Side::Baseline).len(), 3);
+    assert_eq!(report.summary.errors, 12);
+    assert_eq!(report.summary.requests, 6);
+    assert_eq!(report.policy.exit_code, exit::ENVIRONMENT);
+    let said = "http://candidate.test (candidate) did not answer: connection refused. Is it running?";
+    for scenario in &report.scenarios {
+        assert_eq!(
+            (scenario.outcome, scenario.reason_code, scenario.reason.as_deref()),
+            (Outcome::Error, Some(ReasonCode::CandidateUnreachable), Some(said)),
+            "{}",
+            scenario.name
+        );
+    }
+    // The scenarios that were tried keep the record of what was sent; the rest sent nothing.
+    assert_eq!(report.scenarios.iter().filter(|s| !s.steps.is_empty()).count(), 3);
+    assert_eq!(parity_engine::render::headline(&report), said);
+    // Nothing answered: nothing is said about credentials.
+    assert!(report.credentials.is_none());
+    assert!(
+        !report.policy.warnings.iter().any(|warning| warning.contains("credentials")),
+        "{:?}",
+        report.policy.warnings
+    );
+}
+
+#[tokio::test]
+async fn both_environments_silent_are_named_together_and_a_timeout_is_said_as_one() {
+    let transport = Scripted::new(|side, _| match side {
+        Side::Baseline => Err(TransportError::new(TransportErrorKind::Connect, "connection refused")),
+        Side::Candidate => Err(TransportError::new(
+            TransportErrorKind::Timeout,
+            "no complete response within 300 ms",
+        )),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    assert_eq!(transport.requests(Side::Candidate).len(), 3);
+    let said = "http://baseline.test (baseline) did not answer: connection refused; http://candidate.test (candidate) did not answer: no complete response within 300 ms. Are they running at these addresses, or do they need longer (--timeout-ms)?";
+    assert_eq!(parity_engine::render::headline(&report), said);
+    assert!(report
+        .scenarios
+        .iter()
+        .all(|s| s.reason_code == Some(ReasonCode::BothUnreachable) && s.reason.as_deref() == Some(said)));
+}
+
+#[tokio::test]
+async fn the_credential_check_counts_toward_the_three_and_is_dropped_when_nothing_answered() {
+    let transport = Scripted::new(|_, _| Err(TransportError::new(TransportErrorKind::Connect, "connection refused")));
+    let extra = "  \nexecution:\n  concurrency: 1\n";
+    let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", auth: {{ bearer: tok-b }} }}\n  candidate: {{ url: \"http://candidate.test\", auth: {{ bearer: tok-c }} }}\n{extra}");
+    let config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
+    let report = execute(&config, &twelve_reads(), &transport).await;
+    assert!(
+        transport.requests(Side::Baseline).len() <= 3,
+        "{:?}",
+        transport.requests(Side::Baseline)
+    );
+    assert!(
+        transport.requests(Side::Candidate).len() <= 3,
+        "{:?}",
+        transport.requests(Side::Candidate)
+    );
+    assert_eq!(report.summary.errors, 12);
+    assert!(report.credentials.is_none());
+    assert_eq!(
+        parity_engine::render::headline(&report),
+        "http://baseline.test (baseline) and http://candidate.test (candidate) did not answer: connection refused. Are they running?"
+    );
+}
+
+#[tokio::test]
+async fn an_environment_that_answered_once_is_never_stopped() {
+    let answered = AtomicUsize::new(0);
+    let transport = Scripted::new(move |side, _| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        // It answers its first request, and none after.
+        Side::Candidate if answered.fetch_add(1, Ordering::SeqCst) == 0 => Ok((200, json!({"ok": true}))),
+        Side::Candidate => Err(TransportError::new(TransportErrorKind::Connect, "connection refused")),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    // Every scenario was tried, as before: an environment that goes away in the middle of a
+    // run is eleven environment errors, each with its own record.
+    assert_eq!(transport.requests(Side::Candidate).len(), 12);
+    assert_eq!((report.summary.unchanged, report.summary.errors), (1, 11));
+    for scenario in report.scenarios.iter().filter(|s| s.outcome == Outcome::Error) {
+        assert_eq!(scenario.reason_code, Some(ReasonCode::CandidateUnreachable));
+        assert_eq!(
+            scenario.reason.as_deref(),
+            Some("The candidate environment failed: connection refused. This is an infrastructure failure, not a behavioural result.")
+        );
+        assert_eq!(scenario.steps.len(), 1);
+    }
+    assert_eq!(parity_engine::render::headline(&report), "11 scenarios could not be executed");
+}
+
+#[tokio::test]
+async fn two_failures_and_then_an_answer_do_not_stop_the_run() {
+    let asked = AtomicUsize::new(0);
+    let transport = Scripted::new(move |side, _| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        Side::Candidate if asked.fetch_add(1, Ordering::SeqCst) < 2 => {
+            Err(TransportError::new(TransportErrorKind::Connect, "connection refused"))
+        }
+        Side::Candidate => Ok((200, json!({"ok": true}))),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    assert_eq!(transport.requests(Side::Candidate).len(), 12);
+    assert_eq!((report.summary.unchanged, report.summary.errors), (10, 2));
+}
+
 #[tokio::test]
 async fn concurrency_is_bounded_and_report_order_is_stable() {
     let names: Vec<String> = (0..40)

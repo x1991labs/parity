@@ -230,7 +230,8 @@ test('an unreachable environment is an environment error, not a behavioural chan
     assert.equal(scenario.reason_code, 'candidate_unreachable');
     assert.equal(diffs(scenario).length, 0);
   }
-  assert.match(run.stdout, /infrastructure failure, not a\s+behavioural result/);
+  // Said once, as the outcome of the run, and not under each of its scenarios.
+  assert.match(run.stdout, /✗ http:\/\/127\.0\.0\.1:9 \(candidate\) did not answer: connection refused\. Is it running\?/);
 
   // Policy decides whether that fails the build — but a run that compared nothing never passes,
   // whatever the policies are set to (F87): `inconclusive=ignore` is about scenarios, not about a
@@ -240,19 +241,22 @@ test('an unreachable environment is an environment error, not a behavioural chan
   const ignored = await parity(['compare', '--baseline', baseline.url, '--candidate', dead, '--filter', 'openapi:GET *', '--policy', 'environment_errors=ignore', '--policy', 'inconclusive=ignore'], { cwd: dir });
   assert.equal(ignored.code, 4);
   assert.equal(readReport(dir).policy.verdict, 'fail');
-  assert.match(ignored.stdout, /✗ \d+ scenarios could not be executed/);
+  assert.match(ignored.stdout, /✗ http:\/\/127\.0\.0\.1:9 \(candidate\) did not answer/);
   assert.match(ignored.stdout, /no scenario produced a comparison/);
 });
 
 test('timeouts are environment errors', async () => {
   const dir = scratch({
-    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`,
+    // Beside a request that is answered: environments that answer nothing at all are said
+    // to be not there (unreachable.test.mjs), and this is about one operation that is slow.
+    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Health\n        path: /health\n        compare: { body: ignore }\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`,
   });
   const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
   assert.equal(run.code, 2, run.stdout + run.stderr);
-  const [scenario] = readReport(dir).scenarios;
+  const scenario = readReport(dir).scenarios.find((s) => s.name === 'Slow endpoint');
   assert.equal(scenario.outcome, 'error');
   assert.equal(scenario.reason_code, 'timeout');
+  assert.match(scenario.reason, /^Both environments failed — baseline: no complete response within 300 ms; candidate: no complete response within 300 ms\.$/);
 });
 
 test('authentication failures: rejected by both or by one is inconclusive unless the rejection is declared', async () => {

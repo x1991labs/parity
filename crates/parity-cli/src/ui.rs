@@ -393,6 +393,72 @@ fn print_brief(style: &Style, scenario: &ScenarioResult) {
     }
 }
 
+/// Scenarios that ended without a comparison, by what they say of it: a reason that fifty
+/// scenarios share is said once, with their number and the first of their names.
+fn print_by_reason(style: &Style, scenarios: &[&ScenarioResult], verbose: bool, what: &str, kind: &str) {
+    let mut groups: Vec<(&str, Vec<&ScenarioResult>)> = Vec::new();
+    for scenario in scenarios {
+        let reason = scenario.reason.as_deref().unwrap_or_default();
+        match groups.iter_mut().find(|(said, _)| *said == reason) {
+            Some((_, members)) => members.push(scenario),
+            None => groups.push((reason, vec![scenario])),
+        }
+    }
+    let limit = if verbose { usize::MAX } else { 6 };
+    for (reason, members) in groups.iter().take(limit) {
+        let [only] = members.as_slice() else {
+            style.line(&format!(
+                "  {} {}",
+                glyph(style, members[0].outcome),
+                style.bold(&format!("{} scenarios {what}", members.len()))
+            ));
+            if !reason.is_empty() {
+                style.line(&format!("      {}", style.dim(&wrap(reason, 96, "      "))));
+            }
+            let named = if verbose { members.len() } else { 3 };
+            let mut names: Vec<String> = members.iter().take(named).map(|scenario| clean(&scenario.name)).collect();
+            if members.len() > named {
+                names.push(format!("and {} more (--verbose names them)", members.len() - named));
+            }
+            style.line(&format!("      {}", style.dim(&wrap(&names.join("; "), 96, "      "))));
+            continue;
+        };
+        print_brief(style, only);
+    }
+    if groups.len() > limit {
+        let rest: usize = groups.iter().skip(limit).map(|(_, members)| members.len()).sum();
+        style.line(&format!("      {}", style.dim(&format!("… {rest} more {kind} (use --verbose)"))));
+    }
+    if !groups.is_empty() {
+        style.line("");
+    }
+}
+
+/// What to do next about a run that compared nothing because an environment did not answer:
+/// which one to start, and where its address is set. `None` for any other run.
+pub fn next_for_unanswered(report: &Report, config: &str) -> Option<String> {
+    use parity_engine::report::ReasonCode;
+    render::unanswered(report)?;
+    let code = report
+        .scenarios
+        .iter()
+        .find(|scenario| scenario.outcome == Outcome::Error)?
+        .reason_code?;
+    Some(match code {
+        ReasonCode::BothUnreachable => {
+            format!("start both, or correct their addresses (--baseline and --candidate, or `environments` in {config}), and run again")
+        }
+        other => {
+            let name = if other == ReasonCode::BaselineUnreachable {
+                "baseline"
+            } else {
+                "candidate"
+            };
+            format!("start the {name}, or correct its address (--{name}, or `environments.{name}.url` in {config}), and run again")
+        }
+    })
+}
+
 pub fn summary_line(style: &Style, report: &Report) -> String {
     let s = &report.summary;
     let mut parts = vec![format!("{} {}", s.total, if s.total == 1 { "scenario" } else { "scenarios" })];
@@ -462,32 +528,14 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
     for scenario in of(Outcome::Changed) {
         print_changed(style, scenario, verbose);
     }
-    let errors: Vec<_> = of(Outcome::Error).collect();
-    for scenario in errors.iter().take(if verbose { usize::MAX } else { 6 }) {
-        print_brief(style, scenario);
-    }
-    if !verbose && errors.len() > 6 {
-        style.line(&format!(
-            "      {}",
-            style.dim(&format!("… {} more environment errors", errors.len() - 6))
-        ));
-    }
-    if !errors.is_empty() {
-        style.line("");
+    // An environment that never answered is the outcome of the run, said once below: the
+    // scenarios that could not be executed for it are not listed above it.
+    if render::unanswered(report).is_none() {
+        let errors: Vec<_> = of(Outcome::Error).collect();
+        print_by_reason(style, &errors, verbose, "could not be executed", "environment errors");
     }
     let inconclusive: Vec<_> = of(Outcome::Inconclusive).collect();
-    for scenario in inconclusive.iter().take(if verbose { usize::MAX } else { 6 }) {
-        print_brief(style, scenario);
-    }
-    if !verbose && inconclusive.len() > 6 {
-        style.line(&format!(
-            "      {}",
-            style.dim(&format!("… {} more inconclusive", inconclusive.len() - 6))
-        ));
-    }
-    if !inconclusive.is_empty() {
-        style.line("");
-    }
+    print_by_reason(style, &inconclusive, verbose, "inconclusive", "inconclusive");
     let skipped: Vec<_> = of(Outcome::Skipped).collect();
     if !skipped.is_empty() {
         // Group by reason: a hundred identical "mutation blocked" lines help nobody.

@@ -72,6 +72,186 @@ struct Ctx<'a, T: Transport> {
     accepts_credentials: [bool; 2],
     /// What the scenarios were answered with, for what can only be said of a run as a whole.
     seen: std::sync::Mutex<Seen>,
+    /// Whether each environment has answered anything at all, for the whole run.
+    reach: &'a Reach,
+}
+
+/// How many requests an environment may leave without an answer, having answered none, before
+/// the run stops asking it: a server that was not started, a wrong port, a server that accepts
+/// a connection and says nothing.
+const SILENT_REQUESTS: usize = 3;
+
+/// Whether each environment is there at all: baseline first.
+///
+/// An environment that has answered nothing, and has left [`SILENT_REQUESTS`] requests without
+/// an answer, is not asked again: no request of the run can be compared, and the hundreds that
+/// remain would each wait for the same nothing. Any answer at all, whatever its status, shows
+/// that the environment is there, and from then on it is never stopped: one that goes away in
+/// the middle of a run is an environment error in each scenario that meets it, as it always
+/// was.
+#[derive(Default)]
+struct Reach {
+    sides: [SideReach; 2],
+}
+
+#[derive(Default)]
+struct SideReach {
+    /// A response arrived, of any status.
+    answered: std::sync::atomic::AtomicBool,
+    /// Requests that got none: refused, timed out, no such host, no handshake, a connection
+    /// that was closed.
+    unanswered: AtomicUsize,
+    /// How the last of them failed.
+    cause: std::sync::Mutex<Option<TransportError>>,
+    /// No further request is sent to it.
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl Reach {
+    fn index(side: Side) -> usize {
+        match side {
+            Side::Baseline => 0,
+            Side::Candidate => 1,
+        }
+    }
+
+    /// What a request to an environment that is no longer asked fails with: what the last one
+    /// that was sent failed with.
+    fn refusal(&self, side: Side) -> Option<TransportError> {
+        let side = &self.sides[Self::index(side)];
+        side.stopped
+            .load(Ordering::SeqCst)
+            .then(|| side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+            .flatten()
+    }
+
+    fn record<R>(&self, side: Side, result: &Result<R, TransportError>) {
+        let side = &self.sides[Self::index(side)];
+        match result {
+            // A response that is too large is a response. One that arrives after the
+            // environment stopped being asked (it was on its way) changes nothing.
+            Ok(_) if !side.stopped.load(Ordering::SeqCst) => side.answered.store(true, Ordering::SeqCst),
+            Err(error) if error.kind == TransportErrorKind::TooLarge && !side.stopped.load(Ordering::SeqCst) => {
+                side.answered.store(true, Ordering::SeqCst)
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind,
+                    TransportErrorKind::Connect
+                        | TransportErrorKind::Timeout
+                        | TransportErrorKind::Dns
+                        | TransportErrorKind::Tls
+                        | TransportErrorKind::Protocol
+                ) =>
+            {
+                *side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
+                let unanswered = side.unanswered.fetch_add(1, Ordering::SeqCst) + 1;
+                if unanswered >= SILENT_REQUESTS && !side.answered.load(Ordering::SeqCst) {
+                    side.stopped.store(true, Ordering::SeqCst);
+                }
+            }
+            // Cancelled, or never sent: says nothing about the environment.
+            Err(_) => {}
+        }
+    }
+
+    /// An environment is no longer asked.
+    fn stopped(&self) -> bool {
+        self.sides.iter().any(|side| side.stopped.load(Ordering::SeqCst))
+    }
+
+    /// It is no longer asked, or it has left a request without an answer and has answered none.
+    fn silent(&self, side: usize) -> Option<TransportError> {
+        let side = &self.sides[side];
+        (side.stopped.load(Ordering::SeqCst) || (!side.answered.load(Ordering::SeqCst) && side.unanswered.load(Ordering::SeqCst) > 0))
+            .then(|| side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+            .flatten()
+    }
+
+    /// Nothing was sent to it yet.
+    fn unasked(&self, side: usize) -> bool {
+        let side = &self.sides[side];
+        !side.answered.load(Ordering::SeqCst) && side.unanswered.load(Ordering::SeqCst) == 0
+    }
+}
+
+/// What a run that stopped because an environment is not there says, once, in place of what
+/// each scenario would have said: which environment, at which address, and how it failed.
+fn did_not_answer<T: Transport>(ctx: &Ctx<'_, T>) -> Option<(ReasonCode, String)> {
+    let environments = &ctx.config.environments;
+    let silent = [ctx.reach.silent(0), ctx.reach.silent(1)];
+    let shown = |env: &Environment, name: &str| format!("{} ({name})", display_url(&ctx.redactor, &env.url));
+    let cause = |error: &TransportError| ctx.redactor.text(&error.message);
+    // A refused connection is a server that is not running. No answer in time is that, a
+    // wrong address, or an API that needs longer. Anything else points at the address.
+    let question = |errors: &[&TransportError]| {
+        let all = |kind: TransportErrorKind| errors.iter().all(|error| error.kind == kind);
+        let any = |kind: TransportErrorKind| errors.iter().any(|error| error.kind == kind);
+        match (errors.len() > 1, all(TransportErrorKind::Connect), any(TransportErrorKind::Timeout)) {
+            (false, true, _) => "Is it running?",
+            (true, true, _) => "Are they running?",
+            (false, _, true) => "Is it running at this address, or does it need longer (--timeout-ms)?",
+            (true, _, true) => "Are they running at these addresses, or do they need longer (--timeout-ms)?",
+            (false, ..) => "Is this its address?",
+            (true, ..) => "Are these their addresses?",
+        }
+    };
+    Some(match &silent {
+        [Some(b), Some(c)] => {
+            let question = question(&[b, c]);
+            let (baseline, candidate) = (
+                shown(&environments.baseline, "baseline"),
+                shown(&environments.candidate, "candidate"),
+            );
+            (
+                ReasonCode::BothUnreachable,
+                if cause(b) == cause(c) {
+                    format!("{baseline} and {candidate} did not answer: {}. {question}", cause(b))
+                } else {
+                    format!(
+                        "{baseline} did not answer: {}; {candidate} did not answer: {}. {question}",
+                        cause(b),
+                        cause(c)
+                    )
+                },
+            )
+        }
+        [one, other] => {
+            let (code, env, name, error) = match (one, other) {
+                (Some(error), _) => (ReasonCode::BaselineUnreachable, &environments.baseline, "baseline", error),
+                (_, Some(error)) => (ReasonCode::CandidateUnreachable, &environments.candidate, "candidate", error),
+                _ => return None,
+            };
+            (
+                code,
+                format!("{} did not answer: {}. {}", shown(env, name), cause(error), question(&[error])),
+            )
+        }
+    })
+}
+
+/// One environment is not there, and nothing was sent to the other yet (the check of the
+/// credentials asks the baseline first): it is asked for its own address, once, so that a run
+/// with neither server started names both. Any response is an answer.
+async fn ask_the_other<T: Transport>(ctx: &Ctx<'_, T>) {
+    if !ctx.reach.stopped() {
+        return;
+    }
+    for (index, side, env) in [
+        (0, Side::Baseline, &ctx.config.environments.baseline),
+        (1, Side::Candidate, &ctx.config.environments.candidate),
+    ] {
+        if ctx.reach.unasked(index) {
+            let request = PreparedRequest {
+                method: "GET".to_string(),
+                url: split_credentials(&env.url).0,
+                headers: Vec::new(),
+                body: None,
+            };
+            let _ = send(ctx, side, &request, false).await;
+        }
+    }
 }
 
 /// The answers of a run, across its scenarios.
@@ -226,6 +406,7 @@ pub async fn run<T: Transport>(
     }
     // Preparation runs under the rules as written. What it learns about identity is then part
     // of the rules everything else is compared under.
+    let reach = Reach::default();
     let preparing = Ctx {
         config,
         transport,
@@ -238,6 +419,7 @@ pub async fn run<T: Transport>(
         requests: AtomicUsize::new(0),
         accepts_credentials: [false; 2],
         seen: Default::default(),
+        reach: &reach,
     };
 
     let deadline = config.execution.max_duration_s.map(|s| {
@@ -254,12 +436,30 @@ pub async fn run<T: Transport>(
     } else {
         prepare_state(&preparing, scenarios.iter().any(|s| s.is_mutating())).await?
     };
+    // Preparation that failed because an environment gave its first request no answer is an
+    // environment that is not there, and is said as that: nothing was prepared, so there is
+    // nothing to say about the state.
+    let state = match state {
+        Some(state) if state.status == StateStatus::Failed && (reach.silent(0).is_some() || reach.silent(1).is_some()) => {
+            for (index, side) in reach.sides.iter().enumerate() {
+                if reach.silent(index).is_some() {
+                    side.stopped.store(true, Ordering::SeqCst);
+                }
+            }
+            None
+        }
+        state => state,
+    };
     let prepared = !matches!(state.as_ref().map(|s| s.status), Some(StateStatus::Differs | StateStatus::Failed));
-    let credentials = if options.dry_run || !prepared || !config.execution.preflight {
+    let credentials = if options.dry_run || !prepared || !config.execution.preflight || reach.stopped() {
         None
     } else {
         check_credentials(&preparing, scenarios).await
     };
+    ask_the_other(&preparing).await;
+    // Where nothing answered, nothing was established about credentials, and the cause is
+    // not the credentials.
+    let credentials = credentials.filter(|_| !reach.stopped());
     // The check stops the run only when an environment rejected the credentials.
     let preflight = credentials.as_ref().and_then(|check| {
         use crate::report::CredentialOutcome::Rejected;
@@ -275,11 +475,13 @@ pub async fn run<T: Transport>(
         })
     });
     let prepared = prepared && preflight.is_none();
-    let identity = if options.dry_run || !prepared || config.identity.mode == crate::identity::IdentityMode::Off {
+    let identity = if options.dry_run || !prepared || reach.stopped() || config.identity.mode == crate::identity::IdentityMode::Off {
         None
     } else {
         Some(std::sync::Arc::new(discover_identity(&preparing, scenarios).await?))
     };
+    // What was looked for while an environment gave no answer established nothing.
+    let identity = identity.filter(|_| !reach.stopped());
     let config = &{
         let mut with_identity = config.clone();
         with_identity.comparison.identity = identity.clone().map(crate::config::SharedIdentity);
@@ -300,6 +502,7 @@ pub async fn run<T: Transport>(
             [check.baseline == Accepted, check.candidate == Accepted]
         }),
         seen: Default::default(),
+        reach: &reach,
     };
     let stopped: Option<(ReasonCode, String)> = state
         .as_ref()
@@ -338,8 +541,15 @@ pub async fn run<T: Transport>(
             results[index] = Some(result);
         }
     }
+    // A scenario that would be started after an environment stopped being asked is not
+    // started: it is an environment error, and what it says is written once the run is over.
+    let unasked = |scenario: &Scenario| skeleton(scenario, Outcome::Error, ReasonCode::BothUnreachable, String::new(), Vec::new());
     for (index, scenario) in scenarios.iter().enumerate().filter(|(_, s)| s.serial && stopped.is_none()) {
-        let result = run_scenario(&ctx, scenario).await;
+        let result = if reach.stopped() {
+            unasked(scenario)
+        } else {
+            run_scenario(&ctx, scenario).await
+        };
         finish(index, &result);
         results[index] = Some(result);
     }
@@ -356,8 +566,14 @@ pub async fn run<T: Transport>(
             .filter(|(_, s)| !s.serial && stopped.is_none() && s.is_mutating() == mutating);
         let mut stream = futures::stream::iter(phase)
             .map(|(index, scenario)| {
-                let ctx = &ctx;
-                async move { (index, run_scenario(ctx, scenario).await) }
+                let (ctx, unasked) = (&ctx, &unasked);
+                async move {
+                    if ctx.reach.stopped() {
+                        (index, unasked(scenario))
+                    } else {
+                        (index, run_scenario(ctx, scenario).await)
+                    }
+                }
             })
             .buffer_unordered(limit.max(1));
         while let Some((index, result)) = stream.next().await {
@@ -371,6 +587,28 @@ pub async fn run<T: Transport>(
 
     let mut scenarios: Vec<ScenarioResult> = results.into_iter().flatten().collect();
     let cancelled = cancel.is_cancelled();
+    // An environment that was never there: every scenario that met it, and every scenario that
+    // was not started because of it, says the same one thing.
+    if reach.stopped() {
+        ask_the_other(&ctx).await;
+        if let Some((code, said)) = did_not_answer(&ctx) {
+            for scenario in scenarios.iter_mut().filter(|scenario| {
+                scenario.outcome == Outcome::Error
+                    && matches!(
+                        scenario.reason_code,
+                        Some(
+                            ReasonCode::BaselineUnreachable
+                                | ReasonCode::CandidateUnreachable
+                                | ReasonCode::BothUnreachable
+                                | ReasonCode::Timeout
+                        )
+                    )
+            }) {
+                scenario.reason_code = Some(code);
+                scenario.reason = Some(said.clone());
+            }
+        }
+    }
     let seen = std::mem::take(&mut *ctx.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     // One environment under both names: every answer was compared with another answer from
     // the same place. Whatever the two showed, it says nothing about a candidate.
@@ -444,6 +682,11 @@ pub async fn run<T: Transport>(
             }
         }
     }
+    // Where an environment never answered, nothing was established about its credentials, and
+    // what there is to say is not about credentials.
+    let credentials = credentials.filter(|_| !reach.stopped());
+    // Nor is there anything to say about the state the scenarios would have started from.
+    let state = state.filter(|_| !reach.stopped());
     // The verdict is decided from what became of the scenarios, and from nothing else: what a
     // look across the answers of the run shows (`seen`) is said, and never decides.
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
@@ -1099,6 +1342,10 @@ async fn discover_identity<T: Transport>(
 
 /// Both answers to one read, as JSON, when both environments gave one with a 2xx status.
 async fn fetch_pair<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario, step: &Step) -> Option<(Value, Value)> {
+    // One environment is not there: there is no pair to fetch, and the other is not asked.
+    if ctx.reach.stopped() {
+        return None;
+    }
     let environments = &ctx.config.environments;
     let vars_b = initial_vars(ctx, scenario, &environments.baseline);
     let vars_c = initial_vars(ctx, scenario, &environments.candidate);
@@ -2077,6 +2324,7 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                 promise: crate::answer::Promise::default(),
             };
             let mut observed: [Option<Observed>; 2] = [None, None];
+            let mut unprepared: Option<String> = None;
             for (slot, (side, env, transport_side)) in [
                 (EnvironmentName::Baseline, &environments.baseline, Side::Baseline),
                 (EnvironmentName::Candidate, &environments.candidate, Side::Candidate),
@@ -2113,14 +2361,22 @@ async fn prepare_state<T: Transport>(ctx: &Ctx<'_, T>, any_mutating: bool) -> Re
                     step.candidate = Some(shown.clone());
                 }
                 if !ok {
-                    fail(
-                        &mut report,
-                        step,
-                        format!("`{name}` did not succeed on the {label} environment ({shown})"),
-                    );
+                    let message = format!("`{name}` did not succeed on the {label} environment ({shown})");
+                    // A baseline that has given no answer at all may not be there. The
+                    // candidate is asked the same, so that the run can say which of the two
+                    // are not; nothing is prepared either way.
+                    if slot == 0 && sent.is_err() && ctx.reach.silent(0).is_some() && wanted(EnvironmentName::Candidate) {
+                        unprepared.get_or_insert(message);
+                        continue;
+                    }
+                    fail(&mut report, step, unprepared.take().unwrap_or(message));
                     return Ok(Some(report));
                 }
                 observed[slot] = sent.ok().as_ref().map(observe);
+            }
+            if let Some(message) = unprepared.take() {
+                fail(&mut report, step, message);
+                return Ok(Some(report));
             }
             if phase == "verify" {
                 if let [Some(b), Some(c)] = &observed {
@@ -2936,6 +3192,10 @@ async fn send<T: Transport>(
     request: &PreparedRequest,
     teardown: bool,
 ) -> Result<RawResponse, TransportError> {
+    // An environment that is not there is not asked again.
+    if let Some(error) = ctx.reach.refusal(side) {
+        return Err(error);
+    }
     ctx.requests.fetch_add(1, Ordering::SeqCst);
     let result = if teardown {
         // Teardown still runs after cancellation, but is not allowed to hang the exit.
@@ -2959,6 +3219,7 @@ async fn send<T: Transport>(
     if let Ok(raw) = &result {
         ctx.redactor.learn_response(&raw.headers, &raw.body);
     }
+    ctx.reach.record(side, &result);
     result
 }
 

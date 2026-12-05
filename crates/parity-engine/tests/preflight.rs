@@ -1874,11 +1874,12 @@ async fn the_reason_is_worded_from_what_was_seen() {
         assert!(check.message.contains(&format!("({status})")), "{}", check.message);
         assert!(!check.message.contains("answered"), "{}", check.message);
     }
-    // The candidate never replies.
-    struct HalfDown(World);
+    // The candidate does not reply: to anything, or to anything after the request that
+    // prepared it (a server that went away as the run began).
+    struct HalfDown(World, usize, std::sync::atomic::AtomicUsize);
     impl Transport for HalfDown {
         async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
-            if side == Side::Candidate {
+            if side == Side::Candidate && self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.1 {
                 return Err(TransportError::new(
                     parity_engine::report::TransportErrorKind::Connect,
                     "connection refused",
@@ -1889,7 +1890,34 @@ async fn the_reason_is_worded_from_what_was_seen() {
     }
     let config = configuration(SECRET, SECRET, Carried::Bearer, "");
     let scenarios = scenarios_for(Source::MarkedPrecisely, &paths, &config.generation);
-    let half = HalfDown(twins(app(&paths, Refusal::Unauthorized)));
+    // A candidate that is not there at all is not a question of credentials: the run says
+    // that it did not answer, once, and nothing about the check.
+    let absent = HalfDown(twins(app(&paths, Refusal::Unauthorized)), 0, Default::default());
+    let report = run(
+        &config,
+        &scenarios,
+        &absent,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert!(report.credentials.is_none(), "{:#?}", report.credentials);
+    assert!(
+        !report.policy.warnings.iter().any(|warning| warning.contains("credentials")),
+        "{:?}",
+        report.policy.warnings
+    );
+    assert!(
+        parity_engine::render::headline(&report).ends_with("(candidate) did not answer: connection refused. Is it running?"),
+        "{}",
+        parity_engine::render::headline(&report)
+    );
+    // One that answered while it was prepared and gives no answer after is there: what the
+    // check found is said, in the words for an environment that did not reply.
+    let config = configuration(SECRET, SECRET, Carried::Bearer, "state: { reset: [{ request: GET /orders }] }\n");
+    let half = HalfDown(twins(app(&paths, Refusal::Unauthorized)), 1, Default::default());
     let report = run(
         &config,
         &scenarios,
