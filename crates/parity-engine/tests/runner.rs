@@ -249,12 +249,21 @@ async fn an_environment_that_never_answers_stops_the_run_after_three_requests() 
         Side::Candidate => Err(refused()),
     });
     let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
-    // Three requests in a row without an answer, and none before them: no fourth is sent,
+    // Three requests in a row without an answer, and none before them: the candidate is asked
+    // for its own address, which is not answered either, and no scenario is sent after that
     // to either environment.
-    assert_eq!(transport.requests(Side::Candidate).len(), 3);
+    assert_eq!(
+        transport.requests(Side::Candidate),
+        [
+            "GET http://candidate.test/r/0",
+            "GET http://candidate.test/r/1",
+            "GET http://candidate.test/r/2",
+            "GET http://candidate.test"
+        ]
+    );
     assert_eq!(transport.requests(Side::Baseline).len(), 3);
     assert_eq!(report.summary.errors, 12);
-    assert_eq!(report.summary.requests, 6);
+    assert_eq!(report.summary.requests, 7);
     assert_eq!(report.policy.exit_code, exit::ENVIRONMENT);
     let said = "http://candidate.test (candidate) did not answer: connection refused. Is it running?";
     for scenario in &report.scenarios {
@@ -287,7 +296,9 @@ async fn both_environments_silent_are_named_together_and_a_timeout_is_said_as_on
         )),
     });
     let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
-    assert_eq!(transport.requests(Side::Candidate).len(), 3);
+    // Three requests each, and its own address.
+    assert_eq!(transport.requests(Side::Candidate).len(), 4);
+    assert_eq!(transport.requests(Side::Baseline).len(), 4);
     let said = "http://baseline.test (baseline) did not answer: connection refused; http://candidate.test (candidate) did not answer: no complete response within 300 ms. Are they running at these addresses, or do they need longer (--timeout-ms)?";
     assert_eq!(parity_engine::render::headline(&report), said);
     assert!(report
@@ -303,13 +314,14 @@ async fn the_credential_check_counts_toward_the_three_and_is_dropped_when_nothin
     let raw = format!("version: 1\nenvironments:\n  baseline: {{ url: \"http://baseline.test\", auth: {{ bearer: tok-b }} }}\n  candidate: {{ url: \"http://candidate.test\", auth: {{ bearer: tok-c }} }}\n{extra}");
     let config = Config::parse(&raw, Path::new("parity.yaml"), PathBuf::from("."), &|_| None).unwrap();
     let report = execute(&config, &twelve_reads(), &transport).await;
+    // Three requests at most, and its own address.
     assert!(
-        transport.requests(Side::Baseline).len() <= 3,
+        transport.requests(Side::Baseline).len() <= 4,
         "{:?}",
         transport.requests(Side::Baseline)
     );
     assert!(
-        transport.requests(Side::Candidate).len() <= 3,
+        transport.requests(Side::Candidate).len() <= 4,
         "{:?}",
         transport.requests(Side::Candidate)
     );
@@ -322,7 +334,7 @@ async fn the_credential_check_counts_toward_the_three_and_is_dropped_when_nothin
 }
 
 #[tokio::test]
-async fn an_environment_that_answered_once_is_never_stopped() {
+async fn an_environment_that_refuses_after_it_answered_is_tried_for_every_scenario() {
     let answered = AtomicUsize::new(0);
     let transport = Scripted::new(move |side, _| match side {
         Side::Baseline => Ok((200, json!({"ok": true}))),
@@ -359,6 +371,300 @@ async fn two_failures_and_then_an_answer_do_not_stop_the_run() {
     let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
     assert_eq!(transport.requests(Side::Candidate).len(), 12);
     assert_eq!((report.summary.unchanged, report.summary.errors), (10, 2));
+}
+
+/// Sixteen reads; the candidate answers the twelfth with something else.
+fn sixteen_items() -> Vec<Scenario> {
+    let names: Vec<String> = (1..=16)
+        .map(|i| format!("  - {{ name: \"item {i}\", path: /item/{i} }}\n"))
+        .collect();
+    parse_requests(&format!("requests:\n{}", names.concat()), Path::new("r.yaml"), "r.yaml").unwrap()
+}
+
+/// A candidate whose first requests fail and which answers every other one, later than those
+/// fail, as a server does that drops the first connections it is given. The baseline answers
+/// at once.
+struct LateAnswers {
+    /// How many of the candidate's requests fail before it answers.
+    dropped: usize,
+    /// How long a request that fails takes to fail, and one that is answered to be answered.
+    fails_after: Duration,
+    delay: Duration,
+    asked: AtomicUsize,
+    log: Mutex<Vec<(Side, String)>>,
+}
+
+impl LateAnswers {
+    /// The addresses an environment was asked for, each once, in the order they were first
+    /// asked (a scenario may be sent again to see whether its answer varies).
+    fn asked(&self, side: Side) -> Vec<String> {
+        let mut seen = Vec::new();
+        for (_, url) in self.log.lock().unwrap().iter().filter(|(s, _)| *s == side) {
+            if !seen.contains(url) {
+                seen.push(url.clone());
+            }
+        }
+        seen
+    }
+}
+
+impl Transport for LateAnswers {
+    async fn send(&self, side: Side, request: &PreparedRequest) -> Result<RawResponse, TransportError> {
+        self.log.lock().unwrap().push((side, request.url.clone()));
+        let version = if side == Side::Candidate {
+            if self.asked.fetch_add(1, Ordering::SeqCst) < self.dropped {
+                tokio::time::sleep(self.fails_after).await;
+                return Err(TransportError::new(
+                    TransportErrorKind::Protocol,
+                    "request failed (connection closed before message completed)",
+                ));
+            }
+            tokio::time::sleep(self.delay).await;
+            if request.url.ends_with("/item/12") {
+                2
+            } else {
+                1
+            }
+        } else {
+            1
+        };
+        Ok(RawResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(&json!({ "version": version })).unwrap(),
+            duration: Duration::from_millis(1),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_arrives_after_three_failures_is_an_answer_and_every_scenario_is_tried() {
+    // Eight at a time: three requests fail at once while five are on their way.
+    let extra = "execution:\n  concurrency: 8\n  preflight: false\nidentity:\n  mode: off\npolicy:\n  environment_errors: ignore\n";
+    for _ in 0..5 {
+        let transport = LateAnswers {
+            dropped: 3,
+            fails_after: Duration::from_millis(10),
+            delay: Duration::from_millis(80),
+            asked: AtomicUsize::new(0),
+            log: Mutex::new(Vec::new()),
+        };
+        let report = run(
+            &config(extra),
+            &sixteen_items(),
+            &transport,
+            &RunOptions::default(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        // The candidate is there: it was asked for every scenario and for nothing else (its
+        // own address is asked only when nothing is on its way), the three it dropped are
+        // three environment errors that say so, and the change is found.
+        let mut candidate = transport.asked(Side::Candidate);
+        candidate.sort();
+        let mut every: Vec<String> = (1..=16).map(|i| format!("http://candidate.test/item/{i}")).collect();
+        every.sort();
+        assert_eq!(candidate, every);
+        assert_eq!(transport.asked(Side::Baseline).len(), 16);
+        assert_eq!(
+            (report.summary.unchanged, report.summary.changed, report.summary.errors),
+            (12, 1, 3),
+            "{:#?}",
+            report.summary
+        );
+        assert_eq!(report.scenarios[11].outcome, Outcome::Changed);
+        for scenario in report.scenarios.iter().filter(|s| s.outcome == Outcome::Error) {
+            assert_eq!(scenario.reason_code, Some(ReasonCode::CandidateUnreachable));
+            assert_eq!(
+                scenario.reason.as_deref(),
+                Some("The candidate environment failed: request failed (connection closed before message completed). This is an infrastructure failure, not a behavioural result.")
+            );
+        }
+        // Environment errors are ignored by this policy; the change is not.
+        assert_eq!(report.policy.exit_code, exit::CHANGES);
+    }
+}
+
+#[tokio::test]
+async fn a_candidate_that_drops_its_first_requests_and_then_answers_is_not_taken_for_absent() {
+    // One at a time: three requests in a row fail and nothing is on its way. Its own address
+    // is asked, and answers.
+    let transport = LateAnswers {
+        dropped: 3,
+        fails_after: Duration::ZERO,
+        delay: Duration::ZERO,
+        asked: AtomicUsize::new(0),
+        log: Mutex::new(Vec::new()),
+    };
+    let report = run(
+        &config(ONE_AT_A_TIME),
+        &sixteen_items(),
+        &transport,
+        &RunOptions::default(),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    let candidate = transport.asked(Side::Candidate);
+    assert_eq!(candidate.len(), 17, "{candidate:?}");
+    assert_eq!(candidate[3], "http://candidate.test");
+    assert_eq!(
+        (report.summary.unchanged, report.summary.changed, report.summary.errors),
+        (12, 1, 3)
+    );
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+}
+
+#[tokio::test]
+async fn three_operations_that_time_out_on_a_server_that_answers_its_own_address_are_three_errors() {
+    let transport = Scripted::new(|side, request| {
+        let path = request.url.rsplit('/').next().unwrap_or_default().to_string();
+        match path.as_str() {
+            // Three slow operations, on both sides.
+            "0" | "1" | "2" => Err(TransportError::new(
+                TransportErrorKind::Timeout,
+                "no complete response within 300 ms",
+            )),
+            // The address itself: there is nothing at it, and that is an answer.
+            "baseline.test" | "candidate.test" => Ok((404, json!({"error": "not found"}))),
+            "7" if side == Side::Candidate => Ok((200, json!({"ok": false}))),
+            _ => Ok((200, json!({"ok": true}))),
+        }
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    // Every scenario was sent to both, and each was asked once for its own address.
+    for (side, host) in [(Side::Baseline, "baseline.test"), (Side::Candidate, "candidate.test")] {
+        let asked = transport.requests(side);
+        for i in 0..12 {
+            assert!(asked.contains(&format!("GET http://{host}/r/{i}")), "{asked:?}");
+        }
+        assert_eq!(asked.iter().filter(|r| **r == format!("GET http://{host}")).count(), 1, "{asked:?}");
+    }
+    assert_eq!((report.summary.unchanged, report.summary.changed, report.summary.errors), (8, 1, 3));
+    for scenario in &report.scenarios[..3] {
+        assert_eq!(
+            (scenario.outcome, scenario.reason_code, scenario.reason.as_deref()),
+            (
+                Outcome::Error,
+                Some(ReasonCode::Timeout),
+                Some("Both environments failed — baseline: no complete response within 300 ms; candidate: no complete response within 300 ms.")
+            )
+        );
+    }
+    assert_eq!(report.policy.exit_code, exit::CHANGES);
+}
+
+#[tokio::test]
+async fn environments_that_only_time_out_keep_the_reason_code_of_a_timeout() {
+    let timeout = || TransportError::new(TransportErrorKind::Timeout, "no complete response within 300 ms");
+    // Neither answers anything.
+    let transport = Scripted::new(move |_, _| Err(timeout()));
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    let said = "http://baseline.test (baseline) and http://candidate.test (candidate) did not answer: no complete response within 300 ms. Are they running at these addresses, or do they need longer (--timeout-ms)?";
+    assert_eq!(parity_engine::render::headline(&report), said);
+    for scenario in &report.scenarios {
+        assert_eq!(
+            (scenario.outcome, scenario.reason_code, scenario.reason.as_deref()),
+            (Outcome::Error, Some(ReasonCode::Timeout), Some(said)),
+            "{}",
+            scenario.name
+        );
+    }
+    // The candidate alone.
+    let transport = Scripted::new(move |side, _| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        Side::Candidate => Err(timeout()),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    let said = "http://candidate.test (candidate) did not answer: no complete response within 300 ms. Is it running at this address, or does it need longer (--timeout-ms)?";
+    assert_eq!(parity_engine::render::headline(&report), said);
+    assert!(report
+        .scenarios
+        .iter()
+        .all(|s| s.reason_code == Some(ReasonCode::Timeout) && s.reason.as_deref() == Some(said)));
+}
+
+#[tokio::test]
+async fn an_environment_that_answered_and_then_hangs_stops_the_run_and_keeps_what_was_compared() {
+    // It answers four requests, and then nothing: not a scenario, not its own address.
+    let asked = AtomicUsize::new(0);
+    let transport = Scripted::new(move |side, _| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        Side::Candidate if asked.fetch_add(1, Ordering::SeqCst) < 4 => Ok((200, json!({"ok": true}))),
+        Side::Candidate => Err(TransportError::new(
+            TransportErrorKind::Timeout,
+            "no complete response within 300 ms",
+        )),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    // Four answers, three requests in a row without one, its own address, and no more.
+    assert_eq!(
+        transport.requests(Side::Candidate).len(),
+        8,
+        "{:?}",
+        transport.requests(Side::Candidate)
+    );
+    assert_eq!(transport.requests(Side::Candidate)[7], "GET http://candidate.test");
+    // The baseline was sent the seven scenarios the candidate was, and no other.
+    let mut baseline = transport.requests(Side::Baseline);
+    baseline.sort();
+    baseline.dedup();
+    assert_eq!(baseline.len(), 7, "{baseline:?}");
+    assert_eq!((report.summary.unchanged, report.summary.errors), (4, 8));
+    // The three that were sent say what happened to them.
+    for scenario in &report.scenarios[4..7] {
+        assert_eq!(
+            (scenario.reason_code, scenario.reason.as_deref()),
+            (
+                Some(ReasonCode::Timeout),
+                Some("The candidate environment failed: no complete response within 300 ms. This is an infrastructure failure, not a behavioural result.")
+            )
+        );
+        assert_eq!(scenario.steps.len(), 1);
+    }
+    // The five that were not sent say that, and why.
+    for scenario in &report.scenarios[7..] {
+        assert_eq!(
+            (scenario.outcome, scenario.reason_code, scenario.reason.as_deref()),
+            (
+                Outcome::Error,
+                Some(ReasonCode::Timeout),
+                Some("Not sent: http://candidate.test (candidate) stopped answering (no complete response within 300 ms: 3 requests in a row, then its own address).")
+            ),
+            "{}",
+            scenario.name
+        );
+        assert!(scenario.steps.is_empty());
+    }
+    assert_eq!(report.policy.exit_code, exit::ENVIRONMENT);
+    assert_eq!(parity_engine::render::headline(&report), "8 scenarios could not be executed");
+}
+
+#[tokio::test]
+async fn an_environment_whose_operations_time_out_while_its_address_answers_is_never_stopped() {
+    let asked = AtomicUsize::new(0);
+    let transport = Scripted::new(move |side, request| match side {
+        Side::Baseline => Ok((200, json!({"ok": true}))),
+        Side::Candidate if request.url == "http://candidate.test" => Ok((200, json!({"ok": true}))),
+        Side::Candidate if asked.fetch_add(1, Ordering::SeqCst) < 4 => Ok((200, json!({"ok": true}))),
+        Side::Candidate => Err(TransportError::new(
+            TransportErrorKind::Timeout,
+            "no complete response within 300 ms",
+        )),
+    });
+    let report = execute(&config(ONE_AT_A_TIME), &twelve_reads(), &transport).await;
+    // Every scenario was sent; its address was asked after each three that timed out.
+    let candidate = transport.requests(Side::Candidate);
+    assert_eq!(candidate.iter().filter(|r| r.contains("/r/")).count(), 12, "{candidate:?}");
+    assert_eq!(candidate.iter().filter(|r| !r.contains("/r/")).count(), 2, "{candidate:?}");
+    assert_eq!((report.summary.unchanged, report.summary.errors), (4, 8));
+    assert!(report.scenarios.iter().filter(|s| s.outcome == Outcome::Error).all(|s| s
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("The candidate environment failed: "))));
 }
 
 #[tokio::test]

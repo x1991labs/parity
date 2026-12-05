@@ -136,12 +136,15 @@ pub fn headline(report: &Report) -> String {
     }
 }
 
+/// What the one sentence of a run that an absent environment ended says that environment did.
+pub(crate) const DID_NOT_ANSWER: &str = " did not answer: ";
+
 /// A run in which nothing was compared because an environment could not be reached: the one
 /// sentence every scenario that could not be executed gives as its reason (which environment,
 /// and how it failed). `None` for any other run: one in which something was compared, or in
 /// which the scenarios failed in more than one way, says how many could not be executed.
 pub fn unanswered(report: &Report) -> Option<&str> {
-    use crate::report::ReasonCode::{BaselineUnreachable, BothUnreachable, CandidateUnreachable};
+    use crate::report::ReasonCode::{BaselineUnreachable, BothUnreachable, CandidateUnreachable, Timeout};
     let s = &report.summary;
     if s.errors == 0 || s.unchanged + s.changed + s.inconclusive > 0 {
         return None;
@@ -149,11 +152,14 @@ pub fn unanswered(report: &Report) -> Option<&str> {
     let mut errors = report.scenarios.iter().filter(|scenario| scenario.outcome == Outcome::Error);
     let first = errors.next()?;
     let said = first.reason.as_deref()?;
-    (matches!(
-        first.reason_code,
-        Some(BaselineUnreachable | CandidateUnreachable | BothUnreachable)
-    ) && errors.all(|scenario| scenario.reason_code == first.reason_code && scenario.reason.as_deref() == Some(said)))
-    .then_some(said)
+    // Where every request took too long the code is `timeout`, as it is for a single scenario
+    // whose requests did: the sentence is then told by what it says of the environment.
+    let absent = match first.reason_code {
+        Some(BaselineUnreachable | CandidateUnreachable | BothUnreachable) => true,
+        Some(Timeout) => said.contains(DID_NOT_ANSWER),
+        _ => false,
+    };
+    (absent && errors.all(|scenario| scenario.reason_code == first.reason_code && scenario.reason.as_deref() == Some(said))).then_some(said)
 }
 
 /// What the unchanged scenarios agreed on, in words. Empty when every one matched on a

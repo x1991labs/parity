@@ -82,35 +82,91 @@ struct Ctx<'a, T: Transport> {
     reach: &'a Reach,
 }
 
-/// How many requests an environment may leave without an answer, having answered none, before
-/// the run stops asking it: a server that was not started, a wrong port, a server that accepts
-/// a connection and says nothing.
+/// How many requests in a row an environment may leave without an answer before the run asks
+/// whether it is there at all.
 const SILENT_REQUESTS: usize = 3;
 
-/// Whether each environment is there at all: baseline first.
+/// How long the run waits before it asks an environment that refuses or drops its requests for
+/// its own address: a server that was still starting gets that long to start.
+const BEFORE_ASKING: Duration = Duration::from_millis(500);
+
+/// What a request that was not sent, because its environment is no longer asked, is recorded
+/// as having failed with.
+const NOT_SENT: &str = "not sent: the environment is no longer asked";
+
+/// Whether each environment is there: baseline first.
 ///
-/// An environment that has answered nothing, and has left [`SILENT_REQUESTS`] requests without
-/// an answer, is not asked again: no request of the run can be compared, and the hundreds that
-/// remain would each wait for the same nothing. Any answer at all, whatever its status, shows
-/// that the environment is there, and from then on it is never stopped: one that goes away in
-/// the middle of a run is an environment error in each scenario that meets it, as it always
-/// was.
-#[derive(Default)]
+/// An environment that leaves [`SILENT_REQUESTS`] requests in a row without an answer, while
+/// no other request to it is on its way, is asked for its own address, once, and no request is
+/// sent to it until that is settled. Any response at all, to that or to anything else and
+/// whatever its status, shows that it is there: the run goes on, and each request it left
+/// unanswered is an environment error in the scenario that sent it. Only when its own address
+/// gets no answer either is it not asked again: the scenarios that remain would each wait for
+/// the same nothing.
+///
+/// An environment that has answered before is asked only after requests that timed out: one
+/// that refuses connections fails at once, costs nothing to keep asking, and may be back for
+/// the next scenario.
 struct Reach {
     sides: [SideReach; 2],
 }
 
-#[derive(Default)]
 struct SideReach {
-    /// A response arrived, of any status.
-    answered: std::sync::atomic::AtomicBool,
+    state: std::sync::Mutex<SideState>,
+    /// True while it is asked for its own address: a request that would be sent waits.
+    asking: tokio::sync::watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct SideState {
+    /// Responses that arrived, of any status.
+    answers: usize,
     /// Requests that got none: refused, timed out, no such host, no handshake, a connection
     /// that was closed.
-    unanswered: AtomicUsize,
-    /// How the last of them failed.
-    cause: std::sync::Mutex<Option<TransportError>>,
+    unanswered: usize,
+    /// How many of them in a row, since the last answer, and how many of those timed out.
+    streak: usize,
+    streak_timeouts: usize,
+    /// Requests sent and not yet settled.
+    in_flight: usize,
+    /// How the last unanswered request failed.
+    cause: Option<TransportError>,
+    asking: bool,
     /// No further request is sent to it.
-    stopped: std::sync::atomic::AtomicBool,
+    stopped: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        let side = || SideReach {
+            state: Default::default(),
+            asking: tokio::sync::watch::channel(false).0,
+        };
+        Reach { sides: [side(), side()] }
+    }
+}
+
+/// Whether a request got an answer, got none, or says nothing about its environment.
+fn answered<R>(result: &Result<R, TransportError>) -> Option<bool> {
+    match result {
+        Ok(_) => Some(true),
+        // A response that is too large is a response.
+        Err(error) if error.kind == TransportErrorKind::TooLarge => Some(true),
+        Err(error)
+            if matches!(
+                error.kind,
+                TransportErrorKind::Connect
+                    | TransportErrorKind::Timeout
+                    | TransportErrorKind::Dns
+                    | TransportErrorKind::Tls
+                    | TransportErrorKind::Protocol
+            ) =>
+        {
+            Some(false)
+        }
+        // Cancelled, or never sent.
+        Err(_) => None,
+    }
 }
 
 impl Reach {
@@ -121,70 +177,179 @@ impl Reach {
         }
     }
 
-    /// What a request to an environment that is no longer asked fails with: what the last one
-    /// that was sent failed with.
-    fn refusal(&self, side: Side) -> Option<TransportError> {
-        let side = &self.sides[Self::index(side)];
-        side.stopped
-            .load(Ordering::SeqCst)
-            .then(|| side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
-            .flatten()
+    fn state(&self, side: usize) -> std::sync::MutexGuard<'_, SideState> {
+        self.sides[side].state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn record<R>(&self, side: Side, result: &Result<R, TransportError>) {
-        let side = &self.sides[Self::index(side)];
-        match result {
-            // A response that is too large is a response. One that arrives after the
-            // environment stopped being asked (it was on its way) changes nothing.
-            Ok(_) if !side.stopped.load(Ordering::SeqCst) => side.answered.store(true, Ordering::SeqCst),
-            Err(error) if error.kind == TransportErrorKind::TooLarge && !side.stopped.load(Ordering::SeqCst) => {
-                side.answered.store(true, Ordering::SeqCst)
-            }
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind,
-                    TransportErrorKind::Connect
-                        | TransportErrorKind::Timeout
-                        | TransportErrorKind::Dns
-                        | TransportErrorKind::Tls
-                        | TransportErrorKind::Protocol
-                ) =>
+    /// Before a request is sent. An environment that is no longer asked is not sent it, and
+    /// the request fails with what says so. While the environment is asked for its own
+    /// address the request waits for the answer.
+    async fn enter(&self, side: Side) -> Result<(), TransportError> {
+        let index = Self::index(side);
+        let mut asking = self.sides[index].asking.subscribe();
+        loop {
             {
-                *side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
-                let unanswered = side.unanswered.fetch_add(1, Ordering::SeqCst) + 1;
-                if unanswered >= SILENT_REQUESTS && !side.answered.load(Ordering::SeqCst) {
-                    side.stopped.store(true, Ordering::SeqCst);
+                let mut state = self.state(index);
+                if state.stopped {
+                    let kind = state.cause.as_ref().map_or(TransportErrorKind::Connect, |cause| cause.kind);
+                    return Err(TransportError::new(kind, NOT_SENT));
+                }
+                if !state.asking {
+                    state.in_flight += 1;
+                    return Ok(());
                 }
             }
-            // Cancelled, or never sent: says nothing about the environment.
-            Err(_) => {}
+            // The sender lives as long as this does.
+            let _ = asking.wait_for(|asking| !*asking).await;
         }
+    }
+
+    /// A request that [`Reach::enter`] let through is over. True when the environment has to
+    /// be asked for its own address: the caller does that, and nothing is sent until it has.
+    fn record<R>(&self, side: Side, result: &Result<R, TransportError>) -> bool {
+        let index = Self::index(side);
+        let mut state = self.state(index);
+        state.in_flight = state.in_flight.saturating_sub(1);
+        match (answered(result), result) {
+            (Some(true), _) => {
+                state.answers += 1;
+                state.streak = 0;
+                state.streak_timeouts = 0;
+                return false;
+            }
+            (Some(false), Err(error)) => {
+                state.cause = Some(error.clone());
+                state.unanswered += 1;
+                state.streak += 1;
+                state.streak_timeouts += usize::from(error.kind == TransportErrorKind::Timeout);
+            }
+            _ => return false,
+        }
+        let in_doubt = !state.stopped
+            && !state.asking
+            && state.in_flight == 0
+            && state.streak >= SILENT_REQUESTS
+            && (state.answers == 0 || state.streak_timeouts == state.streak);
+        if in_doubt {
+            state.asking = true;
+            self.sides[index].asking.send_replace(true);
+        }
+        in_doubt
+    }
+
+    /// An environment that has answered nothing and left a request without an answer is to be
+    /// asked for its own address whatever the number of its requests: true when the caller
+    /// has to do that.
+    fn doubt(&self, side: Side) -> bool {
+        let index = Self::index(side);
+        let mut state = self.state(index);
+        let in_doubt = !state.stopped && !state.asking && state.in_flight == 0 && state.answers == 0 && state.unanswered > 0;
+        if in_doubt {
+            state.asking = true;
+            self.sides[index].asking.send_replace(true);
+        }
+        in_doubt
+    }
+
+    /// What its own address answered.
+    fn settle<R>(&self, side: Side, result: &Result<R, TransportError>) {
+        let index = Self::index(side);
+        let mut state = self.state(index);
+        state.asking = false;
+        match (answered(result), result) {
+            (Some(true), _) => {
+                state.answers += 1;
+                state.streak = 0;
+                state.streak_timeouts = 0;
+            }
+            (Some(false), Err(error)) => {
+                // What the scenarios' requests failed with is what is said; this one failed
+                // with the same or it would have been an answer.
+                state.cause.get_or_insert_with(|| error.clone());
+                state.unanswered += 1;
+                state.stopped = true;
+            }
+            // Cancelled: nothing was learned, and the run is ending.
+            _ => {}
+        }
+        self.sides[index].asking.send_replace(false);
     }
 
     /// An environment is no longer asked.
     fn stopped(&self) -> bool {
-        self.sides.iter().any(|side| side.stopped.load(Ordering::SeqCst))
+        (0..2).any(|side| self.state(side).stopped)
+    }
+
+    /// An environment is no longer asked and never answered: nothing of the run was compared.
+    fn absent(&self) -> bool {
+        (0..2).any(|side| {
+            let state = self.state(side);
+            state.stopped && state.answers == 0
+        })
+    }
+
+    /// It answered, and is no longer asked: how its requests failed, and how many in a row.
+    fn went_away(&self, side: usize) -> Option<(TransportError, usize)> {
+        let state = self.state(side);
+        (state.stopped && state.answers > 0)
+            .then(|| state.cause.clone().map(|cause| (cause, state.streak)))
+            .flatten()
     }
 
     /// It is no longer asked, or it has left a request without an answer and has answered none.
     fn silent(&self, side: usize) -> Option<TransportError> {
-        let side = &self.sides[side];
-        (side.stopped.load(Ordering::SeqCst) || (!side.answered.load(Ordering::SeqCst) && side.unanswered.load(Ordering::SeqCst) > 0))
-            .then(|| side.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+        let state = self.state(side);
+        (state.stopped || (state.answers == 0 && state.unanswered > 0))
+            .then(|| state.cause.clone())
             .flatten()
     }
 
     /// Nothing was sent to it yet.
     fn unasked(&self, side: usize) -> bool {
-        let side = &self.sides[side];
-        !side.answered.load(Ordering::SeqCst) && side.unanswered.load(Ordering::SeqCst) == 0
+        let state = self.state(side);
+        state.answers == 0 && state.unanswered == 0
     }
+}
+
+/// An environment in doubt is asked for its own address, once, with no credentials: any
+/// response is an answer. Requests to it wait until this is settled.
+async fn ask_its_own_address<T: Transport>(ctx: &Ctx<'_, T>, side: Side) {
+    let env = match side {
+        Side::Baseline => &ctx.config.environments.baseline,
+        Side::Candidate => &ctx.config.environments.candidate,
+    };
+    let request = PreparedRequest {
+        method: "GET".to_string(),
+        url: split_credentials(&env.url).0,
+        headers: Vec::new(),
+        body: None,
+    };
+    // A request that timed out has waited already. One that was refused or dropped came back
+    // at once, as it does from a server that is still starting.
+    let waited = ctx
+        .reach
+        .silent(Reach::index(side))
+        .is_some_and(|cause| cause.kind == TransportErrorKind::Timeout);
+    let result = tokio::select! {
+        result = async {
+            if !waited {
+                tokio::time::sleep(BEFORE_ASKING).await;
+            }
+            ctx.requests.fetch_add(1, Ordering::SeqCst);
+            ctx.transport.send(side, &request).await
+        } => result,
+        _ = ctx.cancel.cancelled() => Err(TransportError::new(TransportErrorKind::Cancelled, "cancelled")),
+    };
+    if let Ok(raw) = &result {
+        ctx.redactor.learn_response(&raw.headers, &raw.body);
+    }
+    ctx.reach.settle(side, &result);
 }
 
 /// What a run that stopped because an environment is not there says, once, in place of what
 /// each scenario would have said: which environment, at which address, and how it failed.
 fn did_not_answer<T: Transport>(ctx: &Ctx<'_, T>) -> Option<(ReasonCode, String)> {
+    use crate::render::DID_NOT_ANSWER;
     let environments = &ctx.config.environments;
     let silent = [ctx.reach.silent(0), ctx.reach.silent(1)];
     let shown = |env: &Environment, name: &str| format!("{} ({name})", display_url(&ctx.redactor, &env.url));
@@ -211,12 +376,12 @@ fn did_not_answer<T: Transport>(ctx: &Ctx<'_, T>) -> Option<(ReasonCode, String)
                 shown(&environments.candidate, "candidate"),
             );
             (
-                ReasonCode::BothUnreachable,
+                silence_code(&[b, c], ReasonCode::BothUnreachable),
                 if cause(b) == cause(c) {
-                    format!("{baseline} and {candidate} did not answer: {}. {question}", cause(b))
+                    format!("{baseline} and {candidate}{DID_NOT_ANSWER}{}. {question}", cause(b))
                 } else {
                     format!(
-                        "{baseline} did not answer: {}; {candidate} did not answer: {}. {question}",
+                        "{baseline}{DID_NOT_ANSWER}{}; {candidate}{DID_NOT_ANSWER}{}. {question}",
                         cause(b),
                         cause(c)
                     )
@@ -230,11 +395,59 @@ fn did_not_answer<T: Transport>(ctx: &Ctx<'_, T>) -> Option<(ReasonCode, String)
                 _ => return None,
             };
             (
-                code,
-                format!("{} did not answer: {}. {}", shown(env, name), cause(error), question(&[error])),
+                silence_code(&[error], code),
+                format!("{}{DID_NOT_ANSWER}{}. {}", shown(env, name), cause(error), question(&[error])),
             )
         }
     })
+}
+
+/// The reason code of scenarios that met an environment which gave no answer: `timeout` where
+/// every request that failed did so by taking too long, as for a single scenario, and else
+/// which of the two could not be reached.
+fn silence_code(causes: &[&TransportError], unreachable: ReasonCode) -> ReasonCode {
+    if causes.iter().all(|cause| cause.kind == TransportErrorKind::Timeout) {
+        ReasonCode::Timeout
+    } else {
+        unreachable
+    }
+}
+
+/// What a scenario that was not sent says where an environment answered and then stopped:
+/// which one, how its requests failed, and that its own address gave no answer either.
+fn stopped_answering<T: Transport>(ctx: &Ctx<'_, T>) -> Option<(ReasonCode, String)> {
+    let environments = &ctx.config.environments;
+    let gone = [ctx.reach.went_away(0), ctx.reach.went_away(1)];
+    let said = |env: &Environment, name: &str, (cause, streak): &(TransportError, usize)| {
+        format!(
+            "{} ({name}) stopped answering ({}: {streak} requests in a row, then its own address)",
+            display_url(&ctx.redactor, &env.url),
+            ctx.redactor.text(&cause.message)
+        )
+    };
+    let (unreachable, who, causes): (ReasonCode, String, Vec<&TransportError>) = match &gone {
+        [Some(b), Some(c)] => (
+            ReasonCode::BothUnreachable,
+            format!(
+                "{} and {}",
+                said(&environments.baseline, "baseline", b),
+                said(&environments.candidate, "candidate", c)
+            ),
+            vec![&b.0, &c.0],
+        ),
+        [Some(b), None] => (
+            ReasonCode::BaselineUnreachable,
+            said(&environments.baseline, "baseline", b),
+            vec![&b.0],
+        ),
+        [None, Some(c)] => (
+            ReasonCode::CandidateUnreachable,
+            said(&environments.candidate, "candidate", c),
+            vec![&c.0],
+        ),
+        [None, None] => return None,
+    };
+    Some((silence_code(&causes, unreachable), format!("Not sent: {who}.")))
 }
 
 /// One environment is not there, and nothing was sent to the other yet (the check of the
@@ -256,6 +469,11 @@ async fn ask_the_other<T: Transport>(ctx: &Ctx<'_, T>) {
                 body: None,
             };
             let _ = send(ctx, side, &request, false).await;
+            // One request without an answer: it is asked once more before it is called absent
+            // like the other.
+            if ctx.reach.doubt(side) {
+                ask_its_own_address(ctx, side).await;
+            }
         }
     }
 }
@@ -446,13 +664,15 @@ pub async fn run<T: Transport>(
     // environment that is not there, and is said as that: nothing was prepared, so there is
     // nothing to say about the state.
     let state = match state {
-        Some(state) if state.status == StateStatus::Failed && (reach.silent(0).is_some() || reach.silent(1).is_some()) => {
-            for (index, side) in reach.sides.iter().enumerate() {
-                if reach.silent(index).is_some() {
-                    side.stopped.store(true, Ordering::SeqCst);
+        Some(state) if state.status == StateStatus::Failed => {
+            // Each is asked for its own address before it is taken for absent: one that
+            // answers that is there, and what failed is its preparation.
+            for side in [Side::Baseline, Side::Candidate] {
+                if reach.doubt(side) {
+                    ask_its_own_address(&preparing, side).await;
                 }
             }
-            None
+            (!reach.stopped()).then_some(state)
         }
         state => state,
     };
@@ -595,7 +815,7 @@ pub async fn run<T: Transport>(
     let cancelled = cancel.is_cancelled();
     // An environment that was never there: every scenario that met it, and every scenario that
     // was not started because of it, says the same one thing.
-    if reach.stopped() {
+    if reach.absent() {
         ask_the_other(&ctx).await;
         if let Some((code, said)) = did_not_answer(&ctx) {
             for scenario in scenarios.iter_mut().filter(|scenario| {
@@ -610,6 +830,27 @@ pub async fn run<T: Transport>(
                         )
                     )
             }) {
+                scenario.reason_code = Some(code);
+                scenario.reason = Some(said.clone());
+            }
+        }
+    } else if let Some((code, said)) = stopped_answering(&ctx) {
+        // An environment that answered and then stopped: what was compared stays, a scenario
+        // whose request got no answer says so itself, and the scenarios that were not sent
+        // (not started, or stopped at a request that was not sent) say why, in one sentence.
+        let not_sent = |exchange: &Option<Exchange>| {
+            exchange
+                .as_ref()
+                .and_then(|exchange| exchange.error.as_ref())
+                .is_some_and(|error| error.message == NOT_SENT)
+        };
+        for scenario in scenarios.iter_mut().filter(|scenario| scenario.outcome == Outcome::Error) {
+            let unsent = scenario.reason.as_deref() == Some("")
+                || scenario
+                    .steps
+                    .iter()
+                    .any(|step| not_sent(&step.baseline) || not_sent(&step.candidate));
+            if unsent {
                 scenario.reason_code = Some(code);
                 scenario.reason = Some(said.clone());
             }
@@ -690,9 +931,9 @@ pub async fn run<T: Transport>(
     }
     // Where an environment never answered, nothing was established about its credentials, and
     // what there is to say is not about credentials.
-    let credentials = credentials.filter(|_| !reach.stopped());
+    let credentials = credentials.filter(|_| !reach.absent());
     // Nor is there anything to say about the state the scenarios would have started from.
-    let state = state.filter(|_| !reach.stopped());
+    let state = state.filter(|_| !reach.absent());
     // The verdict is decided from what became of the scenarios, and from nothing else: what a
     // look across the answers of the run shows (`seen`) is said, and never decides.
     let summary = Summary::from_scenarios(&scenarios, ctx.requests.load(Ordering::SeqCst));
@@ -3196,9 +3437,7 @@ async fn send<T: Transport>(
     teardown: bool,
 ) -> Result<RawResponse, TransportError> {
     // An environment that is not there is not asked again.
-    if let Some(error) = ctx.reach.refusal(side) {
-        return Err(error);
-    }
+    ctx.reach.enter(side).await?;
     ctx.requests.fetch_add(1, Ordering::SeqCst);
     let result = if teardown {
         // Teardown still runs after cancellation, but is not allowed to hang the exit.
@@ -3222,7 +3461,9 @@ async fn send<T: Transport>(
     if let Ok(raw) = &result {
         ctx.redactor.learn_response(&raw.headers, &raw.body);
     }
-    ctx.reach.record(side, &result);
+    if ctx.reach.record(side, &result) {
+        ask_its_own_address(ctx, side).await;
+    }
     result
 }
 

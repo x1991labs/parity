@@ -1046,24 +1046,25 @@ pub fn next_steps(report: &Report, shown: &str, config: &str) -> Option<String> 
         return None;
     }
     // An environment that never answered: which one to start, and where its address is set.
-    if render::unanswered(report).is_some() {
+    if let Some(said) = render::unanswered(report) {
         let code = report
             .scenarios
             .iter()
             .find(|scenario| scenario.outcome == Outcome::Error)?
             .reason_code?;
-        return Some(match code {
-            ReasonCode::BothUnreachable => {
-                format!("start both, or correct their addresses (--baseline and --candidate, or `environments` in {config}), and run again")
-            }
-            other => {
-                let name = if other == ReasonCode::BaselineUnreachable {
-                    "baseline"
-                } else {
-                    "candidate"
-                };
-                format!("start the {name}, or correct its address (--{name}, or `environments.{name}.url` in {config}), and run again")
-            }
+        // Where every request took too long the code is `timeout` whichever of the two it
+        // was: the sentence names them.
+        let (baseline, candidate) = match code {
+            ReasonCode::BothUnreachable => (true, true),
+            ReasonCode::BaselineUnreachable => (true, false),
+            ReasonCode::CandidateUnreachable => (false, true),
+            _ => (said.contains(" (baseline) "), said.contains(" (candidate) ")),
+        };
+        return Some(if baseline && candidate {
+            format!("start both, or correct their addresses (--baseline and --candidate, or `environments` in {config}), and run again")
+        } else {
+            let name = if baseline { "baseline" } else { "candidate" };
+            format!("start the {name}, or correct its address (--{name}, or `environments.{name}.url` in {config}), and run again")
         });
     }
     // Changes: where each is shown in full, and what makes an intended one stop being reported.

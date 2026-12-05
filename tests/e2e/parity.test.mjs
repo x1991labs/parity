@@ -247,16 +247,25 @@ test('an unreachable environment is an environment error, not a behavioural chan
 
 test('timeouts are environment errors', async () => {
   const dir = scratch({
-    // Beside a request that is answered: environments that answer nothing at all are said
-    // to be not there (unreachable.test.mjs), and this is about one operation that is slow.
-    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Health\n        path: /health\n        compare: { body: ignore }\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`,
+    // The one operation there is takes longer than the timeout on servers that are running.
+    'parity.yaml': `version: 1\nsources:\n  - requests:\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`,
   });
   const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
   assert.equal(run.code, 2, run.stdout + run.stderr);
-  const scenario = readReport(dir).scenarios.find((s) => s.name === 'Slow endpoint');
+  const [scenario] = readReport(dir).scenarios;
   assert.equal(scenario.outcome, 'error');
   assert.equal(scenario.reason_code, 'timeout');
+  // The servers answer (their own address, if nothing else): the operation is what failed.
   assert.match(scenario.reason, /^Both environments failed — baseline: no complete response within 300 ms; candidate: no complete response within 300 ms\.$/);
+  assert.ok(!/did not answer/.test(run.stdout + run.stderr), run.stdout);
+
+  // Beside a request that is answered it is the same error, and the other is compared.
+  writeFileSync(path.join(dir, 'parity.yaml'), `version: 1\nsources:\n  - requests:\n      - name: Health\n        path: /health\n        compare: { body: ignore }\n      - name: Slow endpoint\n        path: /slow\n        query: { ms: 3000 }\nexecution:\n  timeout_ms: 300\n`);
+  const beside = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(beside.code, 2, beside.stdout + beside.stderr);
+  const slow = readReport(dir).scenarios.find((s) => s.name === 'Slow endpoint');
+  assert.equal(slow.reason_code, 'timeout');
+  assert.match(slow.reason, /^Both environments failed — /);
 });
 
 test('authentication failures: rejected by both or by one is inconclusive unless the rejection is declared', async () => {
