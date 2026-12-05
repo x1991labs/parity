@@ -76,7 +76,17 @@ pub fn headline(report: &Report) -> String {
         _ => {}
     }
     if s.changed > 0 {
-        format!("Behaviour changed in {} of {}", s.changed, plural(s.total, "scenario", "scenarios"))
+        // What could not be executed says nothing about behaviour, and a run in which most
+        // of the scenarios did not run is not only "changed in 9".
+        let unexecuted = match s.errors {
+            0 => String::new(),
+            errors => format!("; {errors} could not be executed"),
+        };
+        format!(
+            "Behaviour changed in {} of {}{unexecuted}",
+            s.changed,
+            plural(s.total, "scenario", "scenarios")
+        )
     } else if s.errors > 0 {
         format!("{} could not be executed", plural(s.errors, "scenario", "scenarios"))
     } else if s.unchanged == 0 {

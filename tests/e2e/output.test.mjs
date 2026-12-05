@@ -1,0 +1,177 @@
+// End-to-end tests of what a person reads when a comparison ends: the lines under each
+// scenario, how many of them there are, the summary, the policy lines and what to do next.
+// The real binary against the Shop API example and against small servers started here.
+// Run with `npm run test:e2e` after `cargo build`.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createShop } from '../../examples/shop-api/server.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const EXAMPLE = path.join(ROOT, 'examples/shop-api');
+const BIN = process.env.PARITY_BIN || path.join(ROOT, 'target/debug/parity');
+
+const servers = [];
+after(() => servers.forEach((server) => { server.closeAllConnections?.(); server.close(); }));
+
+async function listen(server) {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+/** A copy of the example API. */
+async function shop(variant = 'baseline') {
+  const instance = createShop({ variant });
+  return { url: await listen(instance.server), server: instance.server };
+}
+
+/** A JSON server: `answer(method, pathname, body)` gives `[status, value]`, or nothing for a JSON 404. */
+function serve(answer, { delay = 0 } = {}) {
+  return listen(createServer((req, res) => {
+    let text = '';
+    req.on('data', (chunk) => (text += chunk));
+    req.on('end', () => {
+      let body;
+      try { body = text ? JSON.parse(text) : undefined; } catch { body = undefined; }
+      const [status, value] = answer(req.method, new URL(req.url, 'http://x').pathname, body) ?? [404, { error: 'not found' }];
+      setTimeout(() => {
+        res.writeHead(status, value === undefined ? {} : { 'content-type': 'application/json' });
+        res.end(value === undefined ? undefined : JSON.stringify(value));
+      }, delay);
+    });
+  }));
+}
+
+/** Runs the CLI without blocking the event loop (the servers live in this process). */
+function parity(args, { cwd, env = {}, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(BIN, args, { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, NO_COLOR: '1', ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr, all: stdout + stderr }));
+    if (signal) setTimeout(() => child.kill(signal.name), signal.after);
+  });
+}
+
+/** A copy of the example project. */
+function example() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-out-'));
+  cpSync(EXAMPLE, dir, { recursive: true, filter: (src) => !src.includes('.parity') });
+  return dir;
+}
+
+/** A scratch project. Names may hold directories. */
+function scratch(files = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'parity-out-'));
+  for (const [name, contents] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    writeFileSync(path.join(dir, name), contents);
+  }
+  return dir;
+}
+
+const readReport = (dir, name = '.parity/report.json') => JSON.parse(readFileSync(path.join(dir, name), 'utf8'));
+const lines = (text) => text.split('\n');
+/** The lines from the outcome (the last line with a mark) to the next empty one, trimmed. */
+function ending(stdout) {
+  const all = lines(stdout);
+  const at = all.findLastIndex((line) => /^ {2}[✓✗!] /.test(line));
+  assert.ok(at >= 0, stdout);
+  const rest = all.slice(at);
+  return rest.slice(0, rest.indexOf('')).map((line) => line.trim());
+}
+
+// ───────────────────────────── the policy lines and the exit code ─────────────────────────────
+
+test('a run that broke two rules: each policy line has its own exit code, the code of the run is said once, and the headline says what could not run', async () => {
+  const baseline = await shop();
+  const candidate = await shop('candidate');
+  // The candidate goes away after its sixtieth request: changes were found, and most scenarios did not run.
+  let asked = 0;
+  candidate.server.on('request', (req, res) => {
+    asked += 1;
+    if (asked === 60) res.on('finish', () => { candidate.server.close(); candidate.server.closeAllConnections(); });
+  });
+  const dir = example();
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url, '--concurrency', '1'], { cwd: dir });
+  assert.equal(run.code, 1, run.all);
+  const { summary } = readReport(dir);
+  assert.ok(summary.changed > 0 && summary.errors > 20, JSON.stringify(summary));
+  const end = ending(run.stdout);
+  assert.equal(end[0], `✗ Behaviour changed in ${summary.changed} of 89 scenarios; ${summary.errors} could not be executed`);
+  assert.equal(end[1], `policy: ${summary.changed} scenarios with behavioural changes → exit 1`);
+  assert.equal(end[2], `policy: ${summary.errors} scenarios could not be executed (environment errors) → exit 2`);
+  assert.ok(end.includes('exit code of this run: 1 (behavioural changes)'), end.join('\n'));
+  assert.equal(end.filter((line) => /exit code of this run/.test(line)).length, 1);
+
+  // The report read back says the same of the run, and that reading it is not a failure.
+  const shown = await parity(['report'], { cwd: dir });
+  assert.equal(shown.code, 0);
+  const again = ending(shown.stdout);
+  assert.deepEqual(again.slice(0, 3), end.slice(0, 3));
+  assert.ok(again.includes('exit code of that run: 1 (behavioural changes); this command exits 0 unless --exit-code is given'), again.join('\n'));
+  const repeated = await parity(['report', '--exit-code'], { cwd: dir });
+  assert.equal(repeated.code, 1);
+  assert.ok(ending(repeated.stdout).includes('exit code of that run: 1 (behavioural changes)'), repeated.stdout);
+
+  // One line was asked for: the outcome, as above.
+  const quiet = await parity(['report', '-q'], { cwd: dir });
+  assert.equal(quiet.stdout, `  ${end[0]}\n`);
+});
+
+test('a run with one rule broken says its exit code once, on the policy line', async () => {
+  const baseline = await shop();
+  const candidate = await shop('candidate');
+  const dir = example();
+  const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+  assert.equal(run.code, 1, run.all);
+  const end = ending(run.stdout);
+  assert.deepEqual(end.slice(0, 2), ['✗ Behaviour changed in 20 of 89 scenarios', 'policy: 20 scenarios with behavioural changes → exit 1']);
+  assert.equal((run.stdout.match(/exit 1|exits 1|exit code/g) ?? []).length, 1, run.stdout);
+  // Shown again, the line is about the run that wrote the report.
+  const shown = await parity(['report'], { cwd: dir });
+  assert.ok(ending(shown.stdout).includes('exit code of that run: 1 (behavioural changes); this command exits 0 unless --exit-code is given'), shown.stdout);
+});
+
+test('a cancelled run: "nothing was verified" is exit 4 on its own, cancelled is 130, and the run says 130', { skip: process.platform === 'win32' }, async () => {
+  const [b, c] = [await serve(() => [200, { ok: true }], { delay: 3000 }), await serve(() => [200, { ok: true }], { delay: 3000 })];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - requests:\n      - { name: Slow, path: /slow }\n`,
+  });
+  const run = await parity(['compare'], { cwd: dir, signal: { name: 'SIGINT', after: 500 } });
+  assert.equal(run.code, 130, run.all);
+  assert.deepEqual(ending(run.stdout), [
+    '✗ Run cancelled',
+    'policy: no scenario produced a comparison — nothing was verified → exit 4',
+    'policy: the run was cancelled before it finished → exit 130',
+    'exit code of this run: 130 (cancelled)',
+  ]);
+});
+
+test('a run stopped by its credentials: the policy line -q prints is the one that decided the exit code', async () => {
+  const guarded = () => serve((method, pathname) => (pathname === '/orders' ? [401, { error: 'unauthorized' }] : undefined));
+  const [b, c] = [await guarded(), await guarded()];
+  const dir = scratch({
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}", auth: { bearer: wrong-token-0001 } }\n  candidate: { url: "${c}", auth: { bearer: wrong-token-0001 } }\nsources:\n  - requests:\n      - { name: Orders, path: /orders, credentials: true }\n`,
+  });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 2, run.all);
+  const end = ending(run.stdout);
+  assert.match(end[1], /^policy: no scenario produced a comparison — nothing was verified → exit 4$/);
+  assert.match(end[2], /^policy: .*credentials.* → exit 2$/);
+  assert.ok(end.includes('exit code of this run: 2 (environment errors)'), end.join('\n'));
+  const quiet = await parity(['compare', '-q'], { cwd: dir });
+  assert.equal(quiet.code, 2);
+  const said = lines(quiet.stdout).filter(Boolean);
+  assert.equal(said.length, 2, quiet.stdout);
+  assert.match(said[1], /^ {4}policy: .*credentials.* → exit 2$/);
+});

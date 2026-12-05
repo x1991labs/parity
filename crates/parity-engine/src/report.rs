@@ -713,7 +713,19 @@ impl PolicyResult {
     /// environment errors, which take precedence over inconclusive results, so
     /// the exit code always names the most actionable problem.
     pub fn evaluate(policy: &Policy, summary: &Summary, state: Option<&StateReport>, cancelled: bool, dry_run: bool) -> PolicyResult {
-        let mut violations = Vec::new();
+        Self::evaluate_with_codes(policy, summary, state, cancelled, dry_run).0
+    }
+
+    /// The same, with the exit code each violation gives a run on its own, in the order of
+    /// the violations: a run says one exit code, and each thing that failed it has its own.
+    fn evaluate_with_codes(
+        policy: &Policy,
+        summary: &Summary,
+        state: Option<&StateReport>,
+        cancelled: bool,
+        dry_run: bool,
+    ) -> (PolicyResult, Vec<i32>) {
+        let mut violations: Vec<(String, i32)> = Vec::new();
         let mut warnings = Vec::new();
         let mut exit_code = exit::PASS;
         let mut apply = |action: PolicyAction, count: usize, text: String, code: i32, exit_code: &mut i32| {
@@ -722,7 +734,7 @@ impl PolicyResult {
             }
             match action {
                 PolicyAction::Fail => {
-                    violations.push(text);
+                    violations.push((text, code));
                     if *exit_code == exit::PASS {
                         *exit_code = code;
                     }
@@ -779,13 +791,19 @@ impl PolicyResult {
         );
         match state {
             Some(s) if s.status == StateStatus::Differs => {
-                violations.push("the two environments did not start from the same state, so nothing was compared".to_string());
+                violations.push((
+                    "the two environments did not start from the same state, so nothing was compared".to_string(),
+                    exit::INCONCLUSIVE,
+                ));
                 exit_code = exit::INCONCLUSIVE;
             }
             Some(s) if s.status == StateStatus::Failed => {
-                violations.push(format!(
-                    "the environments could not be prepared{}",
-                    s.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default()
+                violations.push((
+                    format!(
+                        "the environments could not be prepared{}",
+                        s.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default()
+                    ),
+                    exit::ENVIRONMENT,
                 ));
                 exit_code = exit::ENVIRONMENT;
             }
@@ -800,7 +818,7 @@ impl PolicyResult {
             // What no policy decides: whether the run compared anything a pass can rest on.
             let hollow = if exit_code == exit::PASS { summary.hollow() } else { None };
             if let Some(hollow) = hollow {
-                violations.push(hollow.said(summary));
+                violations.push((hollow.said(summary), exit::INCONCLUSIVE));
                 exit_code = exit::INCONCLUSIVE;
             }
             if summary.skipped > 0 && !matches!(hollow, Some(Hollow::NoScenarios | Hollow::NothingCompared)) {
@@ -816,19 +834,23 @@ impl PolicyResult {
             ));
         }
         if cancelled {
-            violations.push("the run was cancelled before it finished".to_string());
+            violations.push(("the run was cancelled before it finished".to_string(), exit::CANCELLED));
             exit_code = exit::CANCELLED;
         }
-        PolicyResult {
-            unexpected_changes: policy.unexpected_changes,
-            environment_errors: policy.environment_errors,
-            inconclusive: policy.inconclusive,
-            unexpected_errors: policy.unexpected_errors,
-            verdict: if violations.is_empty() { Verdict::Pass } else { Verdict::Fail },
-            exit_code,
-            violations,
-            warnings,
-        }
+        let (violations, codes): (Vec<String>, Vec<i32>) = violations.into_iter().unzip();
+        (
+            PolicyResult {
+                unexpected_changes: policy.unexpected_changes,
+                environment_errors: policy.environment_errors,
+                inconclusive: policy.inconclusive,
+                unexpected_errors: policy.unexpected_errors,
+                verdict: if violations.is_empty() { Verdict::Pass } else { Verdict::Fail },
+                exit_code,
+                violations,
+                warnings,
+            },
+            codes,
+        )
     }
 }
 
@@ -1009,6 +1031,47 @@ pub struct PreflightProbe {
 }
 
 impl Report {
+    /// For each of `policy.violations`, in their order: the exit code it gives a run on its
+    /// own. `policy.exit_code` is the one the run ended with, and a run that broke two rules
+    /// has one code: behavioural changes come before environment errors, and those before
+    /// inconclusive results. `None` for a sentence this version does not know (a report
+    /// written by another).
+    ///
+    /// Nothing is stored for it: the policy is applied again to what the report holds, and
+    /// each sentence is looked up among the ones that gives. The two that a run adds itself
+    /// are known by what the report holds beside them: the credential check that stopped the
+    /// run, and scenarios that say both names stand for one environment.
+    pub fn violation_codes(&self) -> Vec<Option<i32>> {
+        let policy = Policy {
+            unexpected_changes: self.policy.unexpected_changes,
+            environment_errors: self.policy.environment_errors,
+            inconclusive: self.policy.inconclusive,
+            unexpected_errors: self.policy.unexpected_errors,
+        };
+        let (again, codes) =
+            PolicyResult::evaluate_with_codes(&policy, &self.summary, self.state.as_ref(), self.run.cancelled, self.run.dry_run);
+        let one_environment = self
+            .scenarios
+            .iter()
+            .any(|scenario| scenario.reason_code == Some(ReasonCode::SameEnvironment));
+        self.policy
+            .violations
+            .iter()
+            .enumerate()
+            .map(|(index, violation)| {
+                if let Some(at) = again.violations.iter().position(|known| known == violation) {
+                    Some(codes[at])
+                } else if self.preflight.as_ref().is_some_and(|preflight| &preflight.message == violation) {
+                    Some(exit::ENVIRONMENT)
+                } else if index == 0 && one_environment {
+                    Some(exit::INCONCLUSIVE)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn from_json(text: &str) -> Result<Report, String> {
         let probe: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
         match probe.get("schema").and_then(Value::as_str) {
@@ -1067,6 +1130,35 @@ mod tests {
             PolicyResult::evaluate(&policy, &summary(5, 0, 0, 0, 0), None, true, false).exit_code,
             exit::CANCELLED
         );
+    }
+
+    #[test]
+    fn each_violation_has_the_exit_code_it_gives_on_its_own() {
+        let codes =
+            |summary: &Summary, cancelled: bool| PolicyResult::evaluate_with_codes(&Policy::default(), summary, None, cancelled, false);
+        // Changes beside environment errors: the run exits 1, and the errors alone are 2.
+        let (policy, own) = codes(&summary(5, 1, 3, 0, 0), false);
+        assert_eq!(policy.exit_code, exit::CHANGES);
+        assert_eq!(
+            policy.violations.iter().map(String::as_str).zip(own).collect::<Vec<_>>(),
+            [
+                ("1 scenario with behavioural changes", exit::CHANGES),
+                ("3 scenarios could not be executed (environment errors)", exit::ENVIRONMENT)
+            ]
+        );
+        // Cancelled before anything was compared: nothing verified is 4, cancelled is 130.
+        let (policy, own) = codes(&summary(0, 0, 0, 0, 2), true);
+        assert_eq!(policy.exit_code, exit::CANCELLED);
+        assert_eq!(own, [exit::INCONCLUSIVE, exit::CANCELLED]);
+        // A state that could not be prepared is an environment error.
+        let state = StateReport {
+            status: StateStatus::Failed,
+            message: None,
+            steps: Vec::new(),
+            differences: Vec::new(),
+        };
+        let (_, own) = PolicyResult::evaluate_with_codes(&Policy::default(), &summary(0, 0, 0, 0, 2), Some(&state), false, false);
+        assert_eq!(own, [exit::ENVIRONMENT]);
     }
 
     #[test]

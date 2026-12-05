@@ -475,16 +475,63 @@ pub fn summary_line(style: &Style, report: &Report) -> String {
     parts.join(&style.dim("  ·  "))
 }
 
-/// The line under a failed outcome that says which rule of the policy the run broke.
-fn policy_line(style: &Style, report: &Report, violation: &str) -> String {
-    format!(
-        "    {}",
-        style.dim(&format!("policy: {violation} → exit {}", report.policy.exit_code))
-    )
+/// What an exit code of a comparison means, in the words of `parity --help`.
+pub fn exit_meaning(code: i32) -> &'static str {
+    match code {
+        exit::PASS => "no policy violation",
+        exit::CHANGES => "behavioural changes",
+        exit::ENVIRONMENT => "environment errors",
+        exit::CONFIG => "invalid configuration or usage",
+        exit::CANCELLED => "cancelled",
+        _ => "inconclusive, or nothing was compared",
+    }
+}
+
+/// Whose result is being printed: the run that just ended, or a report read back, by a
+/// command that exits 0 unless it was asked to exit as the run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    Run,
+    Report { exits_as_run: bool },
+}
+
+/// One line under a failed outcome: a rule of the policy the run broke, with the exit code
+/// that rule gives a run on its own.
+fn policy_line(style: &Style, violation: &str, code: Option<i32>) -> String {
+    let exit = code.map(|code| format!(" → exit {code}")).unwrap_or_default();
+    format!("    {}", style.dim(&format!("policy: {violation}{exit}")))
+}
+
+/// The lines under a failed outcome: each rule the run broke with its own exit code, and the
+/// exit code of the run, said once. Where one rule was broken its line says it. Where several
+/// were, the run has one code all the same (changes come before environment errors, and those
+/// before inconclusive results), and a line of its own says which.
+fn policy_lines(style: &Style, report: &Report, reading: Reading) -> Vec<String> {
+    let codes = report.violation_codes();
+    let mut lines: Vec<String> = report
+        .policy
+        .violations
+        .iter()
+        .zip(&codes)
+        .map(|(violation, code)| policy_line(style, violation, *code))
+        .collect();
+    let code = report.policy.exit_code;
+    let said_by_its_line = codes.len() == 1 && codes[0] == Some(code);
+    let of_the_run = format!("{code} ({})", exit_meaning(code));
+    let last = match reading {
+        Reading::Run if !said_by_its_line => Some(format!("exit code of this run: {of_the_run}")),
+        Reading::Report { exits_as_run: true } if !said_by_its_line => Some(format!("exit code of that run: {of_the_run}")),
+        Reading::Report { exits_as_run: false } => Some(format!(
+            "exit code of that run: {of_the_run}; this command exits 0 unless --exit-code is given"
+        )),
+        _ => None,
+    };
+    lines.extend(last.map(|line| format!("    {}", style.dim(&line))));
+    lines
 }
 
 /// The full human-readable result.
-pub fn print_report(style: &Style, report: &Report, verbose: bool) {
+pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Reading) {
     // Quiet: the outcome line and nothing else. It is the line the full output ends on.
     if style.quiet {
         let headline = style.bold(&render::headline(report));
@@ -496,9 +543,14 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         // A run that ended without a result on behaviour (environment errors, a usage error,
         // nothing compared) says why, in the line the full output has under its outcome: one
         // line is all a CI log shows, and "nothing was compared" alone names no cause.
+        // The line is the rule that decided the exit code, where the run broke several.
         let unconcluded = [exit::ENVIRONMENT, exit::CONFIG, exit::INCONCLUSIVE].contains(&report.policy.exit_code);
-        if let Some(violation) = report.policy.violations.first().filter(|_| unconcluded && !report.run.dry_run) {
-            style.line(&policy_line(style, report, violation));
+        if unconcluded && !report.run.dry_run {
+            let codes = report.violation_codes();
+            let decided = codes.iter().position(|code| *code == Some(report.policy.exit_code)).unwrap_or(0);
+            if let Some(violation) = report.policy.violations.get(decided) {
+                style.line(&policy_line(style, violation, codes.get(decided).copied().flatten()));
+            }
         }
         return;
     }
@@ -682,8 +734,8 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool) {
         Verdict::Pass => style.line(&format!("  {} {}", style.green("✓"), style.bold(&headline))),
         Verdict::Fail => {
             style.line(&format!("  {} {}", style.red("✗"), style.bold(&headline)));
-            for violation in &report.policy.violations {
-                style.line(&policy_line(style, report, violation));
+            for line in policy_lines(style, report, reading) {
+                style.line(&line);
             }
         }
     }

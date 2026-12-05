@@ -1033,7 +1033,7 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
     // Which build produced the report: the same words `parity --version` prints.
     report.run.tool.revision = Some(REVISION.to_string());
 
-    ui::print_report(&style, &report, args.verbose);
+    ui::print_report(&style, &report, args.verbose, ui::Reading::Run);
 
     // Artefacts.
     // The report of a run is what `parity rules` and `parity report` read. A plan of what
@@ -1174,24 +1174,12 @@ async fn compare(args: CompareArgs, color: ColorChoice, quiet: bool) -> i32 {
         style.hint(&format!(
             "the comparison itself ended with exit code {} ({}); this run exits {} because an output that was asked for was not written",
             report.policy.exit_code,
-            exit_meaning(report.policy.exit_code),
+            ui::exit_meaning(report.policy.exit_code),
             exit::CONFIG
         ));
         return exit::CONFIG;
     }
     report.policy.exit_code
-}
-
-/// What an exit code of a comparison means, in the words of `parity --help`.
-fn exit_meaning(code: i32) -> &'static str {
-    match code {
-        exit::PASS => "no policy violation",
-        exit::CHANGES => "behavioural changes",
-        exit::ENVIRONMENT => "environment errors",
-        exit::CONFIG => "invalid configuration or usage",
-        exit::CANCELLED => "cancelled",
-        _ => "inconclusive, or nothing was compared",
-    }
 }
 
 // ───────────────────────────── validate ─────────────────────────────
@@ -1398,7 +1386,14 @@ fn report(args: ReportArgs, color: ColorChoice, quiet: bool) -> i32 {
                 env.candidate.revision.as_deref(),
                 &format!("{} · seed {} · {}", report.summary.total, env.seed, env.started_at),
             );
-            ui::print_report(&style, &report, args.verbose);
+            ui::print_report(
+                &style,
+                &report,
+                args.verbose,
+                ui::Reading::Report {
+                    exits_as_run: args.exit_code,
+                },
+            );
             style.say("");
             return done;
         }
