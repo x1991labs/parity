@@ -8,6 +8,7 @@
 //   node server.mjs --variant baseline  --port 8080
 //   node server.mjs --variant candidate --port 8081
 //   node server.mjs --variant baseline --flags duplicate_payments,discount_not_persisted
+//   node server.mjs --help
 //
 // State is in memory and resets on restart or `POST /__reset`.
 // This is demonstration software. Do not deploy it.
@@ -33,15 +34,51 @@ export const CHANGES = {
   random_ids: 'identifiers are random instead of sequential',
 };
 
+const USAGE = 'usage: node server.mjs [--variant baseline|candidate] [--port N] [--flags a,b] [--quiet]';
+
+/** What `--help` prints. */
+function help() {
+  const width = Math.max(...Object.keys(CHANGES).map((name) => name.length));
+  return [
+    'Shop API: the example service for Parity. Demonstration software; do not deploy it.',
+    '',
+    USAGE,
+    '',
+    '  --variant baseline|candidate  the version to serve: the reference, or "the next release" with its seeded differences (default: baseline)',
+    '  --port N                      the port on 127.0.0.1 (default: 8080; 0 takes a free one)',
+    '  --flags a,b                   the seeded differences to switch on, in place of the variant\'s own (candidate: all of them; baseline: none)',
+    '  --quiet                       print nothing when the server starts',
+    '  -h, --help                    print this and exit',
+    '',
+    'Seeded differences, by the names --flags takes:',
+    ...Object.entries(CHANGES).map(([name, what]) => `  ${name.padEnd(width)}  ${what}`),
+    '',
+    'To compare the two versions:',
+    '  node server.mjs --variant baseline  --port 8080 &',
+    '  node server.mjs --variant candidate --port 8081 &',
+    '  parity compare',
+  ].join('\n');
+}
+
 function parseArgs(argv) {
-  const out = { variant: 'baseline', port: 8080, flags: null, quiet: false, adminToken: process.env.SHOP_ADMIN_TOKEN || 'demo-admin-token' };
+  const out = { variant: 'baseline', port: 8080, flags: null, quiet: false, help: false, adminToken: process.env.SHOP_ADMIN_TOKEN || 'demo-admin-token' };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--variant') out.variant = argv[++i];
-    else if (arg === '--port') out.port = Number(argv[++i]);
-    else if (arg === '--flags') out.flags = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    // The value an option takes: the next argument, which has to be there.
+    const value = () => {
+      if (i + 1 >= argv.length) throw new Error(`${arg} needs a value`);
+      return argv[++i];
+    };
+    if (arg === '--help' || arg === '-h') out.help = true;
+    else if (arg === '--variant') out.variant = value();
+    else if (arg === '--port') out.port = Number(value());
+    else if (arg === '--flags') out.flags = value().split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--quiet') out.quiet = true;
+    // An argument that is passed over would be a server other than the one that was asked for:
+    // `--varient candidate` served the baseline.
+    else throw new Error(`unknown argument: ${arg}`);
   }
+  if (out.help) return out;
   if (!['baseline', 'candidate'].includes(out.variant)) throw new Error(`unknown variant: ${out.variant}`);
   if (!Number.isInteger(out.port) || out.port < 0 || out.port > 65535) throw new Error('invalid --port');
   return out;
@@ -343,9 +380,14 @@ if (startedDirectly()) {
   let shop;
   try {
     args = parseArgs(process.argv.slice(2));
+    // Asked what it takes, it says so and starts nothing.
+    if (args.help) {
+      console.log(help());
+      process.exit(0);
+    }
     shop = createShop({ variant: args.variant, flags: args.flags ?? undefined, adminToken: args.adminToken });
   } catch (error) {
-    fail(`${error.message} (usage: node server.mjs --variant baseline|candidate --port N [--flags a,b] [--quiet])`);
+    fail(`${error.message} (${USAGE}; --help says more)`);
   }
   shop.server.on('error', (error) => {
     fail(error.code === 'EADDRINUSE' ? `port ${args.port} is already in use; choose another with --port` : `cannot listen on port ${args.port}: ${error.message}`);
