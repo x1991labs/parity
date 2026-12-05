@@ -3,7 +3,7 @@
 use parity_engine::config::ConfigError;
 use parity_engine::redact::{self, Redactor};
 use parity_engine::render;
-use parity_engine::report::{exit, Outcome, Report, ScenarioResult, Verdict};
+use parity_engine::report::{exit, NoiseCheck, Outcome, Report, ScenarioResult, StepResult, Verdict};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
@@ -286,41 +286,99 @@ pub fn header(style: &Style, baseline: &str, candidate: &str, baseline_rev: Opti
     style.say("");
 }
 
-fn scenario_meta(scenario: &ScenarioResult) -> String {
-    let kind = format!("{:?}", scenario.source.kind).to_lowercase();
-    let steps = scenario.steps.iter().filter(|s| s.compared).count();
-    if steps > 1 {
-        format!("{kind} · {steps} steps · {}ms", scenario.duration_ms)
+/// A step as a person reads it: its name, and the request that was sent. A step named after
+/// its request (`GET /orders/{id}`, `GET /orders/{{order_id}}`) is the request, printed once
+/// with the address that was sent.
+fn step_label(step: &StepResult) -> String {
+    let request = [&step.baseline, &step.candidate]
+        .into_iter()
+        .flatten()
+        .find_map(|exchange| exchange.request.as_ref());
+    let Some(request) = request else {
+        return clean(&step.name);
+    };
+    let sent = url_path(&request.url);
+    let line = format!("{} {}", request.method, sent);
+    if names_request(&step.name, &request.method, &sent) {
+        clean(&line)
     } else {
-        format!("{kind} · {}ms", scenario.duration_ms)
+        clean(&format!("{} · {line}", step.name))
     }
 }
 
-fn print_changed(style: &Style, scenario: &ScenarioResult, verbose: bool) {
-    style.line(&format!(
-        "  {} {}  {}",
-        glyph(style, scenario.outcome),
-        style.bold(&clean(&scenario.name)),
-        style.dim(&scenario_meta(scenario))
-    ));
+/// Whether a step's name is its request as the source wrote it: the method, and the path with
+/// its parameters still in braces. The path that was sent may begin with the environment's
+/// own base path.
+fn names_request(name: &str, method: &str, sent: &str) -> bool {
+    let Some((named_method, template)) = name.trim().split_once(' ') else {
+        return false;
+    };
+    if !named_method.eq_ignore_ascii_case(method) || !template.starts_with('/') {
+        return false;
+    }
+    let segments = |path: &str| -> Vec<String> {
+        path.split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (template, sent) = (segments(template), segments(sent));
+    template.len() <= sent.len()
+        && template
+            .iter()
+            .rev()
+            .zip(sent.iter().rev())
+            .all(|(written, sent)| written.contains('{') || written == sent)
+}
+
+/// What is printed for one changed scenario: what follows its name, the lines under it, and
+/// what it says of itself.
+struct Changed {
+    meta: String,
+    lines: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
+    let total_steps = scenario.steps.len();
+    let differing: Vec<usize> = scenario
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| !step.differences.is_empty())
+        .map(|(index, _)| index)
+        .collect();
+    // The steps are counted as the report holds them, whatever each is for (preparing,
+    // comparing, cleaning up): the number in the header and the numbers under it are places
+    // in the same list.
+    let mut meta = format!("{:?}", scenario.source.kind).to_lowercase();
+    match (total_steps > 1, differing.as_slice()) {
+        (true, [only]) => meta.push_str(&format!(
+            " · step {} of {total_steps} · {}",
+            only + 1,
+            step_label(&scenario.steps[*only])
+        )),
+        (true, _) => meta.push_str(&format!(" · {total_steps} steps")),
+        _ => {}
+    }
+    if verbose {
+        meta.push_str(&format!(" · {}ms", scenario.duration_ms));
+    }
+
     let limit = if verbose { usize::MAX } else { 8 };
     let total = scenario.difference_count();
+    let mut lines = Vec::new();
     let mut shown = 0;
-    let multi = scenario.steps.len() > 1;
-    for (index, step) in scenario.steps.iter().enumerate() {
-        if step.differences.is_empty() {
-            continue;
-        }
+    for index in &differing {
+        let step = &scenario.steps[*index];
         if shown >= limit {
             break;
         }
-        if multi {
-            let b = step.baseline.as_ref().and_then(|e| e.request.as_ref());
-            let request = b.map(|r| format!(" · {} {}", r.method, url_path(&r.url))).unwrap_or_default();
-            style.line(&format!(
-                "      {}",
-                style.dim(&format!("step {} · {}{}", index + 1, clean(&step.name), clean(&request)))
-            ));
+        if differing.len() > 1 {
+            lines.push(style.dim(&format!("step {} · {}", index + 1, step_label(step))));
         }
         // Collapse the same change repeated across array elements into one line.
         let mut groups: Vec<(&parity_engine::diff::Difference, String, usize)> = Vec::new();
@@ -353,26 +411,81 @@ fn print_changed(style: &Style, scenario: &ScenarioResult, verbose: bool) {
             if d.nondeterministic {
                 message = style.dim(&message);
             }
-            style.line(&format!("      {sign} {message}"));
+            lines.push(format!("{sign} {message}"));
             shown += count;
         }
     }
     if total > shown {
-        style.line(&format!(
-            "      {}",
-            style.dim(&format!("… {} more (use --verbose, or open the report)", total - shown))
-        ));
+        lines.push(style.dim(&format!("… {} more (use --verbose, or open the report)", total - shown)));
     }
-    if let Some(reason) = &scenario.reason {
-        style.line(&format!("      {}", style.dim(&wrap(reason, 96, "      "))));
+    // What holds for many scenarios of a run is said once under the counts (`shared_notes`),
+    // and under each scenario only where everything is printed.
+    let mut notes = Vec::new();
+    let unreplayed = scenario.noise_check == Some(NoiseCheck::NotRunMutating);
+    match &scenario.reason {
+        Some(reason) if !verbose && unreplayed => {
+            let rest = reason.strip_suffix(parity_engine::runner::NOT_REPLAYED).unwrap_or(reason).trim();
+            if !rest.is_empty() {
+                notes.push(rest.to_string());
+            }
+        }
+        Some(reason) => notes.push(reason.clone()),
+        None => {}
     }
-    if scenario.state_verified == Some(false) {
-        style.line(&format!(
-            "      {}",
-            style.dim("note: this scenario never reads state back after its last mutation")
-        ));
+    if verbose && scenario.state_verified == Some(false) {
+        notes.push(NEVER_READ_BACK.to_string());
+    }
+    Changed { meta, lines, notes }
+}
+
+const NEVER_READ_BACK: &str = "note: this scenario never reads state back after its last mutation";
+
+fn print_changed(style: &Style, scenario: &ScenarioResult, verbose: bool) {
+    let block = changed(style, scenario, verbose);
+    style.line(&format!(
+        "  {} {}  {}",
+        glyph(style, scenario.outcome),
+        style.bold(&clean(&scenario.name)),
+        style.dim(&block.meta)
+    ));
+    for line in &block.lines {
+        style.line(&format!("      {line}"));
+    }
+    for note in &block.notes {
+        style.line(&format!("      {}", style.dim(&wrap(note, 96, "      "))));
     }
     style.line("");
+}
+
+/// What is said once of the changed scenarios of a run, where it would otherwise be said
+/// under each: how many were not replayed against the baseline, and how many never read
+/// back what their last mutation left.
+fn shared_notes(report: &Report) -> Vec<String> {
+    let changed: Vec<&ScenarioResult> = report.scenarios.iter().filter(|s| s.outcome == Outcome::Changed).collect();
+    let of_the_changed = |count: usize, one: &str, many: &str| match (count, changed.len()) {
+        (1, 1) => format!("the changed scenario {one}"),
+        (count, all) if count == all => format!("the {all} changed scenarios {many}"),
+        (1, all) => format!("1 of the {all} changed scenarios {one}"),
+        (count, all) => format!("{count} of the {all} changed scenarios {many}"),
+    };
+    let mut notes = Vec::new();
+    let unreplayed = changed.iter().filter(|s| s.noise_check == Some(NoiseCheck::NotRunMutating)).count();
+    if unreplayed > 0 {
+        notes.push(of_the_changed(
+            unreplayed,
+            "was not checked for nondeterminism: it makes mutating requests (set `execution.replay_mutating` to check it)",
+            "were not checked for nondeterminism: they make mutating requests (set `execution.replay_mutating` to check them)",
+        ));
+    }
+    let unread = changed.iter().filter(|s| s.state_verified == Some(false)).count();
+    if unread > 0 {
+        notes.push(of_the_changed(
+            unread,
+            "never reads state back after its last mutation",
+            "never read state back after their last mutation",
+        ));
+    }
+    notes
 }
 
 fn url_path(url: &str) -> String {
@@ -680,6 +793,11 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
     }
 
     style.line(&format!("  {}", summary_line(style, report)));
+    if !verbose {
+        for note in shared_notes(report) {
+            style.line(&format!("  {}", style.dim(&wrap(&note, 100, "  "))));
+        }
+    }
     if let Some(breakdown) = render::matched_breakdown(report) {
         style.line(&format!("  {}", style.dim(&format!("unchanged: {breakdown}"))));
     }

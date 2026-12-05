@@ -175,3 +175,86 @@ test('a run stopped by its credentials: the policy line -q prints is the one tha
   assert.equal(said.length, 2, quiet.stdout);
   assert.match(said[1], /^ {4}policy: .*credentials.* → exit 2$/);
 });
+
+// ───────────────────────────── the lines under a changed scenario ─────────────────────────────
+
+/** The bundled example compared with its candidate, once: the default output, the verbose output and the report. */
+let exampleRun;
+async function comparedExample() {
+  exampleRun ??= (async () => {
+    const baseline = await shop();
+    const candidate = await shop('candidate');
+    const dir = example();
+    const run = await parity(['compare', '--baseline', baseline.url, '--candidate', candidate.url], { cwd: dir });
+    assert.equal(run.code, 1, run.all);
+    const verbose = await parity(['report', '--verbose'], { cwd: dir });
+    assert.equal(verbose.code, 0, verbose.all);
+    return { dir, run, verbose, report: readReport(dir) };
+  })();
+  return exampleRun;
+}
+/** The header of the scenario's block and the lines under it. */
+function block(stdout, name) {
+  const all = lines(stdout);
+  const at = all.findIndex((line) => /^ {2}\S /.test(line) && line.slice(4).startsWith(`${name}  `));
+  assert.ok(at >= 0, `no block for ${name} in\n${stdout}`);
+  const rest = all.slice(at + 1);
+  const end = rest.findIndex((line) => !line.startsWith('      '));
+  return [all[at].trim(), ...rest.slice(0, end < 0 ? rest.length : end).map((line) => line.trim())];
+}
+
+test('steps: the number in a scenario\'s header and the numbers under it count the steps the report holds', async () => {
+  const { run, verbose, report } = await comparedExample();
+  const scenario = (name) => report.scenarios.find((s) => s.name === name);
+  for (const out of [run.stdout, verbose.stdout]) {
+    // One step differs: it is named on the scenario's own line, with how many there are.
+    const discount = block(out, 'POST /orders/{id}/discount · valid request');
+    assert.match(discount[0], /openapi · step 4 of 5 · GET \/orders\/ord_\w+( · \d+ms)?$/);
+    assert.equal(scenario('POST /orders/{id}/discount · valid request').steps.length, 5);
+    assert.ok(scenario('POST /orders/{id}/discount · valid request').steps[3].differences.length > 0);
+    const cancelled = block(out, 'DELETE /orders/{id} · valid request');
+    assert.match(cancelled[0], /openapi · step 3 of 3 · DELETE \/orders\/ord_\w+( · \d+ms)?$/);
+    // Several differ: the header says how many steps there are, and each is numbered among them.
+    const payment = block(out, 'Payment retried with the same idempotency key');
+    assert.match(payment[0], /workflow · 5 steps( · \d+ms)?$/);
+    assert.equal(scenario('Payment retried with the same idempotency key').steps.length, 5);
+    assert.deepEqual(
+      payment.filter((line) => line.startsWith('step ')).map((line) => line.replace(/ord_\w+/, 'ord_N')),
+      ['step 1 · Create a customer · POST /customers', 'step 4 · Retry with the same key · POST /payments', "step 5 · List the order's payments · GET /orders/ord_N/payments"],
+    );
+    // Every "step N of M" there is: M steps in the report, and the Nth holds the differences.
+    for (const line of lines(out).filter((l) => /^ {2}✗ /.test(l) && / · step \d+ of \d+ · /.test(l))) {
+      const [, name, at, of] = /^ {2}✗ (.+?) {2}\w+ · step (\d+) of (\d+) · /.exec(line);
+      assert.equal(scenario(name).steps.length, Number(of), line);
+      assert.ok(scenario(name).steps[Number(at) - 1].differences.length > 0, line);
+    }
+  }
+});
+
+test('steps: a step that is named after its request is printed once, with the address that was sent', async () => {
+  const { run, verbose } = await comparedExample();
+  for (const out of [run.stdout, verbose.stdout]) {
+    assert.ok(!out.includes('{{'), 'no variable is printed as it was written');
+    assert.ok(!/POST \/customers · POST \/customers/.test(out), out);
+    const created = block(out, 'POST /customers · valid request, seeded sample 1');
+    assert.match(created[0], /openapi · 2 steps( · \d+ms)?$/);
+    assert.deepEqual(created.filter((line) => line.startsWith('step ')).map((line) => line.replace(/cus_\w+/, 'cus_N')), ['step 1 · POST /customers', 'step 2 · GET /customers/cus_N']);
+  }
+});
+
+test('notes: what holds for many changed scenarios is said once, with their number; --verbose says it under each', async () => {
+  const { run, verbose, report } = await comparedExample();
+  const changed = report.scenarios.filter((s) => s.outcome === 'changed');
+  const unchecked = changed.filter((s) => s.noise_check === 'not_run_mutating').length;
+  const unread = changed.filter((s) => s.state_verified === false).length;
+  assert.ok(unchecked >= 10 && unread >= 2, `${unchecked} ${unread}`);
+  const count = (text, pattern) => (text.match(pattern) ?? []).length;
+  assert.equal(count(run.stdout, /nondeterminism/g), 1, run.stdout);
+  const said = run.stdout.replace(/\s+/g, ' ');
+  assert.ok(said.includes(` ${unchecked} of the 20 changed scenarios were not checked for nondeterminism: they make mutating requests (set \`execution.replay_mutating\` to check them) `), run.stdout);
+  assert.equal(count(run.stdout, /state back/g), 1, run.stdout);
+  assert.ok(said.includes(` ${unread} of the 20 changed scenarios never read state back after their last mutation `), run.stdout);
+  // In full: under each scenario it holds for.
+  assert.equal(count(verbose.stdout, /Not checked for nondeterminism: the scenario makes mutating requests/g), unchecked);
+  assert.equal(count(verbose.stdout, /note: this scenario never reads state back after its last mutation/g), unread);
+});

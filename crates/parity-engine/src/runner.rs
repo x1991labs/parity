@@ -27,6 +27,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+/// What a changed scenario says, last, when it was not replayed against the baseline because
+/// it makes mutating requests (`NoiseCheck::NotRunMutating`). A run has many of these: what
+/// prints a run may say it once, with their number, and leave it out under each.
+pub const NOT_REPLAYED: &str =
+    "Not checked for nondeterminism: the scenario makes mutating requests (set `execution.replay_mutating` to check it).";
+
 const PATH_VALUE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 const TEARDOWN_GRACE: Duration = Duration::from_secs(5);
 
@@ -1800,10 +1806,7 @@ async fn run_scenario<T: Transport>(ctx: &Ctx<'_, T>, scenario: &Scenario) -> Sc
             ));
         }
         match noise_check {
-            Some(NoiseCheck::NotRunMutating) => notes.push(
-                "Not checked for nondeterminism: the scenario makes mutating requests (set `execution.replay_mutating` to check it)."
-                    .to_string(),
-            ),
+            Some(NoiseCheck::NotRunMutating) => notes.push(NOT_REPLAYED.to_string()),
             Some(NoiseCheck::Failed) => {
                 notes.push("The nondeterminism check could not be completed: replaying the baseline failed.".to_string())
             }
