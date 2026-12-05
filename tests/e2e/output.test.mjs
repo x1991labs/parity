@@ -238,7 +238,8 @@ test('steps: a step that is named after its request is printed once, with the ad
     assert.ok(!/POST \/customers · POST \/customers/.test(out), out);
     const created = block(out, 'POST /customers · valid request, seeded sample 1');
     assert.match(created[0], /openapi · 2 steps( · \d+ms)?$/);
-    assert.deepEqual(created.filter((line) => line.startsWith('step ')).map((line) => line.replace(/cus_\w+/, 'cus_N')), ['step 1 · POST /customers', 'step 2 · GET /customers/cus_N']);
+    // What was created is read back, and shows the same: both steps are named, and the difference is printed once.
+    assert.deepEqual(created.slice(1, 3).map((line) => line.replace(/cus_\w+/, 'cus_N')), ['step 1 · POST /customers, and the same in step 2 · GET /customers/cus_N', '- `$.phone` is null in the baseline but absent from the candidate.']);
   }
 });
 
@@ -257,4 +258,117 @@ test('notes: what holds for many changed scenarios is said once, with their numb
   // In full: under each scenario it holds for.
   assert.equal(count(verbose.stdout, /Not checked for nondeterminism: the scenario makes mutating requests/g), unchecked);
   assert.equal(count(verbose.stdout, /note: this scenario never reads state back after its last mutation/g), unread);
+});
+
+// ───────────────────────────── one regression, said once ─────────────────────────────
+
+/** `[3]` → `[*]`: a difference in every element of a list is one difference. */
+const general = (text) => text.replace(/\[\d+\]/g, '[*]');
+/** What is printed with its line breaks and indentation taken out. */
+const flat = (text) => text.replace(/\s+/g, ' ');
+/** Whether the default output names the scenario: on a line of its own, or among the others that show the same. */
+function named(stdout, scenario) {
+  if (lines(stdout).some((line) => /^ {2}\S /.test(line) && line.slice(4).startsWith(`${scenario.name}  `))) return true;
+  const operation = scenario.source.operation;
+  if (!operation) return false;
+  const short = scenario.name.startsWith(`${operation} · `) ? scenario.name.slice(operation.length + 3) : scenario.name;
+  return [...flat(stdout).matchAll(/…and \d+ more scenarios? of (.+?) with the same differences?: (.*?)(?= [✗?!–] | \d+ scenarios? · )/g)]
+    .some(([, of, names]) => of === operation && names.split('; ').includes(short));
+}
+
+test('economy: scenarios of one operation that show the same differences are printed once, and every one of them is still named', async () => {
+  const { run, verbose, report } = await comparedExample();
+  const changed = report.scenarios.filter((s) => s.outcome === 'changed');
+  assert.equal(changed.length, 20);
+  for (const scenario of changed) assert.ok(named(run.stdout, scenario), `${scenario.name} is not named in\n${run.stdout}`);
+  // Five generated scenarios of GET /products and one written by hand show the one added field.
+  const products = block(run.stdout, 'GET /products · valid request');
+  assert.equal(products[1], '+ `$.items[*].currency` was added ("EUR"). ×5');
+  assert.equal(
+    products.slice(2).join(' '),
+    '…and 5 more scenarios of GET /products with the same difference: valid request with every optional parameter; valid request, seeded sample 1; query parameter `limit` at its maximum (100); query parameter `limit` at its minimum (1); Books, first two',
+  );
+  assert.equal((run.stdout.match(/currency` was added \("EUR"\)/g) ?? []).length, 2, 'once for the list, once for the one product');
+  const deleted = block(run.stdout, 'DELETE /orders/{id} · valid request');
+  assert.ok(deleted.join(' ').endsWith('…and 1 more scenario of DELETE /orders/{id} with the same differences: valid request, seeded sample 1'), deleted.join('\n'));
+  // Nothing distinct is lost: every difference of every changed scenario is in what is printed.
+  const said = flat(run.stdout);
+  for (const scenario of changed) {
+    for (const difference of scenario.steps.flatMap((step) => step.differences)) {
+      const message = flat(difference.message);
+      assert.ok(said.includes(message) || said.includes(general(message)), `${scenario.name}: ${message}`);
+    }
+  }
+  // Scenarios that only resemble each other are not put together: another operation, another value.
+  assert.ok(lines(run.stdout).some((line) => line.startsWith('  ✗ Customer without a phone number  ')));
+  assert.ok(lines(run.stdout).some((line) => line.startsWith('  ✗ Invoice totals  ')));
+  // Little more than half of what it was (154 lines), with nothing left out.
+  assert.ok(lines(run.stdout).length <= 90, `${lines(run.stdout).length} lines`);
+
+  // In full: every scenario has its own block.
+  assert.equal(lines(verbose.stdout).filter((line) => line.startsWith('  ✗ ') && !line.startsWith('  ✗ Behaviour')).length, 20);
+  assert.ok(!/more scenarios? of/.test(verbose.stdout));
+});
+
+test('economy: twenty scenarios that show one regression show it once', async () => {
+  // An API that validates what it is given: the baseline refuses with 422, the candidate with 400.
+  const valid = (body) => body && typeof body.title === 'string' && body.title.length >= 1 && body.title.length <= 40
+    && ['low', 'normal', 'high'].includes(body.priority)
+    && typeof body.estimate === 'number' && body.estimate >= 0 && body.estimate <= 100
+    && Number.isInteger(body.points) && body.points >= 1 && body.points <= 13
+    && typeof body.done === 'boolean'
+    && (body.assignee === undefined || (typeof body.assignee === 'string' && body.assignee.length >= 2));
+  const api = (refusal) => serve((method, pathname, body) => {
+    if (method !== 'POST' || pathname !== '/tasks') return undefined;
+    return valid(body) ? [201, { title: body.title, accepted: true }] : [refusal, { error: 'invalid task' }];
+  });
+  const [b, c] = [await api(422), await api(400)];
+  const string = (extra = {}) => ({ type: 'string', ...extra });
+  const description = {
+    openapi: '3.0.3',
+    info: { title: 'tasks', version: '1' },
+    paths: {
+      '/tasks': {
+        post: {
+          requestBody: { required: true, content: { 'application/json': { schema: {
+            type: 'object',
+            required: ['title', 'priority', 'estimate', 'points', 'done'],
+            properties: {
+              title: string({ minLength: 1, maxLength: 40 }),
+              priority: string({ enum: ['low', 'normal', 'high'] }),
+              estimate: { type: 'number', minimum: 0, maximum: 100 },
+              points: { type: 'integer', minimum: 1, maximum: 13 },
+              done: { type: 'boolean' },
+              assignee: string({ minLength: 2 }),
+            },
+          } } } },
+          responses: {
+            201: { description: 'created', content: { 'application/json': { schema: { type: 'object', properties: { title: string(), accepted: { type: 'boolean' } } } } } },
+            422: { description: 'invalid', content: { 'application/json': { schema: { type: 'object' } } } },
+          },
+        },
+      },
+    },
+  };
+  const dir = scratch({
+    'openapi.json': JSON.stringify(description),
+    'parity.yaml': `version: 1\nenvironments:\n  baseline: { url: "${b}" }\n  candidate: { url: "${c}" }\nsources:\n  - openapi: ./openapi.json\n`,
+  });
+  const run = await parity(['compare'], { cwd: dir });
+  assert.equal(run.code, 1, run.all);
+  const report = readReport(dir);
+  const changed = report.scenarios.filter((s) => s.outcome === 'changed');
+  assert.ok(changed.length >= 12, `${changed.length} scenarios changed: ${run.stdout}`);
+  for (const scenario of changed) {
+    assert.deepEqual(scenario.steps.flatMap((step) => step.differences.map((d) => d.message)), ['Status changed from 422 Unprocessable Content to 400 Bad Request.'], scenario.name);
+    assert.ok(named(run.stdout, scenario), `${scenario.name} is not named in\n${run.stdout}`);
+  }
+  assert.equal((run.stdout.match(/Status changed from 422/g) ?? []).length, 1, run.stdout);
+  assert.ok(flat(run.stdout).includes(`…and ${changed.length - 1} more scenarios of POST /tasks with the same difference: `), run.stdout);
+  assert.equal(lines(run.stdout).filter((line) => line.startsWith('  ✗ ') && !line.startsWith('  ✗ Behaviour')).length, 1);
+  // What is said of all of them is said once as well.
+  assert.equal((run.stdout.match(/nondeterminism/g) ?? []).length, 1, run.stdout);
+  // In full, each has its block.
+  const verbose = await parity(['report', '--verbose'], { cwd: dir });
+  assert.equal((verbose.stdout.match(/Status changed from 422/g) ?? []).length, changed.length);
 });

@@ -340,6 +340,13 @@ struct Changed {
     meta: String,
     lines: Vec<String>,
     notes: Vec<String>,
+    /// How many differences the lines say, one for all the elements of a list alike.
+    said: usize,
+    /// What the block shows, apart from the values that only name this scenario's own
+    /// resources in an address: per step that differs, its place and name and each
+    /// difference's kind and message, and what the scenario says of itself. Two scenarios
+    /// with the same one show the same differences.
+    shows: String,
 }
 
 fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
@@ -370,16 +377,41 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
 
     let limit = if verbose { usize::MAX } else { 8 };
     let total = scenario.difference_count();
-    let mut lines = Vec::new();
+    // Per step that differs: what names it, and its differences as they are printed.
+    let mut steps: Vec<(String, Vec<String>)> = Vec::new();
     let mut shown = 0;
+    let mut said = 0;
+    let mut shows = String::new();
     for index in &differing {
         let step = &scenario.steps[*index];
+        // Every difference, also one past what is printed: scenarios are the same when all
+        // of what they show is.
+        let mut kinds: Vec<String> = step
+            .differences
+            .iter()
+            .map(|d| {
+                let general = parity_engine::runner::generalise(&d.path);
+                format!(
+                    "{:?} {}",
+                    d.kind,
+                    d.message.replace(&format!("`{}`", d.path), &format!("`{general}`"))
+                )
+            })
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        // Which step it is matters where there are several: by its place and its name. The
+        // one request of a scenario is its operation, whatever name its author gave it.
+        let which = if total_steps > 1 {
+            format!("step {index} {}", step.name)
+        } else {
+            String::new()
+        };
+        shows.push_str(&format!("{which}\n{}\n", kinds.join("\n")));
         if shown >= limit {
-            break;
+            continue;
         }
-        if differing.len() > 1 {
-            lines.push(style.dim(&format!("step {} · {}", index + 1, step_label(step))));
-        }
+        let mut lines = Vec::new();
         // Collapse the same change repeated across array elements into one line.
         let mut groups: Vec<(&parity_engine::diff::Difference, String, usize)> = Vec::new();
         for d in &step.differences {
@@ -413,7 +445,25 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
             }
             lines.push(format!("{sign} {message}"));
             shown += count;
+            said += 1;
         }
+        let label = format!("step {} · {}", index + 1, step_label(step));
+        match steps.last_mut() {
+            // A step that shows exactly what the one before it shows (what was created, read
+            // back) is named beside it, and the differences are printed once.
+            Some((before, same)) if *same == lines => {
+                before.push_str(&format!(", and the same in {label}"));
+                said -= lines.len();
+            }
+            _ => steps.push((label, lines)),
+        }
+    }
+    let mut lines = Vec::new();
+    for (label, differences) in steps {
+        if differing.len() > 1 {
+            lines.push(style.dim(&wrap(&label, 96, "      ")));
+        }
+        lines.extend(differences);
     }
     if total > shown {
         lines.push(style.dim(&format!("… {} more (use --verbose, or open the report)", total - shown)));
@@ -435,26 +485,79 @@ fn changed(style: &Style, scenario: &ScenarioResult, verbose: bool) -> Changed {
     if verbose && scenario.state_verified == Some(false) {
         notes.push(NEVER_READ_BACK.to_string());
     }
-    Changed { meta, lines, notes }
+    shows.push_str(&notes.join("\n"));
+    Changed {
+        meta,
+        lines,
+        notes,
+        said,
+        shows,
+    }
 }
 
 const NEVER_READ_BACK: &str = "note: this scenario never reads state back after its last mutation";
 
-fn print_changed(style: &Style, scenario: &ScenarioResult, verbose: bool) {
-    let block = changed(style, scenario, verbose);
-    style.line(&format!(
-        "  {} {}  {}",
-        glyph(style, scenario.outcome),
-        style.bold(&clean(&scenario.name)),
-        style.dim(&block.meta)
-    ));
-    for line in &block.lines {
-        style.line(&format!("      {line}"));
+/// The changed scenarios. With `--verbose`, each in full. Otherwise scenarios of one
+/// operation that show the same differences are printed once, under the first of them, and
+/// the others are named beneath it: twenty variations of a request that all meet one
+/// regression say it once, and every one of them is still on the screen by name.
+fn print_changed(style: &Style, scenarios: &[&ScenarioResult], verbose: bool) {
+    let blocks: Vec<Changed> = scenarios.iter().map(|scenario| changed(style, scenario, verbose)).collect();
+    // Each block with the scenarios that are put under it, in the order of the first.
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (index, scenario) in scenarios.iter().enumerate() {
+        let same = |first: usize| {
+            scenario.source.operation.is_some()
+                && scenario.source.operation == scenarios[first].source.operation
+                && blocks[index].shows == blocks[first].shows
+        };
+        match groups.iter_mut().find(|(first, _)| !verbose && same(*first)) {
+            Some((_, others)) => others.push(index),
+            None => groups.push((index, Vec::new())),
+        }
     }
-    for note in &block.notes {
-        style.line(&format!("      {}", style.dim(&wrap(note, 96, "      "))));
+    for (first, others) in &groups {
+        let (scenario, block) = (scenarios[*first], &blocks[*first]);
+        style.line(&format!(
+            "  {} {}  {}",
+            glyph(style, scenario.outcome),
+            style.bold(&clean(&scenario.name)),
+            style.dim(&block.meta)
+        ));
+        for line in &block.lines {
+            style.line(&format!("      {line}"));
+        }
+        for note in &block.notes {
+            style.line(&format!("      {}", style.dim(&wrap(note, 96, "      "))));
+        }
+        if let Some(operation) = scenario.source.operation.as_deref().filter(|_| !others.is_empty()) {
+            // The operation is said once: what tells the others apart is what follows it.
+            let names: Vec<String> = others
+                .iter()
+                .map(|other| {
+                    let name = scenarios[*other].name.as_str();
+                    name.strip_prefix(operation)
+                        .and_then(|rest| rest.strip_prefix(" · "))
+                        .unwrap_or(name)
+                        .to_string()
+                })
+                .collect();
+            let tail = format!(
+                "…and {} more {} of {operation} with the same {}: {}",
+                others.len(),
+                if others.len() == 1 { "scenario" } else { "scenarios" },
+                if block.said == 1 { "difference" } else { "differences" },
+                names.join("; ")
+            );
+            style.line(&format!("      {}", style.dim(&wrap(&tail, 96, "      "))));
+        }
+        if verbose {
+            style.line("");
+        }
     }
-    style.line("");
+    if !verbose && !groups.is_empty() {
+        style.line("");
+    }
 }
 
 /// What is said once of the changed scenarios of a run, where it would otherwise be said
@@ -690,9 +793,8 @@ pub fn print_report(style: &Style, report: &Report, verbose: bool, reading: Read
         return;
     }
 
-    for scenario in of(Outcome::Changed) {
-        print_changed(style, scenario, verbose);
-    }
+    let changed: Vec<_> = of(Outcome::Changed).collect();
+    print_changed(style, &changed, verbose);
     // An environment that never answered is the outcome of the run, said once below: the
     // scenarios that could not be executed for it are not listed above it.
     if render::unanswered(report).is_none() {
