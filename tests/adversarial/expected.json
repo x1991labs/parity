@@ -1,5 +1,5 @@
 {
- "recorded_with": "parity 0.1.0 (36d52d6c9c18)",
+ "recorded_with": "parity 0.1.0 (0996f9415d32)",
  "findings": {
   "F01": "reproduces",
   "F02": "reproduces",
@@ -93,7 +93,7 @@
   "F90": "fixed",
   "F91": "reproduces",
   "F92": "fixed",
-  "F93": "does not reproduce",
+  "F93": "fixed",
   "F94": "fixed",
   "F95": "fixed"
  },

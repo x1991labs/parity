@@ -4,7 +4,18 @@
  "severity": "low",
  "criterion": "Usability",
  "area": "cli-usability",
- "status": "open",
+ "status": "fixed",
+ "fixed_by": {
+  "commit": "0996f9415d32a21950bbd2c34591270d7daea4a8",
+  "tests": [
+   "F93: -q prints the outcome line and nothing else; errors are still printed",
+   "F93: a dry run, or a filter that selects nothing, does not replace the report of the last run",
+   "F93: after -o, the footer names commands that read the report that was written",
+   "version: `parity --version` names the commit the binary was built from, and the report carries the same",
+   "notes: what holds for many changed scenarios is said once, with their number; --verbose says it under each",
+   "inconclusive scenarios that give one reason are listed once, with their number and the first of their names"
+  ]
+ },
  "verification": "unverified",
  "statement": "As titled; after a dry run `rules accept <id>` fails; per-scenario notes repeat 13 and 5 times; inconclusive scenarios are not grouped by reason.",
  "mechanism": "ui.rs:298-498 with `Style::line` ignoring `quiet` (:69-75); main.rs:659-670; :721-723; :27-29.",
@@ -16,7 +27,7 @@
  "scripts": [
   {
    "path": "15-quiet-version-and-overwritten-report.mjs",
-   "note": "Decides the four parts of the title and the `rules accept` that failed after a dry run. All of them stopped with the command line package: `-q` prints the outcome line, a dry run keeps the last report, the footer names the file given with `-o`, the version carries the commit. They are guarded by the end-to-end tests whose titles begin `F93:` and by `version: `parity --version` names the commit the binary was built from, and the report carries the same`. The rest of the statement is printed by this script and not decided by it, and still holds: against that build the bundled example prints `Not checked for nondeterminism` 13 times and `never reads state back` 5 times, and inconclusive scenarios are not grouped by reason. That is layout the fix left alone, so the finding stays open and is recorded as not reproducing.",
+   "note": "Decides the four parts of the title and the `rules accept` that failed after a dry run. All of them stopped with the command line package: `-q` prints the outcome line, a dry run keeps the last report, the footer names the file given with `-o`, the version carries the commit. They are guarded by the end-to-end tests whose titles begin `F93:` and by `version: `parity --version` names the commit the binary was built from, and the report carries the same`. The rest of the statement is printed by this script and not decided by it, and no longer holds: what was repeated under each changed scenario (`Not checked for nondeterminism` under 13 of the bundled example's, `never reads state back` under 5) is said once under the counts with the number of scenarios it holds for, and under each scenario only with `--verbose`; scenarios that ended inconclusive or in an environment error are listed by the reason they give, once for all that give the same one, with their number and the first of their names. Guarded by the end-to-end tests `notes: what holds for many changed scenarios is said once, with their number; --verbose says it under each` and `inconclusive scenarios that give one reason are listed once, with their number and the first of their names` (tests/e2e/output.test.mjs), and for environment errors by `an environment that answered and then died is not taken for one that was never there: every scenario is still tried` (tests/e2e/unreachable.test.mjs). With that the whole statement is settled, and the finding is closed. The commit named is the one at which the last of these was in place; the notes were moved in 3a46c25 and the listing by reason in 4c22098.",
    "origin": "cli-usability/15-quiet-version-and-overwritten-report.mjs"
   }
  ]
