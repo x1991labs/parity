@@ -387,6 +387,133 @@ pub fn addresses(config_path: &Path) -> Option<(Address, Address)> {
     Some((of("baseline"), of("candidate")))
 }
 
+// ───────────────────────────── a description at an address ─────────────────────────────
+
+/// Whether what was given where a file is expected is an address to download from.
+pub fn is_address(text: &str) -> bool {
+    let start = text.trim_start().to_ascii_lowercase();
+    start.starts_with("http://") || start.starts_with("https://")
+}
+
+/// Whether two addresses are at one server: the same scheme, host and port. A credential
+/// belongs to the environment it was configured for, and goes to no other server.
+pub fn same_origin(one: &str, other: &str) -> bool {
+    let origin = |address: &str| {
+        url::Url::parse(address.trim()).ok().filter(url::Url::has_host).map(|parsed| {
+            (
+                parsed.scheme().to_string(),
+                parsed.host_str().map(str::to_string),
+                parsed.port_or_known_default(),
+            )
+        })
+    };
+    matches!((origin(one), origin(other)), (Some(a), Some(b)) if a == b)
+}
+
+/// Base64, as `Authorization: Basic` wants it.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let bits = (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(ALPHABET[((bits >> shift) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The headers an environment sends with every request, its credentials included, as the
+/// runner sends them: its `headers`, then its `auth`. A credential whose variable is not set
+/// is empty, and is not sent as an empty header.
+pub fn environment_headers(environment: &parity_engine::config::Environment) -> Vec<(String, String)> {
+    use parity_engine::config::Auth;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut set = |name: &str, value: String| {
+        let lower = name.to_ascii_lowercase();
+        headers.retain(|(existing, _)| *existing != lower);
+        headers.push((lower, value));
+    };
+    for (name, value) in &environment.headers {
+        if !value.is_empty() {
+            set(name, value.clone());
+        }
+    }
+    match &environment.auth {
+        Some(Auth::Bearer(token)) if !token.is_empty() => set("authorization", format!("Bearer {token}")),
+        Some(Auth::Basic { username, password }) if !password.is_empty() => set(
+            "authorization",
+            format!("Basic {}", base64(format!("{username}:{password}").as_bytes())),
+        ),
+        Some(Auth::Header { name, value }) if !value.is_empty() => set(name, value.clone()),
+        _ => {}
+    }
+    headers
+}
+
+/// How a description at an address is asked for on behalf of a project.
+pub struct Asking {
+    /// The address to ask: the one given, with the credentials the environment's own address
+    /// carries when it carries them there.
+    pub address: String,
+    pub headers: Vec<(String, String)>,
+    /// Whether the environment's credentials go with the request, and if not, why not.
+    pub credentials: Credentials,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credentials {
+    /// The address is the environment's own, and its credentials are sent.
+    Sent,
+    /// The environment has credentials, and the address is somewhere else: they stay.
+    Elsewhere,
+    /// The environment has none to send.
+    None,
+}
+
+/// The request for a description at `address`, for a project whose baseline is `environment`.
+/// The baseline's credentials go with it only when the address is at the baseline's own.
+pub fn asking(address: &str, environment: Option<&parity_engine::config::Environment>) -> Asking {
+    let address = address.trim().to_string();
+    let anonymous = |credentials| Asking {
+        address: address.clone(),
+        headers: Vec::new(),
+        credentials,
+    };
+    let Some(environment) = environment else {
+        return anonymous(Credentials::None);
+    };
+    let headers = environment_headers(environment);
+    let in_address = url::Url::parse(environment.url.trim())
+        .ok()
+        .filter(|base| !base.username().is_empty() || base.password().is_some());
+    if headers.is_empty() && in_address.is_none() {
+        return anonymous(Credentials::None);
+    }
+    if !same_origin(&address, &environment.url) {
+        return anonymous(Credentials::Elsewhere);
+    }
+    // Credentials written into the environment's address are sent the way that address sends them.
+    let mut asked = address.clone();
+    if let (true, Some(base), Ok(mut parsed)) = (environment.auth.is_none(), &in_address, url::Url::parse(&address)) {
+        if parsed.username().is_empty() && parsed.password().is_none() {
+            let _ = parsed.set_username(base.username());
+            let _ = parsed.set_password(base.password());
+            asked = parsed.to_string();
+        }
+    }
+    Asking {
+        address: asked,
+        headers,
+        credentials: Credentials::Sent,
+    }
+}
+
 // ───────────────────────────── reading the file ─────────────────────────────
 
 /// What the engine says when a variable is not set. Its wording is matched whole: an error
@@ -964,6 +1091,66 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    // own-api-openapi-openapi-url-and-small-cli-gaps: a credential goes to the server it is for.
+    #[test]
+    fn the_baselines_credentials_go_with_a_request_to_the_baselines_address_and_no_other() {
+        let environment = |yaml: &str| serde_yaml_ng::from_str::<parity_engine::config::Environment>(yaml).unwrap();
+        let bearer = environment("url: http://api.test:3000/v1\nauth: { bearer: tok-1234567890 }\nheaders: { X-Tenant: acme }\n");
+        let same = asking(" http://api.test:3000/docs/openapi.json ", Some(&bearer));
+        assert_eq!(same.credentials, Credentials::Sent);
+        assert_eq!(same.address, "http://api.test:3000/docs/openapi.json");
+        assert_eq!(
+            same.headers,
+            [
+                ("x-tenant".to_string(), "acme".to_string()),
+                ("authorization".to_string(), "Bearer tok-1234567890".to_string())
+            ]
+        );
+        for elsewhere in [
+            "http://api.test:3001/openapi.json",
+            "https://api.test:3000/openapi.json",
+            "http://docs.api.test:3000/openapi.json",
+            "http://api.test.evil.example:3000/openapi.json",
+        ] {
+            let other = asking(elsewhere, Some(&bearer));
+            assert_eq!(other.credentials, Credentials::Elsewhere, "{elsewhere}");
+            assert!(other.headers.is_empty(), "{elsewhere}");
+            assert_eq!(other.address, elsewhere);
+        }
+        // Basic, as the runner sends it (RFC 7617's example).
+        let basic = environment("url: http://api.test\nauth: { basic: { username: Aladdin, password: open sesame } }\n");
+        assert_eq!(
+            asking("http://api.test/openapi.json", Some(&basic)).headers,
+            [("authorization".to_string(), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==".to_string())]
+        );
+        // A credential whose variable is not set is empty: nothing is sent in its name.
+        let unset = environment("url: http://api.test\nauth: { bearer: \"\" }\n");
+        assert_eq!(asking("http://api.test/openapi.json", Some(&unset)).credentials, Credentials::None);
+        // Credentials in the environment's own address travel in the address that is asked.
+        let in_address = environment("url: http://deploy:hunter2hunter2@api.test:3000\n");
+        let asked = asking("http://api.test:3000/openapi.json", Some(&in_address));
+        assert_eq!(asked.credentials, Credentials::Sent);
+        assert_eq!(asked.address, "http://deploy:hunter2hunter2@api.test:3000/openapi.json");
+        assert_eq!(
+            asking("http://other.test/openapi.json", Some(&in_address)).address,
+            "http://other.test/openapi.json"
+        );
+        assert_eq!(asking("http://api.test/openapi.json", None).credentials, Credentials::None);
+        // RFC 4648's test vectors.
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded);
+        }
+        assert!(is_address("https://api.test/openapi.json") && is_address(" HTTP://api.test/x") && !is_address("./http/openapi.json"));
     }
 
     // own-api-openapi-init-rerun-keeps-default-addresses: an address is written on its own line,

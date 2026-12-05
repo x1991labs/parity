@@ -22,7 +22,9 @@ pub enum Format {
 #[derive(Args)]
 pub struct ImportArgs {
     /// The file to import: a HAR recording, a file of curl commands, a Postman collection, or an
-    /// OpenAPI / Swagger document. `-` reads standard input.
+    /// OpenAPI / Swagger document. `-` reads standard input. An http(s) address of an OpenAPI or
+    /// Swagger document is downloaded, with the baseline's credentials when it is at the
+    /// baseline's address
     file: String,
 
     /// What the file is (recognised from its content when omitted)
@@ -46,7 +48,74 @@ pub struct ImportArgs {
     force: bool,
 }
 
+/// How long a server is given to send its description.
+const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The description at `address`, downloaded for the project in `config_path`. The request
+/// carries the baseline's credentials when the address is at the baseline's own, and none
+/// otherwise; whatever is printed afterwards holds no secret the configuration names.
+fn download(address: &str, config_path: &Path) -> Result<(String, project::Credentials), ConfigError> {
+    let project = project::load(config_path).ok();
+    if let Some(project) = &project {
+        if let Ok(redactor) = parity_engine::redact::Redactor::for_config(&project.config) {
+            crate::ui::guard(redactor);
+        }
+    }
+    let asking = project::asking(address, project.as_ref().map(|project| &project.config.environments.baseline));
+    let fetched = crate::runtime().block_on(sources::discover::fetch(&asking.address, &asking.headers, DOWNLOAD_TIMEOUT));
+    fetched.map(|found| (found.text, asking.credentials)).map_err(|error| {
+        if !error.message.contains("asked for credentials") {
+            return error.hint("give the address of an OpenAPI 3 or Swagger 2 document, or download it yourself and import the file");
+        }
+        // Why the server was not given what it asked for, as far as the configuration says.
+        let unset: Vec<project::Unset> = project
+            .as_ref()
+            .map(|project| {
+                project
+                    .unset
+                    .iter()
+                    .filter(|variable| variable.used_by.iter().any(|place| place.starts_with("environments.baseline.")))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hint = match asking.credentials {
+            project::Credentials::Sent => "the credentials of the baseline environment were sent, and the server refused them".to_string(),
+            project::Credentials::Elsewhere => {
+                "the address is not the baseline's, so the baseline's credentials were not sent to it; download the document yourself and import the file".to_string()
+            }
+            project::Credentials::None if !unset.is_empty() => {
+                format!("{}; export it and import again", project::unset_message(&unset))
+            }
+            project::Credentials::None => format!(
+                "no credentials are configured for the baseline environment: set `auth` under `environments.baseline` in {}, or download the document yourself and import the file",
+                config_path.display()
+            ),
+        };
+        error.hint(hint)
+    })
+}
+
+/// The name an import is kept under: of a file, its name without the extension; of an
+/// address, the same of the last part of its path.
 fn stem(file: &str) -> String {
+    let from_address = project::is_address(file)
+        .then(|| url::Url::parse(file.trim()).ok())
+        .flatten()
+        .map(|parsed| {
+            parsed
+                .path()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        });
+    let file = match &from_address {
+        Some(last) if last.is_empty() => "openapi",
+        Some(last) => last.as_str(),
+        None => file,
+    };
     let name = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("import");
     let cleaned: String = name
         .chars()
@@ -112,7 +181,18 @@ fn requests_home(dir: &Path, roots: &[PathBuf], preferred: String, name: &str) -
 }
 
 pub fn run(args: ImportArgs, style: &Style) -> i32 {
-    let text = if args.file == "-" {
+    let config_path = args.dir.join("parity.yaml");
+    // An address is downloaded; how its credentials were handled is said with the result.
+    let mut downloaded: Option<project::Credentials> = None;
+    let text = if project::is_address(&args.file) {
+        match download(&args.file, &config_path) {
+            Ok((text, credentials)) => {
+                downloaded = Some(credentials);
+                text
+            }
+            Err(error) => return fail(style, error),
+        }
+    } else if args.file == "-" {
         let mut buffer = String::new();
         match std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer) {
             Ok(_) => buffer,
@@ -141,7 +221,6 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         },
     };
     let name = stem(&args.file);
-    let config_path = args.dir.join("parity.yaml");
     // What the configuration already reads as workflows decides where a requests file may go.
     // A configuration that does not load yet still says what it lists.
     let roots = project::load(&config_path)
@@ -155,6 +234,7 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
                 .collect()
         });
     let in_project = args.file != "-"
+        && downloaded.is_none()
         && Path::new(&args.file)
             .parent()
             .is_some_and(|p| p == args.dir || (p.as_os_str().is_empty() && args.dir == Path::new(".")));
@@ -202,9 +282,19 @@ pub fn run(args: ImportArgs, style: &Style) -> i32 {
         let place = in_project
             .then(|| Path::new(&args.file).file_name().and_then(|f| f.to_str()).map(str::to_string))
             .flatten();
-        summary.push(match &place {
-            Some(place) => format!("{}: {place}, read where it is", kind.label()),
-            None => format!(
+        summary.push(match (&place, downloaded) {
+            (Some(place), _) => format!("{}: {place}, read where it is", kind.label()),
+            (None, Some(credentials)) => format!(
+                "{}, downloaded from {} {}",
+                kind.label(),
+                args.file.trim(),
+                match credentials {
+                    project::Credentials::Sent => "with the credentials of the baseline environment",
+                    project::Credentials::Elsewhere => "without credentials (it is not at the baseline's address)",
+                    project::Credentials::None => "without credentials (none are configured for the baseline environment)",
+                }
+            ),
+            (None, None) => format!(
                 "{}, copied from {}",
                 kind.label(),
                 if args.file == "-" { "standard input" } else { args.file.as_str() }

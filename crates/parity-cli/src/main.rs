@@ -362,7 +362,7 @@ fn main() -> ExitCode {
     ExitCode::from(code.clamp(0, 255) as u8)
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -384,6 +384,28 @@ fn config_file(args: &SourceArgs) -> PathBuf {
 fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError> {
     let explicit = args.config.clone();
     let path = config_file(args);
+    // A description at an address is downloaded once, into the project, by the two commands
+    // that write files. A command that only reads names the one that does, as it is typed here.
+    if let Some(address) = args.openapi.iter().find(|file| project::is_address(file)) {
+        let address = address.trim();
+        return Err(
+            ConfigError::new(format!("--openapi takes a file, and {address} is an address")).hint(if path.exists() {
+                format!(
+                    "`parity import {address}{}` downloads the description and lists it in {}; then `parity {command}{}` reads it",
+                    project::dir_flag(&project::base_dir(&path)),
+                    plain(&path),
+                    config_flag(args.config.as_deref())
+                )
+            } else {
+                let given = |flag: &str, value: &Option<String>| value.as_deref().map(|url| format!(" {flag} {url}")).unwrap_or_default();
+                format!(
+                    "`parity init{}{} --openapi {address}` downloads the description and writes a parity.yaml that lists it; then `parity {command}`",
+                    given("--baseline", &args.baseline),
+                    given("--candidate", &args.candidate)
+                )
+            }),
+        );
+    }
     let has_inline_sources = !(args.openapi.is_empty()
         && args.workflows.is_empty()
         && args.requests.is_empty()
@@ -409,6 +431,21 @@ fn load_config(args: &SourceArgs, command: &str) -> Result<Project, ConfigError>
             }),
         );
     };
+    if let Some(address) = config
+        .sources
+        .iter()
+        .filter_map(|source| source.openapi.as_deref())
+        .find(|file| project::is_address(file))
+    {
+        return Err(
+            ConfigError::new(format!("`openapi: {address}` names an address, and a source is a file"))
+                .in_file(plain(&path))
+                .hint(format!(
+                    "`parity import {address}{}` downloads the description and lists the file it wrote; then take the line with the address out of `sources`",
+                    project::dir_flag(&project::base_dir(&path))
+                )),
+        );
+    }
     // An address given on the command line takes the place of the one in the file, and of
     // the variable the file takes it from.
     for (name, given, environment) in [

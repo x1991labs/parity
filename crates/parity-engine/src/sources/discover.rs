@@ -178,13 +178,13 @@ pub async fn discover(base: &str, headers: &[(String, String)], timeout: Duratio
     Ok(survey(base, headers, timeout).await?.found)
 }
 
-/// [`discover`], also saying where the server asked for credentials.
-pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration) -> Result<Survey, ConfigError> {
-    let parsed = url::Url::parse(base).map_err(|e| ConfigError::new(format!("`{base}` is not a URL: {e}")))?;
+/// The client every request for a description is sent with, to the server `address` names.
+fn client_for(address: &str, timeout: Duration) -> Result<reqwest::Client, ConfigError> {
+    let parsed = url::Url::parse(address).map_err(|e| ConfigError::new(format!("`{address}` is not a URL: {e}")))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ConfigError::new(format!(
             "`{}` must be an http or https URL",
-            crate::redact::display_address(base)
+            crate::redact::display_address(address)
         )));
     }
     // Redirects are followed only within the server that was named. The request carries the
@@ -195,7 +195,7 @@ pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration)
         parsed.host_str().map(str::to_string),
         parsed.port_or_known_default(),
     );
-    let client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             let next = attempt.url();
@@ -211,7 +211,62 @@ pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration)
             }
         }))
         .build()
-        .map_err(|e| ConfigError::new(format!("cannot create an HTTP client: {e}")))?;
+        .map_err(|e| ConfigError::new(format!("cannot create an HTTP client: {e}")))
+}
+
+/// Reads the description at exactly `url`: an address somebody gave for it, where [`survey`]
+/// asks a server at the conventional ones. The same client, so `headers` (credentials
+/// included) go to the server named and nowhere a redirect points. An answer that is not an
+/// API description is an error that says what the answer was.
+pub async fn fetch(url: &str, headers: &[(String, String)], timeout: Duration) -> Result<Discovered, ConfigError> {
+    let client = client_for(url, timeout)?;
+    let shown = crate::redact::display_address(url);
+    let mut request = client
+        .get(url)
+        .header("accept", "application/json, application/yaml, text/yaml, */*");
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| ConfigError::new(format!("{shown} did not answer")))?;
+    let status = response.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(ConfigError::new(format!("{shown} asked for credentials ({})", status.as_u16())));
+    }
+    if !status.is_success() {
+        return Err(ConfigError::new(format!("{shown} answered {}, not a document", status.as_u16())));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| ConfigError::new(format!("the answer of {shown} could not be read to its end")))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(ConfigError::new(format!(
+            "what {shown} returned is larger than {} MB",
+            MAX_BYTES / (1024 * 1024)
+        )));
+    }
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| ConfigError::new(format!("what {shown} returned is not text")))?;
+    let (swagger2, operations) =
+        recognise(&text).ok_or_else(|| ConfigError::new(format!("what {shown} returned is not an OpenAPI 3 or Swagger 2 document")))?;
+    let location = url::Url::parse(url)
+        .map(|parsed| parsed[url::Position::BeforePath..].to_string())
+        .unwrap_or_default();
+    Ok(Discovered {
+        location,
+        extension: if text.trim_start().starts_with('{') { "json" } else { "yaml" },
+        secured: declares_security(&text),
+        text,
+        swagger2,
+        operations,
+    })
+}
+
+/// [`discover`], also saying where the server asked for credentials.
+pub async fn survey(base: &str, headers: &[(String, String)], timeout: Duration) -> Result<Survey, ConfigError> {
+    let client = client_for(base, timeout)?;
     let root = base.trim_end_matches('/');
     let reachable = std::cell::Cell::new(false);
     let gated: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());

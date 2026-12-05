@@ -24,8 +24,9 @@ pub struct InitArgs {
     #[arg(long, value_name = "URL")]
     candidate: Option<String>,
 
-    /// OpenAPI document to generate scenarios from (auto-detected when omitted)
-    #[arg(long, value_name = "FILE")]
+    /// OpenAPI document to generate scenarios from: a file, or an http(s) address to download
+    /// it from (auto-detected when omitted)
+    #[arg(long, value_name = "FILE|URL")]
     openapi: Option<String>,
 
     /// Directory to initialise
@@ -618,7 +619,8 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
         return add_to(&args, style, credential.as_ref(), &config_path).await;
     }
     // A description that is named has to be there: nothing can be generated from a name.
-    if let Some(named) = &args.openapi {
+    // (One that is named by its address is downloaded further down, before anything is written.)
+    if let Some(named) = args.openapi.as_ref().filter(|named| !project::is_address(named)) {
         let path = args.dir.join(named);
         if !path.is_file() {
             style.error(
@@ -662,6 +664,35 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
             return exit::CONFIG;
         }
     }
+    // A description named by its address is downloaded now: if it cannot be, nothing is
+    // written. The credential that was named goes with the request when the address is at
+    // the baseline's own, as it does when the baseline is asked where its description is.
+    let mut downloaded: Option<(Discovered, String)> = None;
+    if let Some(address) = args.openapi.as_deref().map(str::trim).filter(|named| project::is_address(named)) {
+        guard_addresses([address]);
+        let at_baseline = baseline.reached.as_deref().is_some_and(|base| project::same_origin(base, address));
+        let headers: Vec<(String, String)> = credential
+            .iter()
+            .filter(|_| at_baseline)
+            .map(|credential| credential.header.clone())
+            .collect();
+        match sources::discover::fetch(address, &headers, std::time::Duration::from_secs(15)).await {
+            Ok(found) => downloaded = Some((found, address.to_string())),
+            Err(error) => {
+                let refused = error.message.contains("asked for credentials");
+                style.error(
+                    &format!("--openapi {}: {error}", project::shown_address(address)),
+                    Some(match (refused, credential.is_some(), at_baseline) {
+                        (true, false, _) => "name the variable that holds a credential for it: --bearer-env NAME (or --header-env HEADER=NAME); it is sent when the address is at the baseline's",
+                        (true, true, false) => "the credential was not sent: the address is not at the baseline's (--baseline). Download the document yourself and pass the file",
+                        (true, true, true) => "the credential was sent, and the server refused it",
+                        _ => "give the address of an OpenAPI 3 or Swagger 2 document, or the path of a file; nothing was written",
+                    }),
+                );
+                return exit::CONFIG;
+            }
+        }
+    }
     let was_listed = if replaces {
         project::listed_sources(&config_path).unwrap_or_default()
     } else {
@@ -683,7 +714,10 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
         }
     }
 
-    let mut openapi = args.openapi.clone().or_else(|| detect_openapi(&args.dir));
+    let mut openapi = match &downloaded {
+        Some(_) => None,
+        None => args.openapi.clone().or_else(|| detect_openapi(&args.dir)),
+    };
     let mut created = Vec::new();
     let mut replaced = Vec::new();
     let mut discovered: Option<String> = None;
@@ -692,11 +726,44 @@ pub async fn run(args: InitArgs, style: &Style) -> i32 {
     // Said whenever a description was read from the server: what it may be leaving out.
     let mut completeness: Vec<String> = Vec::new();
     let auth_lines = credential.as_ref().map(Credential::lines).unwrap_or_default();
+    // What was downloaded from the address that was named is saved as the baseline's own
+    // answer would be: beside the configuration, keeping a file it replaces.
+    if let Some((found, address)) = &downloaded {
+        let file = format!("openapi.{}", found.extension);
+        let path = args.dir.join(&file);
+        let _ = std::fs::create_dir_all(&args.dir);
+        let on_disk = std::fs::read_to_string(&path).ok();
+        let kept = match on_disk.as_deref() {
+            Some(text) if text != found.text => keep(&path).map(Some),
+            _ => Ok(None),
+        };
+        match kept.and_then(|kept| std::fs::write(&path, &found.text).map(|()| kept)) {
+            Ok(kept) => {
+                match kept {
+                    Some(copy) => replaced.push((path.display().to_string(), copy.display().to_string())),
+                    None if on_disk.is_none() => created.push(path.display().to_string()),
+                    None => {}
+                }
+                // Named as it was given: the server, then the place on it.
+                let server = address.strip_suffix(found.location.as_str()).unwrap_or(address);
+                discovered = Some(describe(found, server));
+                openapi = Some(format!("./{file}"));
+                completeness.push(
+                    "A description lists what its author published. Parity compares those operations and cannot tell whether they are the whole API."
+                        .to_string(),
+                );
+            }
+            Err(e) => {
+                style.error(&format!("cannot save the description to {}: {e}", path.display()), None);
+                return exit::CONFIG;
+            }
+        }
+    }
     // No description on disk: most frameworks serve one. Ask the baseline, if it is running.
     // Asked again with credentials and --force, the server is asked again: the description on
     // disk may be the shorter one it gives to anonymous callers.
     let ask_again = args.force && credential.is_some() && args.openapi.is_none();
-    if (openapi.is_none() || ask_again) && !args.no_discover {
+    if (openapi.is_none() || ask_again) && !args.no_discover && downloaded.is_none() {
         match &baseline.reached {
             None => {
                 discovery_note = Some(format!(
