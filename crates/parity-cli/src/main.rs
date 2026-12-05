@@ -57,8 +57,9 @@ struct Cli {
     #[arg(long, global = true, help_heading = GLOBAL, display_order = 1001)]
     no_color: bool,
 
-    /// Print only the outcome: one line from `compare`, `report` and `validate`, nothing from a
-    /// command that only writes files. Errors are still printed
+    /// Print only the outcome: one line from `compare`, `report` and `validate`, each decision
+    /// from `rules`, nothing from a command that only writes files. Errors are still printed,
+    /// and so is what a command was asked for and did not do
     #[arg(short, long, global = true, help_heading = GLOBAL, display_order = 1002)]
     quiet: bool,
 }

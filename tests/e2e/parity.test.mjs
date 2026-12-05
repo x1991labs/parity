@@ -1034,14 +1034,12 @@ test('rules: proposed with their evidence, accepted by name, persisted, counted,
   assert.match(shown.stdout, /could hide\s+A timestamp that is wrong by less than the allowance/);
   assert.match(shown.stdout, /changes\s+1 difference in 1 scenario/);
 
-  // Nothing is accepted without being named or shown (`accept --all` prints each rule with what it
-  // could hide: cli-robustness.test.mjs), and nothing is decided on a CI runner, by name or all at once.
+  // There is no way to accept everything at once, and nothing is decided on a CI runner.
   assert.equal((await run(['rules', 'accept'])).code, 3);
-  for (const which of [[clock], ['--all']]) {
-    const ci = await run(['rules', 'accept', ...which], { CI: 'true' });
-    assert.equal(ci.code, 3);
-    assert.match(ci.stderr, /not accepted, refused or removed on a CI runner/);
-  }
+  assert.equal((await run(['rules', 'accept', '--all'])).code, 3);
+  const ci = await run(['rules', 'accept', clock], { CI: 'true' });
+  assert.equal(ci.code, 3);
+  assert.match(ci.stderr, /not accepted, refused or removed on a CI runner/);
   assert.ok(!existsSync(path.join(dir, 'parity.rules.yaml')));
   assert.equal((await run(['rules', 'accept', 'r-00000000'])).code, 3, 'only what was proposed can be accepted');
 

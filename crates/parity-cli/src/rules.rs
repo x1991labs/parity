@@ -1,10 +1,10 @@
 //! `parity rules` — review what the last run proposed, and decide.
 //!
 //! A rule replaces equality by something weaker at one place, so a rule is accepted by a
-//! person who was shown what it could hide: by name, one at a time in `review`, or all the
-//! last run proposed with `accept --all`, which prints each with its caution. Nothing is
-//! decided on a CI runner, and nothing is decided in part: a command that names one rule
-//! that is not there changes nothing.
+//! person who was shown what it could hide: by naming it, or one at a time in `review`.
+//! There is no "accept everything". What was decided is printed to whoever decided it,
+//! whatever else they asked to be left out. Nothing is decided on a CI runner, and nothing
+//! is decided in part: a command that names one rule that is not there changes nothing.
 
 use crate::ui::Style;
 use clap::{Args, Subcommand};
@@ -40,17 +40,12 @@ enum Action {
     },
     /// Go through the proposals one at a time and decide each
     Review,
-    /// Accept proposed rules by identifier, or all of them with --all. They are written to the
-    /// rules file and applied from the next run
+    /// Accept proposed rules by identifier. They are written to the rules file and applied
+    /// from the next run
     Accept {
         /// Identifiers of the proposed rules to accept, as `parity rules` lists them
-        #[arg(value_name = "ID", required_unless_present = "all")]
+        #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
-
-        /// Accept every rule the last run proposed. Each is printed with what it could hide;
-        /// a proposal that was refused stays refused
-        #[arg(long, conflicts_with = "ids")]
-        all: bool,
     },
     /// Refuse proposed rules, so that they are not proposed again. A rule in force that is
     /// refused is taken out of force
@@ -267,15 +262,17 @@ fn reject(context: &mut Context, rule: Rule) {
 }
 
 /// An accepted rule as it is announced: the rule, what is still compared at its place, and
-/// what it could hide. Whoever accepts a rule is shown that.
+/// what it could hide. Whoever accepts a rule is shown that, with -q as without.
 fn announce_accepted(style: &Style, rule: &Rule) {
-    style.say(&format!("  {} {}", style.green("accepted"), describe(style, rule)));
-    style.say(&format!("    {}", style.dim(&format!("compares: {}", rule.kind.semantics(rule)))));
-    style.say(&format!("    {}", style.dim(&format!("could hide: {}", rule.kind.caution()))));
+    style.line(&format!("  {} {}", style.green("accepted"), describe(style, rule)));
+    style.line(&format!("    {}", style.dim(&format!("compares: {}", rule.kind.semantics(rule)))));
+    style.line(&format!("    {}", style.dim(&format!("could hide: {}", rule.kind.caution()))));
 }
 
 /// Writes the rules file when something was decided, and only then says it was written.
 /// `applies` is whether a rule came into force: the comparison has to be run again for it.
+/// What was decided and that it was written are the outcome, and are printed with -q too;
+/// what to do next is not.
 fn finish(context: &Context, style: &Style, changed: bool, applies: bool) -> i32 {
     let path = crate::plain(&context.path);
     if !changed {
@@ -286,7 +283,7 @@ fn finish(context: &Context, style: &Style, changed: bool, applies: bool) -> i32
         style.error(&message, Some("nothing was decided: the rules file is as it was"));
         return exit::CONFIG;
     }
-    style.say(&format!("  {} {path}", style.dim("written")));
+    style.line(&format!("  {} {path}", style.dim("written")));
     if applies {
         style.say(&format!(
             "  Run `{}` again: the rules apply from the next run, and each run says what they decided.",
@@ -482,10 +479,8 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
                     style.bold("parity rules review")
                 ));
                 style.line(&format!(
-                    "  {}   accept the ones you name       {}   accept all {}, each shown with what it could hide",
-                    style.bold(&format!("parity rules accept {}", proposed[0].rule.id)),
-                    style.bold("parity rules accept --all"),
-                    proposed.len()
+                    "  {}   accept the ones you name",
+                    style.bold(&format!("parity rules accept {}", proposed[0].rule.id))
                 ));
             }
             style.line("");
@@ -513,66 +508,30 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
             exit::PASS
         }
         Action::Accept { .. } | Action::Reject { .. } | Action::Remove { .. } | Action::Review if refuse_in_ci(style) => exit::CONFIG,
-        Action::Accept { ids, all } => {
-            let rules: Vec<Rule> = if all {
-                let proposed: Vec<Rule> = proposals(&context).into_iter().map(|s| s.rule.clone()).collect();
-                if proposed.is_empty() {
-                    style.say(&match &context.report {
-                        None => format!(
-                            "  No report at {}, so there is nothing to accept. Run `{}` first.",
-                            crate::plain(&context.report_path),
-                            context.compare
+        Action::Accept { ids } => {
+            let rules = match resolve(&context, &ids) {
+                Ok(rules) => rules,
+                Err(unknown) => {
+                    style.error(
+                        &named(
+                            &unknown,
+                            "is not a rule the last run proposed",
+                            "are not rules the last run proposed",
                         ),
-                        Some(_) => "  Nothing is proposed that is not already decided: the last run proposed no rule that is neither in force nor refused.".to_string(),
-                    });
-                    return exit::PASS;
-                }
-                proposed
-            } else {
-                match resolve(&context, &ids) {
-                    Ok(rules) => rules,
-                    Err(unknown) => {
-                        style.error(
-                            &named(
-                                &unknown,
-                                "is not a rule the last run proposed",
-                                "are not rules the last run proposed",
-                            ),
-                            Some("nothing was accepted and nothing was written; `parity rules` lists the proposals, and `parity rules accept --all` accepts every one of them"),
-                        );
-                        return exit::CONFIG;
-                    }
+                        Some("nothing was accepted and nothing was written; `parity rules` lists the proposals, and a rule is accepted by its identifier, one or several named together"),
+                    );
+                    return exit::CONFIG;
                 }
             };
             let mut accepted = 0;
             for rule in rules {
                 if context.file.accepted(&rule.id) {
-                    style.say(&format!("  {} is already in force", style.bold(&rule.id)));
+                    style.line(&format!("  {} is already in force", style.bold(&rule.id)));
                     continue;
                 }
                 announce_accepted(style, &rule);
                 accept(&mut context, rule);
                 accepted += 1;
-            }
-            if all {
-                // A refusal is a decision too: accepting everything does not undo it.
-                let refused: Vec<&str> = context
-                    .report
-                    .iter()
-                    .flat_map(|r| &r.suggestions)
-                    .filter(|s| context.file.was_rejected(&s.rule.id))
-                    .map(|s| s.rule.id.as_str())
-                    .collect();
-                if !refused.is_empty() {
-                    style.say(&format!(
-                        "  {} refused earlier and {} left refused ({}); naming one accepts it: parity rules accept {}",
-                        plural(refused.len(), "proposal was", "proposals were"),
-                        if refused.len() == 1 { "was" } else { "were" },
-                        refused.join(", "),
-                        refused[0]
-                    ));
-                }
-                style.say(&format!("  {} accepted.", plural(accepted, "rule", "rules")));
             }
             finish(&context, style, accepted > 0, true)
         }
@@ -594,12 +553,12 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
             let mut refused = 0;
             for rule in rules {
                 if context.file.was_rejected(&rule.id) {
-                    style.say(&format!("  {} is already refused", style.bold(&rule.id)));
+                    style.line(&format!("  {} is already refused", style.bold(&rule.id)));
                     continue;
                 }
                 let in_force = context.file.accepted(&rule.id);
-                style.say(&format!("  {} {}", style.amber("refused"), describe(style, &rule)));
-                style.say(&format!(
+                style.line(&format!("  {} {}", style.amber("refused"), describe(style, &rule)));
+                style.line(&format!(
                     "    {}",
                     style.dim(if in_force {
                         "it was in force: it no longer applies, and it will not be proposed again"
@@ -648,7 +607,7 @@ pub fn run(args: RulesArgs, style: &Style) -> i32 {
                 let in_force = context.file.accepted(&rule.id);
                 context.file.rules.retain(|r| r.id != rule.id);
                 context.file.rejected.retain(|r| r.id != rule.id);
-                style.say(&format!(
+                style.line(&format!(
                     "  {} {}  {}",
                     style.dim("removed"),
                     style.bold(&rule.id),

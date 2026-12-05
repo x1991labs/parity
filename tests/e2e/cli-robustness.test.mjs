@@ -441,7 +441,7 @@ test('quiet: the options every command takes are under a heading of their own, a
   }
   // And -q says what it does on the commands that have no outcome line.
   const help = await parity(['compare', '--help']);
-  assert.match(help.stdout.replace(/\s+/g, ' '), /-q, --quiet Print only the outcome: one line from `compare`, `report` and `validate`, nothing from a command that only writes files\. Errors are still printed/);
+  assert.match(help.stdout.replace(/\s+/g, ' '), /-q, --quiet Print only the outcome: one line from `compare`, `report` and `validate`, each decision from `rules`, nothing from a command that only writes files\. Errors are still printed, and so is what a command was asked for and did not do/);
 });
 
 // ───────────────────────────── the next step, as it has to be typed here ─────────────────────────────
@@ -614,59 +614,62 @@ test('rules: accept, reject and remove check every identifier before saying or w
   assert.equal(removed.code, 0, removed.all);
   assert.match(removed.stdout, new RegExp(`removed ${one} +the refusal is forgotten: the rule can be proposed again`));
   assert.deepEqual(decided(dir), { rules: [], rejected: [two] });
-  // With -q a decision that was made says nothing; one that could not be made is still an error.
-  const quiet = await parity(['rules', 'accept', one, '-q'], { cwd: dir });
-  assert.deepEqual([quiet.code, quiet.stdout, quiet.stderr], [0, '', '']);
-  assert.deepEqual(decided(dir).rules, [one]);
+  // With -q a decision is still shown to whoever makes it: the rule, what it still compares and
+  // what it could hide, and that the file was written. Only what to do next is left out.
+  const quiet = await parity(['rules', 'accept', one, three, '-q'], { cwd: dir });
+  assert.equal(quiet.code, 0, quiet.all);
+  for (const id of [one, three]) {
+    assert.match(quiet.stdout, new RegExp(`^ {2}accepted ${id} .*\\n {4}compares: .+\\n {4}could hide: A timestamp that is wrong by less than the allowance will not be reported\\.$`, 'm'));
+  }
+  assert.match(quiet.stdout, /^ {2}written parity\.rules\.yaml\n$/m);
+  assert.ok(!/Run `parity compare` again/.test(quiet.stdout), quiet.stdout);
+  assert.deepEqual(decided(dir).rules, [one, three].sort());
+  // So is a refusal, and so is a removal.
+  const quietRefusal = await parity(['rules', 'reject', three, '-q'], { cwd: dir });
+  assert.match(quietRefusal.stdout, new RegExp(`^ {2}refused ${three} .*\\n {4}it was in force: it no longer applies, and it will not be proposed again\\n {2}written parity\\.rules\\.yaml\\n$`));
+  const quietRemoval = await parity(['rules', 'remove', three, '-q'], { cwd: dir });
+  assert.match(quietRemoval.stdout, new RegExp(`^ {2}removed ${three} +the refusal is forgotten: the rule can be proposed again\\n {2}written parity\\.rules\\.yaml\\n$`));
+  // A decision that changes nothing says so in one line, and one that could not be made is an error.
+  const quietAgain = await parity(['rules', 'accept', one, '-q'], { cwd: dir });
+  assert.match(quietAgain.stdout, new RegExp(`^ {2}${one} is already in force\\n$`));
   assert.equal((await parity(['rules', 'accept', 'r-nope', '-q'], { cwd: dir })).code, 3);
   // What a rule would change, in words that say it.
   const shown = await parity(['rules', 'show', three], { cwd: dir });
   assert.match(shown.stdout, /changes {4}1 difference in 1 scenario of the last run would no longer be reported; that scenario has no other difference/);
 });
 
-test('rules: `accept --all` accepts every rule the last run proposed, each printed with what it could hide, and not on a CI runner', async () => {
+// review: accept-all-against-documented-rule
+test('rules: there is no way to accept everything at once, and a pipeline decides nothing', async () => {
   const { dir, ids } = await clocks();
-  // A pipeline does not weaken its own comparison: refused exactly as accepting by name is.
-  const byName = await parity(['rules', 'accept', ids[0]], { cwd: dir, env: { CI: 'true' } });
-  const all = await parity(['rules', 'accept', '--all'], { cwd: dir, env: { CI: 'true' } });
-  assert.equal(all.code, 3);
-  assert.deepEqual([all.code, all.stdout, all.stderr], [byName.code, byName.stdout, byName.stderr]);
-  assert.match(all.stderr, /^error: rules are not accepted, refused or removed on a CI runner/);
-  assert.equal(rulesFile(dir), null);
-  // --all and names together, or neither, is a usage error.
-  assert.equal((await parity(['rules', 'accept', '--all', ids[0]], { cwd: dir })).code, 3);
-  assert.equal((await parity(['rules', 'accept'], { cwd: dir })).code, 3);
+  // `--all` is not an option: a rule is accepted by naming it, by whoever was shown what it could hide.
+  for (const args of [['--all'], ['--all', ids[0]], ['-a'], []]) {
+    const all = await parity(['rules', 'accept', ...args], { cwd: dir });
+    assert.equal(all.code, 3, all.all);
+    assert.equal(all.stdout, '');
+    assert.equal(rulesFile(dir), null, 'nothing was written');
+  }
+  const help = (await parity(['rules', 'accept', '--help'], { cwd: dir })).stdout;
+  assert.ok(!/--all/.test(help), help);
+  // Nothing that is printed names it either.
+  const listed = await parity(['rules'], { cwd: dir });
+  assert.ok(!/--all/.test(listed.all), listed.all);
+  assert.match(listed.stdout, new RegExp(`parity rules accept ${ids[0]} +accept the ones you name`));
+  const unknown = await parity(['rules', 'accept', 'r-nope'], { cwd: dir });
+  assert.ok(!/--all/.test(unknown.all), unknown.all);
+  // Several can be named in one command.
+  const named = await parity(['rules', 'accept', ...ids], { cwd: dir });
+  assert.equal(named.code, 0, named.all);
+  assert.equal(named.stdout.match(/^ {4}could hide: /gm).length, ids.length, 'each with its caution');
+  assert.deepEqual(decided(dir).rules, [...ids].sort());
+  // A pipeline does not weaken its own comparison.
+  const ci = await parity(['rules', 'remove', ids[0]], { cwd: dir, env: { CI: 'true' } });
+  assert.equal(ci.code, 3);
+  assert.match(ci.stderr, /^error: rules are not accepted, refused or removed on a CI runner/);
   // The help of each deciding command says what its arguments are.
   for (const action of ['show', 'accept', 'reject', 'remove']) {
     const help = (await parity(['rules', action, '--help'], { cwd: dir })).stdout;
     assert.match(help, /^ {2}(<ID>|\[ID\]\.\.\.|<ID>\.\.\.) {2}\S/m, `parity rules ${action} --help does not describe ID:\n${help}`);
   }
-  // A refusal stands: --all does not accept what was refused, and says so.
-  assert.equal((await parity(['rules', 'reject', ids[1]], { cwd: dir })).code, 0);
-  const run = await parity(['rules', 'accept', '--all'], { cwd: dir });
-  assert.equal(run.code, 0, run.all);
-  const blocks = run.stdout.split('\n').filter((line) => /^ {2}accepted r-/.test(line));
-  assert.equal(blocks.length, 2, run.stdout);
-  assert.equal(run.stdout.match(/^ {4}could hide: A timestamp that is wrong by less than the allowance will not be reported\.$/gm).length, 2, 'each with its caution');
-  assert.match(run.stdout, new RegExp(`1 proposal was refused earlier and was left refused \\(${ids[1]}\\)`));
-  assert.match(run.stdout, /^ {2}2 rules accepted\.\n {2}written parity\.rules\.yaml\n {2}Run `parity compare` again: /m);
-  assert.deepEqual(decided(dir), { rules: [ids[0], ids[2]].sort(), rejected: [ids[1]] });
-  // Nothing left to accept: said, and nothing written.
-  const before = rulesFile(dir);
-  const none = await parity(['rules', 'accept', '--all'], { cwd: dir });
-  assert.equal(none.code, 0, none.all);
-  assert.match(none.stdout, /Nothing is proposed that is not already decided/);
-  assert.ok(!/written/.test(none.stdout));
-  assert.equal(rulesFile(dir), before);
-  // The rules apply from the next run.
-  const next = await parity(['compare'], { cwd: dir });
-  assert.match(next.stdout, /approved rules: /);
-  // In a project without a report there is nothing to accept, and that is said.
-  const empty = scratch({ 'parity.yaml': 'version: 1\n' });
-  const nothing = await parity(['rules', 'accept', '--all'], { cwd: empty });
-  assert.equal(nothing.code, 0);
-  assert.match(nothing.stdout, /No report at \.parity\/report\.json, so there is nothing to accept\. Run `parity compare` first\./);
-  assert.equal(rulesFile(empty), null);
 });
 
 // `review` asks at a terminal; `script` gives it one.
